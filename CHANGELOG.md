@@ -21,6 +21,7 @@ Update the `Unreleased` section before every commit.
 
 ### Workflow verification
 - Type-check authoring fixtures for extended records, invalidated task status and malformed question states.
+- Verify confirmed chapter revision lineage with distinct candidate references and exact saved tokens. Keep preserved conflict copies outside publication evidence.
 
 ### Browser storage and capabilities
 - Document browser storage, archive transfer, sign-in and the desktop execution boundary.
