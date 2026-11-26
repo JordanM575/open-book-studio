@@ -38,6 +38,7 @@ Update the `Unreleased` section before every commit.
 - Keep plan-step focus and dictation callback dependencies explicit, and guard persisted test values before reading their fields.
 - Generate synthetic reader IPC redaction values at runtime and check for partial marker leaks.
 - Drive the Markdown folder collision test at the staging-complete boundary.
+- Use a complete PNG in the desktop image generation fixture and verify the returned bytes and token usage.
 
 ### Agent toolkit
 - Document write opt-ins, checked-save conflicts and the current limits of the MCP session helpers.
