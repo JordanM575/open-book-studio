@@ -7,6 +7,7 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
+- Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
 ## [Unreleased]
 ### Live provider verification
 - Add opt-in live provider checks behind `LIVE_PROVIDER_TESTS=1` (`bun run live:providers`): one cheapest read-only call per configured provider, missing keys skipped, `bun run keys:check` unchanged. Spec 012 T024, FR-019/020/021.
