@@ -67,6 +67,9 @@ Update the `Unreleased` section before every commit.
 ### Review smoke evidence navigation
 - Wait for the prior review dialog to close before reopening the report. Capture the displayed review status if exact evidence navigation stalls.
 
+### Inline review
+- Keep verified quotes readable as historical findings when the text changes. Clear the marks and passage controls until a fresh review verifies.
+
 ### Chapter history
 - Check that a held draft blocks chapter snapshot capture while history compares the two saved revisions. Keep the draft held until capture replies, then verify the saved chapter and history are unchanged.
 - Open the selected chapter's history directly from the desktop toolbar.
