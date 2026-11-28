@@ -18,6 +18,7 @@ Update the `Unreleased` section before every commit.
 - Add a redacted T026 live-test failure artifact: provider, model, error class, latency, HTTP status and request shape with authorization redacted, no secrets. Spec 012 T026.
 - Classify live errors distinctly as auth, quota, network and provider; recognize Bun's `ConnectionRefused`/`ConnectionTimeout` fetch errors as network so a refused connection is not reported as a provider fault. FR-021.
 - Add an opt-in read-only free-model probe (`bun run live:free`): one bounded `GET /api/v1/models`, free-model selection from live prices or `:free`, runtime rate-limit reading, no inference and no paid fallback, with redacted failure artifacts. Spec 012 T024, FR-020, D-116.
+- Write a redacted T026 artifact when the live free-model catalogue response fails to parse, so malformed or truncated replies leave the same diagnostic evidence as HTTP and transport failures.
 ### Glasses companion
 - Register assistant tools from the book catalog's read and non-destructive write tiers and verify the same boundary in the mounted check.
 
