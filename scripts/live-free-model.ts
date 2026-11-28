@@ -23,6 +23,7 @@ import {
   LIVE_SPEND_CAP_CENTS_ENV,
   admitRequest,
   buildFailureArtifact,
+  chooseFreeModel,
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
@@ -30,7 +31,6 @@ import {
   liveTestsEnabled,
   newSpendCap,
   parseSpendCapCents,
-  preferFreeModel,
   rateLimitBlocksCall,
   readRateLimitHeaders,
   redactedRequestShape,
@@ -177,7 +177,8 @@ async function main(): Promise<number> {
     say(`[free] FAIL catalogue parse (${response.status}): ${cls.message} → ${artifact}`);
     return 1;
   }
-  const chosen = preferFreeModel(models, preferredId);
+  const choice = chooseFreeModel(models, preferredId);
+  const chosen = choice.model;
   const limits = readRateLimitHeaders(response.headers);
   const freeCount = models.filter(isFreeModel).length;
   say(
@@ -189,7 +190,18 @@ async function main(): Promise<number> {
     say(`[free] blocked: no free model in the catalogue${preferredId ? ` named ${preferredId}` : ""}.`);
     return 0;
   }
-  say(`[free] selected ${chosen.id}${preferredId ? "" : " (first free model)"}`);
+  // Naming a model asks whether that model is available. Answering with a different free model
+  // would be hidden substitution, so report the miss and do not claim the named one is available.
+  if (choice.requestedProblem) {
+    const why = choice.requestedProblem === "paid" ? "is not free" : "is not in the catalogue";
+    say(
+      `[free] blocked: ${choice.requestedId} ${why} (${freeCount} free models; first free model: ${
+        chosen.id
+      }). No model call was made.`
+    );
+    return 0;
+  }
+  say(`[free] selected ${chosen.id}`);
   if (rateLimitBlocksCall(limits)) {
     const wait = limits.retryAfterSeconds !== undefined ? `retry after ${limits.retryAfterSeconds}s` : "no quota remaining";
     say(`[free] blocked: ${wait}; free is not unlimited. No model call was made.`);
