@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Live integration evidence
+- Record a real 2026-11-28 opt-in run of both read-only checks against the repository `.env` under a hard 1c cap: `live:providers` (Meta accepted, OpenRouter 401 on `/api/v1/key`, three empty keys skipped, 0c) and `live:free` (476 models, 13 free, one selected, no quota headers, no inference, 0c). Spec 012 T024/T026, FR-019/020/021, D-116.
+- Keep the T026 artifact's request shape redacted in the evidence note and state plainly what the run does not prove: the public catalogue read is unauthenticated, so a listed free model is not evidence that the rejected key can generate, and no browser, keychain, packaged, device or manuscript check was involved.
+
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
