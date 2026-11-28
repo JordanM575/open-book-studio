@@ -251,12 +251,16 @@ export function createBrowserStudioApi(libraries: BrowserLibraries): StudioApi {
 
     // Saved-only chapter history over the same checked LibraryService the desktop uses. The
     // renderer supplies no path: every record is addressed by a validated id + file name, and
-    // capture is refused at this boundary while unsaved text or a failed flush is held.
+    // capture is refused at this boundary while this chapter has unsaved text or an unresolved
+    // flush. A failure on one chapter never blocks a saved chapter elsewhere in the book.
     history: {
       capture: (input) => {
         const parsed = historyCaptureSchema.safeParse(input);
         if (!parsed.success) return Promise.resolve(failure("invalid", "The history capture request is invalid."));
-        if (drafts.get(parsed.data) || drafts.needsAttention) {
+        if (
+          drafts.get(parsed.data) ||
+          drafts.chapterNeedsAttention(parsed.data.bookId, parsed.data.chapterId)
+        ) {
           return Promise.resolve(
             failure(
               "saved-source-required",

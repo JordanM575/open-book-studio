@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Browser chapter history
+- Clear an unresolved pagehide flush failure per chapter after a confirmed save, so a failed save on one chapter never blocks saved-only history capture on another.
+- Verify the per-chapter refusal and recovery through the real browser storage API and the draft buffer.
+
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.

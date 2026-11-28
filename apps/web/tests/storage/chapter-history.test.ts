@@ -15,7 +15,7 @@ import { FakeDirectory } from "./support/fake-directory";
  * drafts and failed saves with typed, author-readable errors.
  */
 
-type Global = { navigator?: unknown; isSecureContext?: boolean };
+type Global = { navigator?: unknown; isSecureContext?: boolean; window?: unknown };
 const globals = globalThis as Global;
 const originalNavigator = globals.navigator;
 const originalSecure = Object.getOwnPropertyDescriptor(globalThis, "isSecureContext");
@@ -150,6 +150,81 @@ describe("chapter history over browser storage", () => {
     value(await studio.drafts.clear(book.id, chapter.id));
     const captured = value(await history.capture({ ...scope, label: "Now saved", source }));
     expect(captured.meta.label).toBe("Now saved");
+  });
+
+  test("a failed pagehide flush is per chapter and clears after an explicit save", async () => {
+    // A pagehide listener is registered only when `window` exists at construction time.
+    const listeners: Array<() => void> = [];
+    globals.window = {
+      addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+      removeEventListener: () => {}
+    };
+    try {
+      const { studio, history, book, chapter, scope, source } = await setup();
+      const second = value(await studio.chapters.create(book.id, { title: "Two" }));
+      const secondSaved = value(
+        await studio.chapters.save({
+          bookId: book.id,
+          chapterId: second.id,
+          content: "A second saved chapter.\n",
+          baseVersion: second.version,
+          baseHash: second.hash
+        })
+      );
+      if (secondSaved.status !== "saved") throw new Error("the second chapter save conflicted");
+
+      // A wrong base hash makes the hidden pagehide flush conflict for this chapter only.
+      value(
+        await studio.drafts.set({
+          ...scope,
+          content: "Unsaved words.\n",
+          baseVersion: chapter.version,
+          baseHash: "0".repeat(64)
+        })
+      );
+      expect(listeners.length).toBeGreaterThan(0);
+      for (const listener of listeners) listener();
+      await Bun.sleep(0);
+
+      // The unrelated saved chapter is still capturable.
+      const other = value(
+        await history.capture({
+          bookId: book.id,
+          chapterId: second.id,
+          label: "Other chapter",
+          source: {
+            status: "saved",
+            version: secondSaved.chapter.version,
+            hash: secondSaved.chapter.hash
+          }
+        })
+      );
+      expect(other.meta.label).toBe("Other chapter");
+
+      // The chapter whose flush conflicted stays refused until it is saved explicitly.
+      expect(refusal(await history.capture({ ...scope, label: "Not saved", source }))).toBe(
+        "saved-source-required"
+      );
+      const saved = value(
+        await studio.chapters.save({
+          ...scope,
+          content: "The tide came in at dusk.\n",
+          baseVersion: chapter.version,
+          baseHash: chapter.hash
+        })
+      );
+      if (saved.status !== "saved") throw new Error("the explicit save conflicted");
+      const after = value(
+        await history.capture({
+          ...scope,
+          label: "Now saved",
+          source: { status: "saved", version: saved.chapter.version, hash: saved.chapter.hash }
+        })
+      );
+      expect(after.meta.label).toBe("Now saved");
+    } finally {
+      delete globals.window;
+    }
   });
 
   test("a corrupt record is reported and left untouched, while the chapter stays readable", async () => {
