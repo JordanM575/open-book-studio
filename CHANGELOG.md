@@ -6,10 +6,12 @@ All notable changes to Open Book Studio are recorded here. The format follows
 
 Update the `Unreleased` section before every commit.
 
+## [Unreleased]
+### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
 - Verify that an Edit turn cannot invoke a plugin withdrawn for its book while another book can use it.
-## [Unreleased]
+
 ### Live provider verification
 - Add opt-in live provider checks behind `LIVE_PROVIDER_TESTS=1` (`bun run live:providers`): one cheapest read-only call per configured provider, missing keys skipped, `bun run keys:check` unchanged. Spec 012 T024, FR-019/020/021.
 - Enforce `LIVE_SPEND_CAP_CENTS` as a hard stop for live checks: strict non-negative-integer parse (fail closed), refuse any request that could exceed the cap or has unknown cost, stop before exceeding. FR-020, D-116.
