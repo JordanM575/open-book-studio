@@ -41,6 +41,7 @@ Update the `Unreleased` section before every commit.
 
 ### Repository verification
 - Bound the outside-edit refresh waits and give the editor-sync check headroom so a full-suite run waits for the real checked flush and reload instead of failing on default timeouts under instrumentation.
+- Bound the remaining default editor-sync waits and raise that check's ceiling above the 72 s observed under full-suite load, without removing or relaxing any author-visible assertion.
 - Report bounded test identities on coverage failures when the Bun report and checked-in test declarations agree.
 - Isolate default synthetic desktop checks from protected storage. Keep the fake-provider check on its in-memory vault.
 - Keep plan-step focus and dictation callback dependencies explicit, and guard persisted test values before reading their fields.

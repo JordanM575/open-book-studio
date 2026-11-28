@@ -189,7 +189,7 @@ async function mountWorkspace({ undo, ambient = null, saveDelayMs = 0 }: MountOp
       onSchemaRefusal: () => {}
     })
   );
-  await testing.waitFor(() => expect(editorText()).toContain("The tide was out."));
+  await testing.waitFor(() => expect(editorText()).toContain("The tide was out."), { timeout: 10_000 });
   return workspace;
 }
 
@@ -466,7 +466,7 @@ describe("an outside edit right after a local save is announced (A3)", () => {
       },
       { timeout: 3000 }
     );
-    await testing.waitFor(() => expect(saveStatus()).toStartWith("Saved"));
+    await testing.waitFor(() => expect(saveStatus()).toStartWith("Saved"), { timeout: 10_000 });
 
     // Another writer adds a paragraph to chapter two a moment after the local save.
     await new Promise((resolve) => setTimeout(resolve, 300));
@@ -494,7 +494,7 @@ describe("an outside edit right after a local save is announced (A3)", () => {
     if (!row) throw new Error("the rail lost chapter two");
     expect(row.textContent ?? "").toContain("8 words");
     testing.fireEvent.click(row);
-    await testing.waitFor(() => expect(editorText()).toContain("A paragraph from another writer."));
+    await testing.waitFor(() => expect(editorText()).toContain("A paragraph from another writer."), { timeout: 10_000 });
 
     type("Mara walked faster.\n");
     await testing.waitFor(
@@ -508,8 +508,10 @@ describe("an outside edit right after a local save is announced (A3)", () => {
     expect(await library.listConflicts(bookId)).toHaveLength(0);
     expect(workspace.notices).toEqual([]);
     // The 0.3 s outside edit, the checked flush and the full book reload share one process with
-    // hundreds of other test files; leave room for that load without weakening any step.
-  }, 60_000);
+    // hundreds of other test files. A full-suite run on this Linux host measured 72.163 s for the
+    // real React and filesystem work even with every wait bounded, so leave headroom above the
+    // observed duration. Every author-visible assertion and every wait bound stays in place.
+  }, 120_000);
 });
 
 /** Type `text` one key at a time, `gapMs` apart, and return when the last key landed. */
