@@ -16,6 +16,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseOpenRouterModels } from "../packages/core/src/providers/catalogue";
 import { parseRetryAfter } from "../packages/core/src/providers/errors";
+import { redact } from "../packages/core/src/providers/redact";
 import {
   DEFAULT_LIVE_FAILURE_ARTIFACT_DIR,
   LIVE_FAILURE_ARTIFACT_DIR_ENV,
@@ -26,11 +27,11 @@ import {
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
+  describeFreeModelSelection,
   isFreeModel,
   liveTestsEnabled,
   newSpendCap,
   parseSpendCapCents,
-  preferFreeModel,
   rateLimitBlocksCall,
   readRateLimitHeaders,
   redactedRequestShape,
@@ -177,7 +178,8 @@ async function main(): Promise<number> {
     say(`[free] FAIL catalogue parse (${response.status}): ${cls.message} → ${artifact}`);
     return 1;
   }
-  const chosen = preferFreeModel(models, preferredId);
+  const selection = describeFreeModelSelection(models, preferredId);
+  const chosen = selection.selected;
   const limits = readRateLimitHeaders(response.headers);
   const freeCount = models.filter(isFreeModel).length;
   say(
@@ -185,17 +187,19 @@ async function main(): Promise<number> {
       `limit=${limits.limit ?? "unknown"} remaining=${limits.remaining ?? "unknown"}`
   );
 
+  // Print the explicit outcome: a requested id that was absent or not free must never read as a
+  // verification of that model. All displayed ids are redacted.
+  say(`[free] selection: ${selection.summary}`);
   if (!chosen) {
-    say(`[free] blocked: no free model in the catalogue${preferredId ? ` named ${preferredId}` : ""}.`);
+    say(`[free] blocked: no free model in the catalogue${selection.requestedId ? ` named ${selection.requestedId}` : ""}.`);
     return 0;
   }
-  say(`[free] selected ${chosen.id}${preferredId ? "" : " (first free model)"}`);
   if (rateLimitBlocksCall(limits)) {
     const wait = limits.retryAfterSeconds !== undefined ? `retry after ${limits.retryAfterSeconds}s` : "no quota remaining";
     say(`[free] blocked: ${wait}; free is not unlimited. No model call was made.`);
     return 0;
   }
-  say(`[free] available: ${chosen.id} · spend 0c / cap ${cap.capCents}c · no key printed`);
+  say(`[free] available: ${redact(chosen.id)} · spend 0c / cap ${cap.capCents}c · no key printed`);
   return 0;
 }
 

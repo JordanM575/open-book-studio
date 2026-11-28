@@ -352,13 +352,81 @@ export function isFreeModel(model: Pick<ModelInfo, "id" | "inputPricePerMillion"
   return model.inputPricePerMillion === 0 && model.outputPricePerMillion === 0;
 }
 
+/**
+ * How the probe resolved its free-model choice. D-116 forbids silent model substitution: when a
+ * requested id cannot be used, the kind and summary name the fallback and the reason instead of
+ * reporting it as if the requested model had been verified.
+ */
+export type FreeModelSelectionKind =
+  | "no-preference"
+  | "preferred"
+  | "requested-absent"
+  | "requested-not-free"
+  | "no-free-models";
+
+export interface FreeModelSelection {
+  kind: FreeModelSelectionKind;
+  /** The free model actually selected; null only when the catalogue has no free model at all. */
+  selected: ModelInfo | null;
+  /** Requested id, redacted for safe display; undefined when none was supplied. */
+  requestedId: string | undefined;
+  /** Print-ready, redacted sentence that discloses any fallback explicitly. */
+  summary: string;
+}
+
+/**
+ * Pure description of the free-model selection, including why a requested id was not used.
+ * The raw requested id is used only for the catalogue lookup; every displayed id is redacted.
+ */
+export function describeFreeModelSelection(models: readonly ModelInfo[], preferredId?: string): FreeModelSelection {
+  const rawRequestedId = preferredId || undefined;
+  const safeRequestedId = rawRequestedId ? redact(rawRequestedId) : undefined;
+  const firstFree = models.find((model) => isFreeModel(model)) ?? null;
+
+  if (!firstFree) {
+    return {
+      kind: "no-free-models",
+      selected: null,
+      requestedId: safeRequestedId,
+      summary: `no free model in the catalogue${safeRequestedId ? `; requested model ${safeRequestedId} could not be verified` : ""}`
+    };
+  }
+  if (!rawRequestedId) {
+    return {
+      kind: "no-preference",
+      selected: firstFree,
+      requestedId: undefined,
+      summary: `no model was requested; selected first free model ${redact(firstFree.id)}`
+    };
+  }
+  const requested = models.find((model) => model.id === rawRequestedId);
+  if (!requested) {
+    return {
+      kind: "requested-absent",
+      selected: firstFree,
+      requestedId: safeRequestedId,
+      summary: `requested model ${safeRequestedId} is absent from the catalogue; selected free model ${redact(firstFree.id)} instead`
+    };
+  }
+  if (!isFreeModel(requested)) {
+    return {
+      kind: "requested-not-free",
+      selected: firstFree,
+      requestedId: safeRequestedId,
+      summary: `requested model ${safeRequestedId} is present but not free; selected free model ${redact(firstFree.id)} instead`
+    };
+  }
+  return {
+    kind: "preferred",
+    selected: requested,
+    requestedId: safeRequestedId,
+    summary: `requested free model ${safeRequestedId} was found and selected`
+  };
+}
+
 /** Prefer an explicitly requested free model, else the first free model, else nothing. Paid models are never selected. */
 export function preferFreeModel(models: readonly ModelInfo[], preferredId?: string): ModelInfo | null {
-  if (preferredId) {
-    const requested = models.find((model) => model.id === preferredId);
-    if (requested && isFreeModel(requested)) return requested;
-  }
-  return models.find((model) => isFreeModel(model)) ?? null;
+  return describeFreeModelSelection(models, preferredId).selected;
 }
 
 /** OpenRouter's rate-limit headers, read as numbers without trusting their shape. */

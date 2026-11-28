@@ -9,6 +9,7 @@ import {
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
+  describeFreeModelSelection,
   isFreeModel,
   liveTestsEnabled,
   newSpendCap,
@@ -284,6 +285,81 @@ describe("free-model validation helpers", () => {
     expect(preferFreeModel(models)?.id).toBe("cheap/free:free");
     expect(preferFreeModel([model("paid/one", 1, 2)], "paid/one")).toBeNull();
     expect(preferFreeModel([])).toBeNull();
+  });
+
+  test("describes all five selection outcomes, naming every fallback", () => {
+    const paid = model("paid/one", 1, 2);
+    const cheap = model("cheap/free:free", 0, 0);
+    const other = model("other/free", 0, 0);
+    const models = [paid, cheap, other];
+
+    const noPreference = describeFreeModelSelection(models);
+    expect(noPreference.kind).toBe("no-preference");
+    expect(noPreference.selected).toBe(cheap);
+    expect(noPreference.requestedId).toBeUndefined();
+    expect(noPreference.summary).toContain("no model was requested");
+    expect(noPreference.summary).toContain("cheap/free:free");
+
+    const preferred = describeFreeModelSelection(models, "other/free");
+    expect(preferred.kind).toBe("preferred");
+    expect(preferred.selected).toBe(other);
+    expect(preferred.requestedId).toBe("other/free");
+    expect(preferred.summary).toContain("other/free");
+    expect(preferred.summary).not.toContain("instead");
+
+    const requestedId = "fish-audio/s2.1-pro-free:free";
+    const absent = describeFreeModelSelection(models, requestedId);
+    expect(absent.kind).toBe("requested-absent");
+    expect(absent.selected).toBe(cheap);
+    expect(absent.requestedId).toBe(requestedId);
+    expect(absent.summary).toContain("absent from the catalogue");
+    expect(absent.summary).toContain("cheap/free:free instead");
+
+    const notFree = describeFreeModelSelection(models, "paid/one");
+    expect(notFree.kind).toBe("requested-not-free");
+    expect(notFree.selected).toBe(cheap);
+    expect(notFree.requestedId).toBe("paid/one");
+    expect(notFree.summary).toContain("present but not free");
+    expect(notFree.summary).toContain("cheap/free:free instead");
+
+    const noFree = describeFreeModelSelection([]);
+    expect(noFree.kind).toBe("no-free-models");
+    expect(noFree.selected).toBeNull();
+    expect(noFree.requestedId).toBeUndefined();
+    expect(noFree.summary).toBe("no free model in the catalogue");
+
+    const noFreeRequested = describeFreeModelSelection([paid], requestedId);
+    expect(noFreeRequested.kind).toBe("no-free-models");
+    expect(noFreeRequested.selected).toBeNull();
+    expect(noFreeRequested.requestedId).toBe(requestedId);
+    expect(noFreeRequested.summary).toContain("no free model in the catalogue");
+    expect(noFreeRequested.summary).toContain(requestedId);
+  });
+
+  test("preferFreeModel still selects exactly what the outcome describes", () => {
+    const models = [model("paid/one", 1, 2), model("cheap/free:free", 0, 0)];
+    for (const requested of [undefined, "cheap/free:free", "paid/one", "missing/free:free"]) {
+      expect(preferFreeModel(models, requested)).toBe(describeFreeModelSelection(models, requested).selected);
+    }
+    expect(preferFreeModel([model("paid/one", 1, 2)], "paid/one")).toBeNull();
+  });
+
+  test("selection descriptions carry no key material", () => {
+    const models = [model("paid/one", 1, 2), model("cheap/free:free", 0, 0)];
+    const outcomes = [
+      describeFreeModelSelection(models, SECRET),
+      describeFreeModelSelection(models, `vendor/model?key=${SECRET}`),
+      describeFreeModelSelection([], SECRET),
+      describeFreeModelSelection([model(SECRET, 0, 0)])
+    ];
+    for (const outcome of outcomes) {
+      expect(outcome.summary).not.toContain(SECRET);
+      expect(JSON.stringify(outcome.summary)).not.toContain(SECRET);
+    }
+    // A secret-shaped requested id is redacted in the structured outcome too.
+    for (const outcome of outcomes.slice(0, 3)) {
+      expect(JSON.stringify(outcome)).not.toContain(SECRET);
+    }
   });
 
   test("rate limits are read as numbers and exhaustion blocks a call", () => {
