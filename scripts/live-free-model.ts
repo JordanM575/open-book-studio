@@ -24,13 +24,14 @@ import {
   admitRequest,
   buildFailureArtifact,
   classifyHttpResponse,
+  chooseFreeModel,
   classifyLiveError,
   commitCost,
+  displayModelId,
   isFreeModel,
   liveTestsEnabled,
   newSpendCap,
   parseSpendCapCents,
-  preferFreeModel,
   rateLimitBlocksCall,
   readRateLimitHeaders,
   redactedRequestShape,
@@ -177,7 +178,8 @@ async function main(): Promise<number> {
     say(`[free] FAIL catalogue parse (${response.status}): ${cls.message} → ${artifact}`);
     return 1;
   }
-  const chosen = preferFreeModel(models, preferredId);
+  const choice = chooseFreeModel(models, preferredId);
+  const chosen = choice.model;
   const limits = readRateLimitHeaders(response.headers);
   const freeCount = models.filter(isFreeModel).length;
   say(
@@ -186,16 +188,30 @@ async function main(): Promise<number> {
   );
 
   if (!chosen) {
-    say(`[free] blocked: no free model in the catalogue${preferredId ? ` named ${preferredId}` : ""}.`);
+    say(
+      `[free] blocked: no free model in the catalogue${
+        choice.requestedId ? ` named ${displayModelId(choice.requestedId)}` : ""
+      }.`
+    );
     return 0;
   }
-  say(`[free] selected ${chosen.id}${preferredId ? "" : " (first free model)"}`);
+  // Naming a model asks whether that model is available. Answering with a different free model
+  // would be hidden substitution, so report the miss and do not claim the named one is available.
+  if (choice.requestedProblem) {
+    const why = choice.requestedProblem === "paid" ? "is not free" : "is not in the catalogue";
+    say(
+      `[free] blocked: ${displayModelId(choice.requestedId ?? "")} ${why} ` +
+        `(${freeCount} free models; first free model: ${displayModelId(chosen.id)}). No model call was made.`
+    );
+    return 0;
+  }
+  say(`[free] selected ${displayModelId(chosen.id)}${choice.requestedId ? "" : " (first free model)"}`);
   if (rateLimitBlocksCall(limits)) {
     const wait = limits.retryAfterSeconds !== undefined ? `retry after ${limits.retryAfterSeconds}s` : "no quota remaining";
     say(`[free] blocked: ${wait}; free is not unlimited. No model call was made.`);
     return 0;
   }
-  say(`[free] available: ${chosen.id} · spend 0c / cap ${cap.capCents}c · no key printed`);
+  say(`[free] available: ${displayModelId(chosen.id)} · spend 0c / cap ${cap.capCents}c · no key printed`);
   return 0;
 }
 
