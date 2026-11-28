@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### PDF export and plugin verification
+- Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
+- Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
+- Verify that an Edit turn cannot invoke a plugin withdrawn for its book while another book can use it.
+
 ### Live provider verification
 - Add opt-in live provider checks behind `LIVE_PROVIDER_TESTS=1` (`bun run live:providers`): one cheapest read-only call per configured provider, missing keys skipped, `bun run keys:check` unchanged. Spec 012 T024, FR-019/020/021.
 - Enforce `LIVE_SPEND_CAP_CENTS` as a hard stop for live checks: strict non-negative-integer parse (fail closed), refuse any request that could exceed the cap or has unknown cost, stop before exceeding. FR-020, D-116.
@@ -21,6 +26,7 @@ Update the `Unreleased` section before every commit.
 
 ### Workflow verification
 - Type-check authoring fixtures for extended records, invalidated task status and malformed question states.
+- Verify confirmed chapter revision lineage with distinct candidate references and exact saved tokens. Keep preserved conflict copies outside publication evidence.
 
 ### Browser storage and capabilities
 - Document browser storage, archive transfer, sign-in and the desktop execution boundary.
@@ -33,10 +39,15 @@ Update the `Unreleased` section before every commit.
 - Let the browser storage fixture use the adapter's bounded startup result and report persistence separately.
 
 ### Repository verification
+- Report bounded test identities on coverage failures when the Bun report and checked-in test declarations agree.
 - Isolate default synthetic desktop checks from protected storage. Keep the fake-provider check on its in-memory vault.
 - Keep plan-step focus and dictation callback dependencies explicit, and guard persisted test values before reading their fields.
 - Generate synthetic reader IPC redaction values at runtime and check for partial marker leaks.
 - Drive the Markdown folder collision test at the staging-complete boundary.
+- Use a complete PNG in the desktop image generation fixture and verify the returned bytes and token usage.
+
+### Agent toolkit
+- Document write opt-ins, checked-save conflicts and the current limits of the MCP session helpers.
 
 ### Browser reader verification
 - Settle workspace startup reads before measuring the unsupported reader control's side effects.
@@ -60,10 +71,17 @@ Update the `Unreleased` section before every commit.
 ### Review evidence after saving
 - Keep paragraph breaks and newer draft text during autosave. Apply a missing final newline from a confirmed chapter save once the unchanged editor is idle, including after metadata-only chapter changes, so exact review evidence can open.
 
+### Image intake
+- Check the existing decoded image size limit before allocating bytes from the provider response.
+
 ### Review smoke evidence navigation
 - Wait for the prior review dialog to close before reopening the report. Capture the displayed review status if exact evidence navigation stalls.
 
+### Inline review
+- Keep verified quotes readable as historical findings when the text changes. Clear the marks and passage controls until a fresh review verifies.
+
 ### Chapter history
+- Check that a held draft blocks chapter snapshot capture while history compares the two saved revisions. Keep the draft held until capture replies, then verify the saved chapter and history are unchanged.
 - Open the selected chapter's history directly from the desktop toolbar.
 - Verify the visible toolbar action and the exact captured record for the selected chapter in hidden smoke.
 - Verify that opening and comparing the captured snapshot shows the exact saved text, focuses the detail heading, and leaves the chapter revision intact.
@@ -77,6 +95,10 @@ Update the `Unreleased` section before every commit.
 - 036 T016 is recorded complete after independent exact-head review ACCEPT and merge `a246d5d` (PR #118). The implementation head `eb876f08` (22 files against its parent; the design memo's 23-entry §7 allowlist went unused at `packages/core/src/routing/index.ts`) lands the writing-agent composer's optional “Preview models” entry (rendered only when the host wires it), the in-memory snapshot of catalogues the explicit model picker already loaded, the known-context eligibility branch, and the per-candidate “Use for next message” action. The action passes only `{ provider, modelId }` to the existing one-turn picker, which restricts itself to that provider's usable connections (preselecting only when exactly one exists; otherwise the author chooses, never the first credential), revalidates the connection and the model on open and on confirm, and — only through its existing confirm — sets the one-turn override. The book default, connection, conversation, consent and manuscript are untouched, Send remains the only dispatch trigger, and no IPC channel, preload method, provider call, vault read, persistence, ranking/score, request-size estimator or task/route store is added.
 - Evidence: 124 focused passes were recorded (the reviewer's exact-head re-run saw 122 passing, 0 failing; the difference is grouping), node typecheck clean, and web shows only the known pre-existing `WorkspaceView` diagnostic. The implementation head `eb876f08` was ACCEPTed by exact-head review; the pre-merge `main` merge `0df52611d3ce60ea02ed1ddaebdd1b10a604b04c` was itself reviewed and ACCEPTed first; PR #118 then merged to main as `a246d5d2d35533882039044157bf082da19ab43f`.
 - Judgment calls recorded from the reviews: the known-context requirement ships as an optional `requiresKnownContext` per §7.1 of the handoff design (an absent flag never grants eligibility; the three shipped profiles set it and are pinned by test); the static D-206 sentence “No total is shown because the request size is unknown.” is the §7.1/Q3-permitted disclosure with no calculation attached; the picker's `handoffPendingRef` guard is inert outside handoff mode and is covered by the mount test's exact `providers.models` call counts. Residuals: `connectionsLoaded` is not reset on picker re-open (cosmetic; confirm revalidates, so no stale write is possible), and live, packaged and provider-behaviour evidence — the T009-equivalent built-app class — remains out of scope, so no such claim is made. T016's acceptance under its design is implementation plus exact-head review plus merge, all three now done. T015, T017, T018 and T019 remain unchecked; 037 T022 and 038 T022 remain unchecked; no other task box moved.
+### Model handoff
+- Refresh connection and model choices when the picker reopens and ignore replies from closed visits.
+- Keep the last complete model catalogue visible in the preview during refresh and when a provider list fails.
+
 ### Voice request ledger (017 T016, synthetic evidence only)
 - PTT dictation and provider speaking now run through a host-owned request ledger. The main process mints a public operation id before any route resolution, reserves the exact saved route, and pins it in the transport ledger; the internal ledger id never leaves the host. New `VoiceRequestHost`/`VoiceRouteAuthority` (`apps/desktop/src/main/voice-request.ts`) sit behind `voice.transcribe`/`voice.speak`; the renderer can only ask to cancel, read its own window's receipt, or watch phase events (`voice:operation-event`, `VOICE_OPERATION_CHANNEL`).
 - Route is re-checked before every send: saved selection, connection presence, pinned provider/model/voice, endpoint identity (`endpoint:<sha256[:16]>`), a host revision bumped on every voice-settings write and every connection removal (including A→B→A), session token and permission. Any drift refuses with zero provider calls; nothing is retried, substituted, reordered or fallen back to another provider or the device voice.
@@ -92,6 +114,7 @@ Update the `Unreleased` section before every commit.
 ### Reader review rerun comparison (039 T005) task record
 - 039 T005 is recorded complete after independent exact-head review ACCEPT at `2ab19d3783c69b83ed9640d60ab1586045676dca`, an ACCEPT merge review at `c1b1582666f59f6a1b5bd5d44d0ee76efbae5b7e` and PR #119 merged as `9f78a10b22fd8908e21178677fa2b2223b9154d7`: volatile per-run profile/provider/model/connection attribution, an append-only volatile attempt history capped at 8 with no eviction, and an explicit rerun comparison of the latest two completed runs (classified changed facets, exact returned-finding counts, model-variation labeling; no score, rank or improvement claim). After the merge conflict resolution the merged reader-review suites were re-run green (builder/coordinator-reported, not re-run by the reviewers, whose re-verification was static): 15/15 journey, 131/131 reader-review+host+ipc+saved-review, 48/48 scoped-readers and 486/486 core review; the journey sentinel expectation is now `["synthetic-sentinel.json"]`. Non-blocking notes: the §7.4 "no focusable elements" wording versus the §7.2-mandated native `<details>` disclosure (the comparison region keeps exactly one focusable summary); the per-attempt "Exact attribution" disclosure adds focus stops, including on the legacy saved-review path; the rerun-comparison entry's stale "T008–T009 remain open" wording is corrected below in this record; the builder-reported scoped-readers double-run anomaly could not be reproduced and is not a defect. No live-provider, built-app, packaged-app or device evidence is claimed; those stay with T009. T001, T006, T009 and T010–T019 remain open; T006 still carries U-039-04; 038 T022 remains unchecked.
 ### Export safety
+- Verify image-free EPUB file publication and compare whole-library hashes across image-free Markdown folder capture and publication.
 - The Markdown folder rechecks cancellation, consent and plan identity at the commit boundary; post-publication staging cleanup is reported as a published warning with its exact path; single-file DOCX/PDF/EPUB/Markdown exports gain attempt-bound cancellation before publication; a folder-name field makes repeat exports explicit; an existing folder is still refused. T016/T017/T019 remain unchecked.
 ### Reader review rerun comparison
 - The volatile reader review now keeps an append-only per-session attempt history of at most 8 attempts, oldest first, covering completed, failed, stopped, invalid-result and unknown outcomes. Attempts are never edited, reordered or evicted; only Close, a book/view change or unmount discards them. At 8 attempts the Prepare action is disabled with an `aria-describedby` cap note, and no ninth attempt is created. A stopped Start records its attempt when Stop is pressed, even though the late Start resolution is ignored.
@@ -198,6 +221,9 @@ Update the `Unreleased` section before every commit.
 
 - An in-memory cursor keeps a paragraph index for one caller-supplied source id and revision, moves only inside that frozen paragraph list, and accepts a speed from 0.25 through 4 without clamping. A different revision or a changed body is refused. It does not speak, choose a voice, or close a task box. No task box is closed.
 
+### Device speech
+- Keep playback and retry controls accurate when the device speech route fails during startup.
+
 ### Voice cancel
 
 - The desktop host keeps a registry of cancellable speech-to-text and text-to-speech request ids. Cancelling before a request is sent releases that slot and records it as unsent. Cancelling after it was sent aborts only the local request, keeps the slot until the local outcome is recorded, and leaves an unknown charge unknown. A second cancel and an unknown id change nothing. A late success or failure is recorded as a cancellation and does not release a newer request. The browser build refuses this cancel. This does not show that a remote provider observed the cancel. No task box is closed.
@@ -220,6 +246,7 @@ Update the `Unreleased` section before every commit.
 - In-memory `reduceRun` tests prove a dispatched attempt whose impact does not share the changed direction keys stays that same live attempt: not historical, same generation, still `dispatch-intent`, and its task direction unchanged. A later `output-kept` then `completed` finishes that one attempt. Tasks whose impact matches, and a task whose impact is incomplete, take the new direction. The incomplete-impact task is projected `ready`, not `blocked`. A later `stopped` on that same attempt closes it; later `output-kept` and `completed` are refused, the task is `failed`, and another prepare is `task-not-ready`. Run-level pause, cancel, and revoke are unchanged. No reducer change. No task box is closed.
 
 ### Checked collection and annotation records
+- Verify a saved note's exact source anchor and retain its authored text when the saved source has changed.
 
 - Library-root `collections.json` and per-book `annotations.json` now save through the existing checked commit. Collections keep stable book ids, archive in place, and refuse an active-name collision until an explicit rename-and-restore. Annotations keep an exact saved-body span; a note-only edit leaves a stale anchor, and neither write changes chapter bytes. No library screen, recent-work list, or task box is closed.
 - Adding a book that is already a member does not sort or rewrite a current collection. A real membership change still stores the sorted id list. Excerpts use the 20,000-unit prose limit, and membership has no id-count cap; serialized size stays within 2,500,000 bytes. No library screen, recent-work list, or task box is closed.
@@ -930,6 +957,7 @@ Update the `Unreleased` section before every commit.
   038 T022 stay unchecked.
 
 ### Checked saved-review dispositions and recovery
+- Wait for the confirmed disposition state before submitting the next edit in the saved-review test.
 
 - Complete the authorized saved-record mutation slice through the existing Library queue/writer:
   desktop forwarding, inspected raw disposition baselines, complete stale-history conflict copies,
