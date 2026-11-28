@@ -181,6 +181,18 @@ describe("FR-021 error classification", () => {
     expect(classifyLiveError("boom", p).errorClass).toBe("provider");
   });
 
+  test("Bun's fetch transport errors classify as network, not provider/unknown", () => {
+    // Reproduced with Bun against a closed loopback port: code is ConnectionRefused and the
+    // message does not contain any of the Node-style network hints.
+    const refused = Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionRefused" });
+    expect(classifyLiveError(refused, p)).toMatchObject({ errorClass: "network", providerCode: "offline" });
+    const timedOut = Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionTimeout" });
+    expect(classifyLiveError(timedOut, p).errorClass).toBe("network");
+    // The message alone is enough when a thrown value has no Bun code.
+    expect(classifyLiveError(new Error("Unable to connect. Is the computer able to access the url?"), p).errorClass).toBe("network");
+    expect(classifyLiveError(new Error("weird"), p).errorClass).toBe("provider");
+  });
+
   test("HTTP responses are classified; no body is echoed; message is redacted", () => {
     expect(classifyHttpResponse(p, 401, `unauthorized ${SECRET}`).errorClass).toBe("auth");
     expect(classifyHttpResponse(p, 403, "forbidden").errorClass).toBe("auth");

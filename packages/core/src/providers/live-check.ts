@@ -236,7 +236,22 @@ export interface LiveErrorReport {
   message: string;
 }
 
-const NETWORK_HINT = /fetch failed|network|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|abort|timeout|timed out/i;
+const NETWORK_HINT = /fetch failed|unable to connect|network|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|abort|timeout|timed out/i;
+
+/** Bun's fetch transport errors carry their own codes, not Node's `E*` names. FR-021. */
+const BUN_NETWORK_CODES = new Set([
+  "ConnectionRefused",
+  "ConnectionTimeout",
+  "ConnectionClosed",
+  "ConnectionReset",
+  "DNSError",
+  "InvalidCert"
+]);
+
+function thrownCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : undefined;
+}
 
 /** Classify any thrown value into one of FR-021's four classes, with a redacted message. */
 export function classifyLiveError(error: unknown, provider: ProviderId): LiveErrorReport {
@@ -247,10 +262,15 @@ export function classifyLiveError(error: unknown, provider: ProviderId): LiveErr
       message: redact(error.message)
     };
   }
+  // Bun's fetch codes are transport failures even when its message does not say "network".
+  const code = thrownCode(error);
+  if (code && BUN_NETWORK_CODES.has(code)) {
+    return { errorClass: "network", providerCode: "offline", message: redact(error instanceof Error ? error.message : String(error)) };
+  }
   // A thrown provider error code from elsewhere, or a bare network failure.
-  if (isProviderErrorCode(typeof (error as { code?: unknown })?.code === "string" ? ((error as { code: string }).code) : "")) {
-    const code = (error as { code: ProviderErrorCode }).code;
-    return { errorClass: CODE_TO_CLASS[code] ?? "provider", providerCode: code, message: redact(error instanceof Error ? error.message : String(error)) };
+  if (isProviderErrorCode(code ?? "")) {
+    const providerCode = code as ProviderErrorCode;
+    return { errorClass: CODE_TO_CLASS[providerCode] ?? "provider", providerCode, message: redact(error instanceof Error ? error.message : String(error)) };
   }
   const message = error instanceof Error ? error.message : String(error);
   if (NETWORK_HINT.test(message)) {
