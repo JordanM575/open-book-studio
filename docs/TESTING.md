@@ -132,8 +132,6 @@ never the writer's opinion of what it wrote.
 
 ## The live layer
 
-## The live layer
-
 ### Opt-in live provider checks (spec 012, `LIVE_PROVIDER_TESTS=1`)
 
 `bun run live:providers` (`scripts/live-provider-check.ts`) is a separate opt-in command: it runs
@@ -165,6 +163,41 @@ tool proves availability and quota, not generation. The catalogue read uses `adm
 against `LIVE_SPEND_CAP_CENTS` before it starts. Only status, timing, model id, prices and quota are
 reported; response bodies and the key are never printed. On failure it writes the same redacted T026
 artifact under `LIVE_FAILURE_ARTIFACT_DIR`. The probe stays out of `bun run verify`.
+
+### Release-day provider checklist
+
+Run these by hand on release day, from the product checkout that has the top-level `.env`. Set the
+opt-in switch and the hard cap explicitly; do not raise the cap to make a failed check pass.
+
+1. `bun run keys:check` — status only, no spend, no key material printed.
+2. `LIVE_PROVIDER_TESTS=1 LIVE_SPEND_CAP_CENTS=5 bun run live:providers` — one read-only catalogue/key
+   GET per configured provider. Confirm every line is `ok`, `blocked` or `skip` with a reason; a
+   missing key is a skip, not a failure. The summary must show spend at or under the cap.
+3. `LIVE_PROVIDER_TESTS=1 LIVE_SPEND_CAP_CENTS=5 bun run live:free` — one read-only catalogue GET,
+   with `LIVE_FREE_MODEL_ID=vendor/model:free` when a specific free model is required. Free is not
+   unlimited: a zero remaining quota or a `retry-after` reports `blocked`.
+4. Inspect any redacted artifact under `LIVE_FAILURE_ARTIFACT_DIR` (default `out/live-provider-check`).
+   It must name the provider, error class and request shape with authorization redacted, and contain
+   no key, no prose and no manuscript text. Keep it as evidence, or record the reason it cannot be
+   produced.
+5. Record the results with the tested commit, target and cap. An auth rejection is an account fact:
+   reconnect that provider and re-run, never switch to another provider automatically. A `blocked`
+   quota result is not a code defect and is not a passing check.
+6. `bun run live:check` is the separate in-app Meta/agent journey; it needs the OS keychain and a
+   throwaway profile, and is not a substitute for steps 2–3.
+
+ChatGPT-plan access (011's manual pass) is **not** part of this checklist and stays blocked on
+D-102. Do not automate a browser sign-in or store a real account identifier. The checklist half of
+T025 is recorded here; the ChatGPT half stays unchecked until a person performs it.
+
+Dated run record, 2026-11-28 at `cba153f7` (Linux, top-level `.env` in the product checkout, keys
+never printed): `live:providers` reported Meta accepted, OpenRouter auth-rejected, three providers
+skipped for absent keys, 0c spent against a 5c cap, and wrote a redacted artifact with no
+token pattern in it. Because OpenRouter was rejected, the provider matrix was **not** green; that
+is an account fact to fix before release. `live:free` read 476 models / 13 free, reported the
+catalogue quota headers as unknown, and selected `baidu/ernie-5.5-flash-preview:free` because the
+requested `fish-audio/s2.1-pro-free:free` was not present in the live catalogue; no inference was
+made and no key was printed.
 
 `bun run live:check` runs **inside the app**, so it uses the key from the operating system's
 keychain through the app's own vault. It copies the committed sample into a temporary folder, works
