@@ -138,6 +138,10 @@ no real manuscript, credential, live provider, paid service or device is in scop
   remaining-host acceptance remain coordinator-owned.
 - [ ] T019 Complete 034 T016's real-finding navigation and retained-report adapter using 039's shared
   explicit-save/export contracts; keep analyzer/source version and actual coverage in every output.
+  Source/test-level slice 2026-11-28: the safe Markdown export renders saved reports with their
+  analyzer/model and rule attribution, exact quotations with captured source version and short hash,
+  coverage, export-time freshness and bound author feedback. Real-finding navigation and connected
+  host acceptance remain separate; T019 stays unchecked.
 
 ### Wave 19 evidence boundary
 

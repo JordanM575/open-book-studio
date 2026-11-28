@@ -860,6 +860,19 @@ independent exact-head review remain separate delivery work. T014 and T015 stay 
 This section and its writer/recovery rules apply to schema 1 only. Schema 2 is a distinct, accepted
 continuation format with partial pure codec leaves, specified [below](#saved-campaign-continuation-manifest-schema-2-segment-and-intent-schema-1).
 
+### Safe Markdown export (an output, not a record)
+
+`packages/core/src/review/report-markdown.ts` renders one verified saved report and its inspected
+dispositions into bounded Markdown. It includes reader, provider, model and rule attribution, the
+reviewed books, coverage, exact captured quotations with source version and a short hash,
+export-time freshness supplied by the caller, and the latest author note. It never prints the
+analyzer endpoint, hidden conversation data or raw errors. Every free-form scalar goes through the
+shared redactor and is escaped so author text cannot inject Markdown structure; credential-bearing
+URL userinfo is redacted. Feedback is bound to the exact report hash and a mismatch refuses the
+export. An output above 2,000,000 UTF-8 bytes is refused, never trimmed. Copying writes no file:
+the Saved reviews panel offers the inspected report through the clipboard and states honestly that
+current-source verification is unavailable there. Quotations stay verified-at-capture, not current.
+
 ### Layout and kinds
 
 | Path under `reviews/` | `kind` | Mutability |
