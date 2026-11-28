@@ -462,12 +462,17 @@ Listening and speaking are different providers with different contracts, so they
 modules: `packages/core/src/providers/speech.ts` listens, `tts.ts` speaks. The pipeline is the two
 either side of the agent.
 
-Both supported voice services use OpenAI's `audio/speech` shape — OpenAI directly, and OpenRouter,
-whose free `fish-audio/s2.1-pro-free:free` is what makes a check that runs on every change cost
-nothing. One request carries a few thousand characters and a chapter is longer, so the text is split
-at sentence boundaries, sent in order, and the audio joined back into one sound. `SpeechService`
-wraps a provider that answers with raw `audio/pcm` in a WAV header so the renderer still plays one
-thing. [`VOICE.md`](VOICE.md) has the detail.
+Both supported voice services use OpenAI's `audio/speech` shape — OpenAI directly, and OpenRouter.
+A free model can make a check that runs on every change cost nothing, but neither a model's `:free`
+suffix nor an old catalogue entry proves it is currently offered: verify availability at runtime
+with `LIVE_PROVIDER_TESTS=1 bun run live:free`, which reads the model catalogue once, names an
+explicit `LIVE_FREE_MODEL_ID` when one is requested and refuses to substitute a different model.
+A real opt-in check on 2026-11-28 read 476 models with 13 free; `fish-audio/s2.1-pro-free:free` was
+not in the catalogue and the probe blocked instead of reporting another model as available. No
+inference was made and 0c was spent under a 1c cap. One request carries a few thousand characters
+and a chapter is longer, so the text is split at sentence boundaries, sent in order, and the audio
+joined back into one sound. `SpeechService` wraps a provider that answers with raw `audio/pcm` in a
+WAV header so the renderer still plays one thing. [`VOICE.md`](VOICE.md) has the detail.
 
 ## The bridge to the phone
 
