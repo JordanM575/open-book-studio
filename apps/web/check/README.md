@@ -19,6 +19,14 @@ The native folder picker cannot be automated here because it is a user-initiated
 covered by the manual pass in spec 010's quickstart and the Playwright matrix in spec 012. The
 `restart.html` page writes a library, reloads itself, and verifies the saved chapter.
 
+`recovery.html` adds the recovery journey: picker cancellation, a denied folder followed by a
+re-grant, revocation refused without a tier switch, and a persistence/quota denial that keeps the
+prior bytes. The real bytes are OPFS; the picker answer, permission state, `persist()` result and
+quota failure are injected inside the throwaway page, and each check says so. `?helpers=1` loads the
+page without running the checks so a second Playwright tab can join the Web Locks contention, where
+two tabs call the adapter's `commitFile` on one file and the loser reports the winner's bytes as a
+change. An API an engine does not expose is reported as a skip with a reason, never a pass.
+
 ## Shared UI gallery
 
 The shared components have their own check page:

@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Browser storage recovery verification
+- Add an isolated real-browser recovery harness (`apps/web/check/recovery.html`, `recovery.ts`) to the Playwright matrix: simulated picker cancellation, a denied folder permission followed by a successful re-grant, revocation refused with the folder tier retained, and simulated persistence/quota refusal that keeps prior OPFS bytes. Each injected state is labelled simulated; no native dialog or author profile is used. Spec 010 T013.
+- Prove adapter-level cross-tab serialization: two tabs contend for one OPFS file through `commitFile` and Web Locks; the waiting tab reports the winner's bytes as a change and nothing is silently overwritten.
+- Report APIs an engine lacks as honest skips with a reason instead of passes, and unit-test the matrix's skip-aware gate.
+
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
