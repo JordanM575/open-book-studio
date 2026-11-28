@@ -40,6 +40,7 @@ Update the `Unreleased` section before every commit.
 - Let the browser storage fixture use the adapter's bounded startup result and report persistence separately.
 
 ### Repository verification
+- Give the whole-tree secret and artifact scans a 30s bound so the coverage gate fails on a real finding rather than on Bun's default 5s timeout under full-suite instrumentation.
 - Report bounded test identities on coverage failures when the Bun report and checked-in test declarations agree.
 - Isolate default synthetic desktop checks from protected storage. Keep the fake-provider check on its in-memory vault.
 - Keep plan-step focus and dictation callback dependencies explicit, and guard persisted test values before reading their fields.
