@@ -20,6 +20,7 @@ Update the `Unreleased` section before every commit.
 - Add an opt-in read-only free-model probe (`bun run live:free`): one bounded `GET /api/v1/models`, free-model selection from live prices or `:free`, runtime rate-limit reading, no inference and no paid fallback, with redacted failure artifacts. Spec 012 T024, FR-020, D-116.
 - Write a redacted T026 artifact when the live free-model catalogue response fails to parse, so malformed or truncated replies leave the same diagnostic evidence as HTTP and transport failures.
 - Report an explicitly requested `LIVE_FREE_MODEL_ID` that is absent or paid instead of silently validating a different free model, so the probe never claims an availability it did not check (D-116).
+- Check OpenRouter connectivity and live availability with the model catalogue rather than the key-info endpoint, so restricted keys that can read models are not reported as false auth failures. `bun run keys:check` now uses the same read as `bun run live:free`. A real opt-in run under a 1c cap then passed OpenRouter and Meta, skipped three providers without keys, spent 0c and wrote no failure artifact; the free-model probe reported 476 models, 13 free and no inference.
 ### Glasses companion
 - Register assistant tools from the book catalog's read and non-destructive write tiers and verify the same boundary in the mounted check.
 

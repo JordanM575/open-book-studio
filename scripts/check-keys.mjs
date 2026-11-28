@@ -18,7 +18,7 @@ const providers = [
     id: "openrouter",
     label: "OpenRouter",
     env: "OPENROUTER_API_KEY",
-    url: "https://openrouter.ai/api/v1/key",
+    url: "https://openrouter.ai/api/v1/models",
     headers: (key) => ({ Authorization: `Bearer ${key}` }),
   },
   {

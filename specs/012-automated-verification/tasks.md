@@ -256,6 +256,12 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       - `library:importLegacy` passes the backup's text to `importLegacyBackup`, whose parser expects
         the parsed object, so every desktop backup import is refused as not a backup.
 
+      Both findings are historical and no longer reproduce: `DesktopCredentialVault.status()` now
+      awaits a bounded availability answer (`apps/desktop/src/main/credentials.ts`), and
+      `importLegacyBackup` parses file text through `exportFrom`
+      (`apps/desktop/src/main/legacy-import.ts`). IPC tests cover a real backup on disk and damaged
+      text. The notes above are kept only as the record of what that verification run found.
+
 ## Phase 6 — Live providers
 
 - [x] T024 Add opt-in live checks behind `LIVE_PROVIDER_TESTS`, one cheapest read-only call per
@@ -263,7 +269,8 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       classify auth, quota, network and provider errors separately.
       Current evidence: `scripts/live-provider-check.ts` (`bun run live:providers`; runs only when
       `LIVE_PROVIDER_TESTS=1`; one keyed GET on each configured provider's cheapest read-only
-      catalogue/key endpoint via `endpointFor`; no model called, nothing written to any provider;
+      catalogue endpoint via `endpointFor` — `/models` for every non-local provider; no model called,
+      nothing written to any provider;
       `bun run keys:check` stays the separate no-spend status command; keys read from the environment,
       never printed/logged/copied/persisted). Pure logic in `packages/core/src/providers/live-check.ts`
       (`providerSources`/`readProviderConfig` per `ProviderId`, `liveTestsEnabled`, `parseSpendCapCents`,
@@ -282,6 +289,16 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       (D-116 forbids treating inference as zero-cost). A real opt-in run against the repo `.env`
       under a 1c cap recorded Meta accepted, OpenRouter auth-rejected, three providers skipped,
       0c spent, with a redacted artifact and no key material in logs or artifacts.
+
+      Real opt-in run, 2026-11-28 (repo `.env`, `LIVE_SPEND_CAP_CENTS=1`, throwaway artifact dir):
+      `bun run live:free` read `/api/v1/models` successfully (476 models, 13 free, 0c, no inference),
+      while `bun run live:providers` reported OpenRouter `auth` at `/api/v1/key` with the same key.
+      This established a false negative, not a bad key: key-info is a separate OpenRouter permission.
+      The cheapest read-only check now uses the model catalogue for every non-local provider, the
+      same call the app needs for connection and catalogue checks; the redacted artifact recorded the
+      old endpoint and is retained as diagnostic evidence. After the fix, the same opt-in run
+      recorded 2 passed (OpenRouter, Meta), 3 skipped (no key), 0 blocked, 0 failed, 0c / 1c cap,
+      no failure artifact, and the free catalogue still reported 476 models / 13 free.
 - [ ] T025 Record the manual ChatGPT plan pass and the release-day provider checklist; do not automate a
       browser session or store a real account identifier.
 - [x] T026 Add a live-test failure artifact showing the provider, model, request shape with authorization

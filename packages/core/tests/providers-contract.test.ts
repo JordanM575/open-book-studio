@@ -63,6 +63,7 @@ describe("provider endpoints", () => {
   });
 
   test("uses each provider's authentication shape", () => {
+    expect(endpointFor("openrouter", "key").url).toBe("https://openrouter.ai/api/v1/models");
     expect(endpointFor("openai", "key").headers.authorization).toBe("Bearer key");
     expect(endpointFor("anthropic", "key").headers["x-api-key"]).toBe("key");
     expect(endpointFor("anthropic", "key").headers["anthropic-version"]).toBeTruthy();

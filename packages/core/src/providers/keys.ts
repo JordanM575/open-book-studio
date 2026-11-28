@@ -9,14 +9,17 @@ export interface ProviderEndpoint {
 }
 
 /**
- * Where a key is checked and models are listed. The key travels in a header, never a query string,
- * because URLs end up in logs and proxy histories.
+ * Where a connection is checked and models are listed. The key travels in a header, never a query
+ * string, because URLs end up in logs and proxy histories. Every non-local provider uses its model
+ * catalogue: it is the cheapest read-only call that also proves the capability the app needs. The
+ * OpenRouter key-info endpoint (`/api/v1/key`) is not granted to restricted keys, so using it here
+ * reports a false auth failure for a key that can read models.
  */
 export function endpointFor(provider: ProviderId, secret: string, baseUrl?: string): ProviderEndpoint {
   switch (provider) {
     case "openrouter":
       return {
-        url: "https://openrouter.ai/api/v1/key",
+        url: "https://openrouter.ai/api/v1/models",
         headers: { authorization: `Bearer ${secret}` }
       };
     case "openai":
