@@ -1,6 +1,7 @@
 # Release gates are declared, not enforced: no Gitea runner is registered yet. Local
 # `bun run release` is the source of truth. Signing, notarisation and auto-update stay out
 # entirely (D-115, deferred); the release record labels every build unsigned.
+# On failure the same wrapper/collector pair leaves a bounded redacted trace for the upload step.
 name: release
 on:
   push:
@@ -11,6 +12,9 @@ on:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      CI_GATE_LOG_DIR: out/ci-gate-logs
+      STUDIO_FAILURE_ARTIFACT_DIR: out/ci-failure-artifacts
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -21,4 +25,15 @@ jobs:
       - name: Install Chromium
         run: bunx playwright install chromium
       - name: Release gates, packaged E2E, artifacts and record
-        run: xvfb-run -a bun run release
+        run: node scripts/ci-failure-traces.mjs gate release -- xvfb-run -a bun run release
+      - name: Collect redacted failure traces
+        if: failure()
+        run: node scripts/ci-failure-traces.mjs collect
+      - name: Upload redacted failure traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-traces-release
+          path: out/ci-failure-trace
+          if-no-files-found: ignore
+          retention-days: 7

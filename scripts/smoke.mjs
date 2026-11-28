@@ -194,8 +194,15 @@ function pngSquare(size, [r, g, b]) {
 // Only the host fields the app needs to start, so nothing from this shell reaches it: not
 // ELECTRON_RUN_AS_NODE (it would start Electron as plain Node), not NODE_OPTIONS or a fetch proxy
 // installed for the coding agent itself (it authorises the agent's traffic, not the app's), and
-// not a provider key.
-const env = headlessDesktopEnvironment(process.env, profile);
+// not a provider key. A workflow's failure-artifact folder is the one explicit addition: the
+// collector needs to find the hidden run's screenshot and console log on failure.
+const workflowArtifacts = process.env.STUDIO_FAILURE_ARTIFACT_DIR?.trim();
+const env = headlessDesktopEnvironment(
+  process.env,
+  profile,
+  "refuse",
+  workflowArtifacts ? resolve(root, workflowArtifacts) : undefined
+);
 env.STUDIO_SMOKE = "1";
 env.STUDIO_EXPORT_PATH = join(temp, "exports");
 

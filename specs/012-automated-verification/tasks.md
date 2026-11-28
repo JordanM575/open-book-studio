@@ -203,6 +203,36 @@ results and Linux job evidence. Older task-local counts below remain evidence of
 - [ ] T021 Register a Gitea runner, enforce the named gates on merge requests and upload failure traces,
       screenshots, logs and fixtures with redaction. Until this lands, local `bun run verify` is the
       source of truth and the README makes no passing-badge claim.
+      **Workflow-side evidence, verified at implementation commit
+      `3b5a150a6a3a251798ab88bc7ebc620361765aad` (base `cba153f7bbd6bc8d8e931bd2b69323946539d447`);
+      this evidence line was folded into the same conventional commit afterwards, so the PR head is
+      reported in the PR and final report rather than named here:**
+      both `.gitea/workflows/verify.yml` and `release.yml` wrap every named gate — build-info, lint,
+      typecheck, tests, quarantine, waiver, coverage, desktop-build, web-build, security, browser,
+      a11y, visual, smoke and release — in `node scripts/ci-failure-traces.mjs gate <name> -- <the
+      unchanged command>`. The wrapper streams through `redactLine`, keeps a bounded redacted log
+      and an exit-code marker, and exits with the command's exact code, so a failing gate still fails
+      the job. `if: failure()` steps run `collect` and `actions/upload-artifact@v4` on
+      `out/ci-failure-trace`; filenames are flat and secret-free, text is redacted and bounded,
+      secret-shaped binaries are withheld, raw inputs are removed after redaction, and `index.json`
+      holds counts only — no paths, values or manuscript prose. `STUDIO_FAILURE_ARTIFACT_DIR` routes
+      T027 artifacts (and the hidden desktop smoke's screenshot/console log) into the workspace for
+      collection; unset, all of that stays local in the temp directory. Gates, thresholds and ledgers
+      are unchanged: no check is waived or lowered.
+      Verified on this tree: `bun run verify` exit 0 — 5,592 pass, 0 fail, 1 skip, quarantined 0,
+      all eight gates ok, budget `within 5m00s fast / 20m00s suite (total 3m28s, suite 3m19s)`;
+      `bun run coverage` exit 0 — functions 94.96% (floor 85%), lines 96.84% (floor 92%) over 375
+      repository files; focused `bun test apps/desktop/tests/ci-failure-traces.test.ts
+      apps/desktop/tests/failure-artifacts.test.ts apps/desktop/tests/headless-environment.test.ts`
+      — 15 pass, 0 fail; `bun run lint` and `bun run typecheck` exit 0. Negative control: a wrapped
+      gate that prints a bearer token and exits 7 returned exit 7, log and stream showed
+      `Bearer [redacted]`, and the collector exited 0 with one redacted artifact and one marker.
+      Both workflow YAML files parsed with PyYAML `safe_load`; `verify` has 3 jobs and `release` 1,
+      each with exactly one `if: failure()` collect step and one `if: failure()` upload step.
+      **Limit:** no Gitea runner is registered, so runner registration is external infrastructure,
+      this task stays unchecked and the hosted upload path was never exercised. The registered Gitea
+      instance must provide an artifact backend that accepts the v4 action; until a real run exists
+      this is configuration readiness, not a passing hosted gate.
 - [x] T022 Add lint, coverage, browser E2E, desktop smoke, accessibility, visual and security to the
       required merge/release gate list; make a waiver name a reason, owner and expiry. Current
       evidence: `.gitea/workflows/verify.yml` now gates the verify job on lint (added T002),

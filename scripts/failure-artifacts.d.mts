@@ -1,3 +1,4 @@
+export declare const ARTIFACT_ROOT_ENV: string;
 export declare function redactLine(value: unknown): string;
 export declare function createRunDir(prefix: string): Promise<string>;
 export interface PageCapture {

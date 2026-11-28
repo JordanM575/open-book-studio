@@ -40,6 +40,21 @@ The workflow is manual-dispatch only, not an enforced PR merge gate. Passing run
 flake is eliminated: the earlier welcome-screen failure was not reproduced; later card-loading races
 were reproduced and fixed. Failure output now records the observed page state.
 
+### Failure traces when a workflow gate fails
+
+The Gitea workflows run each named gate through `scripts/ci-failure-traces.mjs gate <name> -- <command>`.
+The wrapper keeps the command and its exit code, streams output through the shared redaction helper,
+and writes a bounded log and exit marker. When any gate fails, an `if: failure()` step calls
+`collect`, which copies the logs and the T027 screenshots, traces, console logs and fixtures into
+`out/ci-failure-trace` with flat secret-free filenames, redacted text, per-file and total caps,
+secret-shaped binaries withheld and a manifest of counts only; raw inputs are removed afterwards.
+A second `if: failure()` step uploads that folder. A collection warning cannot mask the gate failure.
+Verified locally at the T021 commit: `bun run verify` exit 0 with 5,592 pass / 0 fail / 1 skip,
+`bun run coverage` exit 0 at 94.96% functions and 96.84% lines, 15 focused tests pass, and a rigged
+failing gate returned its own exit code with the token redacted. **No Gitea runner is registered**,
+so the hosted upload path has not been exercised and no passing badge is claimed; runner
+registration remains external and T021 stays unchecked.
+
 Spec 038's final automated-verification task T022 remains unchecked by author direction. Its
 implementation is merged; live-provider, audible-playback, device and release acceptance are separate
 evidence. The [submission packet](../hackathon/SUBMISSION.md#verification-evidence) keeps the older

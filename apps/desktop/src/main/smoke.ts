@@ -2974,7 +2974,10 @@ async function finish(win: BrowserWindow, checks: Check[], rendererErrors: strin
   console.log(`[smoke] ${passed}/${ran} checks passed${skipped ? `, ${skipped} skipped on this platform` : ""}`);
   if (!ok) {
     try {
-      const runDir = join(tmpdir(), `ai-book-studio-smoke-${process.pid}`);
+      // A workflow points this at its workspace folder so the failure-trace collector can
+      // redact and upload the screenshot and console log. Local runs keep the temp directory.
+      const artifactRoot = process.env.STUDIO_FAILURE_ARTIFACT_DIR?.trim();
+      const runDir = join(artifactRoot || tmpdir(), `ai-book-studio-smoke-${process.pid}`);
       await mkdir(runDir, { recursive: true });
       const shot = join(runDir, "smoke-failure.png");
       await writeFile(shot, await win.webContents.capturePage().then((image) => image.toPNG()));

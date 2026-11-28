@@ -88,10 +88,24 @@ The target is under five minutes. No rebuild is allowed to be on the critical pa
 
 ## CI
 
-`.gitea/workflows/verify.yml` runs install, version agreement, typecheck, tests, desktop bundle and web
-bundle. **No Gitea runner is registered yet**, so the workflow is ready but has no run history. Local
-`bun run verify` remains the source of truth, and the README must not claim a passing CI badge until a
-run exists. Hidden Electron smoke is local or packaged-build only because it needs a display.
+`.gitea/workflows/verify.yml` enforces build info, lint, typecheck, tests, quarantine, waiver,
+coverage, security and both bundles on merge requests, with separate browser and hidden-desktop-smoke
+jobs; `release.yml` runs the release gates on tags/manual dispatch. Every gate runs through
+`scripts/ci-failure-traces.mjs gate <name> -- <command>`, which keeps the original command and its
+exit code while streaming redacted output to a bounded log. On failure an `if: failure()` step
+collects those logs and the T027 artifacts into `out/ci-failure-trace` — flat secret-free filenames,
+redacted text, bounded sizes, secret-shaped binaries withheld, raw inputs deleted, and a path-free
+manifest — and an `if: failure()` upload step publishes them with `actions/upload-artifact@v4`.
+The collector never changes a gate's verdict.
+
+**No Gitea runner is registered yet**, so this is configuration readiness, not an enforced or passing
+hosted gate: the upload path has never run on a runner, and runner registration is external
+infrastructure that stays open (spec 012 T021). Local `bun run verify` remains the source of truth,
+and the README must not claim a passing CI badge until a run exists. The registered Gitea instance
+must accept the v4 artifact action. Hidden Electron smoke is local or packaged-build only because it
+needs a display. Note also that `bun run submission:check` keeps its pre-existing branch-name
+precondition (`meta-hackathon` or `main`); no waiver or threshold was added to make it pass on a
+feature branch.
 
 ## Honesty rules
 

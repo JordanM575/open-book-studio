@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### CI failure traces
+- Enforce every named Gitea gate through a wrapper that preserves the command's own exit code, and on any failure collect and upload bounded redacted logs, screenshots, traces and fixtures before the job ends. Spec 012 T021, workflow side only.
+- Add `scripts/ci-failure-traces.mjs`: a gate runner that streams output through the shared redaction helper into a bounded log and exit marker, and a collector that writes flat secret-free filenames, bounds file and total sizes, withholds secret-shaped binaries, deletes raw inputs after redaction and publishes a path-free manifest.
+- Point T027 failure artifacts at a workspace folder when a workflow supplies `STUDIO_FAILURE_ARTIFACT_DIR`, including the hidden desktop smoke, so a failing job can collect them. Local runs keep their throwaway temp directories.
+
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
