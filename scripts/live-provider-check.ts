@@ -128,7 +128,8 @@ async function main(): Promise<number> {
 
       if (response.ok) {
         cap = commitCost(cap, 0); // read-only call, no charge
-        results.push({ provider, providerName, outcome: "ok", detail: `accepted in ${latencyMs}ms`, latencyMs });
+        // A catalogue read proves reachability, not that the key would be accepted for a turn (D-208).
+        results.push({ provider, providerName, outcome: "ok", detail: `catalogue reachable in ${latencyMs}ms`, latencyMs });
       } else {
         const body = await response.text().catch(() => ""); // inspected for class, never printed or kept
         const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { capabilitiesFor } from "../src/providers/capabilities";
 import { parseOpenRouterModels, modelLabel, perMillion } from "../src/providers/catalogue";
 import { reportedCost } from "../src/providers/openrouter";
-import { endpointFor, normalizeBaseUrl, parseProviderModels } from "../src/providers/keys";
+import { authEndpointFor, endpointFor, normalizeBaseUrl, parseProviderModels } from "../src/providers/keys";
 import {
   catalogueFreshness,
   findModel,
@@ -64,6 +64,10 @@ describe("provider endpoints", () => {
 
   test("uses each provider's authentication shape", () => {
     expect(endpointFor("openrouter", "key").url).toBe("https://openrouter.ai/api/v1/models");
+    // A public catalogue cannot validate a key; saving and re-testing use the key-info endpoint.
+    expect(authEndpointFor("openrouter", "key").url).toBe("https://openrouter.ai/api/v1/key");
+    expect(authEndpointFor("openrouter", "key").headers.authorization).toBe("Bearer key");
+    expect(authEndpointFor("openai", "key").url).toBe(endpointFor("openai", "key").url);
     expect(endpointFor("openai", "key").headers.authorization).toBe("Bearer key");
     expect(endpointFor("anthropic", "key").headers["x-api-key"]).toBe("key");
     expect(endpointFor("anthropic", "key").headers["anthropic-version"]).toBeTruthy();

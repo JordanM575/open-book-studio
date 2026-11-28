@@ -294,9 +294,11 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       `bun run live:free` read `/api/v1/models` successfully (476 models, 13 free, 0c, no inference),
       while `bun run live:providers` reported OpenRouter `auth` at `/api/v1/key` with the same key.
       This established a false negative, not a bad key: key-info is a separate OpenRouter permission.
-      The cheapest read-only check now uses the model catalogue for every non-local provider, the
-      same call the app needs for connection and catalogue checks; the redacted artifact recorded the
-      old endpoint and is retained as diagnostic evidence. After the fix, the same opt-in run
+      The cheapest read-only **developer check** now uses the model catalogue for every non-local
+      provider and reports connectivity only: OpenRouter answers `/api/v1/models` with `200` even
+      unauthenticated, so a catalogue read cannot prove that a key is valid (D-208). The product's
+      save/re-test path keeps `/api/v1/key` for authentication; the redacted artifact recorded the
+      earlier false-negative endpoint and is retained as diagnostic evidence. After the check fix, the same opt-in run
       recorded 2 passed (OpenRouter, Meta), 3 skipped (no key), 0 blocked, 0 failed, 0c / 1c cap,
       no failure artifact, and the free catalogue still reported 476 models / 13 free.
 - [ ] T025 Record the manual ChatGPT plan pass and the release-day provider checklist; do not automate a

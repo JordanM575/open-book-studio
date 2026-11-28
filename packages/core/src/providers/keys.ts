@@ -11,9 +11,9 @@ export interface ProviderEndpoint {
 /**
  * Where a connection is checked and models are listed. The key travels in a header, never a query
  * string, because URLs end up in logs and proxy histories. Every non-local provider uses its model
- * catalogue: it is the cheapest read-only call that also proves the capability the app needs. The
- * OpenRouter key-info endpoint (`/api/v1/key`) is not granted to restricted keys, so using it here
- * reports a false auth failure for a key that can read models.
+ * catalogue: it is the cheapest read-only call for the capability the app needs. A catalogue is NOT
+ * proof that a key is valid — OpenRouter's `/api/v1/models` answers `200` unauthenticated and to an
+ * invalid key — so key validation uses `authEndpointFor` instead (D-208).
  */
 export function endpointFor(provider: ProviderId, secret: string, baseUrl?: string): ProviderEndpoint {
   switch (provider) {
@@ -42,6 +42,19 @@ export function endpointFor(provider: ProviderId, secret: string, baseUrl?: stri
       return { url: `${base}/models`, headers: { authorization: `Bearer ${secret}` } };
     }
   }
+}
+
+/**
+ * The endpoint that proves a key is accepted before it is saved or re-tested. Only OpenRouter needs
+ * a different endpoint from its catalogue: `/api/v1/key` rejects an invalid key where the public
+ * model catalogue does not. Restricted keys without key-info permission remain an open question
+ * (D-208); do not silently treat a public read as an authentication success.
+ */
+export function authEndpointFor(provider: ProviderId, secret: string, baseUrl?: string): ProviderEndpoint {
+  if (provider === "openrouter") {
+    return { url: "https://openrouter.ai/api/v1/key", headers: { authorization: `Bearer ${secret}` } };
+  }
+  return endpointFor(provider, secret, baseUrl);
 }
 
 export function normalizeBaseUrl(baseUrl: string | undefined, provider: ProviderId): string {
