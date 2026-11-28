@@ -1,8 +1,8 @@
 {
-  "openMs": 26.91,
-  "switchMs": 0.23,
-  "saveMs": 15.28,
-  "bundleBytes": 769660,
-  "bundleGzipBytes": 226580,
-  "welcomeMs": 63.02
+  "openMs": 47.64,
+  "switchMs": 0.62,
+  "saveMs": 26.5,
+  "bundleBytes": 1954398,
+  "bundleGzipBytes": 560867,
+  "welcomeMs": 184.13
 }

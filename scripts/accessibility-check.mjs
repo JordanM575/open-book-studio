@@ -29,7 +29,14 @@ const SIZES = [
   { width: 1440, height: 900 }
 ];
 
-import { FAILING_IMPACTS, summarizeAxe } from "./accessibility-gate.mjs";
+import {
+  COMPOSER_FOCUS_LIMIT,
+  EDITOR_FOCUS_LIMIT,
+  FAILING_IMPACTS,
+  focusTrapped,
+  reachFrom,
+  summarizeAxe
+} from "./accessibility-gate.mjs";
 
 export { FAILING_IMPACTS, summarizeAxe };
 
@@ -65,15 +72,17 @@ async function describeFocus(page) {
   });
 }
 
-/** Tab from the top and confirm a control is reachable without a trap. */
-async function focusReaches(page, match, limit) {
+/** Tab from the top, recording stops until the target is reached or the budget runs out. */
+async function focusStops(page, match, limit) {
   await page.evaluate(() => document.body.focus());
+  const stops = [];
   for (let i = 0; i < limit; i += 1) {
     await page.keyboard.press("Tab");
     const focused = await describeFocus(page);
-    if (match(focused)) return { reached: true, stops: i + 1 };
+    stops.push(focused);
+    if (match(focused)) break;
   }
-  return { reached: false, stops: limit };
+  return stops;
 }
 
 async function closeDialog(page) {
@@ -341,17 +350,19 @@ async function main() {
       await page.waitForSelector('[data-testid="library-view"]');
       await page.click('[data-testid="book-card"]');
       await page.waitForSelector('[data-testid="manuscript-text"]');
-      const editor = await focusReaches(page, (focused) => focused === "manuscript-text", 20);
+      const isEditor = (focused) => focused === "manuscript-text";
+      const editor = reachFrom(await focusStops(page, isEditor, EDITOR_FOCUS_LIMIT), isEditor);
       await page.click('[data-testid="toggle-chat"]');
       await page.waitForSelector('[data-testid="chat-panel"]');
-      const composer = await focusReaches(page, (focused) => focused === "chat-input", 40);
+      const isComposer = (focused) => focused === "chat-input";
+      const composer = reachFrom(await focusStops(page, isComposer, COMPOSER_FOCUS_LIMIT), isComposer);
       const stops = [];
       await page.evaluate(() => document.body.focus());
       for (let i = 0; i < 60; i += 1) {
         await page.keyboard.press("Tab");
         stops.push(await describeFocus(page));
       }
-      const trapped = new Set(stops.slice(50)).size <= 1;
+      const trapped = focusTrapped(stops);
       console.log(
         `[a11y] focus: editor ${editor.reached ? `reached in ${editor.stops}` : "UNREACHABLE"}, ` +
           `composer ${composer.reached ? `reached in ${composer.stops}` : "UNREACHABLE"}, ` +
