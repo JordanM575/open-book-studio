@@ -13,7 +13,7 @@ Update the `Unreleased` section before every commit.
 - Verify that an Edit turn cannot invoke a plugin withdrawn for its book while another book can use it.
 
 ### Live provider verification
-- Correct the architecture claim that `fish-audio/s2.1-pro-free:free` is an always-available free TTS route. A real 2026-11-28 catalogue read found 476 models with 13 free and that named model absent; `bun run live:free` blocked rather than substituting another model. Free-model availability must be checked at runtime, never inferred from an old document.
+- Correct the architecture claim that `fish-audio/s2.1-pro-free:free` is an always-available free TTS route. A real 2026-11-28 catalogue read found 476 models with 13 free and that named model absent; an integrated candidate probe blocked rather than substituting another model. Free-model availability must be checked at runtime and the selected id compared with the request; on current `main` the probe can still substitute, so do not claim a named model was verified unless its id is printed as selected.
 - Add opt-in live provider checks behind `LIVE_PROVIDER_TESTS=1` (`bun run live:providers`): one cheapest read-only call per configured provider, missing keys skipped, `bun run keys:check` unchanged. Spec 012 T024, FR-019/020/021.
 - Enforce `LIVE_SPEND_CAP_CENTS` as a hard stop for live checks: strict non-negative-integer parse (fail closed), refuse any request that could exceed the cap or has unknown cost, stop before exceeding. FR-020, D-116.
 - Add a redacted T026 live-test failure artifact: provider, model, error class, latency, HTTP status and request shape with authorization redacted, no secrets. Spec 012 T026.
