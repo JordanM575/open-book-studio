@@ -13,6 +13,7 @@ Update the `Unreleased` section before every commit.
 - Verify that an Edit turn cannot invoke a plugin withdrawn for its book while another book can use it.
 
 ### Live provider verification
+- Refuse to validate a different free model when `LIVE_FREE_MODEL_ID` is absent from the catalogue or not free: the probe reports the miss, discloses a free model that does exist and makes no substitution claim. Redact every printed model id, including a key-shaped request. Spec 012 T024, D-116.
 - Add opt-in live provider checks behind `LIVE_PROVIDER_TESTS=1` (`bun run live:providers`): one cheapest read-only call per configured provider, missing keys skipped, `bun run keys:check` unchanged. Spec 012 T024, FR-019/020/021.
 - Enforce `LIVE_SPEND_CAP_CENTS` as a hard stop for live checks: strict non-negative-integer parse (fail closed), refuse any request that could exceed the cap or has unknown cost, stop before exceeding. FR-020, D-116.
 - Add a redacted T026 live-test failure artifact: provider, model, error class, latency, HTTP status and request shape with authorization redacted, no secrets. Spec 012 T026.

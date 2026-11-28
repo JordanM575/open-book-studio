@@ -6,9 +6,11 @@ import {
   admitRequest,
   buildFailureArtifact,
   cheapestReadOnlyRequest,
+  chooseFreeModel,
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
+  displayModelId,
   isFreeModel,
   liveTestsEnabled,
   newSpendCap,
@@ -284,6 +286,30 @@ describe("free-model validation helpers", () => {
     expect(preferFreeModel(models)?.id).toBe("cheap/free:free");
     expect(preferFreeModel([model("paid/one", 1, 2)], "paid/one")).toBeNull();
     expect(preferFreeModel([])).toBeNull();
+  });
+
+  test("a named free model that is absent or paid is reported, never silently replaced", () => {
+    const models = [model("paid/one", 1, 2), model("cheap/free:free", 0, 0)];
+    const absent = chooseFreeModel(models, "fish-audio/s2.1-pro-free:free");
+    expect(absent.requestedProblem).toBe("absent");
+    expect(absent.requestedId).toBe("fish-audio/s2.1-pro-free:free");
+    expect(absent.model?.id).toBe("cheap/free:free");
+    const paid = chooseFreeModel(models, "paid/one");
+    expect(paid.requestedProblem).toBe("paid");
+    expect(paid.model?.id).toBe("cheap/free:free");
+    const good = chooseFreeModel(models, "cheap/free:free");
+    expect(good.requestedProblem).toBeNull();
+    expect(good.model?.id).toBe("cheap/free:free");
+    const none = chooseFreeModel([], "any/model:free");
+    expect(none.model).toBeNull();
+    expect(none.requestedProblem).toBe("absent");
+  });
+
+  test("a key-shaped model request is redacted in every displayed id", () => {
+    expect(displayModelId(SECRET)).toBe("sk-or-[redacted]");
+    const choice = chooseFreeModel([model("cheap/free:free", 0, 0)], SECRET);
+    expect(choice.requestedId).toBe("sk-or-[redacted]");
+    expect(JSON.stringify(choice)).not.toContain(SECRET);
   });
 
   test("rate limits are read as numbers and exhaustion blocks a call", () => {
