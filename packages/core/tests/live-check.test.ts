@@ -9,11 +9,15 @@ import {
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
+  isFreeModel,
   liveTestsEnabled,
   newSpendCap,
   parseSpendCapCents,
+  preferFreeModel,
   providerSources,
+  rateLimitBlocksCall,
   readProviderConfig,
+  readRateLimitHeaders,
   redactedRequestShape
 } from "../src/providers/live-check";
 import { ProviderError } from "../src/providers/types";
@@ -249,5 +253,51 @@ describe("T026 live-test failure artifact", () => {
       createdAt: "2026-11-28T00:00:00.000Z"
     });
     expect(artifact.model).toBe("vendor/model:free");
+  });
+});
+
+/* --------------------------------------------------------- free-model probe */
+
+describe("free-model validation helpers", () => {
+  const model = (id: string, input: number | null, output: number | null) => ({
+    id,
+    name: id,
+    contextLength: null,
+    supportsTools: null,
+    supportsImages: null,
+    inputPricePerMillion: input,
+    outputPricePerMillion: output
+  });
+
+  test("only zero-priced or :free models qualify; unknown price never does", () => {
+    expect(isFreeModel(model("vendor/model:free", null, null))).toBe(true);
+    expect(isFreeModel(model("vendor/model", 0, 0))).toBe(true);
+    expect(isFreeModel(model("vendor/model", 0, null))).toBe(false);
+    expect(isFreeModel(model("vendor/model", null, 0))).toBe(false);
+    expect(isFreeModel(model("vendor/model", 0.000001, 0))).toBe(false);
+  });
+
+  test("prefers a named free model, then any free model, never a paid one", () => {
+    const models = [model("paid/one", 1, 2), model("cheap/free:free", 0, 0), model("other/free", 0, 0)];
+    expect(preferFreeModel(models, "other/free")?.id).toBe("other/free");
+    expect(preferFreeModel(models, "paid/one")?.id).toBe("cheap/free:free");
+    expect(preferFreeModel(models)?.id).toBe("cheap/free:free");
+    expect(preferFreeModel([model("paid/one", 1, 2)], "paid/one")).toBeNull();
+    expect(preferFreeModel([])).toBeNull();
+  });
+
+  test("rate limits are read as numbers and exhaustion blocks a call", () => {
+    const headers = new Headers({
+      "x-ratelimit-limit": "1000",
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": "1893456000",
+      "retry-after": "30"
+    });
+    const info = readRateLimitHeaders(headers);
+    expect(info).toEqual({ limit: 1000, remaining: 0, resetAt: 1893456000, retryAfterSeconds: 30 });
+    expect(rateLimitBlocksCall(info)).toBe(true);
+    expect(rateLimitBlocksCall(readRateLimitHeaders(new Headers()))).toBe(false);
+    expect(readRateLimitHeaders(new Headers({ "x-ratelimit-remaining": "many" })).remaining).toBeNull();
+    expect(readRateLimitHeaders(new Headers({ "retry-after": "bogus" })).retryAfterSeconds).toBeUndefined();
   });
 });

@@ -274,6 +274,14 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       unknown/unbounded cost blocks per D-116, `commitCost` accumulates; our read-only calls are
       provider-bounded at 0c). FR-021: `auth`/`quota`/`network`/`provider`, `providerCode` preserved.
       FR-019: missing key skipped not failed; Meta without base URL skipped. ChatGPT plan stays manual (T025).
+      Free-model validation (`bun run live:free`, `scripts/live-free-model.ts`) adds one read-only
+      `GET /api/v1/models`: `isFreeModel`, `preferFreeModel`, `readRateLimitHeaders` and
+      `rateLimitBlocksCall` in `packages/core/src/providers/live-check.ts`, covered by
+      `packages/core/tests/live-check.test.ts`. It prefers `:free` or zero-priced models, reads rate
+      limits at runtime, blocks on exhausted quota, makes no inference and has no paid fallback
+      (D-116 forbids treating inference as zero-cost). A real opt-in run against the repo `.env`
+      under a 1c cap recorded Meta accepted, OpenRouter auth-rejected, three providers skipped,
+      0c spent, with a redacted artifact and no key material in logs or artifacts.
 - [ ] T025 Record the manual ChatGPT plan pass and the release-day provider checklist; do not automate a
       browser session or store a real account identifier.
 - [x] T026 Add a live-test failure artifact showing the provider, model, request shape with authorization
