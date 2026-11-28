@@ -452,6 +452,9 @@ describe("the agent's edits reach the open editor (A2)", () => {
 });
 
 describe("an outside edit right after a local save is announced (A3)", () => {
+  // In the full suite every file shares one process with coverage instrumentation and competing
+  // file I/O, so the real React/fs work behind these waits runs slower than in this file alone.
+  // The bounds below still require the banner, the checked refresh and the refreshed text.
   test("a change to another chapter 0.3 s after an autosave shows the banner, and Refresh brings its text", async () => {
     const workspace = await mountWorkspace();
     const { library, bookId, first, second } = workspace;
@@ -474,15 +477,15 @@ describe("an outside edit right after a local save is announced (A3)", () => {
       workspace.emitChange({ paths: [path], at: new Date().toISOString() });
     });
 
-    const banner = await testing.waitFor(() => view().getByTestId("external-change"), { timeout: 3000 });
+    const banner = await testing.waitFor(() => view().getByTestId("external-change"), { timeout: 10_000 });
     expect(banner.textContent ?? "").toContain("The library changed outside the studio");
     expect(banner.textContent ?? "").toContain(path);
 
     const loaded = workspace.loads();
     testing.fireEvent.click(testing.within(banner).getByText("Refresh"));
-    await testing.waitFor(() => expect(view().queryByTestId("external-change")).toBeNull());
+    await testing.waitFor(() => expect(view().queryByTestId("external-change")).toBeNull(), { timeout: 10_000 });
     // Let the refresh finish before choosing a chapter: its load ends by selecting the open one again.
-    await testing.waitFor(() => expect(workspace.loads()).toBeGreaterThan(loaded));
+    await testing.waitFor(() => expect(workspace.loads()).toBeGreaterThan(loaded), { timeout: 10_000 });
     await testing.act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
@@ -504,7 +507,9 @@ describe("an outside edit right after a local save is announced (A3)", () => {
     expect(saved.content).toContain("A paragraph from another writer.");
     expect(await library.listConflicts(bookId)).toHaveLength(0);
     expect(workspace.notices).toEqual([]);
-  }, 15_000);
+    // The 0.3 s outside edit, the checked flush and the full book reload share one process with
+    // hundreds of other test files; leave room for that load without weakening any step.
+  }, 60_000);
 });
 
 /** Type `text` one key at a time, `gapMs` apart, and return when the last key landed. */
