@@ -162,7 +162,19 @@ async function main(): Promise<number> {
     models = parseOpenRouterModels(await response.json());
   } catch (error) {
     const cls = classifyLiveError(error, "openrouter");
-    say(`[free] FAIL catalogue parse: ${cls.message}`);
+    const artifact = await writeArtifact(artifactRoot, {
+      provider: "openrouter",
+      providerName: "OpenRouter",
+      model: null,
+      errorClass: cls.errorClass,
+      providerCode: cls.providerCode,
+      latencyMs: Date.now() - started,
+      requestShape,
+      message: cls.message,
+      httpStatus: response.status,
+      createdAt: new Date().toISOString()
+    });
+    say(`[free] FAIL catalogue parse (${response.status}): ${cls.message} → ${artifact}`);
     return 1;
   }
   const chosen = preferFreeModel(models, preferredId);
