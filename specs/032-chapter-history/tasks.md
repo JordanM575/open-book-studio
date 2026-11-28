@@ -76,6 +76,22 @@ integration, cleanup and end-to-end acceptance remain open.
   and the revision counts saved, draft, and save-state transitions. Browser runtime, restore, undo,
   and delete stay open. T005 and T006 stay unchecked.
 
+### W02 browser shared-runtime slice (2026-11-28)
+
+- `apps/web/src/runtime/browser-api.ts` now supplies `window.studio.history` for capture, list,
+  read and compare over the same checked shared `LibraryService` the desktop uses. Renderer input
+  is validated with the core history schemas, typed `HistoryError` codes survive the `Result`
+  envelope, and capture is refused at the boundary while a draft is held or the last flush was not
+  confirmed. Because the shared `WorkspaceView` already mounts the dialog from `window.studio.history`,
+  both the toolbar and More entry points become live in the browser with no view change.
+- `apps/web/tests/storage/chapter-history.test.ts` drives the real browser API against origin
+  storage: saved capture → list → read → compare, a revised revision comparing unequal, invalid
+  ids/labels/file names and a missing record, held-draft refusal then a successful capture, and a
+  corrupt record listed as an issue and left byte-for-byte untouched while the chapter stays readable.
+  Five tests passed with 34 assertions; the whole web storage suite (181 tests) stayed green.
+- Restore, undo, delete, live provider/device acceptance and full integrated sign-off remain open:
+  they are not on the saved-only `StudioApi.history` surface and T005/T006 stay unchecked.
+
 ## Phase 3 — Checked restore and its undo
 
 - [ ] T007 **After snapshot storage under D-175.** Implement restore preflight and confirmation: require explicit

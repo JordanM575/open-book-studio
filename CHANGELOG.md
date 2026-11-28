@@ -39,6 +39,10 @@ Update the `Unreleased` section before every commit.
 - Exercise two separate browser tabs contending for the same Web Lock in the storage matrix.
 - Let the browser storage fixture use the adapter's bounded startup result and report persistence separately.
 
+### Chapter history in the browser
+- Expose saved-only chapter history on the browser `window.studio` contract: validated capture, list, read and compare over the same checked `LibraryService` as the desktop, with typed history refusals preserved. The shared history dialog and its workspace entry points mount without further host changes. Spec 032 T005/T006.
+- Refuse a history capture in the browser while an unsaved draft or a failed flush is held, and cover a real site-storage round-trip, invalid request refusals, draft refusal and an untouched corrupt record with synthetic fixtures.
+
 ### Repository verification
 - Report bounded test identities on coverage failures when the Bun report and checked-in test declarations agree.
 - Isolate default synthetic desktop checks from protected storage. Keep the fake-provider check on its in-memory vault.

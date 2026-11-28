@@ -17,6 +17,12 @@ import { fetchLicenses } from "./licenses";
 import { ambientStatus } from "@ai-book-studio/core/agent/ambient";
 import { createPlanningApi, planningHandler } from "@ai-book-studio/core/library/planning-api";
 import { createReviewRecordApi, reviewRecordHandler } from "@ai-book-studio/core/library/review-record-api";
+import {
+  HistoryError,
+  historyCaptureSchema,
+  historyReadSchema,
+  historyScopeSchema
+} from "@ai-book-studio/core/library/history";
 import { unsupportedReaderReviewApi } from "@ai-book-studio/core/review/reader-api";
 
 /**
@@ -241,6 +247,40 @@ export function createBrowserStudioApi(libraries: BrowserLibraries): StudioApi {
         Promise.resolve(
           failure("invalid", "Browser storage has no folder window. Open the archive or use the desktop app to inspect a conflict file.")
         )
+    },
+
+    // Saved-only chapter history over the same checked LibraryService the desktop uses. The
+    // renderer supplies no path: every record is addressed by a validated id + file name, and
+    // capture is refused at this boundary while unsaved text or a failed flush is held.
+    history: {
+      capture: (input) => {
+        const parsed = historyCaptureSchema.safeParse(input);
+        if (!parsed.success) return Promise.resolve(failure("invalid", "The history capture request is invalid."));
+        if (drafts.get(parsed.data) || drafts.needsAttention) {
+          return Promise.resolve(
+            failure(
+              "saved-source-required",
+              "Save this chapter before capturing history. Unsaved text or a failed save is still held."
+            )
+          );
+        }
+        return safe(() => libraries.require().captureChapterHistory(parsed.data));
+      },
+      list: (scope) => {
+        const parsed = historyScopeSchema.safeParse(scope);
+        if (!parsed.success) return Promise.resolve(failure("invalid", "The history scope is invalid."));
+        return safe(() => libraries.require().listChapterHistory(parsed.data));
+      },
+      read: (input) => {
+        const parsed = historyReadSchema.safeParse(input);
+        if (!parsed.success) return Promise.resolve(failure("invalid", "The history record address is invalid."));
+        return safe(() => libraries.require().readChapterHistory(parsed.data));
+      },
+      compare: (input) => {
+        const parsed = historyReadSchema.safeParse(input);
+        if (!parsed.success) return Promise.resolve(failure("invalid", "The history record address is invalid."));
+        return safe(() => libraries.require().compareChapterHistory(parsed.data));
+      }
     },
 
     drafts: {
@@ -571,6 +611,10 @@ function failureFrom(error: unknown): Result<never> {
     return failure("unsupported", error.message);
   }
   if (error instanceof LibraryError) {
+    return failure(error.code, error.message);
+  }
+  if (error instanceof HistoryError) {
+    // Typed history refusals keep their own code; the history file is not rewritten.
     return failure(error.code, error.message);
   }
   if (error instanceof LibraryPortError) {
