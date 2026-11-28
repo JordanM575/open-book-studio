@@ -4,7 +4,9 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateRawSync } from "node:zlib";
 import {
+  archiveIsSafe,
   binaryIsSafe,
   collect,
   redactText,
@@ -21,6 +23,22 @@ function joinParts(...parts: string[]): string {
 }
 const BODY = joinParts("Q7mZ2vN8pR4sT6xY9aB3cD5eF", "7gH1jK2");
 const KEY = `${joinParts("sk", "-", "or-v1")}-${BODY}`;
+
+/** Minimal local-header ZIP with a DEFLATE member, built without a new dependency. */
+function deflatedZip(text: string): Buffer {
+  const name = Buffer.from("trace.json");
+  const plain = Buffer.from(text);
+  const packed = deflateRawSync(plain);
+  const header = Buffer.alloc(30);
+  header.writeUInt32LE(0x04034b50, 0);
+  header.writeUInt16LE(20, 4);
+  header.writeUInt16LE(0, 6);
+  header.writeUInt16LE(8, 8);
+  header.writeUInt32LE(packed.length, 18);
+  header.writeUInt32LE(plain.length, 22);
+  header.writeUInt16LE(name.length, 26);
+  return Buffer.concat([header, name, packed]);
+}
 
 describe("CI failure traces", () => {
   let base = "";
@@ -48,6 +66,25 @@ describe("CI failure traces", () => {
     expect(safeArtifactName("screenshot", 2, `../${KEY}.png`)).not.toContain(BODY);
     expect(binaryIsSafe(Buffer.from("PK\x03\x04 plain zip", "utf8"))).toBe(true);
     expect(binaryIsSafe(Buffer.from(`PK\x03\x04 ${KEY}`, "utf8"))).toBe(false);
+  });
+
+  test("compressed trace entries are inspected, not trusted by their compressed bytes", async () => {
+    expect(archiveIsSafe(deflatedZip("ordinary trace line"))).toBe(true);
+    const secretZip = deflatedZip(`request Authorization: Bearer ${KEY}`);
+    expect(secretZip.includes(Buffer.from(KEY))).toBe(false);
+    expect(binaryIsSafe(secretZip)).toBe(true);
+    expect(archiveIsSafe(secretZip)).toBe(false);
+    expect(archiveIsSafe(Buffer.from("not a zip"))).toBe(false);
+
+    const run = join(artifactsDir, "compressed-secret");
+    await mkdirAll(run);
+    await writeFile(join(run, "trace.zip"), secretZip);
+    const summary = await collect({ logsDir, artifactsDir, outDir });
+    expect(summary.skipped).toBeGreaterThanOrEqual(1);
+    expect((await readdir(outDir)).some((name) => name.startsWith("trace-"))).toBe(false);
+    const manifest = JSON.parse(await readFile(join(outDir, "index.json"), "utf8"));
+    expect(manifest.skipped.some((entry: { reason: string }) => entry.reason === "secret-shaped binary withheld")).toBe(true);
+    expect(JSON.stringify(manifest)).not.toContain(BODY);
   });
 
   test("gate wrapper preserves the command's exit code and writes a redacted log", () => {

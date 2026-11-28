@@ -18,6 +18,7 @@ import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { ARTIFACT_ROOT_ENV, redactLine } from "./failure-artifacts.mjs";
 
@@ -85,6 +86,52 @@ export function redactText(value, maxBytes = MAX_TEXT_BYTES, maxLines = MAX_LINE
 export function binaryIsSafe(bytes) {
   const asText = bytes.toString("latin1");
   return redactLine(asText) === asText;
+}
+
+/**
+ * A ZIP trace is uploaded only when every local entry can be decompressed, bounded and checked.
+ * Compressed bytes alone prove nothing: a DEFLATE member can hide a bearer token from `redactLine`.
+ * An archive with a data descriptor, unsupported method, malformed header or oversized member is
+ * withheld rather than partially verified. No entry is rewritten; an unsafe archive is not uploaded.
+ */
+export function archiveIsSafe(bytes) {
+  const headerSize = 30;
+  const localSignature = 0x04034b50;
+  if (!Buffer.isBuffer(bytes) || bytes.length < headerSize || bytes.readUInt32LE(0) !== localSignature) {
+    return false;
+  }
+  let offset = 0;
+  let entries = 0;
+  while (offset + headerSize <= bytes.length && bytes.readUInt32LE(offset) === localSignature) {
+    if (++entries > 64) return false;
+    const flags = bytes.readUInt16LE(offset + 6);
+    const method = bytes.readUInt16LE(offset + 8);
+    const nameLength = bytes.readUInt16LE(offset + 26);
+    const extraLength = bytes.readUInt16LE(offset + 28);
+    // A streaming writer's sizes live in a trailing data descriptor; we cannot bound that member.
+    if ((flags & 0x08) !== 0) return false;
+    const compressedSize = bytes.readUInt32LE(offset + 18);
+    const uncompressedSize = bytes.readUInt32LE(offset + 22);
+    if (method !== 0 && method !== 8) return false;
+    if (compressedSize > MAX_BINARY_BYTES || uncompressedSize > MAX_BINARY_BYTES) return false;
+    const start = offset + headerSize + nameLength + extraLength;
+    const end = start + compressedSize;
+    if (end > bytes.length) return false;
+    const packed = bytes.subarray(start, end);
+    let plain;
+    try {
+      plain = method === 0
+        ? packed
+        : inflateRawSync(packed, { maxOutputLength: MAX_BINARY_BYTES });
+    } catch {
+      return false;
+    }
+    if (plain.length !== uncompressedSize) return false;
+    const text = plain.toString("latin1");
+    if (redactLine(text) !== text) return false;
+    offset = end;
+  }
+  return entries > 0;
 }
 
 function lineSink(target, onLine) {
@@ -240,7 +287,7 @@ export async function collect({
         continue;
       }
       const bytes = await readFile(join(dir, entry.name));
-      if (isBinary && !binaryIsSafe(bytes)) {
+      if (isBinary && (!binaryIsSafe(bytes) || (extension === ".zip" && !archiveIsSafe(bytes)))) {
         skip("secret-shaped binary withheld");
         continue;
       }

@@ -233,6 +233,13 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       this task stays unchecked and the hosted upload path was never exercised. The registered Gitea
       instance must provide an artifact backend that accepts the v4 action; until a real run exists
       this is configuration readiness, not a passing hosted gate.
+      Follow-up after Codex review: ZIP traces are now accepted only when every local member can be
+      bounded, decompressed and redaction-checked; a DEFLATE member carrying a bearer token is
+      withheld even though its compressed bytes look harmless, and malformed or streaming-descriptor
+      archives are withheld rather than partially verified. Focused `bun test
+      apps/desktop/tests/ci-failure-traces.test.ts` and `bun run typecheck` pass on the follow-up
+      tree; full `bun run verify` PASS at the follow-up head with 5,593 pass, 0 fail, 1 skip, and
+      `bun run coverage` at or above the 85%/92% floors.
 - [x] T022 Add lint, coverage, browser E2E, desktop smoke, accessibility, visual and security to the
       required merge/release gate list; make a waiver name a reason, owner and expiry. Current
       evidence: `.gitea/workflows/verify.yml` now gates the verify job on lint (added T002),
