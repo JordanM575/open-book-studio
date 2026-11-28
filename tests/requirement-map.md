@@ -230,8 +230,8 @@ can perform and why. **GAP** names what covers nothing yet and why.
 | FR-021 | Distinct auth, quota, network, provider errors | COVER: `packages/core/src/providers/live-check.ts` `classifyLiveError`/`classifyHttpResponse` (auth/quota/network/provider, providerCode preserved), `packages/core/tests/live-check.test.ts`, T026 `LiveFailureArtifact` |
 | FR-022 | 90% core, 70% interface coverage gates | GAP: only a global 85/92 functions/lines ratchet in `scripts/coverage-check.mjs`, no per-area or branch gate |
 | FR-023 | Every FR mapped to test or manual | COVER: this ledger (`tests/requirement-map.md`) |
-| FR-024 | Fast suite under 5 min, default command | GAP: T029 open; `bun run verify` exists but no time budget is enforced |
-| FR-025 | Full suite under 20 min on CI | GAP: T029 open; no full-suite timing gate exists |
+| FR-024 | Fast suite under 5 min, default command | COVER: `scripts/verify-summary.mjs` (`FAST_BUDGET_MS` 5m, `budgetVerdict`) and `scripts/verify.mjs` (a green run over budget exits 1), with `apps/desktop/tests/verify-summary.test.ts`; live run 2026-11-28 total 4m10s. Spec 012 T029. |
+| FR-025 | Full suite under 20 min on CI | COVER locally: `scripts/verify-summary.mjs` (`SUITE_BUDGET_MS` 20m) and `scripts/verify.mjs`; live run suite 3m46s. The hosted-CI qualifier stays open with FR-028: no runner is registered, so the gate is enforced by the local command, not by a hosted job. |
 | FR-026 | Quarantine with owner, reason, removal date | COVER: `docs/QUARANTINE.md`, `scripts/quarantine-check.ts`, `apps/desktop/tests/quarantine.test.ts` |
 | FR-027 | Baselines update only via explicit command | COVER: `scripts/visual-check.mjs`, `scripts/perf-check.ts` |
 | FR-028 | CI runs on Gitea every push and MR | GAP: workflow committed but no runner registered, so nothing runs |

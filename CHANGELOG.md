@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Documentation accuracy
+- Reconcile the current agentic-coverage row for 002 FR-034 with the implemented post-rewrite word-limit check and saved-count report; label the historical “missing” row as history rather than an open gap.
+- Correct the requirement map's 012 FR-024/FR-025 rows: the 5-minute fast and 20-minute suite budgets are enforced by `bun run verify`, while the hosted-CI qualifier stays open without a runner.
+
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
