@@ -135,26 +135,46 @@ export function trackedFiles(root: string): string[] {
   return execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
 }
 
+/** Reads are the slow part of a whole-tree scan; keep a small, fixed number in flight. */
+const SCAN_CONCURRENCY = 16;
+
+/**
+ * Run one check per item in bounded chunks, collecting the results in input order. A chunk waits
+ * for all of its work before the next starts, so neither concurrency nor memory grows with the
+ * size of the tree.
+ */
+async function mapBounded<T, R>(items: readonly T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += SCAN_CONCURRENCY) {
+    const batch = await Promise.all(items.slice(start, start + SCAN_CONCURRENCY).map(work));
+    results.push(...batch);
+  }
+  return results;
+}
+
+/** Unreadable and oversized files are skipped, exactly as in a sequential scan. */
+async function readTrackedText(path: string, maxLength: number): Promise<string | null> {
+  try {
+    const text = await readFile(path, "utf8");
+    return text.length > maxLength ? null : text;
+  } catch {
+    return null;
+  }
+}
+
 /** Secret-shaped strings in tracked text files. Never includes a matched value. */
 export async function scanTrackedSecrets(root: string, tracked: string[]): Promise<string[]> {
-  const problems: string[] = [];
-  for (const path of tracked) {
+  const perFile = await mapBounded(tracked, async (path): Promise<string[]> => {
     // The sample corpus is curated and validated by inspectSample; only its text is scanned here.
     if (!path.startsWith("samples/") && forbiddenTrackedPath(path)) {
-      problems.push(`forbidden tracked path: ${path}`);
-      continue;
+      return [`forbidden tracked path: ${path}`];
     }
-    if (!TRACKED_TEXT.test(path)) continue;
-    let text: string;
-    try {
-      text = await readFile(join(root, path), "utf8");
-    } catch {
-      continue;
-    }
-    if (text.length > 2_000_000) continue;
-    problems.push(...secretProblems(path, text));
-  }
-  return problems;
+    if (!TRACKED_TEXT.test(path)) return [];
+    const text = await readTrackedText(join(root, path), 2_000_000);
+    if (text === null) return [];
+    return secretProblems(path, text);
+  });
+  return perFile.flat();
 }
 
 const ARTIFACT_DIRS = ["release", "apps/desktop/out", "apps/web/dist", "coverage"];
@@ -285,35 +305,29 @@ function leadingFrontMatter(text: string): string | null {
  * reason only, never the text.
  */
 export async function proseProblems(root: string, tracked: string[]): Promise<string[]> {
-  const problems: string[] = [];
-  for (const path of tracked) {
-    if (path.startsWith("samples/") || path === CHAPTER_EXAMPLE) continue;
-    let text: string;
+  const perFile = await mapBounded(tracked, async (path): Promise<string[]> => {
+    if (path.startsWith("samples/") || path === CHAPTER_EXAMPLE) return [];
     const code = /\.(?:ts|tsx|mjs|js)$/.test(path);
-    if (!code && !/\.md$/.test(path)) continue;
-    try {
-      text = await readFile(join(root, path), "utf8");
-    } catch {
-      continue;
-    }
-    if (text.length > 2_000_000) continue;
+    if (!code && !/\.md$/.test(path)) return [];
+    const text = await readTrackedText(join(root, path), 2_000_000);
+    if (text === null) return [];
     if (!code) {
       const front = leadingFrontMatter(text);
       if (front !== null && /^isPrologue:/m.test(front)) {
-        problems.push(`${path}: chapter-format file outside the sample corpus`);
+        return [`${path}: chapter-format file outside the sample corpus`];
       }
-      continue;
+      return [];
     }
     let run = 0;
     for (const line of text.split("\n")) {
       run = isProseLine(line) ? run + 1 : 0;
       if (run >= PROSE_RUN) {
-        problems.push(`${path}: pasted prose block in a code file`);
-        break;
+        return [`${path}: pasted prose block in a code file`];
       }
     }
-  }
-  return problems;
+    return [];
+  });
+  return perFile.flat();
 }
 
 export interface LicenseGate {
