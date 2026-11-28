@@ -10,6 +10,7 @@ import {
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
+  displayModelId,
   isFreeModel,
   liveTestsEnabled,
   newSpendCap,
@@ -310,6 +311,17 @@ describe("free-model validation helpers", () => {
       requestedId: "paid/one",
       requestedProblem: "paid"
     });
+  });
+
+  test("model ids shown by the probe never carry a key-shaped value", () => {
+    const ordinary = "baidu/ernie-5.5-flash-preview:free";
+    expect(displayModelId(ordinary)).toBe(ordinary);
+    expect(displayModelId(SECRET)).not.toContain(SECRET);
+    expect(displayModelId(SECRET)).toContain("[redacted]");
+    expect(displayModelId(`vendor/model?key=${SECRET}`)).not.toContain(SECRET);
+    expect(displayModelId(`vendor/model?key=${SECRET}`)).toContain("[redacted]");
+    // The probe prints the chosen fallback too, so that id is redacted on the way out as well.
+    expect(displayModelId(model(SECRET, 0, 0).id)).not.toContain(SECRET);
   });
 
   test("rate limits are read as numbers and exhaustion blocks a call", () => {

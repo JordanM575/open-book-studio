@@ -352,6 +352,14 @@ export function isFreeModel(model: Pick<ModelInfo, "id" | "inputPricePerMillion"
   return model.inputPricePerMillion === 0 && model.outputPricePerMillion === 0;
 }
 
+/**
+ * Model ids are printed by the opt-in probe, so a key-shaped value supplied as `LIVE_FREE_MODEL_ID`
+ * must never reach stdout or a log. The same redaction used for errors applies here (D-116).
+ */
+export function displayModelId(id: string): string {
+  return redact(id);
+}
+
 /** Prefer an explicitly requested free model, else the first free model, else nothing. Paid models are never selected. */
 export function preferFreeModel(models: readonly ModelInfo[], preferredId?: string): ModelInfo | null {
   if (preferredId) {
