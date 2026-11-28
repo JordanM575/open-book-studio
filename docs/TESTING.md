@@ -150,6 +150,22 @@ shape with `authorization` redacted, no secrets) is written to `LIVE_FAILURE_ART
 (default `out/live-provider-check`). ChatGPT-plan access is a documented manual check (T025), not
 automated. No live check runs in `bun run verify`; no `.env` ⇒ live checks skipped.
 
+### Opt-in free-model validation (`bun run live:free`)
+
+`scripts/live-free-model.ts` is a separate opt-in probe for the "prefer free models" rule. It runs
+**only** with `LIVE_PROVIDER_TESTS=1` and a non-empty `OPENROUTER_API_KEY`, and makes exactly one
+read-only call: `GET /api/v1/models`. The catalogue is parsed by `parseOpenRouterModels`; a model is
+free only when its id ends in `:free` or both published prices are zero. An optional
+`LIVE_FREE_MODEL_ID` names a preferred free model; unknown prices never qualify. Published
+`x-ratelimit-*` and `retry-after` headers are read at runtime — a zero remaining budget or a
+retry-after reports `blocked`, because free is not unlimited. No paid fallback exists.
+
+There is deliberately **no inference call**: D-116 forbids treating inference as zero-cost, and this
+tool proves availability and quota, not generation. The catalogue read uses `admitRequest(cap, 0)`
+against `LIVE_SPEND_CAP_CENTS` before it starts. Only status, timing, model id, prices and quota are
+reported; response bodies and the key are never printed. On failure it writes the same redacted T026
+artifact under `LIVE_FAILURE_ARTIFACT_DIR`. The probe stays out of `bun run verify`.
+
 `bun run live:check` runs **inside the app**, so it uses the key from the operating system's
 keychain through the app's own vault. It copies the committed sample into a temporary folder, works
 there, and deletes it, so the author's own book is never opened.

@@ -198,6 +198,14 @@ evaluators, and a display-only Spending section in the agent dialog. Nothing blo
 The November 7 decision above selects the unknown-price policy. Existing hooks remain informational;
 enforcement remains implementation work and may not silently reinterpret saved thresholds.
 
+**Scoped live-check note (recorded 2026-11-28).** Developer-run live checks under spec 012 are not
+author usage and apply the accepted rule conservatively: a request starts only when its maximum cost
+is known and `spent + max <= LIVE_SPEND_CAP_CENTS`; unknown or unresolved cost blocks. The free-model
+probe is read-only — it checks catalogue availability and published rate limits and makes no
+inference, honouring the decision's "no zero-cost inference" clause. Free is never treated as
+unlimited, and there is no paid fallback. This note does not change the product's usage settings,
+enable strict-money claims, or certify any adapter.
+
 ### D-117 · iOS through Capacitor
 
 | | |

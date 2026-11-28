@@ -1,8 +1,8 @@
 import { endpointFor, type ProviderEndpoint } from "./keys";
 import { redact, redactDeep } from "./redact";
-import { normalizeProviderError, isProviderErrorCode } from "./errors";
+import { normalizeProviderError, isProviderErrorCode, parseRetryAfter } from "./errors";
 import { providerById } from "./registry";
-import { ProviderError, type ProviderErrorCode, type ProviderId, PROVIDER_IDS } from "./types";
+import { ProviderError, type ModelInfo, type ProviderErrorCode, type ProviderId, PROVIDER_IDS } from "./types";
 
 /**
  * Spec 012 Phase 6 — opt-in live provider checks.
@@ -339,6 +339,55 @@ export function buildFailureArtifact(input: FailureArtifactInput): LiveFailureAr
   };
   // Belt and braces: run the whole thing through deep redaction before it can be persisted.
   return redactDeep(artifact);
+}
+
+/* ---------------------------------------------------------- free-model probes */
+
+/**
+ * A model counts as free only when OpenRouter says so in its id or in both published prices.
+ * A missing price is never treated as free: the spend cap cannot bound an unknown cost.
+ */
+export function isFreeModel(model: Pick<ModelInfo, "id" | "inputPricePerMillion" | "outputPricePerMillion">): boolean {
+  if (model.id.endsWith(":free")) return true;
+  return model.inputPricePerMillion === 0 && model.outputPricePerMillion === 0;
+}
+
+/** Prefer an explicitly requested free model, else the first free model, else nothing. Paid models are never selected. */
+export function preferFreeModel(models: readonly ModelInfo[], preferredId?: string): ModelInfo | null {
+  if (preferredId) {
+    const requested = models.find((model) => model.id === preferredId);
+    if (requested && isFreeModel(requested)) return requested;
+  }
+  return models.find((model) => isFreeModel(model)) ?? null;
+}
+
+/** OpenRouter's rate-limit headers, read as numbers without trusting their shape. */
+export interface RateLimitInfo {
+  limit: number | null;
+  remaining: number | null;
+  /** Epoch seconds from `x-ratelimit-reset`, or null when absent/unparseable. */
+  resetAt: number | null;
+  retryAfterSeconds: number | undefined;
+}
+
+function nonnegativeInteger(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 && Number.isInteger(number) ? number : null;
+}
+
+export function readRateLimitHeaders(headers: { get(name: string): string | null }): RateLimitInfo {
+  return {
+    limit: nonnegativeInteger(headers.get("x-ratelimit-limit")),
+    remaining: nonnegativeInteger(headers.get("x-ratelimit-remaining")),
+    resetAt: nonnegativeInteger(headers.get("x-ratelimit-reset")),
+    retryAfterSeconds: parseRetryAfter(headers.get("retry-after"))
+  };
+}
+
+/** Free is not unlimited: an exhausted budget or a retry-after header blocks a model call. */
+export function rateLimitBlocksCall(info: RateLimitInfo): boolean {
+  return info.remaining === 0 || info.retryAfterSeconds !== undefined;
 }
 
 /* --------------------------------------------------------------- opt-in gate */
