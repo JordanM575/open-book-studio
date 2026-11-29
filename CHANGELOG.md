@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Live failure artifact permissions
+- Enforce author-only mode `0600` after writing a T026 failure artifact even when the destination file already existed with looser permissions, and route all three free-model failure paths through the shared redacted writer and name sanitizer so both opt-in checks get the same guarantee. Spec 012 T026.
 ### Verification gate reliability under shared-box load
 - Give the `bun run verify` test gate a bounded 60s per-test timeout instead of Bun's 5s default. Under concurrent full-suite load a hook deadline can expire before the test body starts, and the shared happy-dom lifecycle then reports unrelated DOM failures as a cascade. The timeout changes no assertion and does not hide a real failure: the 5m fast-command and 20m suite budgets still gate total runtime.
 - Move the gate list into `scripts/verify-gates.mjs` so the command and its timeout are covered by committed tests rather than an untested literal in the runner. Spec 012 T004/T029.
