@@ -24,6 +24,18 @@ journey), `node scripts/browser-matrix.mjs` (multi-engine findings), `bun run a1
 all-up run), `bun run smoke:packaged` (packaged app), and `bun run release` (the release
 gate). `bun run live:check` is further out still: opt-in, cheapest call, real cost.
 
+### Temporary space for fixtures
+
+Synthetic fixtures use `os.tmpdir()`, and some are large: the Markdown-folder capture policy
+fixture serves its oversized chapter through the storage seam instead of writing ~25 MB to disk,
+but the suite still creates thousands of small files and several multi-megabyte libraries per run.
+On a host with a small `/tmp` quota those writes fail with `EDQUOT` and a gate reports a test
+failure even though the product is unchanged. Point `TMPDIR` at an owned scratch directory with
+room for the run, for example `TMPDIR=/path/to/owned-scratch bun run verify`, and use the same
+setting for `bun run coverage`. An `EDQUOT` failure is an environment limit, not a passing gate
+and not a waived test: re-run the unchanged command with a roomy `TMPDIR` and record the result
+at the exact commit.
+
 ## Recorded baseline
 
 Status reconciled November 7, 2026 against public `main` at
