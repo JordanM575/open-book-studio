@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bu
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import type { VoicePreferences } from "@ai-book-studio/core/providers/voice-preferences";
+import type { LocationHealth } from "@ai-book-studio/core/sync/health";
 
 let testing!: typeof import("@testing-library/react/pure");
 // Loaded in beforeAll, once the DOM exists.
@@ -30,10 +31,29 @@ const CONN = {
   createdAt: NOW
 };
 
+const READY: LocationHealth = {
+  state: "ready",
+  label: "Ready",
+  count: 0,
+  severity: "info",
+  message: "This location is ready. The studio will use it when you work with this library.",
+  action: { id: "continue", label: "Continue working", safe: true }
+};
+
+const NOT_DOWNLOADED: LocationHealth = {
+  state: "not-downloaded",
+  label: "Not downloaded",
+  count: 2,
+  severity: "danger",
+  message: "2 files are still online-only. The studio cannot read them; open them to download before editing.",
+  action: { id: "download-files", label: "Open files to download", safe: true }
+};
+
 function mockStudio(overrides?: {
   test?: (id: string) => Promise<unknown>;
   speakersAvailable?: boolean;
   transcribeCount?: number;
+  locationHealth?: () => Promise<{ ok: true; data: LocationHealth } | { ok: false; error: { code: string; message: string } }>;
 }) {
   const test = mock((id: string) =>
     overrides?.test
@@ -51,7 +71,10 @@ function mockStudio(overrides?: {
       })),
       test
     },
-    library: { current: mock(async () => ({ ok: true, data: null })) },
+    library: {
+      current: mock(async () => ({ ok: true, data: null })),
+      locationHealth: mock(async () => overrides?.locationHealth ? overrides.locationHealth() : { ok: true, data: READY })
+    },
     app: { info: mock(async () => ({ ok: false, error: { code: "internal", message: "Synthetic." } })) },
     voice: {
       connections: mock(async () => ({
@@ -236,5 +259,66 @@ describe("provider and voice status in Settings", () => {
     await testing.act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     });
+  });
+});
+
+/**
+ * Spec 028 T005: Settings reuses the library's read-only location health line. A failed read
+ * reports through onNotice and shows no caption, so the studio never claims an unchecked location
+ * is healthy. Action buttons stay with the deferred drift UI.
+ */
+describe("location health in Settings", () => {
+  async function healthLine(): Promise<HTMLElement> {
+    await testing.waitFor(
+      () => expect(testing.within(document.body).getByTestId("sync-location-health")).toBeTruthy(),
+      { timeout: 2000 }
+    );
+    return testing.within(document.body).getByTestId("sync-location-health");
+  }
+
+  test("a ready location shows the label and message with no notice", async () => {
+    mockStudio();
+    const { onNotice } = renderSettings();
+
+    const line = await healthLine();
+    expect(line.textContent).toContain("Ready");
+    expect(line.textContent).toContain("This location is ready.");
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  test("a danger state marks the label destructive and names the count", async () => {
+    mockStudio({ locationHealth: async () => ({ ok: true, data: NOT_DOWNLOADED }) });
+    renderSettings();
+
+    const line = await healthLine();
+    expect(line.textContent).toContain("Not downloaded");
+    expect(line.textContent).toContain("2 files are still online-only");
+    const label = line.querySelector("span");
+    expect(label?.textContent).toBe("Not downloaded");
+    expect(label?.className).toContain("text-destructive");
+  });
+
+  test("a failed read reports through onNotice and renders no line", async () => {
+    mockStudio({
+      locationHealth: async () => ({ ok: false, error: { code: "io", message: "Scan failed." } })
+    });
+    const { onNotice } = renderSettings();
+
+    await testing.waitFor(() => expect(onNotice).toHaveBeenCalled());
+    const error = onNotice.mock.calls[0]?.[0];
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Scan failed.");
+    expect(testing.within(document.body).queryByTestId("sync-location-health")).toBeNull();
+  });
+
+  test("the caption adds no action buttons", async () => {
+    mockStudio({ locationHealth: async () => ({ ok: true, data: NOT_DOWNLOADED }) });
+    renderSettings();
+
+    const line = await healthLine();
+    expect(line.querySelectorAll("button")).toHaveLength(0);
+    expect(
+      testing.within(document.body).queryByRole("button", { name: NOT_DOWNLOADED.action.label })
+    ).toBeNull();
   });
 });

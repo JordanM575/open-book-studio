@@ -1,11 +1,14 @@
 import { useState } from "react";
 import type { SyncSettings } from "@ai-book-studio/core/ipc";
+import type { LocationHealth } from "@ai-book-studio/core/sync/health";
 import { Button } from "@ai-book-studio/ui/button";
 
 interface Props {
   deviceName?: string | null | undefined;
   /** Null while loading. */
   settings: SyncSettings | null;
+  /** Last read-only location check; null when it has not succeeded. No actions in this caption. */
+  health?: LocationHealth | null;
   /** The interval lives in the desktop app; this build only scans and reviews. */
   unsupported: boolean;
   busy: boolean;
@@ -37,6 +40,7 @@ function lastScanLine(lastScanAt: string | null): string {
 export function SyncSection({
   deviceName,
   settings,
+  health,
   unsupported,
   busy,
   onSaveInterval,
@@ -92,6 +96,22 @@ export function SyncSection({
         Sync is the folder you chose — iCloud Drive, Google Drive, or a local folder — not a studio
         account. The studio never uploads your books.
       </p>
+      {health ? (
+        <p
+          className="mt-1.5 flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
+          data-testid="sync-location-health"
+        >
+          <span className={health.severity === "danger" ? "font-medium text-destructive" : "font-medium"}>
+            {health.label}
+          </span>
+          <span aria-hidden="true" className="opacity-50">
+            ·
+          </span>
+          <span className="min-w-0 truncate" title={health.message}>
+            {health.message}
+          </span>
+        </p>
+      ) : null}
       {deviceName ? (
         <p className="mt-2 text-(length:--text-subheadline-size) text-muted-foreground" data-testid="sync-device">
           This device is {deviceName}.
