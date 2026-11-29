@@ -31,7 +31,13 @@ Tasks are ordered. A task blocked on an open decision must not start until it is
   `packages/core/tests/location-health-service.test.ts` (ready, unreviewed/reviewed
   conflict, unreadable chapter) and `apps/desktop/tests/library-health.test.tsx`
   (ready, danger, failed check, library-switch refresh); hidden smoke asserts the Ready
-  line on the fixture library. 016 T007 still owns the settings section.
+  line on the fixture library. 016 T007 has since landed, so the deferred settings half is
+  now implemented too: `SettingsDialog` performs the same fresh read-only
+  `library.locationHealth()` on open and passes it to `SyncSection`, which renders the
+  matching `label · message` line (`sync-location-health`, destructive label for danger)
+  with no action buttons. A failed read calls `onNotice` and shows no line. Covered by
+  `apps/desktop/tests/settings-status.test.tsx` (ready, danger count, failed read). Drift
+  actions remain with their own UI.
 - [x] T006 Show provider and voice status in the provider settings, with the last check time.
   Shipped per recorded D-161: provider status derives from the author's last explicit Test only
   (failure codes mapped through `providerStatus()`), with a volatile check time that clears whenever

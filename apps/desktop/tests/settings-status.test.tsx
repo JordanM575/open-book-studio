@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bu
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import type { VoicePreferences } from "@ai-book-studio/core/providers/voice-preferences";
+import type { LocationHealth } from "@ai-book-studio/core/sync/health";
 
 let testing!: typeof import("@testing-library/react/pure");
 // Loaded in beforeAll, once the DOM exists.
@@ -34,6 +35,7 @@ function mockStudio(overrides?: {
   test?: (id: string) => Promise<unknown>;
   speakersAvailable?: boolean;
   transcribeCount?: number;
+  locationHealth?: { ok: true; data: LocationHealth } | { ok: false; error: unknown };
 }) {
   const test = mock((id: string) =>
     overrides?.test
@@ -51,7 +53,23 @@ function mockStudio(overrides?: {
       })),
       test
     },
-    library: { current: mock(async () => ({ ok: true, data: null })) },
+    library: {
+      current: mock(async () => ({ ok: true, data: null })),
+      locationHealth: mock(
+        async () =>
+          overrides?.locationHealth ?? {
+            ok: true,
+            data: {
+              state: "ready",
+              label: "Ready",
+              count: 0,
+              severity: "info",
+              message: "This location is ready. The studio will use it when you work on your library.",
+              action: { id: "continue", label: "Continue working", safe: true }
+            }
+          }
+      )
+    },
     app: { info: mock(async () => ({ ok: false, error: { code: "internal", message: "Synthetic." } })) },
     voice: {
       connections: mock(async () => ({
@@ -236,5 +254,61 @@ describe("provider and voice status in Settings", () => {
     await testing.act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     });
+  });
+});
+
+describe("location health in Settings", () => {
+  test("the Sync section shows the same honest ready line as the library list", async () => {
+    mockStudio();
+    renderSettings();
+
+    await testing.waitFor(
+      () => expect(testing.within(document.body).getByTestId("sync-location-health")).toBeTruthy(),
+      { timeout: 2000 }
+    );
+    const line = testing.within(document.body).getByTestId("sync-location-health");
+    expect(line.textContent).toContain("Ready");
+    expect(line.textContent).toContain("This location is ready.");
+    expect(testing.within(document.body).queryByTestId("sync-action")).toBeNull();
+  });
+
+  test("a danger state names the count and marks the label destructive", async () => {
+    mockStudio({
+      locationHealth: {
+        ok: true,
+        data: {
+          state: "not-downloaded",
+          label: "Not downloaded",
+          count: 2,
+          severity: "danger",
+          message: "2 files are still online-only. The studio cannot read them.",
+          action: { id: "download-files", label: "Open files to download", safe: true }
+        }
+      }
+    });
+    renderSettings();
+
+    await testing.waitFor(
+      () => expect(testing.within(document.body).getByTestId("sync-location-health")).toBeTruthy(),
+      { timeout: 2000 }
+    );
+    const line = testing.within(document.body).getByTestId("sync-location-health");
+    expect(line.textContent).toContain("Not downloaded");
+    expect(line.textContent).toContain("2 files are still online-only");
+    expect(line.querySelector(".text-destructive")).toBeTruthy();
+    // No action button: 028 T005 leaves drift actions to the drift UI.
+    expect(testing.within(document.body).queryByTestId("sync-action")).toBeNull();
+  });
+
+  test("a failed check reports through the notice and shows no health claim", async () => {
+    mockStudio();
+    (globalThis as unknown as { window: { studio: { library: { locationHealth: unknown } } } }).window.studio.library.locationHealth = mock(async () => ({
+      ok: false,
+      error: { code: "internal", message: "Synthetic scan failure" }
+    }));
+    const { onNotice } = renderSettings();
+
+    await testing.waitFor(() => expect(onNotice).toHaveBeenCalled(), { timeout: 2000 });
+    expect(testing.within(document.body).queryByTestId("sync-location-health")).toBeNull();
   });
 });

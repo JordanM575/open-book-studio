@@ -92,7 +92,20 @@ function mockSettings(conns: unknown[], hooks: { test?: (id: string) => Promise<
       startOpenRouter: mock(async () => ({ ok: true, data: null })),
       cancelOpenRouter: mock(async () => ({ ok: true, data: null }))
     },
-    library: { current: mock(async () => ({ ok: true, data: null })) },
+    library: {
+    current: mock(async () => ({ ok: true, data: null })),
+    locationHealth: mock(async () => ({
+      ok: true,
+      data: {
+        state: "ready" as const,
+        label: "Ready",
+        count: 0,
+        severity: "info" as const,
+        message: "This location is ready.",
+        action: { id: "continue", label: "Continue working", safe: true }
+      }
+    }))
+  },
     app: { info: mock(async () => ({ ok: false, error: { code: "internal", message: "Synthetic." } })), openLink },
     voice: {
       connections: mock(async () => ({ ok: true, data: [] })),
