@@ -49,6 +49,8 @@ Update the `Unreleased` section before every commit.
 - Check OpenRouter connectivity and live availability with the model catalogue rather than the key-info endpoint. `bun run keys:check` uses the same read as `bun run live:free`. A real opt-in run under a 1c cap then passed OpenRouter and Meta, skipped three providers without keys, spent 0c and wrote no failure artifact; the free-model probe reported 476 models, 13 free and no inference.
 - Restore `/api/v1/key` for saving and re-testing an OpenRouter connection: the model catalogue answers `200` even unauthenticated, so a catalogue read proves connectivity, not key validity. Developer check output now says so. The restricted-key question stays open as D-208.
 - Redact every model id printed by the opt-in free-model probe through the shared `redact()` helper, so a key-shaped `LIVE_FREE_MODEL_ID` or catalogue id cannot reach stdout. Spec 012 T024, FR-019, D-116.
+- Keep live provider failure artifacts author-only (mode `0600`) and their file names inside the artifact directory, matching the free-model probe and covering the redaction and permissions with tests.
+- Restore strict typecheck by naming the provider-agnostic parameter in `classifyLiveError` as intentionally unused, without changing FR-021 classification.
 ### Glasses companion
 - Register assistant tools from the book catalog's read and non-destructive write tiers and verify the same boundary in the mounted check.
 

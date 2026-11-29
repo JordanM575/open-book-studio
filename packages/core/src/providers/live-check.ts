@@ -253,8 +253,11 @@ function thrownCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
-/** Classify any thrown value into one of FR-021's four classes, with a redacted message. */
-export function classifyLiveError(error: unknown, provider: ProviderId): LiveErrorReport {
+/**
+ * Classify any thrown value into one of FR-021's four classes, with a redacted message. The
+ * provider stays in the signature for the live-check seam; classification is provider-agnostic.
+ */
+export function classifyLiveError(error: unknown, _provider: ProviderId): LiveErrorReport {
   if (error instanceof ProviderError) {
     return {
       errorClass: CODE_TO_CLASS[error.code] ?? "provider",

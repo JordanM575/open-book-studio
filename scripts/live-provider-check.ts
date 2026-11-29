@@ -15,15 +15,13 @@
  *
  * `bun run keys:check` remains the separate no-spend status command.
  */
-import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import {
   DEFAULT_LIVE_FAILURE_ARTIFACT_DIR,
   LIVE_FAILURE_ARTIFACT_DIR_ENV,
   LIVE_PROVIDER_TESTS_ENV,
   LIVE_SPEND_CAP_CENTS_ENV,
   admitRequest,
-  buildFailureArtifact,
   cheapestReadOnlyEndpoint,
   cheapestReadOnlyRequest,
   classifyHttpResponse,
@@ -40,6 +38,7 @@ import {
   type RedactedRequestShape,
   type SpendCap
 } from "../packages/core/src/providers/live-check";
+import { writeLiveFailureArtifact, type LiveFailureArtifactFields } from "./live-artifact";
 import { parseRetryAfter } from "../packages/core/src/providers/errors";
 import type { ProviderEndpoint } from "../packages/core/src/providers/keys";
 import type { ProviderErrorCode, ProviderId } from "../packages/core/src/providers/types";
@@ -134,7 +133,7 @@ async function main(): Promise<number> {
         const body = await response.text().catch(() => ""); // inspected for class, never printed or kept
         const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));
         const cls = classifyHttpResponse(provider, response.status, body, retryAfterSeconds);
-        const artifactPath = await writeArtifact(artifactRoot, provider, providerName, {
+        const artifactPath = await writeArtifact(artifactRoot, {
           provider,
           providerName,
           errorClass: cls.errorClass,
@@ -150,7 +149,7 @@ async function main(): Promise<number> {
     } catch (error) {
       const latencyMs = Date.now() - started;
       const cls = classifyLiveError(error, provider);
-      const artifactPath = await writeArtifact(artifactRoot, provider, providerName, {
+      const artifactPath = await writeArtifact(artifactRoot, {
         provider,
         providerName,
         errorClass: cls.errorClass,
@@ -184,39 +183,9 @@ async function main(): Promise<number> {
   return failed === 0 && blocked === 0 ? 0 : 1;
 }
 
-async function writeArtifact(
-  dir: string,
-  provider: ProviderId,
-  providerName: string,
-  fields: {
-    provider: ProviderId;
-    providerName: string;
-    errorClass: LiveErrorClass;
-    providerCode: ProviderErrorCode;
-    latencyMs: number;
-    requestShape: RedactedRequestShape;
-    message: string;
-    httpStatus: number | null;
-    createdAt: string;
-  }
-): Promise<string> {
-  const artifact = buildFailureArtifact({
-    provider,
-    providerName,
-    model: null,
-    errorClass: fields.errorClass,
-    providerCode: fields.providerCode,
-    latencyMs: fields.latencyMs,
-    requestShape: fields.requestShape,
-    message: fields.message,
-    httpStatus: fields.httpStatus,
-    createdAt: fields.createdAt
-  });
-  await mkdir(dir, { recursive: true });
-  const safeStamp = fields.createdAt.replace(/[:.]/g, "-");
-  const file = join(dir, `${provider}-${safeStamp}.json`);
-  await writeFile(file, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
-  return file;
+async function writeArtifact(dir: string, fields: LiveFailureArtifactFields): Promise<string> {
+  const stamp = fields.createdAt.replace(/[:.]/g, "-");
+  return writeLiveFailureArtifact(dir, `${fields.provider}-${stamp}.json`, fields);
 }
 
 const code = await main();
