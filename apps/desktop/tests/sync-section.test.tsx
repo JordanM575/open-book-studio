@@ -173,4 +173,45 @@ describe("sync section location health", () => {
     expect((calls.notice[0] as [Error])[0].message).toBe("Scan failed.");
     expect(body.queryByTestId("location-health")).toBeNull();
   });
+
+  test("switching libraries clears the old health and reloads for the new folder", async () => {
+    // Choosing a folder does not remount Settings: only the library identity changes. The old
+    // line must disappear at once and an in-flight answer from the previous folder must be ignored.
+    let calls = 0;
+    let finishSecond!: (value: unknown) => void;
+    const secondRead = new Promise<unknown>((resolve) => {
+      finishSecond = resolve;
+    });
+    const locationHealth = mock(() => {
+      calls += 1;
+      return calls === 1 ? Promise.resolve({ ok: true, data: READY }) : secondRead;
+    });
+    (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
+      library: { locationHealth }
+    };
+    const props = {
+      deviceName: "studio-mac",
+      settings: { checkIntervalMinutes: 15, lastScanAt: "2026-11-03T12:00:00.000Z" },
+      unsupported: false,
+      busy: false,
+      onSaveInterval: async () => {},
+      onCheck: async () => ({ dirty: false }),
+      onCloseSettings: () => {},
+      onNotice: () => {},
+      libraryRoot: "/books/first"
+    };
+    const result = testing.render(React.createElement(SyncSection, props));
+    const body = testing.within(document.body);
+    await body.findByTestId("location-health");
+    expect(body.getByTestId("location-health").textContent).toContain("Ready");
+    expect(calls).toBe(1);
+
+    result.rerender(React.createElement(SyncSection, { ...props, libraryRoot: "/books/second" }));
+    expect(body.queryByTestId("location-health")).toBeNull();
+    expect(calls).toBe(2);
+
+    finishSecond({ ok: true, data: NOT_DOWNLOADED });
+    await body.findByTestId("location-health");
+    expect(body.getByTestId("location-health").textContent).toContain("Not downloaded");
+  });
 });

@@ -6,6 +6,8 @@ import { must } from "../lib/utils";
 
 interface Props {
   deviceName?: string | null | undefined;
+  /** Library identity. A change clears and reloads health so a freshly opened folder is described by its own state. */
+  libraryRoot?: string | null | undefined;
   /** Null while loading. */
   settings: SyncSettings | null;
   /** The interval lives in the desktop app; this build only scans and reviews. */
@@ -38,6 +40,7 @@ function lastScanLine(lastScanAt: string | null): string {
  */
 export function SyncSection({
   deviceName,
+  libraryRoot,
   settings,
   unsupported,
   busy,
@@ -50,10 +53,17 @@ export function SyncSection({
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkedNote, setCheckedNote] = useState<string | null>(null);
-  const [health, setHealth] = useState<LocationHealth | null>(null);
+  // Bound to the library it was read for, so an answer from a folder that is no longer active
+  // can never be shown beside the new folder's path.
+  const [health, setHealth] = useState<{
+    root: string | null | undefined;
+    data: LocationHealth;
+  } | null>(null);
 
   // The check is read-only and local to this section, so other Settings panels never ask for it.
   // A shell without the channel simply has no line; a failed check reports and leaves no stale copy.
+  // Choosing a different library does not remount Settings, so the library identity is a dependency:
+  // the old line is cleared immediately and an in-flight answer from the previous folder is ignored.
   useEffect(() => {
     const library = window.studio?.library;
     if (typeof library?.locationHealth !== "function") return;
@@ -62,7 +72,7 @@ export function SyncSection({
     void (async () => {
       try {
         const next = await must(library.locationHealth());
-        if (live) setHealth(next);
+        if (live) setHealth({ root: libraryRoot, data: next });
       } catch (error) {
         if (live) onNotice(error);
       }
@@ -70,7 +80,7 @@ export function SyncSection({
     return () => {
       live = false;
     };
-  }, [onNotice]);
+  }, [libraryRoot, onNotice]);
 
   const current = settings?.checkIntervalMinutes ?? null;
   const value = draft ?? (current === null ? "" : String(current));
@@ -115,19 +125,23 @@ export function SyncSection({
         Sync is the folder you chose — iCloud Drive, Google Drive, or a local folder — not a studio
         account. The studio never uploads your books.
       </p>
-      {health ? (
+      {health && health.root === libraryRoot ? (
         <p
           className="mt-2 flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
           data-testid="location-health"
         >
-          <span className={health.severity === "danger" ? "font-medium text-destructive" : "font-medium"}>
-            {health.label}
+          <span
+            className={
+              health.data.severity === "danger" ? "font-medium text-destructive" : "font-medium"
+            }
+          >
+            {health.data.label}
           </span>
           <span aria-hidden="true" className="opacity-50">
             ·
           </span>
-          <span className="min-w-0 truncate" title={health.message}>
-            {health.message}
+          <span className="min-w-0 truncate" title={health.data.message}>
+            {health.data.message}
           </span>
         </p>
       ) : null}

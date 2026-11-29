@@ -8,6 +8,7 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Settings location health
+- Refresh location health when the active library changes without remounting Settings (Codex P2 on PR #194): `SettingsDialog` passes `libraryRoot` into `SyncSection`, which uses it as an effect dependency so the previous folder's line clears immediately, an in-flight answer from that folder is discarded, and the newly opened folder is read afresh. The test rerenders with a different identity, asserts the stale line is gone before the new read resolves, and checks the second folder's danger state appears. Spec 028 T005.
 - Show the derived location-health line in the Settings sync section as well as the library list: `SyncSection` reads `window.studio.library.locationHealth()` through `must()` and renders the same `label · message` copy, with a destructive label for danger states. A failed check reports through `onNotice` and leaves no stale line. No new IPC channel, and the fetch stays inside the section so the other Settings panels are unchanged. Spec 028 T005.
 - Cover the ready, danger/count and failed-check paths in `apps/desktop/tests/sync-section.test.tsx`.
 

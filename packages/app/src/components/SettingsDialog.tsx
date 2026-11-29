@@ -1006,6 +1006,7 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
           ) : null}
           <SyncSection
             deviceName={deviceName}
+            libraryRoot={libraryRoot}
             settings={syncSettings}
             unsupported={syncUnsupported}
             busy={syncBusy}
