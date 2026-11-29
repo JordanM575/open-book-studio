@@ -1041,6 +1041,14 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           ),
         "the build metadata in About"
       );
+      await waitUntil(
+        async () =>
+          (await evaluate<string>(
+            win,
+            inPage(`document.querySelector('[data-testid="sync-location-health"]')?.innerText ?? ""`)
+          )).includes("Ready"),
+        "the ready location health line in Settings"
+      );
       const copy = await evaluate<string>(win, `document.querySelector('[role="dialog"]')?.innerText ?? ""`);
       if (
         !copy.includes("Appearance") ||

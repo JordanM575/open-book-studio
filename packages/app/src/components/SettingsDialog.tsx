@@ -7,6 +7,7 @@ import type { ConnectionSummary, CredentialStatus, ModelInfo, ProviderDescriptio
 import { providerStatus, type ProviderLastCheck } from "@ai-book-studio/core/providers/status";
 import type { SyncSettings, VoicePreferences, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 import type { StorageSummary } from "@ai-book-studio/core/library/storage";
+import type { LocationHealth } from "@ai-book-studio/core/sync/health";
 import { browserAvailabilityCopy } from "@ai-book-studio/core/providers/registry";
 import { speechModels } from "@ai-book-studio/core/providers/speech";
 import { ttsModels } from "@ai-book-studio/core/providers/tts";
@@ -137,11 +138,13 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
   const [syncSettings, setSyncSettings] = useState<SyncSettings | null>(null);
   const [syncUnsupported, setSyncUnsupported] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [locationHealth, setLocationHealth] = useState<LocationHealth | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setSyncSettings(null);
     setSyncUnsupported(false);
+    setLocationHealth(null);
     void (async () => {
       try {
         setSyncSettings(await must(window.studio.sync.settings()));
@@ -150,7 +153,15 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
         setSyncUnsupported(true);
       }
     })();
-  }, [open]);
+    void (async () => {
+      try {
+        setLocationHealth(await must(window.studio.library.locationHealth()));
+      } catch (error) {
+        // A read that failed says nothing about the location: report it and show no line (028 T005).
+        onNotice(error);
+      }
+    })();
+  }, [open, onNotice]);
 
   const saveSyncInterval = useCallback(
     async (minutes: number) => {
@@ -1007,6 +1018,7 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
           <SyncSection
             deviceName={deviceName}
             settings={syncSettings}
+            health={locationHealth}
             unsupported={syncUnsupported}
             busy={syncBusy}
             onSaveInterval={saveSyncInterval}
