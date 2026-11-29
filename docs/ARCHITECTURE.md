@@ -462,12 +462,20 @@ Listening and speaking are different providers with different contracts, so they
 modules: `packages/core/src/providers/speech.ts` listens, `tts.ts` speaks. The pipeline is the two
 either side of the agent.
 
-Both supported voice services use OpenAI's `audio/speech` shape — OpenAI directly, and OpenRouter,
-whose free `fish-audio/s2.1-pro-free:free` is what makes a check that runs on every change cost
-nothing. One request carries a few thousand characters and a chapter is longer, so the text is split
-at sentence boundaries, sent in order, and the audio joined back into one sound. `SpeechService`
-wraps a provider that answers with raw `audio/pcm` in a WAV header so the renderer still plays one
-thing. [`VOICE.md`](VOICE.md) has the detail.
+Both supported voice services use OpenAI's `audio/speech` shape — OpenAI directly, and OpenRouter.
+A free model can make a check that runs on every change cost nothing, but neither a model's `:free`
+suffix nor an old catalogue entry proves it is currently offered: verify availability at runtime
+with `LIVE_PROVIDER_TESTS=1 bun run live:free`, which reads the model catalogue once. A named
+`LIVE_FREE_MODEL_ID` is only available if the probe's selected id matches the request; on the current
+`main` probe the code can still select a different free model when the named one is absent (PR #163
+proposes refusing that substitution), so read the selected id rather than assuming a name is honoured.
+A real opt-in run on 2026-11-28 against an integrated candidate that already refuses substitution
+read 476 models with 13 free; `fish-audio/s2.1-pro-free:free` was not in the catalogue and that probe
+blocked instead of reporting another model as available. No inference was made and 0c was spent under
+a 1c cap. One request carries a few thousand characters
+and a chapter is longer, so the text is split at sentence boundaries, sent in order, and the audio
+joined back into one sound. `SpeechService` wraps a provider that answers with raw `audio/pcm` in a
+WAV header so the renderer still plays one thing. [`VOICE.md`](VOICE.md) has the detail.
 
 ## The bridge to the phone
 
