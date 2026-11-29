@@ -13,7 +13,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build:check": "bun build check/main.ts check/restart.ts --outdir check/dist --target browser --format esm",
+    "build:check": "bun build check/main.ts check/restart.ts check/recovery.ts --outdir check/dist --target browser --format esm",
     "build:gallery": "vite build --config vite.gallery.config.ts",
     "dev": "vite",
     "build": "vite build",
