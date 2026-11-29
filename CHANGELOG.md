@@ -63,6 +63,7 @@ Update the `Unreleased` section before every commit.
 ### Repository verification
 - Settle the async Refresh click inside `act` in the editor-sync outside-change journey, so its flush and reload finish before the next assertion instead of stalling on deferred microtasks and timing out.
 - Bound whole-tree secret and prose scans to 16 concurrent file reads, preserving finding order and skip rules so the clean-tree check finishes inside its time gate.
+- Give the whole-tree secret and artifact scans a 30s bound so the coverage gate fails on a real finding rather than on Bun's default 5s timeout under full-suite instrumentation.
 - Report bounded test identities on coverage failures when the Bun report and checked-in test declarations agree.
 - Isolate default synthetic desktop checks from protected storage. Keep the fake-provider check on its in-memory vault.
 - Keep plan-step focus and dictation callback dependencies explicit, and guard persisted test values before reading their fields.

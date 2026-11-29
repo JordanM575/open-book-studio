@@ -16,6 +16,12 @@ import {
 
 const root = resolve(import.meta.dir, "../../..");
 
+// These two checks read every tracked file and every present build artifact. Under
+// `bun test --coverage` the whole suite shares one process, so instrumentation and competing
+// file I/O make Bun's default 5s timeout too short. Give the real scans room to finish; a
+// finding still fails the test, so this only removes a false failure, not a check.
+const TREE_SCAN_TIMEOUT_MS = 30_000;
+
 // Every fixture below is assembled at runtime so this file never contains a key-shaped
 // string or a pasted prose block that the scan itself would flag.
 function fakeKey(): { prefix: string; body: string; value: string } {
@@ -179,7 +185,7 @@ describe("secret and manuscript scan", () => {
     const tracked = trackedFiles(root);
     expect(await scanTrackedSecrets(root, tracked)).toEqual([]);
     expect(await proseProblems(root, tracked)).toEqual([]);
-  });
+  }, TREE_SCAN_TIMEOUT_MS);
 
   test("bundler configs stay source-map free", async () => {
     expect(await sourceMapConfigProblems(root)).toEqual([]);
@@ -203,5 +209,5 @@ describe("secret and manuscript scan", () => {
   test("present build artifacts hold no secrets or source maps", async () => {
     const result = await scanArtifacts(root);
     expect(result.problems).toEqual([]);
-  });
+  }, TREE_SCAN_TIMEOUT_MS);
 });
