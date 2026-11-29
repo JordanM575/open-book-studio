@@ -10,14 +10,18 @@ is not a new live-provider or release audit.
 | Area | Current evidence | Remaining owned work |
 | --- | --- | --- |
 | Discuss/Edit, request guidance and attribution | Reviewed PR #32 merged; ordinary plan proposal, guidance refresh, visible lifecycle, pause/resume, cancel, restart expiry and the synthetic journey are delivered at the source/test level | Separate 037 graph under ADR 0019; live provider, real manuscript, device and packaged-build acceptance remain |
-| Word/length, memory and search | Tools expose saved counts, memory CRUD and scoped chapter search; the old “no search” claim is obsolete | Complete constraint reporting/context evaluation, independently of tool presence; no implicit cross-book access |
+| Word/length, memory and search | Tools expose saved counts, memory CRUD and scoped chapter search; 002 FR-034's post-rewrite word-limit check is implemented in `replace_in_chapter` and `overwrite_chapter`, which report the saved count and whether the rewritten passage is within or over the limit | Context evaluation remains; no implicit cross-book access |
 | Conversations | V1 files and compaction exist | D-113 now selects checked writes, explicit backed-up migration, recoverable deletion and replay exclusion; all-caller implementation remains |
 | History | PR #33 merged verified saved-only core; exact restore/UI correction accepted and merged in PR #34 | Real API/Workspace mount, restore confirmation/recovery controls and cleanup |
 | Planning/organization | `320defb` core/UI independently accepted | Library/API/Workspace integration and full Bible/series/collections/notes scope |
 | Review | Local count report exists; D-193 scoped leaves require corrections; continuation seams merged through PR #63 | D-197–D-199 exact-current underlines, explicit saved feedback/application and full-book campaigns; coordinator execution remains, with no real coordinator session yet |
-| Autonomous authoring | D-194–D-196 explicitly select authority, graph, direction, recovery and admission; check-in presenter shows counted inputs only | 037 T018–T042; actual brief→full-book pipeline, independent attempts and separate literary evaluation; no word-count source for check-in targets and no cadence contract; a campaign stage kind is refused as an authoring role and is not mapped onto one |
+| Autonomous authoring | D-194–D-196 explicitly select authority, graph, direction, recovery and admission; check-in presenter shows counted inputs only | 037 T018–T042; actual brief→full-book pipeline, independent attempts and separate literary evaluation; pure word-target and cadence authoring contracts exist but host supply remains and cadence stays withheld until adoption is countable; a campaign stage kind is refused as an authoring role and is not mapped onto one |
 | Hands-free | PTT/spoken reply and 038 routes exist; D-200 selects sessions | 017 T013–T024 including original local input/read-following; 038 T022 remains unchecked |
 | Verification | 012 has tasks and substantial contract/e2e/quality gates; candidate results are recorded separately | Unfinished adversarial/quality/platform/live gates remain; the old “no tasks” statement is obsolete |
+
+The October audit's “Covered but missing” row for 002 FR-034 is historical: the optional bounded
+`maxWords` check and the saved-count report now exist in `apps/desktop/src/main/agent/tools.ts`
+(`wordCheckSummary`) and are exercised by `apps/desktop/tests/agent-tools.test.ts`. It is not a current gap.
 
 Spec 017 is voice/background, 031 owns ordinary interaction and 037 owns full-book workflows; do not
 create the historical proposed `017-agent-suite`. [Retained follow-through](RETAINED-DELIVERY.md)

@@ -31,9 +31,25 @@ Tasks are ordered. `[P]` means safe to do in parallel with another `[P]` task in
   denied permission that keeps the pending folder and OPFS page restart. Where Web Locks are
   available, the lock check verifies serialization for two requests in one page.
   The stamped production web build also reopened the same saved
-  chapter revision and hash after restarting Firefox and Playwright WebKit. Two-tab Web Lock
-  serialization, native folder selection, permission re-grant and revocation, and standalone Safari
-  and Firefox target qualification remain open.
+  chapter revision and hash after restarting Firefox and Playwright WebKit.
+  This lane adds `apps/web/check/recovery.html` and `apps/web/check/recovery.ts`, driven by
+  `scripts/browser-matrix.mjs`. On base head
+  `cba153f7bbd6bc8d8e931bd2b69323946539d447` (branch `test/010-browser-storage-recovery`):
+  `node scripts/browser-matrix.mjs --strict` reported Chromium 23/23 checks passed, covering
+  picker cancellation (simulated `AbortError`), a denied folder then a successful re-grant over
+  real OPFS bytes, a revoked save refused as `permission-required` with the folder tier and prior
+  bytes intact, `persist=false` plus an injected `QuotaExceededError` refused as `storage-full`
+  with prior bytes intact, and two-tab adapter `commitFile` writes serialized by Web Locks with the
+  losing tab reporting `changed` against the winner's bytes. `bun run verify` passed 8/8 stages
+  with 5,589 pass / 0 fail / 1 skip; `bun run coverage` measured functions 94.97% and lines
+  96.93% over 375 repository files (floor 85/92). Targeted
+  `bun test tests/browser-matrix-report.test.ts apps/web/tests/storage/permission-recovery.test.ts apps/web/tests/storage/fsa.test.ts apps/web/tests/storage/locks.test.ts apps/web/tests/storage/save-failures.test.ts`:
+  22 pass, 0 fail, 52 assertions.
+  Limits: picker, permission, persistence and quota states are injected inside a throwaway page, so
+  no native picker, real permission prompt or real quota exhaustion was accepted. This runner has
+  no Playwright Firefox or WebKit binary (`firefox-1555`, `webkit-2370` absent), so those engines
+  did not launch and strict exited 1 with only Chromium proven. Native folder selection, real-device
+  permission acceptance and standalone Safari/Firefox target qualification remain open.
 
 ## Phase 3 — Honest save and recovery (User Story 2)
 

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { redact } from "@ai-book-studio/core/providers/redact";
-import { capturePage, redactLine } from "../../../scripts/failure-artifacts.mjs";
+import { ARTIFACT_ROOT_ENV, capturePage, createRunDir, redactLine } from "../../../scripts/failure-artifacts.mjs";
 
 // Every secret below is assembled at runtime so this file never contains a key-shaped
 // string that the repository secret scan would flag.
@@ -55,6 +56,24 @@ describe("failure artifacts", () => {
     expect(stringLiterals(smoke, "const REDACT_REPLACEMENTS")).toEqual(
       stringLiterals(helper, "const REPLACEMENTS")
     );
+  });
+
+  test("a workflow root keeps artifacts in the workspace, local runs keep the temp directory", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "artifact-root-test-"));
+    const previous = process.env[ARTIFACT_ROOT_ENV];
+    try {
+      process.env[ARTIFACT_ROOT_ENV] = join(workspace, "failure-artifacts");
+      const runDir = await createRunDir("visual");
+      expect(runDir.startsWith(join(workspace, "failure-artifacts"))).toBe(true);
+      expect((await stat(runDir)).isDirectory()).toBe(true);
+    } finally {
+      if (previous === undefined) delete process.env[ARTIFACT_ROOT_ENV];
+      else process.env[ARTIFACT_ROOT_ENV] = previous;
+      await rm(workspace, { recursive: true, force: true });
+    }
+    const local = await createRunDir("visual");
+    expect(local.startsWith(tmpdir())).toBe(true);
+    await rm(local, { recursive: true, force: true });
   });
 
   test("page capture collects redacted errors and discards cleanly", async () => {

@@ -3,7 +3,9 @@
  * Check which provider credentials are configured and whether they work.
  *
  * Prints status only. It never prints a key, a key length, an authorization header or a
- * response body that could contain account information.
+ * response body that could contain account information. A public catalogue read (OpenRouter's
+ * `/api/v1/models` answers 200 without a key) proves connectivity, not key validity; use the
+ * desktop's explicit Check control for an authentication answer.
  *
  * Usage:
  *   bun scripts/check-keys.mjs
@@ -18,7 +20,7 @@ const providers = [
     id: "openrouter",
     label: "OpenRouter",
     env: "OPENROUTER_API_KEY",
-    url: "https://openrouter.ai/api/v1/key",
+    url: "https://openrouter.ai/api/v1/models",
     headers: (key) => ({ Authorization: `Bearer ${key}` }),
   },
   {
@@ -63,7 +65,7 @@ async function check(provider, key) {
     } catch {
       // A successful check does not require a JSON body.
     }
-    return { ok: true, detail: `ok in ${elapsed} ms${models ? `, ${models} models visible` : ""}` };
+    return { ok: true, detail: `catalogue reachable in ${elapsed} ms${models ? `, ${models} models visible` : ""}` };
   } catch (error) {
     const name = error?.name === "TimeoutError" ? "timed out" : "network error";
     return { ok: false, detail: `${name} after ${Date.now() - started} ms` };

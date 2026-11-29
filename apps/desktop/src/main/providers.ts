@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { once } from "node:events";
 import type { Catalogue } from "@ai-book-studio/core/providers/models";
 import { parseOpenRouterModels } from "@ai-book-studio/core/providers/catalogue";
-import { endpointFor, parseProviderModels } from "@ai-book-studio/core/providers/keys";
+import { authEndpointFor, endpointFor, parseProviderModels } from "@ai-book-studio/core/providers/keys";
 import { applyModelPreset } from "@ai-book-studio/core/providers/compatibility";
 import { providerById } from "@ai-book-studio/core/providers/registry";
 import type { CredentialVault } from "@ai-book-studio/core/providers/credentials";
@@ -253,7 +253,7 @@ export class ProviderService {
     if (secret.length < 8) {
       throw new ProviderError("invalid-request", "That key looks too short. Paste the whole key.", { provider: input.provider });
     }
-    const endpoint = endpointFor(input.provider, secret, input.baseUrl);
+    const endpoint = authEndpointFor(input.provider, secret, input.baseUrl);
     await this.request(endpoint.url, endpoint.headers, input.provider);
 
     const existing = (await this.vault.list()).filter((connection) => connection.provider === input.provider);
@@ -321,7 +321,7 @@ export class ProviderService {
 
   async test(connectionId: string): Promise<{ message: string }> {
     const credential = await this.requireCredential(connectionId);
-    const endpoint = endpointFor(credential.provider, credential.secret, credential.metadata?.baseUrl);
+    const endpoint = authEndpointFor(credential.provider, credential.secret, credential.metadata?.baseUrl);
     const response = await this.request(endpoint.url, endpoint.headers, credential.provider);
     await this.vault.touch(connectionId);
     if (credential.provider !== "openrouter") {

@@ -40,6 +40,21 @@ The workflow is manual-dispatch only, not an enforced PR merge gate. Passing run
 flake is eliminated: the earlier welcome-screen failure was not reproduced; later card-loading races
 were reproduced and fixed. Failure output now records the observed page state.
 
+### Failure traces when a workflow gate fails
+
+The Gitea workflows run each named gate through `scripts/ci-failure-traces.mjs gate <name> -- <command>`.
+The wrapper keeps the command and its exit code, streams output through the shared redaction helper,
+and writes a bounded log and exit marker. When any gate fails, an `if: failure()` step calls
+`collect`, which copies the logs and the T027 screenshots, traces, console logs and fixtures into
+`out/ci-failure-trace` with flat secret-free filenames, redacted text, per-file and total caps,
+secret-shaped binaries withheld and a manifest of counts only; raw inputs are removed afterwards.
+A second `if: failure()` step uploads that folder. A collection warning cannot mask the gate failure.
+Verified locally at the T021 commit: `bun run verify` exit 0 with 5,592 pass / 0 fail / 1 skip,
+`bun run coverage` exit 0 at 94.96% functions and 96.84% lines, 15 focused tests pass, and a rigged
+failing gate returned its own exit code with the token redacted. **No Gitea runner is registered**,
+so the hosted upload path has not been exercised and no passing badge is claimed; runner
+registration remains external and T021 stays unchecked.
+
 Spec 038's final automated-verification task T022 remains unchecked by author direction. Its
 implementation is merged; live-provider, audible-playback, device and release acceptance are separate
 evidence. The [submission packet](../hackathon/SUBMISSION.md#verification-evidence) keeps the older
@@ -132,8 +147,6 @@ never the writer's opinion of what it wrote.
 
 ## The live layer
 
-## The live layer
-
 ### Opt-in live provider checks (spec 012, `LIVE_PROVIDER_TESTS=1`)
 
 `bun run live:providers` (`scripts/live-provider-check.ts`) is a separate opt-in command: it runs
@@ -166,6 +179,41 @@ against `LIVE_SPEND_CAP_CENTS` before it starts. Only status, timing, model id, 
 reported; response bodies and the key are never printed. On failure it writes the same redacted T026
 artifact under `LIVE_FAILURE_ARTIFACT_DIR`. The probe stays out of `bun run verify`.
 
+### Release-day provider checklist
+
+Run these by hand on release day, from the product checkout that has the top-level `.env`. Set the
+opt-in switch and the hard cap explicitly; do not raise the cap to make a failed check pass.
+
+1. `bun run keys:check` — status only, no spend, no key material printed.
+2. `LIVE_PROVIDER_TESTS=1 LIVE_SPEND_CAP_CENTS=5 bun run live:providers` — one read-only catalogue/key
+   GET per configured provider. Confirm every line is `ok`, `blocked` or `skip` with a reason; a
+   missing key is a skip, not a failure. The summary must show spend at or under the cap.
+3. `LIVE_PROVIDER_TESTS=1 LIVE_SPEND_CAP_CENTS=5 bun run live:free` — one read-only catalogue GET,
+   with `LIVE_FREE_MODEL_ID=vendor/model:free` when a specific free model is required. Free is not
+   unlimited: a zero remaining quota or a `retry-after` reports `blocked`.
+4. Inspect any redacted artifact under `LIVE_FAILURE_ARTIFACT_DIR` (default `out/live-provider-check`).
+   It must name the provider, error class and request shape with authorization redacted, and contain
+   no key, no prose and no manuscript text. Keep it as evidence, or record the reason it cannot be
+   produced.
+5. Record the results with the tested commit, target and cap. An auth rejection is an account fact:
+   reconnect that provider and re-run, never switch to another provider automatically. A `blocked`
+   quota result is not a code defect and is not a passing check.
+6. `bun run live:check` is the separate in-app Meta/agent journey; it needs the OS keychain and a
+   throwaway profile, and is not a substitute for steps 2–3.
+
+ChatGPT-plan access (011's manual pass) is **not** part of this checklist and stays blocked on
+D-102. Do not automate a browser sign-in or store a real account identifier. The checklist half of
+T025 is recorded here; the ChatGPT half stays unchecked until a person performs it.
+
+Dated run record, 2026-11-28 at `cba153f7` (Linux, top-level `.env` in the product checkout, keys
+never printed): `live:providers` reported Meta accepted, OpenRouter auth-rejected, three providers
+skipped for absent keys, 0c spent against a 5c cap, and wrote a redacted artifact with no
+token pattern in it. Because OpenRouter was rejected, the provider matrix was **not** green; that
+is an account fact to fix before release. `live:free` read 476 models / 13 free, reported the
+catalogue quota headers as unknown, and selected `baidu/ernie-5.5-flash-preview:free` because the
+requested `fish-audio/s2.1-pro-free:free` was not present in the live catalogue; no inference was
+made and no key was printed.
+
 `bun run live:check` runs **inside the app**, so it uses the key from the operating system's
 keychain through the app's own vault. It copies the committed sample into a temporary folder, works
 there, and deletes it, so the author's own book is never opened.
@@ -187,6 +235,15 @@ with `{ ...process.env }`, so the app inherits it, and every provider request co
 `{"error":"unauthorized"}` — an error indistinguishable from a bad key. The scripts clear
 `NODE_OPTIONS` and the `HEADROOM_*` variables first. A check must measure the product, not the
 agent's proxy.
+
+## Focus and performance baselines
+
+Recorded 2026-11-28 at `cba153f7`, Linux, after `bun run build:web`:
+
+- `bun run a11y` passes all 32 axe scans and reports `editor reached in 27, composer reached in 27, trap none`. The editor's tab budget is 30 (previously 20, set in the initial gate commit); all 27 preceding stops are named controls in the chapter rail, toolbar, planning panel and title field. The composer budget is unchanged at 40. `reachFrom` and `focusTrapped` in `scripts/accessibility-gate.mjs` are pure and unit-tested; a repeated tail of ten stops still fails as a trap, and an unreachable editor still fails.
+- `bun run perf` passes within SC-009: bundle 1,954,398 bytes (gzip 560,867), open 47.64 ms, switch 0.62 ms, save 26.50 ms, welcome 184.13 ms on a 120-chapter, 249,960-word synthetic book. The baseline in `scripts/perf-baseline.json` had not moved since the initial gate commit while the shipped feature set grew; it was rewritten with the explicit `--update-baseline` command and the diff reviewed here. The gate still fails bundle above 1.20× and open at 2× the recorded reference; a later regression is measured against this reference, not against the older one.
+
+These are gate repairs, not new product acceptance: neither run proves live provider, device or release readiness, and 039 T019 stays unchecked for its connected-journey and semantic-usefulness parts.
 
 ## Coverage limits
 

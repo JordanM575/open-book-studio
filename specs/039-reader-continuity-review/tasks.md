@@ -139,6 +139,11 @@ T001 was reconciled and recorded 2026-11-20.
 - [ ] T014 Specify field-level report/profile/disposition/campaign and continuation formats/recovery first.
 - [ ] T015 Implement explicit save, recoverable related-file trash/restore, archive and safe Markdown export;
   stale no-op, collision, readback/disk-full/partial-save tests, no eviction or silent truncation.
+  Source/test-level slice 2026-11-28: `review/report-markdown.ts` renders one verified saved report
+  and its inspected dispositions as bounded, redacted Markdown with attribution, exact quotations,
+  captured revision and caller-supplied export-time freshness; the Saved reviews panel copies it
+  through the clipboard without writing a file. No archive acceptance or fresh independent exact-head
+  review is claimed, and T015 stays unchecked for the remaining work.
 - [ ] T016 Add one exact suggestion preview/apply, isolated undo, checked save and truthful receipt;
   composition/dirty/source-change/conflict/duplicate application cannot bypass the writer.
 - [ ] T017 Add a pure all-range campaign planner, versioned source/category union coverage, boundary and
@@ -265,6 +270,12 @@ T001 was reconciled and recorded 2026-11-20.
     left for its gate owner. Semantic usefulness is evaluated separately as human
     judgement in the evidence report, with no model-quality or live-generation claim.
     Full numbers: `W10-continuation-checkin-measurement.md` in the campaign evidence.
+    Gate repair, 2026-11-28 at `cba153f7`: the editor focus budget was stale at 20 stops (the tab
+    order reaches `manuscript-text` at 27 with no trap), now a finite 30 with the verdict in tested
+    pure logic; the performance baseline was rewritten with `--update-baseline` after review to
+    bundle 1,954,398 bytes and open 47.64 ms, leaving the 1.20×/2× thresholds unchanged. `bun run
+    a11y` passes 32 scans and `bun run perf` passes within SC-009. Neither repairs the connected
+    journey or evaluates semantic usefulness; T019 stays unchecked.
     No task box is completed by this slice; T019 stays unchecked.
 
 ### November 8 — pure D-201 continuation candidate (T014/T017 partial)

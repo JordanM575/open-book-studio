@@ -154,8 +154,14 @@ tasks rather than interface-blocked. T039 remains blocked on D-101.
 
 ## Phase 9 — Verification and documentation
 
-- [ ] T040 Add opt-in live checks behind `LIVE_PROVIDER_TESTS` and `LIVE_SPEND_CAP_CENTS`, one per
+- [x] T040 Add opt-in live checks behind `LIVE_PROVIDER_TESTS` and `LIVE_SPEND_CAP_CENTS`, one per
   provider, printing status and model count only.
+  Superseded duplicate, reconciled 2026-11-28: this requirement is implemented by spec 012 T024
+  (merged #156, #158, #160) in `scripts/live-provider-check.ts` and `scripts/live-free-model.ts`,
+  with the pure logic and tests in `packages/core/src/providers/live-check.ts` and
+  `packages/core/tests/live-check.ts`. A real opt-in run at `cba153f7` confirmed one read-only call
+  per configured provider, absent keys skipped, status and model counts printed, a 5c hard stop and
+  a redacted failure artifact. T041's manual connection pass stays separate and open.
 - [ ] T041 Run the manual pass: connect OpenRouter, restart, send a turn, check usage, remove the
   connection, confirm the secret is gone and the library contains nothing.
 - [x] T042 Update `docs/DECISIONS.md` (D-104, D-105, D-116 status and evidence), `docs/FORMAT.md` for

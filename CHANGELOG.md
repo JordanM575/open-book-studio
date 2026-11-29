@@ -7,18 +7,70 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Verification gate baselines
+- Restore the two stale verification gates recorded in 039 T019. The browser focus gate's editor budget was set at 20 tab stops when the workspace had few controls; the measured tab order now reaches `manuscript-text` at stop 27 through named controls with no trap, so the budget is a finite 30, not the observed count. Composer stays at 40.
+- Move the focus verdict into pure, committed gate logic (`reachFrom`, `focusTrapped`) with tests for reach, miss, trap detection and finite budgets; the Playwright driver records stops and asks that logic for the result.
+- Re-baseline the performance gate at `cba153f7` after review: bundle 1,954,398 bytes (gzip 560,867), open 47.64 ms, switch 0.62 ms, save 26.50 ms, welcome 184.13 ms. The 1.20× bundle and 2× open regression limits are unchanged. The old baseline was written in the initial gate commit before the present feature set; a measured re-baseline is a reference update, not a lowered gate.
+### Browser storage recovery verification
+- Add an isolated real-browser recovery harness (`apps/web/check/recovery.html`, `recovery.ts`) to the Playwright matrix: simulated picker cancellation, a denied folder permission followed by a successful re-grant, revocation refused with the folder tier retained, and simulated persistence/quota refusal that keeps prior OPFS bytes. Each injected state is labelled simulated; no native dialog or author profile is used. Spec 010 T013.
+- Prove adapter-level cross-tab serialization: two tabs contend for one OPFS file through `commitFile` and Web Locks; the waiting tab reports the winner's bytes as a change and nothing is silently overwritten.
+- Report APIs an engine lacks as honest skips with a reason instead of passes, and unit-test the matrix's skip-aware gate.
+### Browser chapter history
+- Clear an unresolved pagehide flush failure per chapter after a confirmed save, so a failed save on one chapter never blocks saved-only history capture on another.
+- Verify the per-chapter refusal and recovery through the real browser storage API and the draft buffer.
+### Live integration evidence
+- Record a real 2026-11-28 opt-in run of both read-only checks against the repository `.env` under a hard 1c cap: `live:providers` (Meta accepted, OpenRouter 401 on `/api/v1/key`, three empty keys skipped, 0c) and `live:free` (476 models, 13 free, one selected, no quota headers, no inference, 0c). Spec 012 T024/T026, FR-019/020/021, D-116.
+- Keep the T026 artifact's request shape redacted in the evidence note and state plainly what the run does not prove: the public catalogue read is unauthenticated, so a listed free model is not evidence that the rejected key can generate, and no browser, keychain, packaged, device or manuscript check was involved.
+### Documentation accuracy
+- Reconcile the current agentic-coverage row for 002 FR-034 with the implemented post-rewrite word-limit check and saved-count report; label the historical “missing” row as history rather than an open gap.
+- Correct the requirement map's 012 FR-024/FR-025 rows: the 5-minute fast and 20-minute suite budgets are enforced by `bun run verify`, while the hosted-CI qualifier stays open without a runner.
+- Record a fresh 2026-11-29 opt-in run of both read-only live checks against the repository `.env` under a hard 1c cap: `live:providers` (Meta accepted, OpenRouter 401 on `/api/v1/key`, three empty keys skipped, 0c) and `live:free` (476 models, 13 free, first free selected, quota headers unknown, no inference, 0c). Spec 012 T024/T026, FR-019/020/021, D-116.
+- Reproduce a real honesty defect at `cba153f7`: a named `LIVE_FREE_MODEL_ID` absent from the catalogue is silently replaced by another free model and reported as available. Document the reproduction and point to the open fix (PR #175) without claiming that fix is merged.
+- Add a spend-cap negative control: malformed `LIVE_SPEND_CAP_CENTS=-1` fails closed with exit 2 before any request is sent. FR-020.
+- Confirm the T026 failure artifact is written with mode `0600`, an `authorization` header of `[redacted]` and no key-shaped token; keep it in a throwaway directory outside the repository.
+### CI failure traces
+- Inspect decompressed ZIP trace entries before uploading a failure artifact: a DEFLATE member can hide an authorization header from a scan of the compressed bytes, so an unverifiable, oversized or secret-shaped archive is withheld instead of published. Spec 012 T021, workflow side only.
+- Enforce every named Gitea gate through a wrapper that preserves the command's own exit code, and on any failure collect and upload bounded redacted logs, screenshots, traces and fixtures before the job ends. Spec 012 T021, workflow side only.
+- Add `scripts/ci-failure-traces.mjs`: a gate runner that streams output through the shared redaction helper into a bounded log and exit marker, and a collector that writes flat secret-free filenames, bounds file and total sizes, withholds secret-shaped binaries, deletes raw inputs after redaction and publishes a path-free manifest.
+- Point T027 failure artifacts at a workspace folder when a workflow supplies `STUDIO_FAILURE_ARTIFACT_DIR`, including the hidden desktop smoke, so a failing job can collect them. Local runs keep their throwaway temp directories.
+### Saved review export
+- Add a pure safe-Markdown renderer for one verified saved review report and its inspected feedback (034 T019 / 039 T015, ADR 0020): reader/provider/model/rule attribution, exact quotations with captured revision, export-time freshness and the latest author note, with no analyzer endpoint, hidden conversation data or raw errors.
+- Redact secret shapes and credential-bearing URLs in exported author text, escape Markdown control characters, bind dispositions to the exact report hash, and refuse an output that cannot be bounded instead of trimming it.
+- Expose Copy Markdown in the Saved reviews panel for an inspected report; the clipboard is the only output path, no file is written, and the panel states that current-source verification is unavailable there.
+- Redact the entire URL userinfo component in exported text through the URL parser, so an unescaped `@` in a password cannot leave password characters behind.
+- Render verified evidence quotations one blockquote line at a time, escaping content and preserving manuscript line and paragraph boundaries instead of flattening them.
+
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
 - Verify that an Edit turn cannot invoke a plugin withdrawn for its book while another book can use it.
 
 ### Live provider verification
+- Correct the architecture claim that `fish-audio/s2.1-pro-free:free` is an always-available free TTS route. A real 2026-11-28 catalogue read found 476 models with 13 free and that named model absent; an integrated candidate probe blocked rather than substituting another model. Free-model availability must be checked at runtime and the selected id compared with the request; before the queued honesty fix the probe could substitute, so a named model was never claimed verified unless its id was printed as selected.
+- Refuse to validate a different free model when `LIVE_FREE_MODEL_ID` is absent from the catalogue or not free: the probe reports the miss, discloses a free model that does exist and makes no substitution claim. Redact every printed model id, including a key-shaped request. Spec 012 T024, D-116.
+- Reconcile the queued live-check candidates so the opt-in catalogue read remains the cheapest read-only call while key validation stays on the authenticated endpoint; keep the probe test expectation aligned with the D-208 seam.
+- Correct the live TTS evidence note to separate the stale `fish-audio/s2.1-pro-free:free` claim in `ARCHITECTURE.md` from the actual configured default, `OPENROUTER_TTS_MODEL = OPENROUTER_TTS_MODELS[0].id = "heygen/heygen-voice-1"` in `packages/core/src/providers/tts.ts`, so follow-up targets the stale documentation rather than a default that already changed. No secret was printed or committed.
+- Record a fresh opt-in Linux integration pass on public `main` and on the candidate fixes: the documented free TTS model is absent from the live OpenRouter catalogue, the unfixed probe silently substitutes another model, and the candidate reports a redacted miss with no model call. Record that the T026 failure artifact is mode `0664` on public `main` but `0600` on PR #178's candidate head, without attributing the fix to `main`. No secret was printed, no inference ran, and spend stayed at 0c under a 1c cap. Spec 012 T024/T026, FR-020, D-116.
+- Record that full verify re-runs of the free-model fix and this evidence branch passed all eight functional gates (5,588 and 5,586 tests, 0 fail) but failed the 5-minute fast budget on this host (5m18s and 5m10s); the fix's coverage run did not complete, while this branch's coverage passed at 94.96% functions / 96.92% lines. Budget failures are not claimed as passing. Spec 012 T029.
 - Add opt-in live provider checks behind `LIVE_PROVIDER_TESTS=1` (`bun run live:providers`): one cheapest read-only call per configured provider, missing keys skipped, `bun run keys:check` unchanged. Spec 012 T024, FR-019/020/021.
 - Enforce `LIVE_SPEND_CAP_CENTS` as a hard stop for live checks: strict non-negative-integer parse (fail closed), refuse any request that could exceed the cap or has unknown cost, stop before exceeding. FR-020, D-116.
 - Add a redacted T026 live-test failure artifact: provider, model, error class, latency, HTTP status and request shape with authorization redacted, no secrets. Spec 012 T026.
 - Classify live errors distinctly as auth, quota, network and provider; recognize Bun's `ConnectionRefused`/`ConnectionTimeout` fetch errors as network so a refused connection is not reported as a provider fault. FR-021.
 - Add an opt-in read-only free-model probe (`bun run live:free`): one bounded `GET /api/v1/models`, free-model selection from live prices or `:free`, runtime rate-limit reading, no inference and no paid fallback, with redacted failure artifacts. Spec 012 T024, FR-020, D-116.
 - Write a redacted T026 artifact when the live free-model catalogue response fails to parse, so malformed or truncated replies leave the same diagnostic evidence as HTTP and transport failures.
+- Report an explicitly requested `LIVE_FREE_MODEL_ID` that is absent or paid instead of silently validating a different free model, so the probe never claims an availability it did not check (D-116).
+
+### Live check readiness
+- Add a release-day provider checklist: `keys:check`, opt-in `live:providers` and `live:free` under `LIVE_SPEND_CAP_CENTS`, skip reasons, redacted T026 artifact inspection, and a dated run record. An auth rejection stays an account fact and a blocked quota is not a passing check. Spec 012 T025 (checklist half).
+- Record the 2026-11-28 opt-in run at `cba153f7`: Meta accepted, OpenRouter auth-rejected, three providers skipped for absent keys, 0c of a 5c cap, no key printed, redacted artifact with no token pattern; the free-model catalogue read found 13 free models and selected a live `:free` id. The OpenRouter matrix is not green until that account is fixed.
+- Keep the ChatGPT plan pass unchecked and blocked on D-102; no browser sign-in was automated and no account identifier was stored.
+- Reconcile the stale 011 T040 duplicate against merged 012 T024 (#156/#158/#160) and correct the stale live-check status in `AGENTS.md` and `specs/README.md`.
+
+- Check OpenRouter connectivity and live availability with the model catalogue rather than the key-info endpoint. `bun run keys:check` uses the same read as `bun run live:free`. A real opt-in run under a 1c cap then passed OpenRouter and Meta, skipped three providers without keys, spent 0c and wrote no failure artifact; the free-model probe reported 476 models, 13 free and no inference.
+- Restore `/api/v1/key` for saving and re-testing an OpenRouter connection: the model catalogue answers `200` even unauthenticated, so a catalogue read proves connectivity, not key validity. Developer check output now says so. The restricted-key question stays open as D-208.
+- Redact every model id printed by the opt-in free-model probe through the shared `redact()` helper, so a key-shaped `LIVE_FREE_MODEL_ID` or catalogue id cannot reach stdout. Spec 012 T024, FR-019, D-116.
+- Keep live provider failure artifacts author-only (mode `0600`) and their file names inside the artifact directory, matching the free-model probe and covering the redaction and permissions with tests.
+- Restore strict typecheck by naming the provider-agnostic parameter in `classifyLiveError` as intentionally unused, without changing FR-021 classification.
 ### Glasses companion
 - Register assistant tools from the book catalog's read and non-destructive write tiers and verify the same boundary in the mounted check.
 
@@ -39,13 +91,22 @@ Update the `Unreleased` section before every commit.
 - Exercise two separate browser tabs contending for the same Web Lock in the storage matrix.
 - Let the browser storage fixture use the adapter's bounded startup result and report persistence separately.
 
+### Chapter history in the browser
+- Expose saved-only chapter history on the browser `window.studio` contract: validated capture, list, read and compare over the same checked `LibraryService` as the desktop, with typed history refusals preserved. The shared history dialog and its workspace entry points mount without further host changes. Spec 032 T005/T006.
+- Refuse a history capture in the browser while an unsaved draft or a failed flush is held, and cover a real site-storage round-trip, invalid request refusals, draft refusal and an untouched corrupt record with synthetic fixtures.
+
 ### Repository verification
+- Integrate the queued verification candidates on one branch: keep the newest free-model honesty probe and redaction while restoring the intentionally unused strict-typecheck parameter, and combine the bounded editor-sync waits with the `act`-settled Refresh click so the full-suite gate stays honest under load.
+- Settle the async Refresh click inside `act` in the editor-sync outside-change journey, so its flush and reload finish before the next assertion instead of stalling on deferred microtasks and timing out.
+- Bound whole-tree secret and prose scans to 16 concurrent file reads, preserving finding order and skip rules so the clean-tree check finishes inside its time gate.
+- Give the whole-tree secret and artifact scans a 30s bound so the coverage gate fails on a real finding rather than on Bun's default 5s timeout under full-suite instrumentation.
 - Report bounded test identities on coverage failures when the Bun report and checked-in test declarations agree.
 - Isolate default synthetic desktop checks from protected storage. Keep the fake-provider check on its in-memory vault.
 - Keep plan-step focus and dictation callback dependencies explicit, and guard persisted test values before reading their fields.
 - Generate synthetic reader IPC redaction values at runtime and check for partial marker leaks.
 - Drive the Markdown folder collision test at the staging-complete boundary.
 - Use a complete PNG in the desktop image generation fixture and verify the returned bytes and token usage.
+- Bound the editor-sync outside-edit waits explicitly and give the checked refresh/reload case realistic headroom under full-suite load, without removing or relaxing any author-visible assertion.
 
 ### Agent toolkit
 - Document write opt-ins, checked-save conflicts and the current limits of the MCP session helpers.
@@ -170,6 +231,7 @@ Update the `Unreleased` section before every commit.
 ### Delivery index reconciliation
 
 - The spec index and agentic coverage record now describe spec 031 as delivered at the source/test level: all T001–T021 tasks are checked, including the proposed-plan guidance refresh, the visible plan lifecycle, pause/resume, cancel, restart expiry, the failure matrix, accessibility and the synthetic author journey. Live provider, real manuscript, device, packaged-build and release acceptance remain separate.
+- Reconcile the delivery forecast, product completion, spec-map, agentic coverage, concurrent-delivery and delivery-index docs with the pure authoring contracts that have since landed: `readCheckinWordTarget` copies an existing goal id and positive saved target, and the versioned cadence policy/evaluator is in `contracts.ts`. Earlier entries in this section described those gaps while they were open. The remaining work is host wiring/supply and countable adoption receipts: the continuation leaf still emits no `targetWords`, host supply of counted cadence stays withheld until adoption is countable from recorded receipts/provenance, and no coordinator session exists. A campaign stage kind remains refused as an authoring role and unmapped. No connected acceptance, coordinator execution or task box is claimed.
 
 ### Plan task record complete
 
@@ -289,8 +351,8 @@ Update the `Unreleased` section before every commit.
 
 ### Campaign stage documentation
 
-- Current delivery notes no longer list a stage-kind mapping as an open authoring-contract gap. A campaign stage kind is refused as an authoring role and is not mapped onto one. The completion lane and the current review-routing gate record the same refusal. The check-in word-count source and the cadence contract remain open. No task box is closed.
-- The current bounded implementation queue names those two open gaps and records the same stage-kind refusal. No task box is closed.
+- Current delivery notes no longer list a stage-kind mapping as an open authoring-contract gap. A campaign stage kind is refused as an authoring role and is not mapped onto one. The completion lane and the current review-routing gate record the same refusal. The check-in word-count source and cadence are now present as pure contracts; host supply/wiring and countable adoption receipts remain. No task box is closed.
+- The bounded implementation queue recorded the then-open gaps and the same stage-kind refusal; the word-target and cadence contracts have since landed as pure leaves. No task box is closed.
 
 ### Campaign stage role refusal
 

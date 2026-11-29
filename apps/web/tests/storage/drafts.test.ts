@@ -119,6 +119,39 @@ describe("BrowserDraftBuffer", () => {
     expect(drafts.needsAttention).toBe(true);
   });
 
+  test("an unresolved flush failure is tracked per chapter and cleared by a confirmed save", async () => {
+    const drafts = buffer();
+    drafts.set(draft());
+    drafts.set(draft({ chapterId: "chapter_test000002", content: "second" }));
+
+    await drafts.flush(async (input) => {
+      if (input.chapterId === "chapter_test000001") throw new Error("permission-required");
+      return CONFIRMED;
+    });
+
+    expect(drafts.chapterNeedsAttention("book_test000001", "chapter_test000001")).toBe(true);
+    expect(drafts.chapterNeedsAttention("book_test000001", "chapter_test000002")).toBe(false);
+    expect(drafts.chapterNeedsAttention("book_test000002", "chapter_test000001")).toBe(false);
+
+    drafts.confirm("book_test000001", "chapter_test000001", "text");
+    expect(drafts.chapterNeedsAttention("book_test000001", "chapter_test000001")).toBe(false);
+    expect(drafts.size).toBe(0);
+  });
+
+  test("a conflict marks only its chapter unresolved until the author saves it", async () => {
+    const drafts = buffer();
+    drafts.set(draft());
+
+    await drafts.flush(async () => CONFLICT);
+
+    expect(drafts.chapterNeedsAttention("book_test000001", "chapter_test000001")).toBe(true);
+    // A conflict flush drops the held draft, but the chapter is still not the saved one.
+    expect(drafts.get({ bookId: "book_test000001", chapterId: "chapter_test000001" })).toBeNull();
+    // A later confirmed save clears the marker even though no draft is held any more.
+    drafts.confirm("book_test000001", "chapter_test000001", "text");
+    expect(drafts.chapterNeedsAttention("book_test000001", "chapter_test000001")).toBe(false);
+  });
+
   test("a failed draft does not stop the other drafts from being written", async () => {
     const drafts = buffer();
     drafts.set(draft());

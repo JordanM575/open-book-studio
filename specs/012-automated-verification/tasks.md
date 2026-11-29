@@ -203,6 +203,43 @@ results and Linux job evidence. Older task-local counts below remain evidence of
 - [ ] T021 Register a Gitea runner, enforce the named gates on merge requests and upload failure traces,
       screenshots, logs and fixtures with redaction. Until this lands, local `bun run verify` is the
       source of truth and the README makes no passing-badge claim.
+      **Workflow-side evidence, verified at implementation commit
+      `3b5a150a6a3a251798ab88bc7ebc620361765aad` (base `cba153f7bbd6bc8d8e931bd2b69323946539d447`);
+      this evidence line was folded into the same conventional commit afterwards, so the PR head is
+      reported in the PR and final report rather than named here:**
+      both `.gitea/workflows/verify.yml` and `release.yml` wrap every named gate — build-info, lint,
+      typecheck, tests, quarantine, waiver, coverage, desktop-build, web-build, security, browser,
+      a11y, visual, smoke and release — in `node scripts/ci-failure-traces.mjs gate <name> -- <the
+      unchanged command>`. The wrapper streams through `redactLine`, keeps a bounded redacted log
+      and an exit-code marker, and exits with the command's exact code, so a failing gate still fails
+      the job. `if: failure()` steps run `collect` and `actions/upload-artifact@v4` on
+      `out/ci-failure-trace`; filenames are flat and secret-free, text is redacted and bounded,
+      secret-shaped binaries are withheld, raw inputs are removed after redaction, and `index.json`
+      holds counts only — no paths, values or manuscript prose. `STUDIO_FAILURE_ARTIFACT_DIR` routes
+      T027 artifacts (and the hidden desktop smoke's screenshot/console log) into the workspace for
+      collection; unset, all of that stays local in the temp directory. Gates, thresholds and ledgers
+      are unchanged: no check is waived or lowered.
+      Verified on this tree: `bun run verify` exit 0 — 5,592 pass, 0 fail, 1 skip, quarantined 0,
+      all eight gates ok, budget `within 5m00s fast / 20m00s suite (total 3m28s, suite 3m19s)`;
+      `bun run coverage` exit 0 — functions 94.96% (floor 85%), lines 96.84% (floor 92%) over 375
+      repository files; focused `bun test apps/desktop/tests/ci-failure-traces.test.ts
+      apps/desktop/tests/failure-artifacts.test.ts apps/desktop/tests/headless-environment.test.ts`
+      — 15 pass, 0 fail; `bun run lint` and `bun run typecheck` exit 0. Negative control: a wrapped
+      gate that prints a bearer token and exits 7 returned exit 7, log and stream showed
+      `Bearer [redacted]`, and the collector exited 0 with one redacted artifact and one marker.
+      Both workflow YAML files parsed with PyYAML `safe_load`; `verify` has 3 jobs and `release` 1,
+      each with exactly one `if: failure()` collect step and one `if: failure()` upload step.
+      **Limit:** no Gitea runner is registered, so runner registration is external infrastructure,
+      this task stays unchecked and the hosted upload path was never exercised. The registered Gitea
+      instance must provide an artifact backend that accepts the v4 action; until a real run exists
+      this is configuration readiness, not a passing hosted gate.
+      Follow-up after Codex review: ZIP traces are now accepted only when every local member can be
+      bounded, decompressed and redaction-checked; a DEFLATE member carrying a bearer token is
+      withheld even though its compressed bytes look harmless, and malformed or streaming-descriptor
+      archives are withheld rather than partially verified. Focused `bun test
+      apps/desktop/tests/ci-failure-traces.test.ts` and `bun run typecheck` pass on the follow-up
+      tree; full `bun run verify` PASS at the follow-up head with 5,593 pass, 0 fail, 1 skip, and
+      `bun run coverage` at or above the 85%/92% floors.
 - [x] T022 Add lint, coverage, browser E2E, desktop smoke, accessibility, visual and security to the
       required merge/release gate list; make a waiver name a reason, owner and expiry. Current
       evidence: `.gitea/workflows/verify.yml` now gates the verify job on lint (added T002),
@@ -256,6 +293,12 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       - `library:importLegacy` passes the backup's text to `importLegacyBackup`, whose parser expects
         the parsed object, so every desktop backup import is refused as not a backup.
 
+      Both findings are historical and no longer reproduce: `DesktopCredentialVault.status()` now
+      awaits a bounded availability answer (`apps/desktop/src/main/credentials.ts`), and
+      `importLegacyBackup` parses file text through `exportFrom`
+      (`apps/desktop/src/main/legacy-import.ts`). IPC tests cover a real backup on disk and damaged
+      text. The notes above are kept only as the record of what that verification run found.
+
 ## Phase 6 — Live providers
 
 - [x] T024 Add opt-in live checks behind `LIVE_PROVIDER_TESTS`, one cheapest read-only call per
@@ -263,7 +306,8 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       classify auth, quota, network and provider errors separately.
       Current evidence: `scripts/live-provider-check.ts` (`bun run live:providers`; runs only when
       `LIVE_PROVIDER_TESTS=1`; one keyed GET on each configured provider's cheapest read-only
-      catalogue/key endpoint via `endpointFor`; no model called, nothing written to any provider;
+      catalogue endpoint via `endpointFor` — `/models` for every non-local provider; no model called,
+      nothing written to any provider;
       `bun run keys:check` stays the separate no-spend status command; keys read from the environment,
       never printed/logged/copied/persisted). Pure logic in `packages/core/src/providers/live-check.ts`
       (`providerSources`/`readProviderConfig` per `ProviderId`, `liveTestsEnabled`, `parseSpendCapCents`,
@@ -282,8 +326,26 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       (D-116 forbids treating inference as zero-cost). A real opt-in run against the repo `.env`
       under a 1c cap recorded Meta accepted, OpenRouter auth-rejected, three providers skipped,
       0c spent, with a redacted artifact and no key material in logs or artifacts.
+
+      Real opt-in run, 2026-11-28 (repo `.env`, `LIVE_SPEND_CAP_CENTS=1`, throwaway artifact dir):
+      `bun run live:free` read `/api/v1/models` successfully (476 models, 13 free, 0c, no inference),
+      while `bun run live:providers` reported OpenRouter `auth` at `/api/v1/key` with the same key.
+      This established a false negative, not a bad key: key-info is a separate OpenRouter permission.
+      The cheapest read-only **developer check** now uses the model catalogue for every non-local
+      provider and reports connectivity only: OpenRouter answers `/api/v1/models` with `200` even
+      unauthenticated, so a catalogue read cannot prove that a key is valid (D-208). The product's
+      save/re-test path keeps `/api/v1/key` for authentication; the redacted artifact recorded the
+      earlier false-negative endpoint and is retained as diagnostic evidence. After the check fix, the same opt-in run
+      recorded 2 passed (OpenRouter, Meta), 3 skipped (no key), 0 blocked, 0 failed, 0c / 1c cap,
+      no failure artifact, and the free catalogue still reported 476 models / 13 free.
 - [ ] T025 Record the manual ChatGPT plan pass and the release-day provider checklist; do not automate a
       browser session or store a real account identifier.
+      Partial evidence, 2026-11-28: the release-day provider checklist is recorded in
+      `docs/TESTING.md#release-day-provider-checklist`, with a dated opt-in run at `cba153f7`
+      (Meta accepted, OpenRouter auth-rejected, three skips, 0c of 5c, redacted artifact, free-model
+      catalogue read). The **ChatGPT plan pass remains open**: D-102 is Researching, no licence,
+      eligibility answer or account id is recorded, and no browser session was automated. This box
+      stays unchecked until that human pass is recorded.
 - [x] T026 Add a live-test failure artifact showing the provider, model, request shape with authorization
       redacted, latency and error class.
       Current evidence: `LiveFailureArtifact` (`packages/core/src/providers/live-check.ts`) written by

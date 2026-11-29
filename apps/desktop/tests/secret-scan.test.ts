@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -15,6 +15,12 @@ import {
 } from "../../../scripts/submission-check";
 
 const root = resolve(import.meta.dir, "../../..");
+
+// These two checks read every tracked file and every present build artifact. Under
+// `bun test --coverage` the whole suite shares one process, so instrumentation and competing
+// file I/O make Bun's default 5s timeout too short. Give the real scans room to finish; a
+// finding still fails the test, so this only removes a false failure, not a check.
+const TREE_SCAN_TIMEOUT_MS = 30_000;
 
 // Every fixture below is assembled at runtime so this file never contains a key-shaped
 // string or a pasted prose block that the scan itself would flag.
@@ -78,6 +84,49 @@ describe("secret and manuscript scan", () => {
     expect(problems[0]).not.toContain(body);
   });
 
+  test("secret findings stay in tracked order across parallel chunks", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "scan-order-"));
+    const { body, value } = fakeKey();
+    const names: string[] = [];
+    const leaking = new Set<string>();
+    for (let index = 0; index < 40; index += 1) {
+      const name = `file-${String(index).padStart(2, "0")}.txt`;
+      const content = index % 2 === 0 ? `token=${value}\n` : "A short note.\n";
+      writeFileSync(join(dir, name), content);
+      names.push(name);
+      if (index % 2 === 0) leaking.add(name);
+    }
+    const tracked = names.slice().reverse();
+    const problems = await scanTrackedSecrets(dir, tracked);
+    const expected = tracked
+      .filter((name) => leaking.has(name))
+      .map((name) => `${name}: possible OpenRouter/OpenAI-style key`);
+    expect(problems).toEqual(expected);
+    for (const problem of problems) expect(problem).not.toContain(body);
+  });
+
+  test("secret scan skips unreadable and oversized files without losing order", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "scan-skip-"));
+    const { body, value } = fakeKey();
+    writeFileSync(join(dir, "first.txt"), `token=${value}\n`);
+    writeFileSync(join(dir, "last.txt"), `token=${value}\n`);
+    writeFileSync(join(dir, "huge.txt"), `token=${value}${"x".repeat(2_000_001)}\n`);
+    mkdirSync(join(dir, "folder.txt"));
+    const problems = await scanTrackedSecrets(dir, [
+      "first.txt",
+      "folder.txt",
+      "huge.txt",
+      "credentials.json",
+      "last.txt"
+    ]);
+    expect(problems).toEqual([
+      "first.txt: possible OpenRouter/OpenAI-style key",
+      "forbidden tracked path: credentials.json",
+      "last.txt: possible OpenRouter/OpenAI-style key"
+    ]);
+    for (const problem of problems) expect(problem).not.toContain(body);
+  });
+
   test("catches an emitted source map and a secret bundle in one artifact dir", async () => {
     const dir = mkdtempSync(join(tmpdir(), "scan-artifacts-"));
     const { body, value } = fakeKey();
@@ -110,11 +159,33 @@ describe("secret and manuscript scan", () => {
     ]);
   });
 
+  test("prose findings stay in tracked order across parallel chunks", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "scan-prose-order-"));
+    const names: string[] = [];
+    const pasted = new Set<string>();
+    for (let index = 0; index < 40; index += 1) {
+      const name = `code-${String(index).padStart(2, "0")}.ts`;
+      const content = index % 3 === 0 ? `${storyLines(14).join("\n")}\n` : `const value = ${index};\n`;
+      writeFileSync(join(dir, name), content);
+      names.push(name);
+      if (index % 3 === 0) pasted.add(name);
+    }
+    writeFileSync(join(dir, "chapter.md"), `${chapterFile()}\n`);
+    const tracked = ["chapter.md", ...names.slice().reverse()];
+    const expected = [
+      "chapter.md: chapter-format file outside the sample corpus",
+      ...tracked
+        .filter((name) => pasted.has(name))
+        .map((name) => `${name}: pasted prose block in a code file`)
+    ];
+    expect(await proseProblems(dir, tracked)).toEqual(expected);
+  });
+
   test("the repository tree is clean", async () => {
     const tracked = trackedFiles(root);
     expect(await scanTrackedSecrets(root, tracked)).toEqual([]);
     expect(await proseProblems(root, tracked)).toEqual([]);
-  });
+  }, TREE_SCAN_TIMEOUT_MS);
 
   test("bundler configs stay source-map free", async () => {
     expect(await sourceMapConfigProblems(root)).toEqual([]);
@@ -138,5 +209,5 @@ describe("secret and manuscript scan", () => {
   test("present build artifacts hold no secrets or source maps", async () => {
     const result = await scanArtifacts(root);
     expect(result.problems).toEqual([]);
-  });
+  }, TREE_SCAN_TIMEOUT_MS);
 });

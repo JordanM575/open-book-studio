@@ -9,9 +9,15 @@
  * Usable from Node ESM scripts and from Electron CJS (`require()` of this module works because
  * it has no top-level await).
  */
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+/**
+ * Workflows point this at a workspace folder so the collector can find, redact and upload the
+ * artifacts. Unset (the local default) keeps the original throwaway temp directory.
+ */
+export const ARTIFACT_ROOT_ENV = "STUDIO_FAILURE_ARTIFACT_DIR";
 
 const PATTERNS = [
   /\bsk-or-[A-Za-z0-9_-]{8,}\b/g,
@@ -52,6 +58,11 @@ export function redactLine(value) {
 
 /** A temp directory for one run's failure artifacts. Logged, never committed. */
 export async function createRunDir(prefix) {
+  const root = process.env[ARTIFACT_ROOT_ENV]?.trim();
+  if (root) {
+    await mkdir(root, { recursive: true });
+    return mkdtemp(join(root, `${prefix}-failure-`));
+  }
   return mkdtemp(join(tmpdir(), `${prefix}-failure-`));
 }
 
