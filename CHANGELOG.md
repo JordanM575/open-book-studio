@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Live check spend-cap hard stop
+- Enforce FR-020 after a call as well as before it: `commitWithinCap` posts a provider's reported charge to the run ledger and refuses to record success when that charge would cross `LIVE_SPEND_CAP_CENTS`. An overrun is reported as `blocked` with a plain reason and the ledger is left at its prior value; nothing is silently clamped into a false "within cap" result. Zero-cost read-only calls still work with a `0c` cap, and negative/non-finite reports count as zero. Spec 012 T024.
+- Post both opt-in live checks (`bun run live:providers`, `bun run live:free`) through the checked ledger: an over-cap report becomes an honest blocked result or a redacted T026 failure artifact instead of a successful summary. Tests cover exact-cap, over-cap, accumulated-spend and zero-cap boundaries in `packages/core/tests/live-check.test.ts`.
+
 ### Review disposition and rerun contracts
 - Validate a stored disposition's entire event history before trusting it (Codex P2 on PR #202): replay from `open` with unique event ids, non-backward times and allowed transitions, and require the final event to match the declared state. Records with an unacted `author-resolved` state, duplicate ids, backward times, illegal steps or a state/history mismatch now refuse with `invalid-history` in both `applyDisposition` and `relateRerun`, so a fabricated resolution cannot be reported as historical fact. Spec 039 T011.
 - Add a pure disposition contract (`packages/core/src/review/disposition.ts`, 039 T011 / ADR 0020): one exact evidence reference (saved identity, finding/evidence ids, span and quote), an immutable owning report hash, and explicit author events for `open`, `ignored`, `author-resolved` and `reopen`. No state is inferred from source presence, model output or a clock; unknown fields, stale ref/report guards, duplicate event ids and backward event times refuse.
