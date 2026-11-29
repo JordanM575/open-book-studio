@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Earlier-studio import planning
+- Add the missing `plan.md` and `tasks.md` for spec 003, reconciled against public `main` at `9a34210d`: all 39 FRs map to an ordered task, with current evidence named and unchecked work kept honest. The working first slice (shape recognition, field mapping, fingerprint idempotency, byte-identical pictures) is distinguished from preflight selection, staged publication, cancellation, durable reports and migration undo, which remain open.
+- Keep D-180 and D-181 marked Proposed. Image page versions, anchors, cover flags and image style stay blocked on an accepted decision; no task is checked by implication and no product code, format or gate changed in this documentation lane. Spec 003 / RF-06.
+
 ### Settings location health
 - Refresh location health when the active library changes without remounting Settings (Codex P2 on PR #194): `SettingsDialog` passes `libraryRoot` into `SyncSection`, which uses it as an effect dependency so the previous folder's line clears immediately, an in-flight answer from that folder is discarded, and the newly opened folder is read afresh. The test rerenders with a different identity, asserts the stale line is gone before the new read resolves, and checks the second folder's danger state appears. Spec 028 T005.
 - Show the derived location-health line in the Settings sync section as well as the library list: `SyncSection` reads `window.studio.library.locationHealth()` through `must()` and renders the same `label · message` copy, with a destructive label for danger states. A failed check reports through `onNotice` and leaves no stale line. No new IPC channel, and the fetch stays inside the section so the other Settings panels are unchanged. Spec 028 T005.
