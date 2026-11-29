@@ -9,18 +9,8 @@
  * failure are reported as not run, exactly like the `&&` chain this replaces.
  */
 import { spawn } from "node:child_process";
+import { GATES } from "./verify-gates.mjs";
 import { budgetVerdict, formatSummary, parseBunTest, parseQuarantine } from "./verify-summary.mjs";
-
-const GATES = [
-  { name: "build:info", run: ["bun", "run", "build:info"] },
-  { name: "lint", run: ["bun", "run", "lint"] },
-  { name: "typecheck", run: ["bun", "run", "typecheck"] },
-  { name: "quarantine:check", run: ["bun", "run", "quarantine:check"] },
-  { name: "waiver:check", run: ["bun", "run", "waiver:check"] },
-  { name: "test", run: ["bun", "test"] },
-  { name: "build", run: ["bun", "run", "build"] },
-  { name: "build:web", run: ["bun", "run", "build:web"] }
-];
 
 /** Stream a gate through while keeping a bounded tail for count scraping. */
 function runGate(gate) {
