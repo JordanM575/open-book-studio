@@ -1,0 +1,79 @@
+# Live catalogue miss for the documented free TTS model
+
+**Date:** 2026-11-29 UTC (2026-11-28 local) · **Platform:** Linux
+**Public `main` at run time:** `cba153f7` · **Candidate fix checked:** `fdbf4b9c` (open PR #175)
+**Specs:** [012](../../specs/012-automated-verification/tasks.md) T024, T026; FR-019/020/021
+**Decision:** [D-116](../../DECISIONS.md#d-116--cost-and-usage-cap-enforcement) (bounded operations, not a strict-money claim)
+
+This note records one fresh, independent opt-in run. It complements, and does not replace, the
+[coordinator pass](live-openrouter-free-2026-11-29-coordinator.md) and the
+[earlier evidence note](live-openrouter-free-2026-11-28.md). Every request below was a read-only
+`GET`. No inference, paid fallback, browser sign-in, device or release action was performed.
+
+## What ran, and under what bounds
+
+Commands ran from a clean checkout of public `main`. A top-level `.env` was loaded into the shell
+environment only; no key value was printed, copied, logged or committed. The failure-artifact
+directory was a throwaway path outside the repository (`/tmp/opencode/r3-artifacts`); artifact files
+are written with mode `0600`. `LIVE_SPEND_CAP_CENTS=1` was the hard cap for the whole run; each
+admitted call is a single read-only GET with a 0c provider-enforceable bound. Under D-116 a request
+with unknown or unbounded cost is refused before it is sent.
+
+```sh
+LIVE_PROVIDER_TESTS=1 LIVE_SPEND_CAP_CENTS=1 \
+  LIVE_FAILURE_ARTIFACT_DIR=/tmp/opencode/r3-artifacts bun run live:providers
+
+LIVE_PROVIDER_TESTS=1 LIVE_SPEND_CAP_CENTS=1 \
+  LIVE_FAILURE_ARTIFACT_DIR=/tmp/opencode/r3-artifacts bun run live:free
+
+LIVE_PROVIDER_TESTS=1 LIVE_SPEND_CAP_CENTS=1 \
+  LIVE_FREE_MODEL_ID=fish-audio/s2.1-pro-free:free \
+  LIVE_FAILURE_ARTIFACT_DIR=/tmp/opencode/r3-artifacts bun run live:free
+```
+
+## Observed results on public main
+
+| Command | Result |
+| --- | --- |
+| `bun run live:providers` | Exit 1. Meta accepted in 718 ms; OpenRouter rejected the keyed catalogue/key read (`auth/auth`, redacted T026 artifact written); OpenAI, Anthropic and Gemini skipped for absent keys. Summary: `1 passed, 3 skipped, 0 blocked, 1 failed · spend 0c / cap 1c`. |
+| `bun run live:free` (no named id) | Exit 0. `models=476 free=13`, `limit=unknown remaining=unknown`; selected `baidu/ernie-5.5-flash-preview:free`; `spend 0c / cap 1c`. |
+| `bun run live:free` (`LIVE_FREE_MODEL_ID=fish-audio/s2.1-pro-free:free`) | Exit 0. Same catalogue; the probe printed `selected baidu/ernie-5.5-flash-preview:free` and `available: baidu/ernie-5.5-flash-preview:free`. The named id was **absent**, so this is a false availability claim for the named model on `cba153f7`. |
+
+A separate raw read of `GET /api/v1/models` (same key, response body not printed) returned 476 ids:
+**zero** contained `fish-audio`, and only `openai/gpt-audio` and `openai/gpt-audio-mini` matched an
+audio/TTS/speech name filter. The miss is in the provider catalogue itself, not an artefact of
+`parseOpenRouterModels`.
+
+## Product implication, not a product change
+
+`OPENROUTER_TTS_MODEL` in `packages/core/src/providers/tts.ts` still names
+`fish-audio/s2.1-pro-free:free`, and [`ARCHITECTURE.md`](../ARCHITECTURE.md#the-voice-pipeline) says
+that model is what makes every-change checks cost nothing. This run does **not** establish that the
+route works today; the named id is absent from the catalogue read here. Changing a default TTS
+model or that documented claim is a product decision and is deliberately left to its owner. No
+default, voice catalogue, key or decision record was changed by this evidence run.
+
+## The candidate fix, checked independently
+
+On `fdbf4b9c` (PR #175, not merged at the time of this note):
+
+- `bun test packages/core/tests/live-check.test.ts`: 26 pass, 0 fail.
+- The named-id run above reports
+  `blocked: requested model fish-audio/s2.1-pro-free:free is absent from the catalogue; first free model is baidu/ernie-5.5-flash-preview:free. Another model is not a substitute. No model call was made.`
+  Exit 0, still 0c, no inference.
+- A key-shaped `LIVE_FREE_MODEL_ID` printed `sk-or-[redacted]`, never the supplied value.
+
+## What this does and does not establish
+
+- It establishes implementation-level evidence for T024/T026 and FR-020 on the two named commits,
+  with Linux, read-only calls and redacted artifacts. It does not make any live check all-green: the
+  OpenRouter keyed read was auth-rejected and `live:providers` exited 1.
+- `available` never means successful inference, output quality, a working TTS route or an actual
+  charge. Runtime rate-limit headers were unknown, not unlimited; no quota conclusion is drawn.
+- Catalogue membership can change, so any named model must be re-checked at runtime. Absence from
+  this catalogue is not a claim about other endpoints or accounts.
+- T021 (Gitea runner registration) and the manual ChatGPT-plan half of T025 stay open; no browser
+  session or account identifier was involved. No device, keychain, packaged-build, real-manuscript
+  or release evidence is claimed.
+- Hosted PR tools reported no recognised remote in this run, so this evidence was pushed as a branch
+  and opened as a pull request; nothing was merged.
