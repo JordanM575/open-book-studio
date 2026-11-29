@@ -139,6 +139,11 @@ T001 was reconciled and recorded 2026-11-20.
 - [ ] T014 Specify field-level report/profile/disposition/campaign and continuation formats/recovery first.
 - [ ] T015 Implement explicit save, recoverable related-file trash/restore, archive and safe Markdown export;
   stale no-op, collision, readback/disk-full/partial-save tests, no eviction or silent truncation.
+  Source/test-level slice 2026-11-28: `review/report-markdown.ts` renders one verified saved report
+  and its inspected dispositions as bounded, redacted Markdown with attribution, exact quotations,
+  captured revision and caller-supplied export-time freshness; the Saved reviews panel copies it
+  through the clipboard without writing a file. No archive acceptance or fresh independent exact-head
+  review is claimed, and T015 stays unchecked for the remaining work.
 - [ ] T016 Add one exact suggestion preview/apply, isolated undo, checked save and truthful receipt;
   composition/dirty/source-change/conflict/duplicate application cannot bypass the writer.
 - [ ] T017 Add a pure all-range campaign planner, versioned source/category union coverage, boundary and

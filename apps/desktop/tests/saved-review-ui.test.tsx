@@ -502,4 +502,34 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     expect(value(await api.readDispositions(scope, run.runId, report.hash))?.record.dispositions[0]?.events.at(-1)?.note).toBe("");
     expect(writes).toBe(2);
   });
+
+  test("Copy Markdown exports the saved report and inspected feedback without adjacent prose", async () => {
+    const { api, scope, run, library, book } = await fixture();
+    value(await api.save(scope, run));
+    await library.reviewRecords.recordDisposition(book.id, run.runId, {
+      findingId: "finding-1", state: "ignored", note: "Author note stays exact."
+    });
+    const copied: { text: string | null } = { text: null };
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => { copied.text = text; } }
+    });
+    try {
+      testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic-copy" api={api} />);
+      await openReview(run.runId);
+      click("Copy Markdown");
+      await page().findByText(/Markdown copied · Quotations were verified at capture/);
+      expect(copied.text).toContain("# Saved review");
+      expect(copied.text).toContain("Reader: Alpha reader");
+      expect(copied.text).toContain("Selected 😀 exact.");
+      expect(copied.text).toContain("Author state: ignored");
+      expect(copied.text).toContain("Latest note: Author note stays exact.");
+      expect(copied.text).not.toContain("ADJACENT_BEFORE");
+      expect(copied.text).not.toContain("endpoint-revision-1");
+    } finally {
+      if (original) Object.defineProperty(navigator, "clipboard", original);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
 });

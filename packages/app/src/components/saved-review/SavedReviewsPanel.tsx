@@ -4,6 +4,7 @@ import {
   type SavedDispositions, type SavedReview, type SavedReviewList
 } from "@ai-book-studio/core/library/review-record-api";
 import { dispositionStateSchema, type DispositionState, type ReviewReport, type ReviewDispositions } from "@ai-book-studio/core/review/record-format";
+import { renderSavedReviewMarkdown } from "@ai-book-studio/core/review/report-markdown";
 import type { ReviewInspection, ReviewTrashList } from "@ai-book-studio/core/review/record-recovery";
 import { Button } from "@ai-book-studio/ui/button";
 import { ProfileAttribution, reviewActionClass, reviewTextClass } from "../reader-review/ReviewDisclosure";
@@ -99,6 +100,34 @@ function SavedReviewsSession({ bookId, api }: Props) {
       setMessage("Review opened · Quotations were verified at capture; current manuscript verification is unavailable here.");
     } catch { if (current(ticket)) setMessage("The selected review could not be verified. Your inspected feedback and local choices are retained."); }
     finally { if (current(ticket)) { pending.current = false; setBusy(false); } }
+  }
+
+  async function copyMarkdown() {
+    if (!inspection || pending.current) return;
+    const ticket = ++generation.current;
+    pending.current = true;
+    setBusy(true);
+    setMessage("Preparing Markdown from the saved report…");
+    try {
+      const markdown = renderSavedReviewMarkdown({
+        report: inspection.report.record,
+        reportHash: inspection.report.hash,
+        dispositions: inspection.dispositions?.record ?? null,
+        exportedAt: new Date().toISOString(),
+        freshness: { status: "unavailable" }
+      });
+      const clipboard = globalThis.navigator?.clipboard;
+      if (!clipboard?.writeText) {
+        if (current(ticket)) setMessage("Markdown was prepared but this host has no clipboard. Nothing was copied.");
+        return;
+      }
+      await clipboard.writeText(markdown);
+      if (current(ticket)) setMessage("Markdown copied · Quotations were verified at capture; current-source verification is unavailable here.");
+    } catch {
+      if (current(ticket)) setMessage("Markdown could not be copied. The saved report was not changed.");
+    } finally {
+      if (current(ticket)) { pending.current = false; setBusy(false); }
+    }
   }
 
   async function saveDisposition(findingId: string, draft: Draft) {
@@ -231,6 +260,7 @@ function SavedReviewsSession({ bookId, api }: Props) {
         <p>Completed {report.run.completedAt} · Saved {report.savedAt} · Report revision {report.revision}</p>
         <ProfileAttribution profile={report.profile} />
         <p>Subjective feedback · Historical quotations verified-at-capture · Not currently verified.</p>
+        <Button disabled={busy || !inspection} onClick={() => void copyMarkdown()}>Copy Markdown</Button>
         <details><summary className={reviewActionClass}>Inspect captured source revisions</summary>
           <ul>{report.sources.map((source) => <li key={source.sourceId} className={reviewTextClass}>
             {source.bookTitle} · {source.kind === "chapter" ? `Chapter ${source.position}: ${source.title} · Saved version ${source.version}` : `Story Bible · ${source.label}`} · Captured {source.capturedAt}
