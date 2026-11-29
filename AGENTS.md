@@ -317,5 +317,8 @@ need a new filesystem primitive, add it to the port instead of calling `fs` from
 - The design kit was the source of the tokens, but only the foundation screens have been drawn; the
   rest of the surfaces in spec 002 still need design work before they are built.
 - Spec 009 (packaging and release) is a draft: signing and online updates wait on D-115. Spec 012
-  (automated verification) is in progress; its Gitea runner (T021) and opt-in live checks (T024–T026)
-  are still open.
+  (automated verification) is in progress; its Gitea runner (T021) and the manual ChatGPT plan pass
+  plus release-day checklist (T025) are still open. The opt-in live checks and redacted failure
+  artifacts (T024, T026) are implemented with tests; the 2026-11-29 developer run was not all-green
+  (OpenRouter auth rejection, exit 1). Live, hardware and release acceptance remain separate;
+  see [the dated evidence note](docs/research/live-openrouter-free-2026-11-29-coordinator.md).

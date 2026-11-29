@@ -257,6 +257,14 @@ author-visible deliverable and exact acceptance tests. Completion evidence names
 and target, commands/results and remaining limits. Mock/provider contracts, live requests, native
 devices and release approval get their own records. Retain failed results and contested remedies.
 
+Spec 012 status (reconciled 2026-11-29): the opt-in live provider checks and redacted failure
+artifacts (T024, T026) are implemented with tests. The
+[dated coordinator run](research/live-openrouter-free-2026-11-29-coordinator.md) is read-only
+developer evidence on commit `7c57f72e`, not release sign-off: the provider command exited 1 on an
+OpenRouter auth rejection, no inference was made and 0c of a 1c cap was spent. T021 (Gitea runner)
+and T025 (manual ChatGPT plan pass and release-day checklist) remain open, and live/hardware/
+release acceptance stays a separate lane.
+
 U-039-04 remains a prerequisite on **both T003 and T006**: a single large chapter can overflow.
 [D-193 / ADR 0018](adr/0018-scoped-review-contracts.md#reader-profiles-and-bounds) rejects a single-book
 exemption. Ordinary overflow refuses without clipping, automatic splitting, summarization or fallback;

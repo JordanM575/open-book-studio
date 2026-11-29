@@ -206,6 +206,13 @@ inference, honouring the decision's "no zero-cost inference" clause. Free is nev
 unlimited, and there is no paid fallback. This note does not change the product's usage settings,
 enable strict-money claims, or certify any adapter.
 
+**Status update (2026-11-29).** Spec 012 T024 and T026 are implemented with tests; T021 (Gitea
+runner registration) and T025 (manual ChatGPT plan pass and release-day checklist) remain open.
+A [dated coordinator run](research/live-openrouter-free-2026-11-29-coordinator.md) on the unmerged
+commit `7c57f72e` recorded read-only calls under a 1c cap with 0c spent, but it failed overall on
+an OpenRouter auth rejection and did not verify any named model. This is developer evidence, not
+adapter certification, release acceptance or a change to the decision above.
+
 ### D-117 · iOS through Capacitor
 
 | | |

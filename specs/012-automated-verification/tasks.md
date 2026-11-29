@@ -7,6 +7,14 @@ future test case in that row is complete. Counts move, so they live in one place
 The [dated baseline](../../docs/TESTING.md#recorded-baseline) records the November 7 integrated
 results and Linux job evidence. Older task-local counts below remain evidence of their original runs.
 
+Status reconciled 2026-11-29: T024 and T026 are checked with tests; T021 (Gitea runner
+registration) and T025 (manual ChatGPT plan pass plus release-day checklist) remain open. The
+[coordinator's dated run](../../docs/research/live-openrouter-free-2026-11-29-coordinator.md) was
+read-only and spent 0c of a 1c cap, but the provider command exited 1 on an OpenRouter auth
+rejection: it is not an all-green run. A named free model absent from the catalogue was silently
+replaced by another free model; PR #175 is a candidate fix and was not merged at reconciliation.
+Live, hardware and release acceptance stay separate from these task records.
+
 ## Phase 1 — Inventory and fast truth
 
 - [x] T001 Record the actual test inventory, layer owners, commands and known gaps in

@@ -134,6 +134,16 @@ never the writer's opinion of what it wrote.
 
 ## The live layer
 
+Status reconciled 2026-11-29: the opt-in provider check and the redacted failure artifact
+(spec 012 T024 and T026) are implemented with tests. The Gitea runner (T021) and the manual
+ChatGPT plan pass plus release-day checklist (T025) remain open; a live check passing or skipping
+is not release or hardware acceptance. The [dated developer run](../docs/research/live-openrouter-free-2026-11-29-coordinator.md)
+recorded Meta accepted, OpenRouter auth-rejected, three providers skipped for missing keys and
+0c spent under a 1c cap — the provider command exited 1 and is **not** an all-green result. The
+free-model catalogue read succeeded with rate limits reported as unknown, made no inference, and
+a named free model absent from the catalogue was silently replaced by another free model; that
+honesty defect has a candidate fix in open PR #175, not a merged fix.
+
 ### Opt-in live provider checks (spec 012, `LIVE_PROVIDER_TESTS=1`)
 
 `bun run live:providers` (`scripts/live-provider-check.ts`) is a separate opt-in command: it runs

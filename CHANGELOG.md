@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Live evidence and status reconciliation
+- Record the coordinator's 2026-11-29 read-only live run on unmerged commit `7c57f72e` under a 1c cap in a new dated evidence note: Meta accepted (~514ms), OpenRouter auth-rejected (exit 1, redacted mode-0600 artifact outside the repo), three providers skipped for missing keys, free catalogue read (~295ms, 476 models / 13 free, unknown rate limits, no inference, 0c), and a named free model absent from the catalogue silently replaced by another. Reconcile AGENTS.md, the spec 012 row and task record, TESTING.md, DECISIONS.md and PRODUCT-COMPLETION.md: T024/T026 are implemented with tests, T021/T025 remain open, PR #175 is an unmerged candidate fix, and live/hardware/release acceptance stays separate. Spec 012, D-116.
+
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
