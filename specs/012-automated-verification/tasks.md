@@ -284,6 +284,12 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       0c spent, with a redacted artifact and no key material in logs or artifacts.
 - [ ] T025 Record the manual ChatGPT plan pass and the release-day provider checklist; do not automate a
       browser session or store a real account identifier.
+      Partial evidence, 2026-11-28: the release-day provider checklist is recorded in
+      `docs/TESTING.md#release-day-provider-checklist`, with a dated opt-in run at `cba153f7`
+      (Meta accepted, OpenRouter auth-rejected, three skips, 0c of 5c, redacted artifact, free-model
+      catalogue read). The **ChatGPT plan pass remains open**: D-102 is Researching, no licence,
+      eligibility answer or account id is recorded, and no browser session was automated. This box
+      stays unchecked until that human pass is recorded.
 - [x] T026 Add a live-test failure artifact showing the provider, model, request shape with authorization
       redacted, latency and error class.
       Current evidence: `LiveFailureArtifact` (`packages/core/src/providers/live-check.ts`) written by

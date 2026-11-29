@@ -25,6 +25,13 @@ Update the `Unreleased` section before every commit.
 - Add an opt-in read-only free-model probe (`bun run live:free`): one bounded `GET /api/v1/models`, free-model selection from live prices or `:free`, runtime rate-limit reading, no inference and no paid fallback, with redacted failure artifacts. Spec 012 T024, FR-020, D-116.
 - Write a redacted T026 artifact when the live free-model catalogue response fails to parse, so malformed or truncated replies leave the same diagnostic evidence as HTTP and transport failures.
 - Report an explicitly requested `LIVE_FREE_MODEL_ID` that is absent or paid instead of silently validating a different free model, so the probe never claims an availability it did not check (D-116).
+
+### Live check readiness
+- Add a release-day provider checklist: `keys:check`, opt-in `live:providers` and `live:free` under `LIVE_SPEND_CAP_CENTS`, skip reasons, redacted T026 artifact inspection, and a dated run record. An auth rejection stays an account fact and a blocked quota is not a passing check. Spec 012 T025 (checklist half).
+- Record the 2026-11-28 opt-in run at `cba153f7`: Meta accepted, OpenRouter auth-rejected, three providers skipped for absent keys, 0c of a 5c cap, no key printed, redacted artifact with no token pattern; the free-model catalogue read found 13 free models and selected a live `:free` id. The OpenRouter matrix is not green until that account is fixed.
+- Keep the ChatGPT plan pass unchecked and blocked on D-102; no browser sign-in was automated and no account identifier was stored.
+- Reconcile the stale 011 T040 duplicate against merged 012 T024 (#156/#158/#160) and correct the stale live-check status in `AGENTS.md` and `specs/README.md`.
+
 ### Glasses companion
 - Register assistant tools from the book catalog's read and non-destructive write tiers and verify the same boundary in the mounted check.
 
