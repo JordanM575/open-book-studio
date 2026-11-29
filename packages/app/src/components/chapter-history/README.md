@@ -58,8 +58,20 @@ The parent may later add a separately reviewed restore/undo confirmation journey
 preflight, safety snapshot, prepared intent, exact result and reconciliation contracts. It can use
 the selected record's filename/ID/raw hash and the displayed saved token as preview context only,
 not as authorization or a historical restore base. The authoritative operation must re-read the
-current source and enforce real draft gates. This leaf currently exposes no restore/undo/delete
-action or callback. Intent records are inspectable status metadata, with no body comparison.
+current source and enforce real draft gates. This leaf exposes no restore/undo action or callback.
+Intent records are inspectable status metadata, with no body comparison and no delete control: they
+and the snapshots/safety copies they name are recovery material.
+
+### Explicit recoverable deletion (spec 032 T011)
+
+When the host supplies `api.delete`, each non-intent record gets a two-step `Delete record` /
+`Confirm delete` control. The callback receives the unchanged target plus the listed `fileName`
+and raw-file `hash`; it must reject a changed record and must never unlink it. The dialog checks
+the returned trash address is inside this book's `.studio/trash/` before reporting it, treats a
+failed or uncertain reply as unconfirmed, and refreshes the list without optimistic removal.
+A host with no delete channel leaves `api.delete` absent and the dialog says deletion is
+unavailable instead of offering a control that cannot work. This is desktop-first: the browser
+host must add a validated shared-runtime trash channel before it can expose the method.
 
 Parent mount/navigation integration, real-host gate tests, hidden app and browser journeys,
 light/dark/reduced-transparency visual acceptance and full application gates remain outstanding.
