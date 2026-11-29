@@ -180,4 +180,72 @@ describe("explicit recoverable chapter-history deletion", () => {
     await expect(f.service.deleteChapterHistory(f.address(target))).rejects.toMatchObject({ code: "preserved" });
     expect(await f.port.readFile(f.pathOf(target))).toEqual(before);
   });
+
+  test("revalidates the selected bytes at the move boundary", async () => {
+    const f = await fixture();
+    const record = await f.capture("Guarded");
+    const source = f.pathOf(record);
+    // Replace the file inside the dependency scan: after the listed-hash check but before the move.
+    const inspect = f.port.inspectDirectory?.bind(f.port);
+    let replaced = false;
+    f.port.inspectDirectory = async (path) => {
+      const entries = inspect ? await inspect(path) : await f.port.listDirectory(path);
+      if (!replaced) {
+        replaced = true;
+        await f.port.commitFile(source, encoder.encode("Replaced by another writer."), { kind: "any" });
+      }
+      return entries;
+    };
+    await expect(f.service.deleteChapterHistory(f.address(record))).rejects.toMatchObject({ code: "stale-source" });
+    expect(decoder.decode((await f.port.readFile(source))?.bytes)).toBe("Replaced by another writer.");
+    expect(await f.port.listDirectory(trashPath(f.book.id))).toEqual([]);
+  });
+
+  test("decodes YAML-escaped references in an otherwise unreadable intent", async () => {
+    const f = await fixture();
+    const target = await f.capture("Escaped target");
+    const quote = (value: string) => `"${[...value].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`).join("")}"`;
+    const raw = [
+      "---",
+      "schemaVersion: 1",
+      "kind: intent",
+      "id: hist_escape01",
+      `bookId: ${f.scope.bookId}`,
+      `chapterId: ${f.scope.chapterId}`,
+      "label: Escaped references",
+      'capturedAt: "2026-11-07T00:00:00.000Z"',
+      "sourceVersion: 1",
+      `sourceHash: ${"a".repeat(64)}`,
+      // A wrong body hash makes full validation fail, so the envelope fallback must decide.
+      `bodyHash: ${"0".repeat(64)}`,
+      "selected:",
+      `  fileName: ${quote(target.fileName)}`,
+      `  id: ${quote(target.meta.id)}`,
+      `  hash: ${"b".repeat(64)}`,
+      "safety:",
+      "  fileName: safety-escaped.md",
+      "  id: hist_safe0001",
+      `  hash: ${"c".repeat(64)}`,
+      `intendedBodyHash: ${"d".repeat(64)}`,
+      "state: prepared",
+      "---",
+      "",
+      ""
+    ].join("\n");
+    await f.port.commitFile(historyFilePath({ ...f.scope, fileName: "escaped.md" }), encoder.encode(raw), { kind: "absent" });
+    const before = await f.port.readFile(f.pathOf(target));
+    await expect(f.service.deleteChapterHistory(f.address(target))).rejects.toMatchObject({ code: "preserved" });
+    expect(await f.port.readFile(f.pathOf(target))).toEqual(before);
+  });
+
+  test("a damaged non-intent record does not block deletion", async () => {
+    const f = await fixture();
+    const target = await f.capture("Deletable");
+    const valid = await serializeHistoryRecord({ meta: target.meta, content: target.content }, f.port);
+    const damaged = valid.replace(`bodyHash: ${target.meta.bodyHash}`, `bodyHash: ${"0".repeat(64)}`);
+    expect(damaged).not.toBe(valid);
+    await f.port.commitFile(historyFilePath({ ...f.scope, fileName: "damaged-snapshot.md" }), encoder.encode(damaged), { kind: "absent" });
+    const deleted = await f.service.deleteChapterHistory(f.address(target));
+    expect(deleted.trashedAt).toContain(target.fileName.replace(/\.md$/, ""));
+  });
 });

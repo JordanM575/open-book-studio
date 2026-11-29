@@ -47,6 +47,8 @@ Update the `Unreleased` section before every commit.
 - Refuse to move any restore intent, or any snapshot/safety copy an intent names by id or file name in any state, with an author-facing typed error before the move; a changed listed hash is refused too.
 - Expose `history:delete` through the validated core channel, Zod handler and preload, with a two-step, explicit dialog control where the host has the channel and a clear refusal where it does not. Browser runtime deletion is not added.
 - Add synthetic core, IPC/preload, host-adapter and dialog tests covering move-to-trash bytes, dependency preservation, stale hashes and refused UI outcomes.
+- Revalidate the listed raw hash again at the move boundary, so a history file replaced by another writer during the dependency scan is refused instead of moved under a stale identity.
+- Decode envelope references before checking an unreadable record: YAML double-quoted values can carry Unicode escapes that literal substring matching misses. When a record cannot be decoded well enough to prove it is not a dependent intent, keep every record and refuse the deletion conservatively. A damaged non-intent record does not block deletion.
 
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.

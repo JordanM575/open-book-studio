@@ -756,12 +756,12 @@ export class LibraryService {
         await this.requireHistoryBook(scope);
         return this.commitText(path, text, expected);
       },
-      async (fileName) => this.moveToHistoryTrash(scope.bookId, scope.chapterId, fileName)
+      async (fileName, expectedHash) => this.moveToHistoryTrash(scope.bookId, scope.chapterId, fileName, expectedHash)
     );
   }
 
   /** The chapter-trash convention: a stamped, collision-suffixed move with a journal note. */
-  private async moveToHistoryTrash(bookId: string, chapterId: string, fileName: string): Promise<string> {
+  private async moveToHistoryTrash(bookId: string, chapterId: string, fileName: string, expectedHash: string): Promise<string> {
     await this.ensureBookLayout(bookId);
     const source = historyFilePath({ bookId, chapterId, fileName });
     const stamp = this.stamp();
@@ -772,6 +772,12 @@ export class LibraryService {
         `${stamp}-${fileName.replace(/\.md$/, "")}${suffix}.md`
       ]);
       try {
+        // Another process can replace an ordinary file while the service's own queue is held.
+        // Refuse at the move boundary unless the bytes are still the ones the author selected.
+        const current = await this.env.storage.readFile(source);
+        if (!current || current.sha256 !== expectedHash) {
+          throw new HistoryError("stale-source", "This history record changed since it was listed. Refresh history and select the current record; nothing was moved.");
+        }
         try {
           await this.env.storage.moveFile(source, destination);
         } catch (error) {

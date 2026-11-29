@@ -32,8 +32,9 @@ export class ChapterHistoryStore {
     private readonly env: LibraryEnvironment,
     private readonly readChapter: (bookId: string, chapterId: string) => Promise<Chapter>,
     private readonly commit: (path: LibraryPath, text: string, expected: FileExpectation) => Promise<CommitFileResult>,
-    /** Supplied by LibraryService: the sole writer's recoverable-trash move for this book. */
-    private readonly moveToTrash: (fileName: string) => Promise<string>
+    /** Supplied by LibraryService: the sole writer's recoverable-trash move for this book. The expected
+     * raw hash is carried to the move boundary so a source replaced during the dependency scan is refused. */
+    private readonly moveToTrash: (fileName: string, expectedHash: string) => Promise<string>
   ) {}
 
   async capture(input: HistoryCaptureInput): Promise<StoredHistoryRecord> {
@@ -171,7 +172,9 @@ export class ChapterHistoryStore {
 
   /**
    * Author-initiated, recoverable deletion. The caller holds the service's book queue for the
-   * whole dependency scan and move, so a competing history write cannot slip between them.
+   * whole dependency scan and move, so a competing history write cannot slip between them. The
+   * listed raw hash is revalidated again immediately before the move, because another process can
+   * replace an ordinary file even while the service's own queue is held.
    */
   async delete(input: HistoryDeleteInput): Promise<{ trashedAt: string }> {
     const parsed = historyDeleteSchema.safeParse(input);
@@ -187,7 +190,7 @@ export class ChapterHistoryStore {
       throw new HistoryError("preserved", "Restore intents are recovery material and cannot be deleted here. Nothing was moved.");
     }
     await this.assertNotReferenced(scope, target);
-    return { trashedAt: await this.moveToTrash(parsed.data.fileName) };
+    return { trashedAt: await this.moveToTrash(parsed.data.fileName, target.hash) };
   }
 
   /** Intents are recovery material in every state, so no snapshot or safety they name may move. */
@@ -206,14 +209,25 @@ export class ChapterHistoryStore {
           ref.id === target.meta.id || ref.fileName === target.fileName)) throw referenced();
         continue;
       }
-      // An unreadable record may still be an intent; its bytes are the only available evidence.
+      // Full validation failed. Decode the envelope on its own: YAML double-quoted values can carry
+      // Unicode escapes, so matching literal substrings in the raw bytes can miss a real reference.
+      // If the references cannot be established, keep everything rather than guess.
       const snapshot = await this.env.storage.readFile(historyFilePath(input));
       if (!snapshot) continue;
       let raw: string;
-      try { raw = decoder.decode(snapshot.bytes); } catch {
-        throw new HistoryError("preserved", "A history record could not be read. Keep every record for recovery; nothing was moved.");
+      try { raw = decoder.decode(snapshot.bytes); } catch { throw unreadable(); }
+      let metadata: unknown;
+      try { metadata = readHistoryEnvelope(raw).metadata; } catch { throw unreadable(); }
+      if (!isRecord(metadata)) throw unreadable();
+      if (metadata.kind !== "intent") continue;
+      const decoded: { fileName: string; id: string }[] = [];
+      for (const ref of [metadata.selected, metadata.safety]) {
+        if (!isRecord(ref) || typeof ref.fileName !== "string" || typeof ref.id !== "string") throw unreadable();
+        decoded.push({ fileName: ref.fileName, id: ref.id });
       }
-      if (raw.includes(target.fileName) || raw.includes(target.meta.id)) throw referenced();
+      for (const ref of decoded) {
+        if (ref.fileName === target.fileName || ref.id === target.meta.id) throw referenced();
+      }
     }
   }
 
@@ -245,6 +259,14 @@ function staleSource(): HistoryError {
 
 function referenced(): HistoryError {
   return new HistoryError("preserved", "A restore intent uses this record. It is kept for recovery; nothing was moved.");
+}
+
+function unreadable(): HistoryError {
+  return new HistoryError("preserved", "A history record could not be read well enough to prove it does not depend on this snapshot. Keep every record for recovery; nothing was moved.");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function compareText(a: string, b: string): number {
