@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Verification gate baselines
+- Restore the two stale verification gates recorded in 039 T019. The browser focus gate's editor budget was set at 20 tab stops when the workspace had few controls; the measured tab order now reaches `manuscript-text` at stop 27 through named controls with no trap, so the budget is a finite 30, not the observed count. Composer stays at 40.
+- Move the focus verdict into pure, committed gate logic (`reachFrom`, `focusTrapped`) with tests for reach, miss, trap detection and finite budgets; the Playwright driver records stops and asks that logic for the result.
+- Re-baseline the performance gate at `cba153f7` after review: bundle 1,954,398 bytes (gzip 560,867), open 47.64 ms, switch 0.62 ms, save 26.50 ms, welcome 184.13 ms. The 1.20× bundle and 2× open regression limits are unchanged. The old baseline was written in the initial gate commit before the present feature set; a measured re-baseline is a reference update, not a lowered gate.
+
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
 - Exercise PDF cancellation through the desktop bridge while replacement consent is pending.
