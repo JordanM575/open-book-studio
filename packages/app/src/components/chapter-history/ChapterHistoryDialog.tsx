@@ -76,6 +76,10 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [captureSource, setCaptureSource] = useState<ChapterHistoryState["saved"]>(null);
   const [needsReview, setNeedsReview] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<HistorySummary | null>(null);
+  const [deletePending, setDeletePending] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteStatus, setDeleteStatus] = useState<string | null>(null);
   const live = useRef(false);
   const closing = useRef(false);
   const generation = useRef(0);
@@ -83,6 +87,7 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const detailRequest = useRef(0);
   const detailMode = useRef<Detail["mode"] | null>(null);
   const capturing = useRef(false);
+  const deleting = useRef(false);
   const reviewRequired = useRef(false);
   const recoveryEpoch = useRef(0);
   const lastCapturedLabel = useRef<string | null>(null);
@@ -126,6 +131,8 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     detailRequest.current += 1;
     detailMode.current = null;
     setDetail(null);
+    setDeleteTarget(null);
+    setDeleteError(null);
     setListPending(true);
     setListError(null);
     try {
@@ -220,6 +227,35 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     }
   }
 
+  async function confirmDelete(summary: HistorySummary) {
+    const remove = api.delete;
+    if (!live.current || deleting.current || !remove) return;
+    const lifetime = generation.current;
+    const current = () => live.current && generation.current === lifetime;
+    deleting.current = true;
+    setDeletePending(true);
+    setDeleteError(null);
+    setDeleteStatus(null);
+    try {
+      const result = await remove(target, { fileName: summary.fileName, hash: summary.hash });
+      if (!current()) return;
+      if (typeof result.trashedAt !== "string" || !result.trashedAt.startsWith(`.studio/trash/${target.bookId}/`)) {
+        throw new Error("The delete response did not confirm a record in this book's trash. Review history before trying again.");
+      }
+      setDeleteStatus(`Moved “${summary.meta.label}” to ${result.trashedAt}. It can be restored from the trash.`);
+      setDeleteTarget(null);
+      setDetail((active) => active?.summary.fileName === summary.fileName ? null : active);
+      void refresh(false);
+    } catch (error) {
+      if (current()) setDeleteError(`Delete was not confirmed. ${errorText(error)}`);
+    } finally {
+      if (current()) {
+        deleting.current = false;
+        setDeletePending(false);
+      }
+    }
+  }
+
   function close() {
     if (!live.current || closing.current) return;
     closing.current = true;
@@ -258,6 +294,9 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
               <Button variant="secondary" disabled={listPending || capturePending} onClick={() => { void refresh(true); }}>Refresh history</Button>
             </div>
             <p role="status">{listPending ? "Loading history…" : listing ? `${listing.records.length} records · ${listing.records.reduce((sum, item) => sum + item.size, 0)} bytes in available records · ${listing.issues.length} unavailable` : "History has not loaded."}</p>
+            {api.delete ? null : <p>Deletion is not available in this host. No record can be moved to trash here.</p>}
+            {deleteStatus ? <p role="status">{deleteStatus}</p> : null}
+            {deleteError ? <p role="alert">{deleteError}</p> : null}
             {listError ? <p role="alert">{listError}</p> : null}
             {listing?.records.length === 0 && listing.issues.length === 0 ? <p>No saved history yet.</p> : null}
             <ul className="space-y-3">
@@ -266,9 +305,14 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
                   <p className="whitespace-pre-wrap font-medium">{summary.meta.label}</p>
                   <p><time dateTime={summary.meta.capturedAt}>{summary.meta.capturedAt}</time> · version {summary.meta.sourceVersion} · {summary.size} bytes · {summary.meta.kind}{summary.meta.kind === "intent" ? ` · ${summary.meta.state}` : ""}</p>
                   <p className="break-all text-(length:--text-caption-size) text-muted-foreground">{summary.fileName}</p>
+                  {summary.meta.kind === "intent" && api.delete ? <p>Restore intents are kept for recovery and cannot be deleted.</p> : null}
                   <div className="mt-2 flex flex-wrap gap-2">
                     <Button variant="secondary" aria-pressed={detail?.summary.fileName === summary.fileName && detail.mode === "open"} onClick={() => { void openRecord(summary, "open"); }}>Open record</Button>
                     {summary.meta.kind !== "intent" ? <Button variant="secondary" disabled={!savedTokenValid(state)} aria-pressed={detail?.summary.fileName === summary.fileName && detail.mode === "compare"} onClick={() => { void openRecord(summary, "compare"); }}>Compare saved text</Button> : null}
+                    {summary.meta.kind !== "intent" && api.delete ? (deleteTarget?.fileName === summary.fileName ? <>
+                      <Button variant="secondary" disabled={deletePending} onClick={() => { setDeleteTarget(null); }}>Cancel delete</Button>
+                      <Button variant="primary" disabled={deletePending} onClick={() => { void confirmDelete(summary); }}>Confirm delete</Button>
+                    </> : <Button variant="secondary" disabled={deletePending || listPending} onClick={() => { setDeleteError(null); setDeleteTarget(summary); }}>Delete record</Button>) : null}
                   </div>
                 </li>
               ))}

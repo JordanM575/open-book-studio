@@ -42,6 +42,11 @@ Update the `Unreleased` section before every commit.
 - Expose Copy Markdown in the Saved reviews panel for an inspected report; the clipboard is the only output path, no file is written, and the panel states that current-source verification is unavailable there.
 - Redact the entire URL userinfo component in exported text through the URL parser, so an unescaped `@` in a password cannot leave password characters behind.
 - Render verified evidence quotations one blockquote line at a time, escaping content and preserving manuscript line and paragraph boundaries instead of flattening them.
+### Chapter history deletion
+- Add an explicit, recoverable history-record deletion through the checked library queue: the record moves to this book's `.studio/trash` with the chapter-trash naming and sync-journal note, and the trash address is returned. No unlink, pruning, quota, expiry or compaction. Spec 032 T011, D-175/D-176.
+- Refuse to move any restore intent, or any snapshot/safety copy an intent names by id or file name in any state, with an author-facing typed error before the move; a changed listed hash is refused too.
+- Expose `history:delete` through the validated core channel, Zod handler and preload, with a two-step, explicit dialog control where the host has the channel and a clear refusal where it does not. Browser runtime deletion is not added.
+- Add synthetic core, IPC/preload, host-adapter and dialog tests covering move-to-trash bytes, dependency preservation, stale hashes and refused UI outcomes.
 
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
