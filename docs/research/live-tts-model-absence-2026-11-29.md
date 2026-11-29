@@ -59,12 +59,25 @@ and neither printed a key. The private-mode fix is therefore verified on its can
 
 ## Product implication, not a product change
 
-`OPENROUTER_TTS_MODEL` in `packages/core/src/providers/tts.ts` still names
-`fish-audio/s2.1-pro-free:free`, and [`ARCHITECTURE.md`](../ARCHITECTURE.md#the-voice-pipeline) says
-that model is what makes every-change checks cost nothing. This run does **not** establish that the
-route works today; the named id is absent from the catalogue read here. Changing a default TTS
-model or that documented claim is a product decision and is deliberately left to its owner. No
-default, voice catalogue, key or decision record was changed by this evidence run.
+The absent id and the configured default are two different models, and this evidence must not mix
+them:
+
+- The id named in [`ARCHITECTURE.md`](../ARCHITECTURE.md#the-voice-pipeline) is
+  `fish-audio/s2.1-pro-free:free`, described there as the free OpenRouter model that makes an
+  every-change check cost nothing. That id was **absent** from the catalogue read in this run, so
+  the documented claim is stale. This run does **not** establish that this documented route works
+  today.
+- The current configured OpenRouter speaking default is
+  `OPENROUTER_TTS_MODEL = OPENROUTER_TTS_MODELS[0].id = "heygen/heygen-voice-1"` in
+  `packages/core/src/providers/tts.ts`. This was verified directly on the cited baseline `cba153f7`:
+  commit `b8d4df04` had already replaced the old `fish-audio/...` constant with a curated list whose
+  first choice is `heygen/heygen-voice-1`. `fish-audio/s2.1-pro-free:free` is **not** the configured
+  default. The `LIVE_FREE_MODEL_ID=fish-audio/s2.1-pro-free:free` probe above asks the opt-in
+  free-model check about a catalogue id; it does not name a default the studio uses.
+
+Follow-up should correct the stale `ARCHITECTURE.md` claim, not replace a TTS default that already
+changed. Choosing a free default or changing the voice catalogue remains a product decision left to
+its owner. No default, voice catalogue, key or decision record was changed by this evidence run.
 
 ## The candidate fix, checked independently
 
