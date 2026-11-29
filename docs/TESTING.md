@@ -17,6 +17,12 @@ both pass, and — if it touches a provider — `bun run live:check` still does.
 FR-024/FR-025), or the run fails even when every gate passed. The summary prints the budget
 line every run, so a slowing suite shows up before it breaches.
 
+The coverage gate runs the same unit suite underneath, so its synthetic fixtures need the same
+care: `bun run coverage` gives the inner test run its own scratch directory under
+`~/.open-book-studio/coverage-tmp` and removes it when the run ends. A host that cannot create
+that directory keeps its inherited `TMPDIR` and reports the gate's real result. This changes where
+fixtures are written only — no threshold, assertion or budget is widened.
+
 The slow checks stay out of the fast command on purpose. Each is marked here with the
 command that runs it: `bun run smoke` (hidden desktop smoke), `bun run smoke:web` (web
 journey), `node scripts/browser-matrix.mjs` (multi-engine findings), `bun run a11y`

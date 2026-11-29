@@ -12,9 +12,9 @@
  * Bun's coverage does not fail a run by itself, so this reads the table it prints and decides.
  */
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { devNull } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { devNull, homedir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactLine } from "./failure-artifacts.mjs";
 
@@ -25,6 +25,25 @@ import { redactLine } from "./failure-artifacts.mjs";
  * to 86.0/93.0. The floor moves up with the numbers, which is the whole point of having one.
  */
 export const FLOOR = { functions: 85, lines: 92 };
+
+/**
+ * Owned scratch root for the coverage run's fixtures. Some hosts put the process temporary
+ * directory on a quota-limited tmpfs where the many-file plugin fixtures fail with EDQUOT even
+ * though the assertions are sound. This names a stable root under the user's home; the inner test
+ * run gets its own directory beneath it, removed when the run ends. No threshold moves.
+ */
+export function coverageTempRoot(base = homedir()) {
+  return join(base, ".open-book-studio", "coverage-tmp");
+}
+
+/**
+ * Pure env plumbing for that scratch directory. A directory overrides TMPDIR; without one the
+ * inherited environment stands, so a host that cannot create the scratch still reports its real
+ * gate result rather than a quiet pass.
+ */
+export function coverageScratchEnv(scratchDir, inherited = process.env) {
+  return scratchDir ? { ...inherited, TMPDIR: scratchDir } : undefined;
+}
 
 /*
  * What is counted, and how it is averaged.
@@ -287,7 +306,30 @@ function shown(value) {
 
 function main() {
   const root = fileURLToPath(new URL("..", import.meta.url));
-  const run = spawnSync("bun", ["test", "--coverage"], { cwd: root, encoding: "utf8" });
+
+  // Synthetic fixtures are written through the process temporary directory. Give this invocation
+  // its own owned scratch on local disk so a quota-limited system /tmp cannot turn sound fixtures
+  // into an EDQUOT. This changes only where fixtures live: no threshold, assertion or budget moves.
+  let scratchDir = null;
+  try {
+    const scratchRoot = coverageTempRoot();
+    mkdirSync(scratchRoot, { recursive: true });
+    scratchDir = mkdtempSync(join(scratchRoot, "run-"));
+  } catch {
+    scratchDir = null;
+  }
+
+  let run;
+  try {
+    run = spawnSync("bun", ["test", "--coverage"], {
+      cwd: root,
+      encoding: "utf8",
+      env: coverageScratchEnv(scratchDir)
+    });
+  } finally {
+    if (scratchDir) rmSync(scratchDir, { recursive: true, force: true });
+  }
+
   const verdict = judge(run, root, { raise: process.argv.includes("--raise") });
   for (const [stream, text] of verdict.messages) console[stream](text);
   process.exitCode = verdict.code;
