@@ -1,6 +1,10 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { FAST_BUDGET_MS, SUITE_BUDGET_MS } from "../../../scripts/verify-summary.mjs";
-import { GATES, TEST_TIMEOUT_MS } from "../../../scripts/verify-gates.mjs";
+import { GATES, TEST_TIMEOUT_MS, verifyTempRoot } from "../../../scripts/verify-gates.mjs";
 
 describe("fast-command gate list", () => {
   test("runs the named gates in order, unchanged", () => {
@@ -34,5 +38,17 @@ describe("fast-command gate list", () => {
     // The timeout is a per-test grace period, not a substitute for the whole-command budgets.
     expect(FAST_BUDGET_MS).toBeLessThan(SUITE_BUDGET_MS);
     expect(TEST_TIMEOUT_MS).toBeLessThan(FAST_BUDGET_MS);
+  });
+});
+
+describe("verification scratch root", () => {
+  test("names an owned root under the given base without creating it", () => {
+    const base = join(homedir(), `.abs-verify-root-${randomUUID()}`);
+    expect(verifyTempRoot(base)).toBe(join(base, ".open-book-studio", "verify-tmp"));
+    expect(existsSync(base)).toBe(false);
+  });
+
+  test("defaults to the user's home, not the process temporary directory", () => {
+    expect(verifyTempRoot()).toBe(join(homedir(), ".open-book-studio", "verify-tmp"));
   });
 });
