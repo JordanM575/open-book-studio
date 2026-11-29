@@ -148,10 +148,13 @@ afterEach(() => {
 });
 
 async function openOptions() {
+  // AmbientStatus allows no open chapter; this fixture always has one, so fail loudly if it changes.
+  const chapter = status.chapter;
+  if (!chapter) throw new Error("read-aloud fixture requires an open chapter");
   const view = testing.render(React.createElement(AmbientPanel, {
     bookId: BOOK,
-    chapterId: status.chapter.id,
-    chapterTitle: status.chapter.title,
+    chapterId: chapter.id,
+    chapterTitle: chapter.title,
     chapterContent: "The storm came in low.",
     onNextChapter: () => {},
     onNotice: mock(() => {})
