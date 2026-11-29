@@ -58,6 +58,8 @@ const NOTHING_FLUSHED: DraftFlushStatus = "empty";
 export class BrowserDraftBuffer {
   private readonly drafts = new Map<string, DraftInput>();
   private report: DraftFlushReport | null = null;
+  /** Chapters whose last flush did not confirm their text and have not been saved since. */
+  private readonly unresolved = new Set<string>();
 
   constructor(private readonly now: () => string = () => new Date().toISOString()) {}
 
@@ -80,8 +82,10 @@ export class BrowserDraftBuffer {
   confirm(bookId: string, chapterId: string, content: string): void {
     const key = this.key(bookId, chapterId);
     const held = this.drafts.get(key);
-    if (!held) return;
-    if (held.content === content) this.drafts.delete(key);
+    if (held && held.content === content) this.drafts.delete(key);
+    // A confirmed save resolves this chapter's earlier failed flush even when a conflict flush
+    // already dropped the draft: the chapter now holds the author's saved text.
+    this.unresolved.delete(key);
   }
 
   get(key: { bookId: string; chapterId: string }): DraftInput | null {
@@ -108,6 +112,14 @@ export class BrowserDraftBuffer {
   }
 
   /**
+   * True when this chapter's last flush did not confirm its text and no confirmed save has followed.
+   * A failure on one chapter must never block a saved-only action on a different chapter.
+   */
+  chapterNeedsAttention(bookId: string, chapterId: string): boolean {
+    return this.unresolved.has(this.key(bookId, chapterId));
+  }
+
+  /**
    * Save every held draft once. Never reports `confirmed` unless the adapter confirmed each write
    * and nothing was left behind.
    */
@@ -128,11 +140,13 @@ export class BrowserDraftBuffer {
           continue;
         }
         // The service kept the chapter and wrote the author's text to a conflict copy. The text is
-        // preserved, but this chapter was not saved.
+        // preserved, but this chapter was not saved: keep an unresolved marker until a save lands.
         conflicts += 1;
         this.confirm(draft.bookId, draft.chapterId, draft.content);
+        this.unresolved.add(key);
       } catch (error) {
         failed += 1;
+        this.unresolved.add(key);
         failures.push({
           bookId: draft.bookId,
           chapterId: draft.chapterId,

@@ -15,6 +15,9 @@ Update the `Unreleased` section before every commit.
 - Add an isolated real-browser recovery harness (`apps/web/check/recovery.html`, `recovery.ts`) to the Playwright matrix: simulated picker cancellation, a denied folder permission followed by a successful re-grant, revocation refused with the folder tier retained, and simulated persistence/quota refusal that keeps prior OPFS bytes. Each injected state is labelled simulated; no native dialog or author profile is used. Spec 010 T013.
 - Prove adapter-level cross-tab serialization: two tabs contend for one OPFS file through `commitFile` and Web Locks; the waiting tab reports the winner's bytes as a change and nothing is silently overwritten.
 - Report APIs an engine lacks as honest skips with a reason instead of passes, and unit-test the matrix's skip-aware gate.
+### Browser chapter history
+- Clear an unresolved pagehide flush failure per chapter after a confirmed save, so a failed save on one chapter never blocks saved-only history capture on another.
+- Verify the per-chapter refusal and recovery through the real browser storage API and the draft buffer.
 
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
@@ -59,6 +62,10 @@ Update the `Unreleased` section before every commit.
 - Record the passing strict browser matrix, same-page Web Lock serialization and saved-revision restart checks for Spec 010.
 - Exercise two separate browser tabs contending for the same Web Lock in the storage matrix.
 - Let the browser storage fixture use the adapter's bounded startup result and report persistence separately.
+
+### Chapter history in the browser
+- Expose saved-only chapter history on the browser `window.studio` contract: validated capture, list, read and compare over the same checked `LibraryService` as the desktop, with typed history refusals preserved. The shared history dialog and its workspace entry points mount without further host changes. Spec 032 T005/T006.
+- Refuse a history capture in the browser while an unsaved draft or a failed flush is held, and cover a real site-storage round-trip, invalid request refusals, draft refusal and an untouched corrupt record with synthetic fixtures.
 
 ### Repository verification
 - Settle the async Refresh click inside `act` in the editor-sync outside-change journey, so its flush and reload finish before the next assertion instead of stalling on deferred microtasks and timing out.
