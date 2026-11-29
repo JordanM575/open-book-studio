@@ -83,10 +83,10 @@ const rerunInputSchema = z.strictObject({
 });
 
 export type DispositionRefusalCode =
-  | "invalid-record" | "invalid-action" | "invalid-ref" | "ref-mismatch" | "report-mismatch"
+  | "invalid-record" | "invalid-history" | "invalid-action" | "invalid-ref" | "ref-mismatch" | "report-mismatch"
   | "invalid-transition" | "event-order" | "duplicate-event" | "note-limit" | "history-limit";
 export type RerunRefusalCode =
-  | "invalid-record" | "invalid-relation" | "ref-mismatch" | "run-identity"
+  | "invalid-record" | "invalid-history" | "invalid-relation" | "ref-mismatch" | "run-identity"
   | "time-order" | "improvement-unauthorized" | "profile-mismatch";
 
 export type DispositionResult =
@@ -121,6 +121,30 @@ const transitions: Record<DispositionState, readonly DispositionState[]> = {
   "author-resolved": ["reopen", "ignored"],
   reopen: ["ignored", "author-resolved"]
 };
+
+/**
+ * A caller may hand us a previously stored record. Replay its whole history from `open` before
+ * trusting either `state` or `history`: an unacted record must be open, event ids must be unique,
+ * times must never run backward, every step must be an allowed author transition and the final
+ * event must be the declared state. Otherwise a fabricated `author-resolved` with no events (or
+ * with an inconsistent history) could be reported as historical fact by `relateRerun`.
+ */
+function historyIsConsistent(record: DispositionRecord): boolean {
+  if (record.history.length === 0) return record.state === "open";
+  const seen = new Set<string>();
+  let state: DispositionState = "open";
+  let previousTime = Number.NEGATIVE_INFINITY;
+  for (const event of record.history) {
+    if (seen.has(event.eventId)) return false;
+    seen.add(event.eventId);
+    const at = Date.parse(event.at);
+    if (at < previousTime) return false;
+    if (!transitions[state].includes(event.state)) return false;
+    previousTime = at;
+    state = event.state;
+  }
+  return state === record.state;
+}
 
 function refused<T extends string>(code: T, contractCode?: string) {
   return freeze({ status: "refused" as const, code, ...(contractCode ? { contractCode } : {}) }) as
@@ -161,6 +185,7 @@ export function createDisposition(input: unknown): DispositionResult {
 export function applyDisposition(recordInput: unknown, actionInput: unknown): DispositionResult {
   const record = parseRecord(recordInput);
   if (!record) return refused("invalid-record");
+  if (!historyIsConsistent(record)) return refused("invalid-history");
   if (!isReviewData(actionInput)) return refused("invalid-action");
   const actionParse = actionSchema.safeParse(actionInput);
   if (!actionParse.success) return refused("invalid-action");
@@ -200,6 +225,7 @@ export function applyDisposition(recordInput: unknown, actionInput: unknown): Di
 export function relateRerun(recordInput: unknown, currentInput: unknown): RerunResult {
   const record = parseRecord(recordInput);
   if (!record) return refused("invalid-record");
+  if (!historyIsConsistent(record)) return refused("invalid-history");
   if (!isReviewData(currentInput)) return refused("invalid-relation");
   const parsed = rerunInputSchema.safeParse(currentInput);
   if (!parsed.success) return refused("invalid-relation");

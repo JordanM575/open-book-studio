@@ -101,6 +101,48 @@ describe("disposition record", () => {
   });
 });
 
+describe("stored record history validation", () => {
+  const event = (eventId: string, at: string, state: string) => ({ eventId, at, actor: "author", state });
+  const withHistory = (state: string, history: unknown[]) => ({ ...created(), state, history });
+  const current = {
+    runId: "run_2", startedAt: later, source, profileId: "reader_1", profileVersion: 1,
+    priorRef: ref, improvementClaimed: false
+  };
+
+  test("replays a consistent stored history before either operation accepts it", () => {
+    const record = withHistory("ignored", [event("e1", stamp, "ignored")]);
+    expect(applyDisposition(record, { eventId: "e2", at: later, next: "reopen" }).status).toBe("applied");
+    expect(relateRerun(record, current).status).toBe("related");
+  });
+
+  test("refuses a resolved state with no author event", () => {
+    const record = withHistory("author-resolved", []);
+    const applied = applyDisposition(record, { eventId: "e2", at: later, next: "reopen" });
+    const related = relateRerun(record, current);
+    expect(applied.status).toBe("refused");
+    if (applied.status === "refused") expect(applied.code).toBe("invalid-history");
+    expect(related.status).toBe("refused");
+    if (related.status === "refused") expect(related.code).toBe("invalid-history");
+  });
+
+  test("refuses duplicate ids, backward times, illegal steps and a final-state mismatch", () => {
+    const cases = [
+      withHistory("reopen", [event("e1", stamp, "ignored"), event("e1", later, "reopen")]),
+      withHistory("reopen", [event("e2", later, "ignored"), event("e1", stamp, "reopen")]),
+      withHistory("reopen", [event("e1", stamp, "reopen")]),
+      withHistory("author-resolved", [event("e1", stamp, "ignored")])
+    ];
+    for (const record of cases) {
+      const applied = applyDisposition(record, { eventId: "e9", at: later, next: "ignored" });
+      const related = relateRerun(record, current);
+      expect(applied.status).toBe("refused");
+      if (applied.status === "refused") expect(applied.code).toBe("invalid-history");
+      expect(related.status).toBe("refused");
+      if (related.status === "refused") expect(related.code).toBe("invalid-history");
+    }
+  });
+});
+
 describe("rerun relation", () => {
   const current = {
     runId: "run_2", startedAt: later, source, profileId: "reader_1", profileVersion: 1,
