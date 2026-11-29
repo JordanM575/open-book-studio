@@ -38,8 +38,8 @@ Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is
 - [ ] T024 Report a referenced-but-absent or unreadable picture and keep the book without dropping it [FR-024]. **Partial:** the test "missing and unreadable pictures warn and keep the book" proves only that the book survives zero pictures; it does not keep the page. Preserving a page with no picture is deferred work under [D-181], which needs a page model, so FR-024 stays Partial/Blocked. The flat-record subset in T020 is complete.
 - [ ] T024a Preserve the page that referenced a missing or unreadable picture as an explicit no-image page, without dropping the book — blocked on [D-181] [FR-024].
 - [ ] T025 Store an old conversation as a read-only archive in the book folder; never replay it as agent history [FR-025].
-- [ ] T026 Refuse to import checkpoints, undo records, tour progress, storage relief markers and provider keys, and name each category in the report as not imported [FR-026].
-- [ ] T027 Report the old model id without adopting it or calling it [FR-027].
+- [x] T026 Refuse to import checkpoints, undo records, tour progress, storage relief markers and provider keys, and name each category in the report as not imported [FR-026]. **Evidence:** `packages/core/src/legacy.ts` `unsupportedLegacyData` and `packages/core/tests/legacy-unsupported.test.ts`; test "names unsupported old data and never adopts the old model" in `apps/desktop/tests/legacy-import.test.ts`. Categories present in the source are named in plain words in `LegacyImportReport.notImported`; none is written to the book.
+- [x] T027 Report the old model id without adopting it or calling it [FR-027]. **Evidence:** `LegacyImportReport.oldModelId`; the same desktop test asserts the imported book's `defaultModelId`, `defaultProvider` and `defaultConnectionId` stay null and the serialized book holds neither the old model id nor a provider-key value.
 
 ## Phase 4 — Staged publication, cancellation and undo
 
@@ -97,8 +97,8 @@ Statuses: **Done** = behaviour and named test on current main; **Partial** = som
 | FR-023 | T023 | Blocked | Cover flag and include-in-export need D-181. |
 | FR-024 | T020/T024/T024a | Partial — blocked on D-181 | Flat image records and warnings land; book kept, page preservation open. |
 | FR-025 | T025 | Open | Conversations not archived. |
-| FR-026 | T026 | Open | Unsupported categories not named. |
-| FR-027 | T027 | Open | Old model id not reported. |
+| FR-026 | T026 | Done | Unsupported categories present in the source named as not imported. |
+| FR-027 | T027 | Done | Old model id reported, never adopted or called. |
 | FR-028 | T006 | Partial | Source is read-only in code; no before/after assertion. |
 | FR-029 | T028 | Open | Incremental writes, no staging folder. |
 | FR-030 | T029 | Done | Fingerprint record and double-run recognition exercised. |
