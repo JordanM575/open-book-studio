@@ -151,6 +151,11 @@ T001 was reconciled and recorded 2026-11-20.
   review is claimed, and T015 stays unchecked for the remaining work.
 - [ ] T016 Add one exact suggestion preview/apply, isolated undo, checked save and truthful receipt;
   composition/dirty/source-change/conflict/duplicate application cannot bypass the writer.
+  Source/test-level slice: `packages/core/src/review/suggestion.ts` prepares one exact verified
+  span as a literal before/after preview plus a checked edit intent, refuses stale or dirty source
+  facts and ambiguous quotes, and settles only caller-proven outcomes with truthful receipts and
+  a one-use ledger guard. Host mounting, the in-editor undo unit, durable undo and independent
+  review remain separate, so this task stays unchecked.
 - [ ] T017 Add a pure all-range campaign planner, versioned source/category union coverage, boundary and
   attributed synthesis stages; test 70k/250k/oversized chapters under all per-request bounds.
   - November 8, W10 v19: new pure `review/campaign-planner.ts` and `campaign-coverage.ts` implement

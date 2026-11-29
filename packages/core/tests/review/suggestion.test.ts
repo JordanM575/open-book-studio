@@ -1,0 +1,138 @@
+import { describe, expect, test } from "bun:test";
+import { REVIEW_LIMITS } from "../../src/review/contract";
+import { inlineSpanKey } from "../../src/review/inline/overlap";
+import { prepareSuggestion, settleSuggestion } from "../../src/review/suggestion";
+
+const hash = "a".repeat(64);
+const otherHash = "b".repeat(64);
+
+function request(body = "One alpha line.\nTwo beta line.", quote = "alpha", replacement = "ALPHA") {
+  const from = body.indexOf(quote);
+  const span = {
+    runId: "run_1", findingId: "finding_1", evidenceId: "evidence_1", spanId: "span_1",
+    category: "clarity", from, to: from + quote.length, quote
+  };
+  return {
+    source: {
+      bookId: "book_testbook1", chapterId: "ch_testchap1", version: 3, hash,
+      body, state: "clean" as const, viewGeneration: 2, sourceEpoch: 5, draftPresent: false
+    },
+    span,
+    replacement,
+    expectation: {
+      version: 3, hash, viewGeneration: 2, sourceEpoch: 5,
+      evidenceKey: inlineSpanKey(span), reportHash: otherHash
+    },
+    useKey: "use_1"
+  };
+}
+
+function prepared(input = request()) {
+  const result = prepareSuggestion(input);
+  expect(result.status).toBe("prepared");
+  if (result.status !== "prepared") throw new Error("expected prepared");
+  return result.preview;
+}
+
+function savedOutcome(preview: ReturnType<typeof prepared>) {
+  return { kind: "saved" as const, version: preview.edit.baseVersion + 1, hash: otherHash, body: preview.resultingBody };
+}
+
+describe("prepareSuggestion", () => {
+  test("shows the literal before and after text and an exact edit with no normalisation", () => {
+    const preview = prepared(request("One alpha line.\r\nTwo beta line.", "alpha line.\r\n", "ALPHA\r\nX"));
+    expect(preview.before).toBe("alpha line.\r\n");
+    expect(preview.after).toBe("ALPHA\r\nX");
+    expect(preview.resultingBody).toBe("One ALPHA\r\nXTwo beta line.");
+    expect(preview.edit).toMatchObject({ from: 4, to: 17, replacement: "ALPHA\r\nX", baseVersion: 3, baseHash: hash });
+    expect(Object.isFrozen(preview)).toBe(true);
+    expect(Object.isFrozen(preview.edit)).toBe(true);
+  });
+
+  test("refuses stale saved facts and dirty, pending, composing or held sources", () => {
+    expect(prepareSuggestion({ ...request(), source: { ...request().source, version: 4 } })).toMatchObject({ status: "refused", code: "stale-source" });
+    expect(prepareSuggestion({ ...request(), expectation: { ...request().expectation, hash: otherHash } })).toMatchObject({ status: "refused", code: "stale-source" });
+    expect(prepareSuggestion({ ...request(), expectation: { ...request().expectation, viewGeneration: 3 } })).toMatchObject({ status: "refused", code: "stale-source" });
+    expect(prepareSuggestion({ ...request(), expectation: { ...request().expectation, sourceEpoch: 6 } })).toMatchObject({ status: "refused", code: "stale-source" });
+    for (const state of ["pending", "composing", "held"] as const) {
+      expect(prepareSuggestion({ ...request(), source: { ...request().source, state } })).toMatchObject({ status: "refused", code: `target-${state}` });
+    }
+    expect(prepareSuggestion({ ...request(), source: { ...request().source, draftPresent: true } })).toMatchObject({ status: "refused", code: "target-pending" });
+  });
+
+  test("refuses out-of-bounds and surrogate-splitting spans and a quote that is not the exact bytes", () => {
+    const input = request("A \u{1F600} B", "\u{1F600}", "smile");
+    const split = structuredClone(input);
+    split.span.from = 2;
+    split.span.to = 3;
+    split.expectation.evidenceKey = inlineSpanKey(split.span);
+    expect(prepareSuggestion(split)).toMatchObject({ status: "refused", code: "invalid-span" });
+    const wrongQuote = request();
+    wrongQuote.span.quote = "ALPHA";
+    wrongQuote.expectation.evidenceKey = inlineSpanKey(wrongQuote.span);
+    expect(prepareSuggestion(wrongQuote)).toMatchObject({ status: "refused", code: "quote-mismatch" });
+    const pastEnd = request();
+    pastEnd.span.to = 10_000;
+    pastEnd.expectation.evidenceKey = inlineSpanKey(pastEnd.span);
+    expect(prepareSuggestion(pastEnd)).toMatchObject({ status: "refused", code: "invalid-span" });
+  });
+
+  test("refuses a second identical quote instead of relocating the edit by search", () => {
+    expect(prepareSuggestion(request("alpha then alpha", "alpha", "beta"))).toMatchObject({ status: "refused", code: "ambiguous-match" });
+  });
+
+  test("refuses a foreign evidence key or a malformed owning report hash", () => {
+    expect(prepareSuggestion({ ...request(), expectation: { ...request().expectation, evidenceKey: "[]" } })).toMatchObject({ status: "refused", code: "identity-mismatch" });
+    expect(prepareSuggestion({ ...request(), expectation: { ...request().expectation, reportHash: "not-a-hash" } })).toMatchObject({ status: "refused", code: "report-mismatch" });
+  });
+
+  test("accepts the scalar boundary and refuses one scalar past it without truncation", () => {
+    expect(prepareSuggestion(request("body", "body", "x".repeat(REVIEW_LIMITS.interpretationScalars))).status).toBe("prepared");
+    expect(prepareSuggestion(request("body", "body", "x".repeat(REVIEW_LIMITS.interpretationScalars + 1)))).toMatchObject({ status: "refused", code: "replacement-limit" });
+  });
+
+  test("accepts the source UTF-8 budget boundary and refuses one byte past it", () => {
+    const body = `${"x".repeat(REVIEW_LIMITS.contentBytes - 4)}body`;
+    expect(prepareSuggestion(request(body, "body", "ok")).status).toBe("prepared");
+    expect(prepareSuggestion(request(`${body}x`, "body", "ok"))).toMatchObject({ status: "refused", code: "source-limit" });
+  });
+});
+
+describe("settleSuggestion", () => {
+  test("reports saved only for the exact resulting body, forward version and new hash", () => {
+    const preview = prepared();
+    expect(settleSuggestion(preview, savedOutcome(preview))).toMatchObject({
+      status: "saved", claim: "text-saved", draftRetained: false, version: 4, hash: otherHash
+    });
+    expect(settleSuggestion(preview, { ...savedOutcome(preview), body: "changed" })).toMatchObject({ status: "refused", code: "saved-body-mismatch", claim: "none" });
+    expect(settleSuggestion(preview, { ...savedOutcome(preview), version: 3 })).toMatchObject({ status: "refused", code: "version-mismatch" });
+    expect(settleSuggestion(preview, { ...savedOutcome(preview), hash: preview.edit.baseHash })).toMatchObject({ status: "refused", code: "hash-mismatch" });
+  });
+
+  test("keeps a conflict, uncertain or failed write distinct from an applied claim", () => {
+    const preview = prepared();
+    for (const kind of ["conflict", "uncertain", "failed"] as const) {
+      const receipt = settleSuggestion(preview, { kind });
+      expect(receipt.status).toBe(kind);
+      expect(receipt.claim).toBe("none");
+      expect(receipt.draftRetained).toBe(true);
+    }
+  });
+
+  test("reports a saved chapter with failed review-state persistence separately", () => {
+    const preview = prepared();
+    const receipt = settleSuggestion(preview, { ...savedOutcome(preview), kind: "review-state-failed" });
+    expect(receipt).toMatchObject({ status: "saved-review-state-not-saved", claim: "text-saved", version: 4, hash: otherHash });
+  });
+
+  test("refuses a repeated use of one settled application key", () => {
+    const preview = prepared();
+    expect(settleSuggestion(preview, savedOutcome(preview), [preview.useKey])).toMatchObject({ status: "refused", code: "duplicate-apply", claim: "none" });
+  });
+
+  test("refuses a malformed preview or outcome without claiming any write", () => {
+    const preview = prepared();
+    expect(settleSuggestion(preview, { kind: "model-says-applied" })).toMatchObject({ status: "refused", code: "invalid-outcome", claim: "none" });
+    expect(settleSuggestion({ ...preview, after: "different" }, savedOutcome(preview))).toMatchObject({ status: "refused", code: "invalid-outcome", contractCode: "preview-mismatch" });
+  });
+});
