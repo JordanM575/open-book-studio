@@ -11,6 +11,8 @@ Update the `Unreleased` section before every commit.
 - Add a pure safe-Markdown renderer for one verified saved review report and its inspected feedback (034 T019 / 039 T015, ADR 0020): reader/provider/model/rule attribution, exact quotations with captured revision, export-time freshness and the latest author note, with no analyzer endpoint, hidden conversation data or raw errors.
 - Redact secret shapes and credential-bearing URLs in exported author text, escape Markdown control characters, bind dispositions to the exact report hash, and refuse an output that cannot be bounded instead of trimming it.
 - Expose Copy Markdown in the Saved reviews panel for an inspected report; the clipboard is the only output path, no file is written, and the panel states that current-source verification is unavailable there.
+- Redact the entire URL userinfo component in exported text through the URL parser, so an unescaped `@` in a password cannot leave password characters behind.
+- Render verified evidence quotations one blockquote line at a time, escaping content and preserving manuscript line and paragraph boundaries instead of flattening them.
 
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.

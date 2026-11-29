@@ -96,6 +96,62 @@ describe("safe Markdown export of a saved review report", () => {
     expect(markdown).toContain("Freshness at export: stale; the saved source changed (chapter-1 changed)");
   });
 
+  test("redacts the whole URL userinfo when a password contains an unescaped @", async () => {
+    const { saved } = await savedFixture();
+    const hostile = {
+      ...saved.record,
+      findings: saved.record.findings.map((finding) => ({
+        ...finding,
+        interpretation: "Proxy https://alice:p@ssword@example.test/v1?api_key=leak was observed"
+      }))
+    };
+    const markdown = renderSavedReviewMarkdown({
+      report: hostile,
+      reportHash: saved.hash,
+      dispositions: null,
+      exportedAt,
+      freshness: unavailable
+    });
+    expect(markdown).toContain("redacted");
+    expect(markdown).toContain("example.test/v1");
+    expect(markdown).not.toContain("alice");
+    expect(markdown).not.toContain("ssword");
+    expect(markdown).not.toContain("leak");
+  });
+
+  test("preserves line and paragraph boundaries in exported evidence quotations", async () => {
+    const { saved } = await savedFixture();
+    const quote = "First line of the passage.\r\nSecond line of the passage.\n\nA second paragraph # not a heading.\nWith *emphasis* and <script>.";
+    const hostile = {
+      ...saved.record,
+      sources: saved.record.sources.map((source) => source.kind === "chapter"
+        ? { ...source, bodyLength: quote.length, segments: [{ start: 0, end: quote.length }] }
+        : source),
+      findings: saved.record.findings.map((finding) => ({
+        ...finding,
+        evidence: finding.evidence.map((entry) => ({
+          ...entry,
+          citation: { ...entry.citation, start: 0, end: quote.length, quote }
+        }))
+      }))
+    };
+    const markdown = renderSavedReviewMarkdown({
+      report: hostile,
+      reportHash: saved.hash,
+      dispositions: null,
+      exportedAt,
+      freshness: unavailable
+    });
+    expect(markdown).toContain(
+      "  > First line of the passage.\n" +
+      "  > Second line of the passage.\n" +
+      "  >\n" +
+      "  > A second paragraph \\# not a heading.\n" +
+      "  > With \\*emphasis\\* and \\<script\\>.\n"
+    );
+    expect(markdown).not.toContain("\r");
+  });
+
   test("refuses feedback bound to another report and an unparsable export time", async () => {
     const { library, saved, run, book } = await savedFixture();
     await library.reviewRecords.recordDisposition(book.id, saved.record.id, {

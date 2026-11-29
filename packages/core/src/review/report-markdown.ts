@@ -56,10 +56,46 @@ function escapeMarkdown(value: string): string {
     .replace(/\n/g, " ");
 }
 
+/**
+ * Redact the entire userinfo component of each URL in free-form text. The URL parser decides
+ * whether credentials are present and consumes an unescaped '@' inside a password, so replacing
+ * only up to the first '@' cannot leak the tail (`p@ssword` -> `[redacted]@ssword`).
+ */
+function redactUrlCredentials(value: string): string {
+  return value.replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s<>()"']+/g, (match) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(match);
+    } catch {
+      return match;
+    }
+    if (parsed.username === "" && parsed.password === "") return match;
+    const authorityStart = match.indexOf("://") + 3;
+    const authorityEnd = match.slice(authorityStart).search(/[/?#]/);
+    const authority = authorityEnd === -1
+      ? match.slice(authorityStart)
+      : match.slice(authorityStart, authorityStart + authorityEnd);
+    const separator = authority.lastIndexOf("@");
+    if (separator === -1) return match;
+    return `${match.slice(0, authorityStart)}[redacted]@${match.slice(authorityStart + separator + 1)}`;
+  });
+}
+
 /** Redact secrets and URL credentials, then neutralize Markdown control characters. */
 function safe(value: string): string {
-  const withoutCredentials = redact(value).replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/@\s]+@/g, "$1[redacted]@");
-  return escapeMarkdown(withoutCredentials);
+  return escapeMarkdown(redactUrlCredentials(redact(value)));
+}
+
+/**
+ * Render a verified quotation as a blockquote without flattening the manuscript. Each captured
+ * line gets its own '>' prefix; an empty line keeps the paragraph break inside the quote while
+ * every line is redacted and escaped exactly like any other free-form scalar.
+ */
+function safeQuotation(value: string): string {
+  return redactUrlCredentials(redact(value))
+    .split(/\r\n|\n|\r/)
+    .map((line) => (line === "" ? "  >" : `  > ${escapeMarkdown(line)}`))
+    .join("\n");
 }
 
 /** A short, non-secret identity label; the full hash never has to appear in prose. */
@@ -133,7 +169,7 @@ export function renderSavedReviewMarkdown(input: SavedReviewMarkdownInput): stri
       const revision = identity ? `saved version ${identity.version} · hash ${shortHash(identity.hash)}` : "Story Bible value";
       const origin = source?.kind === "chapter" ? `Chapter ${safe(source.title)}` : source?.kind === "story-bible" ? `Story Bible ${safe(source.label)}` : "Selected source";
       out.push(line(`- ${safe(entry.label)} · ${origin} · ${revision} · offsets ${entry.citation.start}–${entry.citation.end}`));
-      out.push(line(`  > ${safe(entry.citation.quote)}`));
+      out.push(line(safeQuotation(entry.citation.quote)));
     }
     if (finding.invalidEvidence.length > 0) {
       out.push(line(`- Evidence withheld: ${finding.invalidEvidence.length} (${finding.invalidEvidence.map((item) => safe(item.reason)).join(", ")})`));
