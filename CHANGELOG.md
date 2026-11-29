@@ -170,6 +170,7 @@ Update the `Unreleased` section before every commit.
 ### Delivery index reconciliation
 
 - The spec index and agentic coverage record now describe spec 031 as delivered at the source/test level: all T001–T021 tasks are checked, including the proposed-plan guidance refresh, the visible plan lifecycle, pause/resume, cancel, restart expiry, the failure matrix, accessibility and the synthetic author journey. Live provider, real manuscript, device, packaged-build and release acceptance remain separate.
+- Reconcile the delivery forecast, product completion, spec-map, agentic coverage, concurrent-delivery and delivery-index docs with the pure authoring contracts that have since landed: `readCheckinWordTarget` copies an existing goal id and positive saved target, and the versioned cadence policy/evaluator is in `contracts.ts`. Earlier entries in this section described those gaps while they were open. The remaining work is host wiring/supply and countable adoption receipts: the continuation leaf still emits no `targetWords`, host supply of counted cadence stays withheld until adoption is countable from recorded receipts/provenance, and no coordinator session exists. A campaign stage kind remains refused as an authoring role and unmapped. No connected acceptance, coordinator execution or task box is claimed.
 
 ### Plan task record complete
 
@@ -289,8 +290,8 @@ Update the `Unreleased` section before every commit.
 
 ### Campaign stage documentation
 
-- Current delivery notes no longer list a stage-kind mapping as an open authoring-contract gap. A campaign stage kind is refused as an authoring role and is not mapped onto one. The completion lane and the current review-routing gate record the same refusal. The check-in word-count source and the cadence contract remain open. No task box is closed.
-- The current bounded implementation queue names those two open gaps and records the same stage-kind refusal. No task box is closed.
+- Current delivery notes no longer list a stage-kind mapping as an open authoring-contract gap. A campaign stage kind is refused as an authoring role and is not mapped onto one. The completion lane and the current review-routing gate record the same refusal. The check-in word-count source and cadence are now present as pure contracts; host supply/wiring and countable adoption receipts remain. No task box is closed.
+- The bounded implementation queue recorded the then-open gaps and the same stage-kind refusal; the word-target and cadence contracts have since landed as pure leaves. No task box is closed.
 
 ### Campaign stage role refusal
 
