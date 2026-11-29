@@ -7,8 +7,21 @@
  * lifecycle then reports a cascade of misleading DOM failures for unrelated files. A bounded
  * 60s timeout gives a slow hook room to finish without weakening any assertion or hiding a
  * genuine failure. Overall runtime stays gated by the 5m fast / 20m suite budgets.
+ *
+ * Synthetic fixtures are written through the process temporary directory. Some hosts put it on
+ * a quota-limited tmpfs where a many-file fixture fails with EDQUOT even though the assertion is
+ * sound. `verifyTempRoot` names a stable, owned scratch root under the user's home so the runner
+ * can give each invocation its own directory; no assertion, budget or gate is widened by it.
  */
+import { homedir } from "node:os";
+import { join } from "node:path";
+
 export const TEST_TIMEOUT_MS = 60_000;
+
+/** Owned scratch root for verification fixtures. Pure: no directory is created here. */
+export function verifyTempRoot(base = homedir()) {
+  return join(base, ".open-book-studio", "verify-tmp");
+}
 
 export const GATES = [
   { name: "build:info", run: ["bun", "run", "build:info"] },

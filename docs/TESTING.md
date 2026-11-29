@@ -17,6 +17,13 @@ both pass, and — if it touches a provider — `bun run live:check` still does.
 FR-024/FR-025), or the run fails even when every gate passed. The summary prints the budget
 line every run, so a slowing suite shows up before it breaches.
 
+Synthetic fixtures write through the process temporary directory. The verify runner gives the
+test gate its own scratch directory under `~/.open-book-studio/verify-tmp` and removes it when
+the run ends, so a quota-limited system `/tmp` cannot turn a sound many-file fixture into an
+`EDQUOT`. This changes only where fixtures live: no assertion, timeout, quarantine entry or
+runtime budget is widened, and a host that cannot create the scratch keeps its inherited
+`TMPDIR` and reports the gate's real result.
+
 The slow checks stay out of the fast command on purpose. Each is marked here with the
 command that runs it: `bun run smoke` (hidden desktop smoke), `bun run smoke:web` (web
 journey), `node scripts/browser-matrix.mjs` (multi-engine findings), `bun run a11y`
