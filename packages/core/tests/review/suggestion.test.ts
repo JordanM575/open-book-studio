@@ -6,7 +6,7 @@ import { prepareSuggestion, settleSuggestion } from "../../src/review/suggestion
 const hash = "a".repeat(64);
 const otherHash = "b".repeat(64);
 
-function request(body = "One alpha line.\nTwo beta line.", quote = "alpha", replacement = "ALPHA") {
+function request(body = "One alpha line.\nTwo beta line.\n", quote = "alpha", replacement = "ALPHA") {
   const from = body.indexOf(quote);
   const span = {
     runId: "run_1", findingId: "finding_1", evidenceId: "evidence_1", spanId: "span_1",
@@ -40,13 +40,22 @@ function savedOutcome(preview: ReturnType<typeof prepared>) {
 
 describe("prepareSuggestion", () => {
   test("shows the literal before and after text and an exact edit with no normalisation", () => {
-    const preview = prepared(request("One alpha line.\r\nTwo beta line.", "alpha line.\r\n", "ALPHA\r\nX"));
-    expect(preview.before).toBe("alpha line.\r\n");
-    expect(preview.after).toBe("ALPHA\r\nX");
-    expect(preview.resultingBody).toBe("One ALPHA\r\nXTwo beta line.");
-    expect(preview.edit).toMatchObject({ from: 4, to: 17, replacement: "ALPHA\r\nX", baseVersion: 3, baseHash: hash });
+    const body = "One alpha line.\nTwo beta line.\n";
+    const quote = "alpha line.\n";
+    const preview = prepared(request(body, quote, "ALPHA\nX"));
+    const from = body.indexOf(quote);
+    expect(preview.before).toBe(quote);
+    expect(preview.after).toBe("ALPHA\nX");
+    expect(preview.resultingBody).toBe("One ALPHA\nXTwo beta line.\n");
+    expect(preview.edit).toMatchObject({ from, to: from + quote.length, replacement: "ALPHA\nX", baseVersion: 3, baseHash: hash });
     expect(Object.isFrozen(preview)).toBe(true);
     expect(Object.isFrozen(preview.edit)).toBe(true);
+  });
+
+  test("refuses a resulting body the ordinary checked writer would canonicalise", () => {
+    expect(prepareSuggestion(request("alpha\n", "alpha", "beta\r\ngamma"))).toMatchObject({ status: "refused", code: "noncanonical-body" });
+    expect(prepareSuggestion(request("alpha\n", "alpha", "\nalpha"))).toMatchObject({ status: "refused", code: "noncanonical-body" });
+    expect(prepareSuggestion(request("alpha\n", "alpha", "beta\n\n"))).toMatchObject({ status: "refused", code: "noncanonical-body" });
   });
 
   test("refuses stale saved facts and dirty, pending, composing or held sources", () => {
@@ -87,12 +96,12 @@ describe("prepareSuggestion", () => {
   });
 
   test("accepts the scalar boundary and refuses one scalar past it without truncation", () => {
-    expect(prepareSuggestion(request("body", "body", "x".repeat(REVIEW_LIMITS.interpretationScalars))).status).toBe("prepared");
-    expect(prepareSuggestion(request("body", "body", "x".repeat(REVIEW_LIMITS.interpretationScalars + 1)))).toMatchObject({ status: "refused", code: "replacement-limit" });
+    expect(prepareSuggestion(request("body\n", "body", "x".repeat(REVIEW_LIMITS.interpretationScalars))).status).toBe("prepared");
+    expect(prepareSuggestion(request("body\n", "body", "x".repeat(REVIEW_LIMITS.interpretationScalars + 1)))).toMatchObject({ status: "refused", code: "replacement-limit" });
   });
 
   test("accepts the source UTF-8 budget boundary and refuses one byte past it", () => {
-    const body = `${"x".repeat(REVIEW_LIMITS.contentBytes - 4)}body`;
+    const body = `${"x".repeat(REVIEW_LIMITS.contentBytes - 5)}body\n`;
     expect(prepareSuggestion(request(body, "body", "ok")).status).toBe("prepared");
     expect(prepareSuggestion(request(`${body}x`, "body", "ok"))).toMatchObject({ status: "refused", code: "source-limit" });
   });

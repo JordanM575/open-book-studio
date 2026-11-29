@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeBody } from "../markdown";
 import {
   REVIEW_LIMITS, bookIdSchema, chapterIdSchema, freeze, hashSchema, idSchema,
   integerSchema, isReviewData, scalarCount, textSchema, utf8Bytes, validSpan,
@@ -88,7 +89,7 @@ export type SuggestionRefusalCode =
   | "invalid-request" | "stale-source" | "target-dirty" | "target-pending"
   | "target-composing" | "target-held" | "source-limit" | "invalid-span"
   | "quote-mismatch" | "ambiguous-match" | "identity-mismatch" | "report-mismatch"
-  | "replacement-limit" | "duplicate-apply" | "invalid-outcome"
+  | "replacement-limit" | "noncanonical-body" | "duplicate-apply" | "invalid-outcome"
   | "saved-body-mismatch" | "version-mismatch" | "hash-mismatch";
 
 export type SuggestionResult =
@@ -133,6 +134,10 @@ export function prepareSuggestion(input: unknown): SuggestionResult {
 
   const resultingBody = source.body.slice(0, span.from) + replacement + source.body.slice(span.to);
   if (utf8Bytes(resultingBody) > REVIEW_LIMITS.contentBytes) return refused("replacement-limit");
+  // The ordinary checked writer canonicalises the body it saves. A preview of bytes it would
+  // necessarily rewrite can never be settled as an exact match, so refuse before offering an
+  // edit intent rather than promising text that cannot be applied through the required path.
+  if (normalizeBody(resultingBody) !== resultingBody) return refused("noncanonical-body");
   const preview = freeze({
     schema: "review-suggestion-1" as const,
     useKey,
