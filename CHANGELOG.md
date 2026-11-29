@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Full-send live integration evidence
+- Record a fresh opt-in live pass on `a68f58f7` with harness proxy variables removed and an explicit 1c hard cap: `live:providers` reaches OpenRouter and Meta, skips three absent keys with reasons, spends 0c, and exits 0. Spec 012 T024, FR-019/FR-020/FR-021, D-116.
+- Exercise the integrated free-model honesty fix at runtime: the repo's named `fish-audio/s2.1-pro-free:free` TTS route is absent from the live catalogue and the probe now reports `blocked` instead of substituting another free model. The catalogue probe still reports quota as unknown, never unlimited, and makes no inference call.
+- Force a T026 failure artifact with a throwaway unreachable Meta endpoint: the artifact is written outside the repository with mode `0600`, `authorization: [redacted]`, and no key-shaped token. Keep a malformed-cap negative control that exits 2 before any request. `bun run verify` passed all eight gates and 5,625 tests but honestly failed the 5m fast budget at 5m30s; no check was widened or marked passing to hide it.
 ### Verification gate reliability under shared-box load
 - Give the `bun run verify` test gate a bounded 60s per-test timeout instead of Bun's 5s default. Under concurrent full-suite load a hook deadline can expire before the test body starts, and the shared happy-dom lifecycle then reports unrelated DOM failures as a cascade. The timeout changes no assertion and does not hide a real failure: the 5m fast-command and 20m suite budgets still gate total runtime.
 - Move the gate list into `scripts/verify-gates.mjs` so the command and its timeout are covered by committed tests rather than an untested literal in the runner. Spec 012 T004/T029.
