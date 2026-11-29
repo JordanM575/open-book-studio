@@ -6,6 +6,7 @@ import type { CommitFileResult, FileExpectation, LibraryEnvironment, LibraryPath
 import {
   HistoryError,
   historyCaptureSchema,
+  historyDeleteSchema,
   historyDirectory,
   historyFilePath,
   historyReadSchema,
@@ -14,6 +15,7 @@ import {
   serializeHistoryRecord,
   type HistoryCaptureInput,
   type HistoryComparison,
+  type HistoryDeleteInput,
   type HistoryListing,
   type HistoryReadInput,
   type HistoryScope,
@@ -29,7 +31,9 @@ export class ChapterHistoryStore {
   constructor(
     private readonly env: LibraryEnvironment,
     private readonly readChapter: (bookId: string, chapterId: string) => Promise<Chapter>,
-    private readonly commit: (path: LibraryPath, text: string, expected: FileExpectation) => Promise<CommitFileResult>
+    private readonly commit: (path: LibraryPath, text: string, expected: FileExpectation) => Promise<CommitFileResult>,
+    /** Supplied by LibraryService: the sole writer's recoverable-trash move for this book. */
+    private readonly moveToTrash: (fileName: string) => Promise<string>
   ) {}
 
   async capture(input: HistoryCaptureInput): Promise<StoredHistoryRecord> {
@@ -165,6 +169,54 @@ export class ChapterHistoryStore {
     };
   }
 
+  /**
+   * Author-initiated, recoverable deletion. The caller holds the service's book queue for the
+   * whole dependency scan and move, so a competing history write cannot slip between them.
+   */
+  async delete(input: HistoryDeleteInput): Promise<{ trashedAt: string }> {
+    const parsed = historyDeleteSchema.safeParse(input);
+    if (!parsed.success) {
+      throw new HistoryError("invalid", "The history record address is invalid. Refresh history and choose a listed record.");
+    }
+    const scope = { bookId: parsed.data.bookId, chapterId: parsed.data.chapterId };
+    const target = await this.read({ ...scope, fileName: parsed.data.fileName });
+    if (target.hash !== parsed.data.hash) {
+      throw new HistoryError("stale-source", "This history record changed since it was listed. Refresh history and select the current record; nothing was moved.");
+    }
+    if (target.meta.kind === "intent") {
+      throw new HistoryError("preserved", "Restore intents are recovery material and cannot be deleted here. Nothing was moved.");
+    }
+    await this.assertNotReferenced(scope, target);
+    return { trashedAt: await this.moveToTrash(parsed.data.fileName) };
+  }
+
+  /** Intents are recovery material in every state, so no snapshot or safety they name may move. */
+  private async assertNotReferenced(scope: HistoryScope, target: StoredHistoryRecord): Promise<void> {
+    const directory = historyDirectory(scope);
+    const entries = this.env.storage.inspectDirectory
+      ? await this.env.storage.inspectDirectory(directory) : await this.env.storage.listDirectory(directory);
+    for (const entry of entries) {
+      if (entry.kind !== "file" || !entry.name.endsWith(".md") || entry.name === target.fileName) continue;
+      const input = { ...scope, fileName: entry.name };
+      let record: StoredHistoryRecord | null = null;
+      try { record = await this.read(input); } catch { /* Check the raw bytes below instead. */ }
+      if (record) {
+        if (record.meta.kind !== "intent") continue;
+        if ([record.meta.selected, record.meta.safety].some((ref) =>
+          ref.id === target.meta.id || ref.fileName === target.fileName)) throw referenced();
+        continue;
+      }
+      // An unreadable record may still be an intent; its bytes are the only available evidence.
+      const snapshot = await this.env.storage.readFile(historyFilePath(input));
+      if (!snapshot) continue;
+      let raw: string;
+      try { raw = decoder.decode(snapshot.bytes); } catch {
+        throw new HistoryError("preserved", "A history record could not be read. Keep every record for recovery; nothing was moved.");
+      }
+      if (raw.includes(target.fileName) || raw.includes(target.meta.id)) throw referenced();
+    }
+  }
+
   async savedChapter(scope: HistoryScope): Promise<Chapter> {
     const chapter = await this.readChapter(scope.bookId, scope.chapterId);
     const snapshot = await this.env.storage.readFile(chapterPath(scope.bookId, chapter.path));
@@ -189,6 +241,10 @@ export class ChapterHistoryStore {
 
 function staleSource(): HistoryError {
   return new HistoryError("stale-source", "The saved chapter changed. Read its current saved version and try again; no chapter text was changed by history.");
+}
+
+function referenced(): HistoryError {
+  return new HistoryError("preserved", "A restore intent uses this record. It is kept for recovery; nothing was moved.");
 }
 
 function compareText(a: string, b: string): number {
