@@ -157,7 +157,7 @@ describe("request shape redaction", () => {
     if (cfg.kind !== "configured") throw new Error("unreachable");
     const shape = cheapestReadOnlyRequest(cfg.configured);
     expect(shape.method).toBe("GET");
-    expect(shape.url).toBe("https://openrouter.ai/api/v1/key"); // cheapest read-only; no model called
+    expect(shape.url).toBe("https://openrouter.ai/api/v1/models"); // catalogue read; no model called
     expect(shape.headers.authorization).toBe("[redacted]");
     expect(JSON.stringify(shape)).not.toContain(SECRET);
   });
