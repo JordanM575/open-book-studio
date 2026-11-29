@@ -7,6 +7,14 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Test type-check coverage
+- Register `apps/desktop/tests/read-aloud-options.test.tsx` in both desktop TypeScript projects: the web `include` list and the node `exclude` list. Without it Bun still ran the DOM test, but `bun run typecheck` checked it in neither project, so a TypeScript regression in the new read-aloud options test could ship unseen (Codex P1 review finding on PR #191).
+- Fix the two errors that registration exposed in that test: the `AmbientStatus` fixture allows a null chapter, so the helper now narrows it before reading the chapter id and title instead of asserting non-null implicitly. No assertion or product behavior changed.
+
+### Read-aloud options
+- Add a reading-speed control and a device-voice choice to the agent strip. Speed is bounded to the host's accepted 0.25–4 range, reaches provider requests as `speed` (playback stays at normal rate so it is not applied twice), and applies to the device utterance as `rate`. A chosen offline voice is looked up from the browser's live voice list, so a retired `voiceURI` cannot be passed through as available; clearing the choice returns to the device default. Spec 017 T020 / 002 FR-040.
+- Keep these options local to the screen: they write nothing to the library or profile, never change the saved provider voice in Settings, and send no extra agent request. The strip states that a provider voice is still chosen in Settings and that paragraph-following remains separate work. Spec 017 T020 / 002 FR-040.
+
 ### Verification gate reliability under shared-box load
 - Give the `bun run verify` test gate a bounded 60s per-test timeout instead of Bun's 5s default. Under concurrent full-suite load a hook deadline can expire before the test body starts, and the shared happy-dom lifecycle then reports unrelated DOM failures as a cascade. The timeout changes no assertion and does not hide a real failure: the 5m fast-command and 20m suite budgets still gate total runtime.
 - Move the gate list into `scripts/verify-gates.mjs` so the command and its timeout are covered by committed tests rather than an untested literal in the runner. Spec 012 T004/T029.
