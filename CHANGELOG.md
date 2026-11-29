@@ -24,6 +24,10 @@ Update the `Unreleased` section before every commit.
 ### Documentation accuracy
 - Reconcile the current agentic-coverage row for 002 FR-034 with the implemented post-rewrite word-limit check and saved-count report; label the historical “missing” row as history rather than an open gap.
 - Correct the requirement map's 012 FR-024/FR-025 rows: the 5-minute fast and 20-minute suite budgets are enforced by `bun run verify`, while the hosted-CI qualifier stays open without a runner.
+- Record a fresh 2026-11-29 opt-in run of both read-only live checks against the repository `.env` under a hard 1c cap: `live:providers` (Meta accepted, OpenRouter 401 on `/api/v1/key`, three empty keys skipped, 0c) and `live:free` (476 models, 13 free, first free selected, quota headers unknown, no inference, 0c). Spec 012 T024/T026, FR-019/020/021, D-116.
+- Reproduce a real honesty defect at `cba153f7`: a named `LIVE_FREE_MODEL_ID` absent from the catalogue is silently replaced by another free model and reported as available. Document the reproduction and point to the open fix (PR #175) without claiming that fix is merged.
+- Add a spend-cap negative control: malformed `LIVE_SPEND_CAP_CENTS=-1` fails closed with exit 2 before any request is sent. FR-020.
+- Confirm the T026 failure artifact is written with mode `0600`, an `authorization` header of `[redacted]` and no key-shaped token; keep it in a throwaway directory outside the repository.
 
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.
