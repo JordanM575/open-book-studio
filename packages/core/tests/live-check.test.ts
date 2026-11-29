@@ -6,6 +6,7 @@ import {
   admitRequest,
   buildFailureArtifact,
   cheapestReadOnlyRequest,
+  chooseFreeModel,
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
@@ -284,6 +285,31 @@ describe("free-model validation helpers", () => {
     expect(preferFreeModel(models)?.id).toBe("cheap/free:free");
     expect(preferFreeModel([model("paid/one", 1, 2)], "paid/one")).toBeNull();
     expect(preferFreeModel([])).toBeNull();
+  });
+
+  test("a named model that is absent or paid is reported, not silently substituted", () => {
+    const models = [model("paid/one", 1, 2), model("cheap/free:free", 0, 0), model("other/free", 0, 0)];
+    expect(chooseFreeModel(models, "other/free")).toEqual({
+      model: models[2],
+      requestedId: "other/free",
+      requestedProblem: null
+    });
+    expect(chooseFreeModel(models, "fish-audio/s2.1-pro-free:free")).toEqual({
+      model: models[1],
+      requestedId: "fish-audio/s2.1-pro-free:free",
+      requestedProblem: "absent"
+    });
+    expect(chooseFreeModel(models, "paid/one")).toEqual({
+      model: models[1],
+      requestedId: "paid/one",
+      requestedProblem: "paid"
+    });
+    expect(chooseFreeModel(models).requestedProblem).toBeNull();
+    expect(chooseFreeModel([model("paid/one", 1, 2)], "paid/one")).toEqual({
+      model: null,
+      requestedId: "paid/one",
+      requestedProblem: "paid"
+    });
   });
 
   test("rate limits are read as numbers and exhaustion blocks a call", () => {

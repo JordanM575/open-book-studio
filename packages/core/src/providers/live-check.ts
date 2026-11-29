@@ -361,6 +361,36 @@ export function preferFreeModel(models: readonly ModelInfo[], preferredId?: stri
   return models.find((model) => isFreeModel(model)) ?? null;
 }
 
+/**
+ * A named free-model request must not be answered by validating a different model: D-116 forbids
+ * hidden model substitution. When the caller names a model, report whether it actually qualified
+ * even though the probe still reports what free models are available.
+ */
+export interface FreeModelChoice {
+  model: ModelInfo | null;
+  requestedId: string | null;
+  /** Absent from the catalogue or present but paid; null when nothing was named or it qualified. */
+  requestedProblem: "absent" | "paid" | null;
+}
+
+export function chooseFreeModel(models: readonly ModelInfo[], preferredId?: string): FreeModelChoice {
+  const requestedId = preferredId?.trim() || null;
+  if (requestedId) {
+    const named = models.find((model) => model.id === requestedId);
+    if (named && isFreeModel(named)) return { model: named, requestedId, requestedProblem: null };
+    return {
+      model: models.find((model) => isFreeModel(model)) ?? null,
+      requestedId,
+      requestedProblem: named ? "paid" : "absent"
+    };
+  }
+  return {
+    model: models.find((model) => isFreeModel(model)) ?? null,
+    requestedId: null,
+    requestedProblem: null
+  };
+}
+
 /** OpenRouter's rate-limit headers, read as numbers without trusting their shape. */
 export interface RateLimitInfo {
   limit: number | null;
