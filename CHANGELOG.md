@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Scheduled full-send verification evidence
+- Record a fresh 2026-11-29 opt-in live pass on `main` at `a68f58f7`: both provider catalogues reachable under a hard 1c cap, 3 providers skipped for absent keys, 0c spent, 475 models/13 free with quota reported as unknown, a named-model miss that refuses substitution, a malformed-cap control that exits before any request, and a redacted `0600` T026 artifact with no key material. Spec 012 T024/T026, FR-019/020/021, D-116.
+- Keep the verification record honest: both full `verify` runs failed (a `/tmp` user-quota `EDQUOT` on one 25 MB fixture write, then two 2-second UI waits and the 5m budget under shared-box load), and `coverage` failed because its suite failed. No gate was marked passing and no budget was widened. Record open-PR readiness and the PR-tool remote blocker without merging.
 ### Verification gate reliability under shared-box load
 - Give the `bun run verify` test gate a bounded 60s per-test timeout instead of Bun's 5s default. Under concurrent full-suite load a hook deadline can expire before the test body starts, and the shared happy-dom lifecycle then reports unrelated DOM failures as a cascade. The timeout changes no assertion and does not hide a real failure: the 5m fast-command and 20m suite budgets still gate total runtime.
 - Move the gate list into `scripts/verify-gates.mjs` so the command and its timeout are covered by committed tests rather than an untested literal in the runner. Spec 012 T004/T029.
