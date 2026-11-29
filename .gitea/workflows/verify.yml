@@ -1,5 +1,8 @@
-# This workflow is ready, but no Gitea runner is registered yet. Until one is, local
-# `bun run verify` is the source of truth and the README does not claim a passing CI badge.
+# The merge-request gate declarations are in place, but no Gitea runner is registered yet.
+# Until one is, local `bun run verify` is the source of truth and the README makes no passing
+# badge claim. The upload steps below have never run hosted; they are configuration readiness.
+# Every gate runs through the wrapper so its own exit code still fails the job. On failure the
+# collector redacts and bounds the logs and T027 artifacts before the upload step sees them.
 name: verify
 on:
   push:
@@ -11,6 +14,9 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    env:
+      CI_GATE_LOG_DIR: out/ci-gate-logs
+      STUDIO_FAILURE_ARTIFACT_DIR: out/ci-failure-artifacts
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -19,31 +25,45 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
       - name: Version agreement and build info
-        run: bun run build:info
+        run: node scripts/ci-failure-traces.mjs gate build-info -- bun run build:info
       - name: Lint
-        run: bun run lint
+        run: node scripts/ci-failure-traces.mjs gate lint -- bun run lint
       - name: Typecheck
-        run: bun run typecheck
+        run: node scripts/ci-failure-traces.mjs gate typecheck -- bun run typecheck
       - name: Tests
-        run: bun test
+        run: node scripts/ci-failure-traces.mjs gate tests -- bun test
       - name: Quarantine ledger
-        run: bun run quarantine:check
+        run: node scripts/ci-failure-traces.mjs gate quarantine -- bun run quarantine:check
       - name: Waiver ledger
-        run: bun run waiver:check
+        run: node scripts/ci-failure-traces.mjs gate waiver -- bun run waiver:check
       - name: Coverage floor
-        run: bun run coverage
+        run: node scripts/ci-failure-traces.mjs gate coverage -- bun run coverage
       - name: Desktop bundle
-        run: bun run build
+        run: node scripts/ci-failure-traces.mjs gate desktop-build -- bun run build
       - name: Web bundle
-        run: bun run build:web
+        run: node scripts/ci-failure-traces.mjs gate web-build -- bun run build:web
       # After the bundles: the license gate reads the lists each build writes (D-186).
       - name: Security scan
-        run: bun run submission:check
+        run: node scripts/ci-failure-traces.mjs gate security -- bun run submission:check
+      - name: Collect redacted failure traces
+        if: failure()
+        run: node scripts/ci-failure-traces.mjs collect
+      - name: Upload redacted failure traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-traces-verify
+          path: out/ci-failure-trace
+          if-no-files-found: ignore
+          retention-days: 7
   browser:
     # The web journey, accessibility and visual gates in headless Chromium (spec 012 T022).
     # Visual baselines are machine-rendered: a new runner accepts its first green run with
     # --update-baseline, and that acceptance shows in the diff like any other change.
     runs-on: ubuntu-latest
+    env:
+      CI_GATE_LOG_DIR: out/ci-gate-logs
+      STUDIO_FAILURE_ARTIFACT_DIR: out/ci-failure-artifacts
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -54,15 +74,29 @@ jobs:
       - name: Install Chromium
         run: bunx playwright install chromium
       - name: Web journey
-        run: bun run smoke:web
+        run: node scripts/ci-failure-traces.mjs gate browser -- bun run smoke:web
       - name: Accessibility
-        run: bun run a11y
+        run: node scripts/ci-failure-traces.mjs gate a11y -- bun run a11y
       - name: Visual
-        run: bun run visual
+        run: node scripts/ci-failure-traces.mjs gate visual -- bun run visual
+      - name: Collect redacted failure traces
+        if: failure()
+        run: node scripts/ci-failure-traces.mjs collect
+      - name: Upload redacted failure traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-traces-browser
+          path: out/ci-failure-trace
+          if-no-files-found: ignore
+          retention-days: 7
   smoke:
     # The hidden desktop smoke through the real renderer (spec 012 T022). Electron needs a
     # display even hidden, plus its Linux system libraries on the runner.
     runs-on: ubuntu-latest
+    env:
+      CI_GATE_LOG_DIR: out/ci-gate-logs
+      STUDIO_FAILURE_ARTIFACT_DIR: out/ci-failure-artifacts
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
@@ -71,4 +105,15 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
       - name: Desktop smoke under a virtual display
-        run: xvfb-run -a bun run smoke
+        run: node scripts/ci-failure-traces.mjs gate smoke -- xvfb-run -a bun run smoke
+      - name: Collect redacted failure traces
+        if: failure()
+        run: node scripts/ci-failure-traces.mjs collect
+      - name: Upload redacted failure traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failure-traces-smoke
+          path: out/ci-failure-trace
+          if-no-files-found: ignore
+          retention-days: 7

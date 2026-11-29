@@ -28,6 +28,11 @@ Update the `Unreleased` section before every commit.
 - Reproduce a real honesty defect at `cba153f7`: a named `LIVE_FREE_MODEL_ID` absent from the catalogue is silently replaced by another free model and reported as available. Document the reproduction and point to the open fix (PR #175) without claiming that fix is merged.
 - Add a spend-cap negative control: malformed `LIVE_SPEND_CAP_CENTS=-1` fails closed with exit 2 before any request is sent. FR-020.
 - Confirm the T026 failure artifact is written with mode `0600`, an `authorization` header of `[redacted]` and no key-shaped token; keep it in a throwaway directory outside the repository.
+### CI failure traces
+- Inspect decompressed ZIP trace entries before uploading a failure artifact: a DEFLATE member can hide an authorization header from a scan of the compressed bytes, so an unverifiable, oversized or secret-shaped archive is withheld instead of published. Spec 012 T021, workflow side only.
+- Enforce every named Gitea gate through a wrapper that preserves the command's own exit code, and on any failure collect and upload bounded redacted logs, screenshots, traces and fixtures before the job ends. Spec 012 T021, workflow side only.
+- Add `scripts/ci-failure-traces.mjs`: a gate runner that streams output through the shared redaction helper into a bounded log and exit marker, and a collector that writes flat secret-free filenames, bounds file and total sizes, withholds secret-shaped binaries, deletes raw inputs after redaction and publishes a path-free manifest.
+- Point T027 failure artifacts at a workspace folder when a workflow supplies `STUDIO_FAILURE_ARTIFACT_DIR`, including the hidden desktop smoke, so a failing job can collect them. Local runs keep their throwaway temp directories.
 
 ### PDF export and plugin verification
 - Check that cancelling a PDF export during replacement consent preserves the existing file even if approval arrives later.

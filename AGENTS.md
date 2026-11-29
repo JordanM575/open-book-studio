@@ -318,6 +318,7 @@ need a new filesystem primitive, add it to the port instead of calling `fs` from
   rest of the surfaces in spec 002 still need design work before they are built.
 - Spec 009 (packaging and release) is a draft: signing and online updates wait on D-115. Spec 012
   (automated verification) is in progress: opt-in live checks, spend cap and redacted artifact
-  (T024, T026) are implemented; Gitea runner registration (T021) and the manual ChatGPT plan pass
-  (half of T025) remain open. The release-day provider checklist is in
+  (T024, T026) and workflow-side redacted failure-trace upload are implemented; Gitea runner
+  registration (T021; external infrastructure) and the manual ChatGPT plan pass (half of T025)
+  remain open. The release-day provider checklist is in
   [`docs/TESTING.md`](docs/TESTING.md#release-day-provider-checklist).

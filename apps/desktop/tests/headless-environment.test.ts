@@ -63,6 +63,18 @@ test("the synthetic provider check explicitly chooses the memory vault", () => {
   });
 });
 
+test("a workflow can hand the hidden check one explicit failure-artifact folder", () => {
+  const profile = resolve("synthetic-profile");
+  expect(headlessDesktopEnvironment({}, profile, "refuse", resolve("out/ci-failure-artifacts"))).toEqual({
+    STUDIO_TEST: "1",
+    STUDIO_HEADLESS: "1",
+    STUDIO_USER_DATA: profile,
+    STUDIO_NO_KEYCHAIN: "1",
+    STUDIO_FAILURE_ARTIFACT_DIR: resolve("out/ci-failure-artifacts")
+  });
+  expect(headlessDesktopEnvironment({}, profile)).not.toHaveProperty("STUDIO_FAILURE_ARTIFACT_DIR");
+});
+
 test("only the macOS launch requests the Chromium mock keychain", () => {
   expect(mockKeychainArgs("darwin")).toEqual(["--use-mock-keychain"]);
   expect(mockKeychainArgs("linux")).toEqual([]);
