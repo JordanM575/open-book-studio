@@ -27,6 +27,7 @@ import {
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
+  displayModelId,
   isFreeModel,
   liveTestsEnabled,
   newSpendCap,
@@ -187,7 +188,11 @@ async function main(): Promise<number> {
   );
 
   if (!chosen) {
-    say(`[free] blocked: no free model in the catalogue${preferredId ? ` named ${preferredId}` : ""}.`);
+    say(
+      `[free] blocked: no free model in the catalogue${
+        choice.requestedId ? ` named ${displayModelId(choice.requestedId)}` : ""
+      }.`
+    );
     return 0;
   }
   // Naming a model asks whether that model is available. Answering with a different free model
@@ -195,19 +200,19 @@ async function main(): Promise<number> {
   if (choice.requestedProblem) {
     const why = choice.requestedProblem === "paid" ? "is not free" : "is not in the catalogue";
     say(
-      `[free] blocked: ${choice.requestedId} ${why} (${freeCount} free models; first free model: ${
-        chosen.id
+      `[free] blocked: ${displayModelId(choice.requestedId ?? "")} ${why} (${freeCount} free models; first free model: ${
+        displayModelId(chosen.id)
       }). No model call was made.`
     );
     return 0;
   }
-  say(`[free] selected ${chosen.id}`);
+  say(`[free] selected ${displayModelId(chosen.id)}${choice.requestedId ? "" : " (first free model)"}`);
   if (rateLimitBlocksCall(limits)) {
     const wait = limits.retryAfterSeconds !== undefined ? `retry after ${limits.retryAfterSeconds}s` : "no quota remaining";
     say(`[free] blocked: ${wait}; free is not unlimited. No model call was made.`);
     return 0;
   }
-  say(`[free] available: ${chosen.id} · spend 0c / cap ${cap.capCents}c · no key printed`);
+  say(`[free] available: ${displayModelId(chosen.id)} · spend 0c / cap ${cap.capCents}c · no key printed`);
   return 0;
 }
 

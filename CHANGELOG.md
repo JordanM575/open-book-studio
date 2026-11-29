@@ -32,6 +32,9 @@ Update the `Unreleased` section before every commit.
 - Keep the ChatGPT plan pass unchecked and blocked on D-102; no browser sign-in was automated and no account identifier was stored.
 - Reconcile the stale 011 T040 duplicate against merged 012 T024 (#156/#158/#160) and correct the stale live-check status in `AGENTS.md` and `specs/README.md`.
 
+- Check OpenRouter connectivity and live availability with the model catalogue rather than the key-info endpoint. `bun run keys:check` uses the same read as `bun run live:free`. A real opt-in run under a 1c cap then passed OpenRouter and Meta, skipped three providers without keys, spent 0c and wrote no failure artifact; the free-model probe reported 476 models, 13 free and no inference.
+- Restore `/api/v1/key` for saving and re-testing an OpenRouter connection: the model catalogue answers `200` even unauthenticated, so a catalogue read proves connectivity, not key validity. Developer check output now says so. The restricted-key question stays open as D-208.
+- Redact every model id printed by the opt-in free-model probe through the shared `redact()` helper, so a key-shaped `LIVE_FREE_MODEL_ID` or catalogue id cannot reach stdout. Spec 012 T024, FR-019, D-116.
 ### Glasses companion
 - Register assistant tools from the book catalog's read and non-destructive write tiers and verify the same boundary in the mounted check.
 
@@ -53,6 +56,7 @@ Update the `Unreleased` section before every commit.
 - Let the browser storage fixture use the adapter's bounded startup result and report persistence separately.
 
 ### Repository verification
+- Settle the async Refresh click inside `act` in the editor-sync outside-change journey, so its flush and reload finish before the next assertion instead of stalling on deferred microtasks and timing out.
 - Report bounded test identities on coverage failures when the Bun report and checked-in test declarations agree.
 - Isolate default synthetic desktop checks from protected storage. Keep the fake-provider check on its in-memory vault.
 - Keep plan-step focus and dictation callback dependencies explicit, and guard persisted test values before reading their fields.
