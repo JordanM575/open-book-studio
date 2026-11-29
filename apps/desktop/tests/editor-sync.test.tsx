@@ -486,7 +486,12 @@ describe("an outside edit right after a local save is announced (A3)", () => {
     expect(banner.textContent ?? "").toContain(path);
 
     const loaded = workspace.loads();
-    testing.fireEvent.click(testing.within(banner).getByText("Refresh"));
+    // Refresh is async: enter act with the click so its flush and reload settle before the next
+    // assertion. Clicking outside act leaves the handler's microtasks queued until a later waitFor,
+    // which stalls this journey on a loaded host even with bounded waits.
+    await testing.act(async () => {
+      testing.fireEvent.click(testing.within(banner).getByText("Refresh"));
+    });
     await testing.waitFor(() => expect(view().queryByTestId("external-change")).toBeNull(), { timeout: 10_000 });
     // Let the refresh finish before choosing a chapter: its load ends by selecting the open one again.
     // The reload is the assertion that failed under full-suite load, so give it a real bound.

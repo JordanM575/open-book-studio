@@ -86,6 +86,7 @@ Update the `Unreleased` section before every commit.
 - Refuse a history capture in the browser while an unsaved draft or a failed flush is held, and cover a real site-storage round-trip, invalid request refusals, draft refusal and an untouched corrupt record with synthetic fixtures.
 
 ### Repository verification
+- Integrate the queued verification candidates on one branch: keep the newest free-model honesty probe and redaction while restoring the intentionally unused strict-typecheck parameter, and combine the bounded editor-sync waits with the `act`-settled Refresh click so the full-suite gate stays honest under load.
 - Settle the async Refresh click inside `act` in the editor-sync outside-change journey, so its flush and reload finish before the next assertion instead of stalling on deferred microtasks and timing out.
 - Bound whole-tree secret and prose scans to 16 concurrent file reads, preserving finding order and skip rules so the clean-tree check finishes inside its time gate.
 - Give the whole-tree secret and artifact scans a 30s bound so the coverage gate fails on a real finding rather than on Bun's default 5s timeout under full-suite instrumentation.
