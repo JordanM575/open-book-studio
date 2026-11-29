@@ -17,7 +17,9 @@ const GATES = [
   { name: "typecheck", run: ["bun", "run", "typecheck"] },
   { name: "quarantine:check", run: ["bun", "run", "quarantine:check"] },
   { name: "waiver:check", run: ["bun", "run", "waiver:check"] },
-  { name: "test", run: ["bun", "test"] },
+  // Cold-cache DOM files import heavy shared component graphs in beforeAll (AGENTS.md rules);
+  // Bun's default 5s hook timeout can expire and cascade through the shared happy-dom lifecycle.
+  { name: "test", run: ["bun", "test", "--timeout", "60000"] },
   { name: "build", run: ["bun", "run", "build"] },
   { name: "build:web", run: ["bun", "run", "build:web"] }
 ];
