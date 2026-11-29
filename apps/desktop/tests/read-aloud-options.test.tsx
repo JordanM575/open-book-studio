@@ -1,0 +1,223 @@
+/// <reference types="bun" />
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import React from "react";
+import { mountDom, unmountDom } from "./support/dom";
+import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
+
+/**
+ * Read-aloud speed and offline voice choice, exercised through the same strip an author uses.
+ * The provider path already has a host speed contract; this file proves the renderer passes it
+ * and that the device path applies the author's choices without a provider request.
+ */
+
+let testing!: typeof import("@testing-library/react/pure");
+let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientPanel;
+
+const realUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
+const BOOK = "book_read000001";
+
+const status: AmbientStatus = {
+  book: { id: BOOK, title: "The Salt Road", stage: "drafting" },
+  chapter: { id: "ch_read0000001", title: "The Light", order: 1, wordCount: 5 },
+  progress: { chapters: 1, words: 5, lastOrder: 1 },
+  lastChange: null,
+  lastSaid: null,
+  working: false,
+  actions: [{ id: "read_aloud", label: "Read it aloud", spoken: "read it aloud", available: true }],
+  say: "You're in Chapter One."
+};
+
+interface Utterance {
+  text: string;
+  lang: string;
+  rate: number;
+  voice: { voiceURI: string } | null;
+  onend: (() => void) | null;
+  onerror: (() => void) | null;
+}
+
+const DEVICE_VOICES = [
+  { voiceURI: "com.apple.ttsbundle.Samantha-compact", name: "Samantha", lang: "en_US" },
+  { voiceURI: "com.apple.ttsbundle.Daniel-compact", name: "Daniel", lang: "en_GB" }
+];
+
+let utterances: Utterance[] = [];
+let spoken: Array<{ text: string; speed?: number }> = [];
+let providerAvailable = false;
+let providerAudio: Array<{ src: string; playbackRate: number }> = [];
+
+class FakeUtterance implements Utterance {
+  lang = "en-US";
+  rate = 1;
+  voice: { voiceURI: string } | null = null;
+  onend: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(readonly text: string) {
+    utterances.push(this);
+  }
+}
+
+class FakeAudio {
+  playbackRate = 1;
+  onended: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(readonly src: string) {
+    providerAudio.push(this);
+  }
+  play(): Promise<void> {
+    return Promise.resolve();
+  }
+  pause(): void {}
+}
+
+beforeAll(async () => {
+  testing = await mountDom();
+  ({ AmbientPanel } = await import("@ai-book-studio/app/components/AmbientPanel"));
+});
+afterAll(async () => {
+  await unmountDom();
+  (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = realUtterance;
+});
+
+beforeEach(() => {
+  utterances = [];
+  spoken = [];
+  providerAudio = [];
+  providerAvailable = false;
+  (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = FakeUtterance;
+  const nativeAudio = (globalThis as { Audio?: unknown }).Audio;
+  (globalThis as { Audio?: unknown }).Audio = FakeAudio;
+  (window as { Audio?: unknown }).Audio = FakeAudio;
+  Object.defineProperty(globalThis, "audioWasReplaced", { value: nativeAudio, configurable: true });
+  Object.defineProperty(window, "speechSynthesis", {
+    value: {
+      getVoices: () => DEVICE_VOICES,
+      speak: (utterance: Utterance) => utterance.onend?.(),
+      cancel: () => {},
+      pause: () => {},
+      resume: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    },
+    configurable: true
+  });
+  (window as unknown as { studio: unknown }).studio = {
+    agent: {
+      ambient: async () => ({ ok: true, data: status }),
+      onEvent: () => () => {},
+      start: async () => ({ ok: true, data: null }),
+      stop: async () => ({ ok: true, data: null }),
+      undoLast: async () => ({ ok: true, data: null })
+    },
+    voice: {
+      settings: async () => ({ ok: true, data: {
+        transcription: { connectionId: null, model: null },
+        speaking: { connectionId: null, model: null, voice: null }
+      } }),
+      connections: async () => ({ ok: true, data: [] }),
+      onOperation: () => () => {},
+      cancel: async () => ({ ok: true, data: null }),
+      speakers: async () => ({ ok: true, data: {
+        available: providerAvailable,
+        selected: providerAvailable,
+        unavailable: false,
+        connectionLabel: providerAvailable ? "OpenAI" : null,
+        model: providerAvailable ? "gpt-4o-mini-tts" : null,
+        voice: providerAvailable ? "alloy" : null,
+        voices: providerAvailable ? ["alloy"] : []
+      } }),
+      speak: async (input: { text: string; speed?: number }) => {
+        spoken.push(input);
+        return { ok: true, data: {
+          status: "success",
+          reply: { dataUrl: "data:audio/mpeg;base64,AA", mimeType: "audio/mpeg", characters: input.text.length, chunks: 1, connectionLabel: "OpenAI", model: "gpt-4o-mini-tts", voice: "alloy" },
+          receipt: null
+        } };
+      }
+    }
+  };
+});
+
+afterEach(() => {
+  testing.cleanup();
+  delete (window as { studio?: unknown }).studio;
+  const nativeAudio = (globalThis as { audioWasReplaced?: unknown }).audioWasReplaced;
+  (globalThis as { Audio?: unknown }).Audio = nativeAudio;
+  (window as { Audio?: unknown }).Audio = nativeAudio;
+  (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = realUtterance;
+});
+
+async function openOptions() {
+  const view = testing.render(React.createElement(AmbientPanel, {
+    bookId: BOOK,
+    chapterId: status.chapter.id,
+    chapterTitle: status.chapter.title,
+    chapterContent: "The storm came in low.",
+    onNextChapter: () => {},
+    onNotice: mock(() => {})
+  }));
+  await testing.act(async () => { await Promise.resolve(); });
+  testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+  await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toBe(status.say));
+  return view;
+}
+
+describe("read-aloud options", () => {
+  test("the device voice and speed reach the device utterance, with no provider request", async () => {
+    const view = await openOptions();
+    const speed = view.getByLabelText("Reading speed") as HTMLInputElement;
+    const voice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    expect(speed.value).toBe("1");
+    expect(voice.value).toBe("");
+
+    testing.fireEvent.change(speed, { target: { value: "1.5" } });
+    testing.fireEvent.change(voice, { target: { value: "com.apple.ttsbundle.Daniel-compact" } });
+    view.getByTestId("ambient-action-read_aloud").click();
+    await testing.act(async () => { await Promise.resolve(); });
+
+    expect(spoken).toHaveLength(0);
+    expect(utterances).toHaveLength(1);
+    expect(utterances[0]?.rate).toBe(1.5);
+    expect(utterances[0]?.voice?.voiceURI).toBe("com.apple.ttsbundle.Daniel-compact");
+    expect(utterances[0]?.lang).toBe("en_GB");
+  });
+
+  test("speed reaches the provider request without being applied twice locally", async () => {
+    providerAvailable = true;
+    const view = await openOptions();
+    const speed = view.getByLabelText("Reading speed") as HTMLInputElement;
+    testing.fireEvent.change(speed, { target: { value: "0.75" } });
+    view.getByTestId("ambient-action-read_aloud").click();
+    await testing.act(async () => { await Promise.resolve(); });
+
+    expect(spoken).toEqual([{ text: "The Light. The storm came in low.", speed: 0.75 }]);
+    // The provider rendered the audio at 0.75; raising playbackRate again would double the change.
+    expect(providerAudio[0]?.playbackRate).toBe(1);
+    expect(utterances).toHaveLength(0);
+  });
+
+  test("a voice retired from the device list is not passed through to an utterance", async () => {
+    const view = await openOptions();
+    testing.fireEvent.change(view.getByLabelText("Computer voice for reading"), {
+      target: { value: "com.apple.ttsbundle.Daniel-compact" }
+    });
+    (window.speechSynthesis as { getVoices: () => unknown }).getVoices = () => [DEVICE_VOICES[0]];
+    view.getByTestId("ambient-action-read_aloud").click();
+    await testing.act(async () => { await Promise.resolve(); });
+
+    expect(utterances).toHaveLength(1);
+    expect(utterances[0]?.voice).toBeNull();
+  });
+
+  test("choosing the device default clears the selected voice", async () => {
+    const view = await openOptions();
+    const voice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    testing.fireEvent.change(voice, { target: { value: "com.apple.ttsbundle.Samantha-compact" } });
+    testing.fireEvent.change(voice, { target: { value: "" } });
+    view.getByTestId("ambient-action-read_aloud").click();
+    await testing.act(async () => { await Promise.resolve(); });
+
+    expect(utterances[0]?.voice).toBeNull();
+    expect(utterances[0]?.lang).toBe("en-US");
+  });
+});
