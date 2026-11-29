@@ -124,9 +124,14 @@ T001 was reconciled and recorded 2026-11-20.
   - Partial evidence: `packages/core/src/review/shared-verifier.ts` with
     `packages/core/tests/review/shared-verifier.test.ts` verifies one saved-chapter
     snapshot from raw bytes/text, reuses the accepted envelope/citation/overlap
-    contracts and returns a frozen inline layer or a bounded refusal. Disposition and
-    rerun relations, host mounting/export and independent review remain open, so this
-    task stays unchecked. 038 T022 remains unchecked.
+    contracts and returns a frozen inline layer or a bounded refusal. A further pure slice added
+    `packages/core/src/review/disposition.ts`: exact evidence identity and an owning report hash bind
+    an explicitly authored disposition (`open`/`ignored`/`author-resolved`/`reopen`) with event history,
+    and `relateRerun` requires the exact prior citation and a new run id while starting the new finding
+    `open` with no inherited disposition; same-source variation cannot claim improvement and a changed
+    source cannot relocate a disposition by quote search. The checked FORMAT schemas/writers of T014/T015,
+    host mounting/export and independent review remain open, so this task stays unchecked.
+    038 T022 remains unchecked.
 - [ ] T012 Implement a minimal CodeMirror plain-text surface/current-source handle with the existing one
   undo owner; prove canonical roundtrip, no writes on navigation, IME/paste/voice and save fidelity.
   - November 8: the accepted surface is now mounted inside `ManuscriptEditor` with the wrapper's one
