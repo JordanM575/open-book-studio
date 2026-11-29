@@ -13,7 +13,7 @@ Update the `Unreleased` section before every commit.
 - Verify that an Edit turn cannot invoke a plugin withdrawn for its book while another book can use it.
 
 ### Live provider verification
-- Record a fresh opt-in Linux integration pass on public `main` and on the candidate fix: the documented free TTS model is absent from the live OpenRouter catalogue, the unfixed probe silently substitutes another model, and the candidate reports a redacted miss with no model call. No secret was printed, no inference ran, and spend stayed at 0c under a 1c cap. Spec 012 T024/T026, FR-020, D-116.
+- Record a fresh opt-in Linux integration pass on public `main` and on the candidate fixes: the documented free TTS model is absent from the live OpenRouter catalogue, the unfixed probe silently substitutes another model, and the candidate reports a redacted miss with no model call. Record that the T026 failure artifact is mode `0664` on public `main` but `0600` on PR #178's candidate head, without attributing the fix to `main`. No secret was printed, no inference ran, and spend stayed at 0c under a 1c cap. Spec 012 T024/T026, FR-020, D-116.
 - Add opt-in live provider checks behind `LIVE_PROVIDER_TESTS=1` (`bun run live:providers`): one cheapest read-only call per configured provider, missing keys skipped, `bun run keys:check` unchanged. Spec 012 T024, FR-019/020/021.
 - Enforce `LIVE_SPEND_CAP_CENTS` as a hard stop for live checks: strict non-negative-integer parse (fail closed), refuse any request that could exceed the cap or has unknown cost, stop before exceeding. FR-020, D-116.
 - Add a redacted T026 live-test failure artifact: provider, model, error class, latency, HTTP status and request shape with authorization redacted, no secrets. Spec 012 T026.

@@ -14,10 +14,12 @@ This note records one fresh, independent opt-in run. It complements, and does no
 
 Commands ran from a clean checkout of public `main`. A top-level `.env` was loaded into the shell
 environment only; no key value was printed, copied, logged or committed. The failure-artifact
-directory was a throwaway path outside the repository (`/tmp/opencode/r3-artifacts`); artifact files
-are written with mode `0600`. `LIVE_SPEND_CAP_CENTS=1` was the hard cap for the whole run; each
-admitted call is a single read-only GET with a 0c provider-enforceable bound. Under D-116 a request
-with unknown or unbounded cost is refused before it is sent.
+directories were throwaway paths outside the repository (`/tmp/opencode/r3-artifacts` and
+`/tmp/opencode/r3-artifacts-pr178`). Artifact permissions differed by commit and are recorded below;
+this note does not attribute the candidate's private mode to public `main`. `LIVE_SPEND_CAP_CENTS=1`
+was the hard cap for the whole run; each admitted call is a single read-only GET with a 0c
+provider-enforceable bound. Under D-116 a request with unknown or unbounded cost is refused before
+it is sent.
 
 ```sh
 LIVE_PROVIDER_TESTS=1 LIVE_SPEND_CAP_CENTS=1 \
@@ -43,6 +45,17 @@ A separate raw read of `GET /api/v1/models` (same key, response body not printed
 **zero** contained `fish-audio`, and only `openai/gpt-audio` and `openai/gpt-audio-mini` matched an
 audio/TTS/speech name filter. The miss is in the provider catalogue itself, not an artefact of
 `parseOpenRouterModels`.
+
+## T026 artifact permissions differ by commit
+
+The `live:providers` run on public `main` wrote its redacted failure artifact with mode `0664`
+(`stat` on `/tmp/opencode/r3-artifacts/openrouter-2026-11-29T01-42-47-414Z.json`); the writer there
+calls `writeFile` without a mode. Repeating the same opt-in command with cap 1c on `7c57f72e`
+(open PR #178) produced the same redacted diagnostic with mode `0600` in a separate throwaway
+directory: `scripts/live-artifact.ts` writes with `LIVE_ARTIFACT_MODE = 0o600` (shared writer).
+Both runs had the same outcome line (`1 passed, 3 skipped, 0 blocked, 1 failed · spend 0c / cap 1c`)
+and neither printed a key. The private-mode fix is therefore verified on its candidate head, but is
+**not** attributable to `main` at `cba153f7`.
 
 ## Product implication, not a product change
 
