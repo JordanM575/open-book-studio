@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { SyncSettings } from "@ai-book-studio/core/ipc";
+import type { LocationHealth } from "@ai-book-studio/core/sync/health";
 import { Button } from "@ai-book-studio/ui/button";
+import { must } from "../lib/utils";
 
 interface Props {
   deviceName?: string | null | undefined;
@@ -48,6 +50,27 @@ export function SyncSection({
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkedNote, setCheckedNote] = useState<string | null>(null);
+  const [health, setHealth] = useState<LocationHealth | null>(null);
+
+  // The check is read-only and local to this section, so other Settings panels never ask for it.
+  // A shell without the channel simply has no line; a failed check reports and leaves no stale copy.
+  useEffect(() => {
+    const library = window.studio?.library;
+    if (typeof library?.locationHealth !== "function") return;
+    let live = true;
+    setHealth(null);
+    void (async () => {
+      try {
+        const next = await must(library.locationHealth());
+        if (live) setHealth(next);
+      } catch (error) {
+        if (live) onNotice(error);
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [onNotice]);
 
   const current = settings?.checkIntervalMinutes ?? null;
   const value = draft ?? (current === null ? "" : String(current));
@@ -92,6 +115,22 @@ export function SyncSection({
         Sync is the folder you chose — iCloud Drive, Google Drive, or a local folder — not a studio
         account. The studio never uploads your books.
       </p>
+      {health ? (
+        <p
+          className="mt-2 flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
+          data-testid="location-health"
+        >
+          <span className={health.severity === "danger" ? "font-medium text-destructive" : "font-medium"}>
+            {health.label}
+          </span>
+          <span aria-hidden="true" className="opacity-50">
+            ·
+          </span>
+          <span className="min-w-0 truncate" title={health.message}>
+            {health.message}
+          </span>
+        </p>
+      ) : null}
       {deviceName ? (
         <p className="mt-2 text-(length:--text-subheadline-size) text-muted-foreground" data-testid="sync-device">
           This device is {deviceName}.

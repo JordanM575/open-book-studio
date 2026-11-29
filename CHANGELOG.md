@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Settings location health
+- Show the derived location-health line in the Settings sync section as well as the library list: `SyncSection` reads `window.studio.library.locationHealth()` through `must()` and renders the same `label · message` copy, with a destructive label for danger states. A failed check reports through `onNotice` and leaves no stale line. No new IPC channel, and the fetch stays inside the section so the other Settings panels are unchanged. Spec 028 T005.
+- Cover the ready, danger/count and failed-check paths in `apps/desktop/tests/sync-section.test.tsx`.
+
 ### Verification gate reliability under shared-box load
 - Give the `bun run verify` test gate a bounded 60s per-test timeout instead of Bun's 5s default. Under concurrent full-suite load a hook deadline can expire before the test body starts, and the shared happy-dom lifecycle then reports unrelated DOM failures as a cascade. The timeout changes no assertion and does not hide a real failure: the 5m fast-command and 20m suite budgets still gate total runtime.
 - Move the gate list into `scripts/verify-gates.mjs` so the command and its timeout are covered by committed tests rather than an untested literal in the runner. Spec 012 T004/T029.
