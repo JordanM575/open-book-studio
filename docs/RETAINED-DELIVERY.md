@@ -46,11 +46,13 @@ below stays open until its gate owners close it.
   text and verse breaks by default, source-bound paragraph following, speed and qualified selectable
   system voices. Positive local-engine qualification is required; browser-default recognition does
   not prove local processing. D-109 engine/platform choice remains separately open.
-- [ ] **RF-06 · Complete earlier-studio migration — 003, L04, W08.** Add the missing plan/task
-  triplet against all 39 FRs, retaining selection, archived content, mappings and import identity;
-  implement bounded parse, staged per-book publication, cancel, durable outcome report and
-  migration-set trash undo. Resolve D-180/D-181 individually using existing research. Reimport/delete/
-  archive behavior needs explicit tests. A backup button or ordinary manuscript importer is partial.
+- [ ] **RF-06 · Complete earlier-studio migration — 003, L04, W08.** The missing plan/task triplet
+  now exists at `specs/003-earlier-studio-import/plan.md` and `tasks.md` (2026-11-29, `9a34210d`),
+  mapping all 39 FRs to current evidence and remaining work; selection, archived content, mappings and
+  import identity stay owned there. Implement bounded parse, staged per-book publication, cancel,
+  durable outcome report and migration-set trash undo. Resolve D-180/D-181 individually using
+  existing research. Reimport/delete/archive behavior needs explicit tests. A backup button or
+  ordinary manuscript importer is partial.
 - [ ] **RF-07 · Additional manuscript formats and hosts — 029, L04, W08.** Reuse completed DOC/RTF/
   ODT research; enabling tasks must prove parser fidelity, unsupported content reporting, staging,
   cancellation and actual host publication. Research/refusal tasks do not make formats available.
