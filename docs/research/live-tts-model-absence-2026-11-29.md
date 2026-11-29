@@ -81,6 +81,10 @@ On `fdbf4b9c` (PR #175, not merged at the time of this note):
   terminated, so this note makes **no coverage claim**. These are timing/host results, not test
   failures; open PRs #174/#180 (full-suite waits) and #170/#171 (scan duration) address them. No gate
   was masked or retried until green.
+- The same full `bun run verify` on this evidence branch likewise passed all eight gates
+  (**5,586 pass, 0 fail, 1 skip**) but failed the same budget gate (**5m10s > 5m00s**), confirming
+  the timing result is host-wide rather than caused by the candidate. `bun run coverage` on this
+  branch **passed**: 94.96% functions / 96.92% lines over 374 in-repository files (floors 85/92).
 
 ## What this does and does not establish
 
