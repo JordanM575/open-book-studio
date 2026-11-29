@@ -88,7 +88,20 @@ function mockStudio(initial: VoicePreferences = DEFAULT_VOICE_PREFERENCES, befor
       addKey: mock(async () => ({ ok: true as const, data: CONNECTIONS[0] }))
     },
     voice,
-    library: { current: mock(async () => ({ ok: true as const, data: null })) },
+    library: {
+    current: mock(async () => ({ ok: true as const, data: null })),
+    locationHealth: mock(async () => ({
+      ok: true as const,
+      data: {
+        state: "ready" as const,
+        label: "Ready",
+        count: 0,
+        severity: "info" as const,
+        message: "This location is ready.",
+        action: { id: "continue", label: "Continue working", safe: true }
+      }
+    }))
+  },
     app: { info: mock(async () => ({ ok: false as const, error: { code: "internal", message: "No build metadata." } })) },
     sync: {
       settings: mock(async () => ({ ok: true as const, data: { checkIntervalMinutes: 15, lastScanAt: null } })),

@@ -1,11 +1,14 @@
 import { useState } from "react";
 import type { SyncSettings } from "@ai-book-studio/core/ipc";
+import type { LocationHealth } from "@ai-book-studio/core/sync/health";
 import { Button } from "@ai-book-studio/ui/button";
 
 interface Props {
   deviceName?: string | null | undefined;
   /** Null while loading. */
   settings: SyncSettings | null;
+  /** Null while loading, or when the read-only check failed. */
+  health?: LocationHealth | null;
   /** The interval lives in the desktop app; this build only scans and reviews. */
   unsupported: boolean;
   busy: boolean;
@@ -30,13 +33,15 @@ function lastScanLine(lastScanAt: string | null): string {
 }
 
 /**
- * The sync section of Settings. It shows where this library syncs, which device this is and when
- * the drift scan last ran, and offers a scan on demand. The interval editor is hidden where the
- * shell has no interval to configure.
+ * The sync section of Settings. It shows where this library syncs, which device this is, the same
+ * read-only location health line as the library list and when the drift scan last ran, and offers a
+ * scan on demand. Health has no action buttons here: the drift UI owns those. The interval editor is
+ * hidden where the shell has no interval to configure.
  */
 export function SyncSection({
   deviceName,
   settings,
+  health,
   unsupported,
   busy,
   onSaveInterval,
@@ -100,6 +105,22 @@ export function SyncSection({
       <p className="mt-1 text-(length:--text-subheadline-size) text-muted-foreground" data-testid="sync-last-scan">
         {settings ? lastScanLine(settings.lastScanAt) : "Reading…"}
       </p>
+      {health ? (
+        <p
+          className="mt-1.5 flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
+          data-testid="sync-location-health"
+        >
+          <span className={health.severity === "danger" ? "font-medium text-destructive" : "font-medium"}>
+            {health.label}
+          </span>
+          <span aria-hidden="true" className="opacity-50">
+            ·
+          </span>
+          <span className="min-w-0 truncate" title={health.message}>
+            {health.message}
+          </span>
+        </p>
+      ) : null}
       {!unsupported ? (
         <div className="mt-2 flex flex-wrap items-end gap-2">
           <div>
