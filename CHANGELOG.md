@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Legacy backup identity
+- Require the old app's marker and schema version on every legacy import input before its shape is recognised or any book is mapped (spec 003 T002, FR-002). A marker-less or empty-marker file, a non-string marker, another app's marker, and a missing, non-integer, zero, negative or newer version now refuse with a plain reason instead of being accepted by implication. The three real export shapes still work when both fields are present.
+- Add pure parser tests for all three shapes, every refusal reason, check order, and a frozen input that parsing leaves untouched; extend the desktop import test so an unmarked or unversioned file writes zero books.
+
 ### Settings location health
 - Refresh location health when the active library changes without remounting Settings (Codex P2 on PR #194): `SettingsDialog` passes `libraryRoot` into `SyncSection`, which uses it as an effect dependency so the previous folder's line clears immediately, an in-flight answer from that folder is discarded, and the newly opened folder is read afresh. The test rerenders with a different identity, asserts the stale line is gone before the new read resolves, and checks the second folder's danger state appears. Spec 028 T005.
 - Show the derived location-health line in the Settings sync section as well as the library list: `SyncSection` reads `window.studio.library.locationHealth()` through `must()` and renders the same `label · message` copy, with a destructive label for danger states. A failed check reports through `onNotice` and leaves no stale line. No new IPC channel, and the fetch stays inside the section so the other Settings panels are unchanged. Spec 028 T005.
