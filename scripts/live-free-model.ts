@@ -188,21 +188,17 @@ async function main(): Promise<number> {
   );
 
   if (!chosen) {
-    say(
-      `[free] blocked: no free model in the catalogue${
-        choice.requestedId ? ` named ${displayModelId(choice.requestedId)}` : ""
-      }.`
-    );
+    say(`[free] blocked: no free model in the catalogue${choice.requestedId ? ` named ${choice.requestedId}` : ""}.`);
     return 0;
   }
   // Naming a model asks whether that model is available. Answering with a different free model
-  // would be hidden substitution, so report the miss and do not claim the named one is available.
+  // would be hidden substitution, so report the miss and never claim the named one was verified.
   if (choice.requestedProblem) {
-    const why = choice.requestedProblem === "paid" ? "is not free" : "is not in the catalogue";
+    const why = choice.requestedProblem === "paid" ? "is present but not free" : "is absent from the catalogue";
     say(
-      `[free] blocked: ${displayModelId(choice.requestedId ?? "")} ${why} (${freeCount} free models; first free model: ${
-        displayModelId(chosen.id)
-      }). No model call was made.`
+      `[free] blocked: requested model ${choice.requestedId} ${why}; ` +
+        `first free model is ${displayModelId(chosen.id)}. ` +
+        "Another model is not a substitute. No model call was made."
     );
     return 0;
   }

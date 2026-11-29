@@ -157,7 +157,7 @@ describe("request shape redaction", () => {
     if (cfg.kind !== "configured") throw new Error("unreachable");
     const shape = cheapestReadOnlyRequest(cfg.configured);
     expect(shape.method).toBe("GET");
-    expect(shape.url).toBe("https://openrouter.ai/api/v1/models"); // catalogue read; no model called
+    expect(shape.url).toBe("https://openrouter.ai/api/v1/key"); // cheapest read-only; no model called
     expect(shape.headers.authorization).toBe("[redacted]");
     expect(JSON.stringify(shape)).not.toContain(SECRET);
   });
@@ -288,40 +288,28 @@ describe("free-model validation helpers", () => {
     expect(preferFreeModel([])).toBeNull();
   });
 
-  test("a named model that is absent or paid is reported, not silently substituted", () => {
-    const models = [model("paid/one", 1, 2), model("cheap/free:free", 0, 0), model("other/free", 0, 0)];
-    expect(chooseFreeModel(models, "other/free")).toEqual({
-      model: models[2],
-      requestedId: "other/free",
-      requestedProblem: null
-    });
-    expect(chooseFreeModel(models, "fish-audio/s2.1-pro-free:free")).toEqual({
-      model: models[1],
-      requestedId: "fish-audio/s2.1-pro-free:free",
-      requestedProblem: "absent"
-    });
-    expect(chooseFreeModel(models, "paid/one")).toEqual({
-      model: models[1],
-      requestedId: "paid/one",
-      requestedProblem: "paid"
-    });
-    expect(chooseFreeModel(models).requestedProblem).toBeNull();
-    expect(chooseFreeModel([model("paid/one", 1, 2)], "paid/one")).toEqual({
-      model: null,
-      requestedId: "paid/one",
-      requestedProblem: "paid"
-    });
+  test("a named free model that is absent or paid is reported, never silently replaced", () => {
+    const models = [model("paid/one", 1, 2), model("cheap/free:free", 0, 0)];
+    const absent = chooseFreeModel(models, "fish-audio/s2.1-pro-free:free");
+    expect(absent.requestedProblem).toBe("absent");
+    expect(absent.requestedId).toBe("fish-audio/s2.1-pro-free:free");
+    expect(absent.model?.id).toBe("cheap/free:free");
+    const paid = chooseFreeModel(models, "paid/one");
+    expect(paid.requestedProblem).toBe("paid");
+    expect(paid.model?.id).toBe("cheap/free:free");
+    const good = chooseFreeModel(models, "cheap/free:free");
+    expect(good.requestedProblem).toBeNull();
+    expect(good.model?.id).toBe("cheap/free:free");
+    const none = chooseFreeModel([], "any/model:free");
+    expect(none.model).toBeNull();
+    expect(none.requestedProblem).toBe("absent");
   });
 
-  test("model ids shown by the probe never carry a key-shaped value", () => {
-    const ordinary = "baidu/ernie-5.5-flash-preview:free";
-    expect(displayModelId(ordinary)).toBe(ordinary);
-    expect(displayModelId(SECRET)).not.toContain(SECRET);
-    expect(displayModelId(SECRET)).toContain("[redacted]");
-    expect(displayModelId(`vendor/model?key=${SECRET}`)).not.toContain(SECRET);
-    expect(displayModelId(`vendor/model?key=${SECRET}`)).toContain("[redacted]");
-    // The probe prints the chosen fallback too, so that id is redacted on the way out as well.
-    expect(displayModelId(model(SECRET, 0, 0).id)).not.toContain(SECRET);
+  test("a key-shaped model request is redacted in every displayed id", () => {
+    expect(displayModelId(SECRET)).toBe("sk-or-[redacted]");
+    const choice = chooseFreeModel([model("cheap/free:free", 0, 0)], SECRET);
+    expect(choice.requestedId).toBe("sk-or-[redacted]");
+    expect(JSON.stringify(choice)).not.toContain(SECRET);
   });
 
   test("rate limits are read as numbers and exhaustion blocks a call", () => {

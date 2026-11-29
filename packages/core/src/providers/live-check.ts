@@ -253,11 +253,8 @@ function thrownCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
-/**
- * Classify any thrown value into one of FR-021's four classes, with a redacted message. The
- * provider stays in the signature for the live-check seam; classification is provider-agnostic.
- */
-export function classifyLiveError(error: unknown, _provider: ProviderId): LiveErrorReport {
+/** Classify any thrown value into one of FR-021's four classes, with a redacted message. */
+export function classifyLiveError(error: unknown, provider: ProviderId): LiveErrorReport {
   if (error instanceof ProviderError) {
     return {
       errorClass: CODE_TO_CLASS[error.code] ?? "provider",
@@ -355,51 +352,41 @@ export function isFreeModel(model: Pick<ModelInfo, "id" | "inputPricePerMillion"
   return model.inputPricePerMillion === 0 && model.outputPricePerMillion === 0;
 }
 
-/**
- * Model ids are printed by the opt-in probe, so a key-shaped value supplied as `LIVE_FREE_MODEL_ID`
- * must never reach stdout or a log. The same redaction used for errors applies here (D-116).
- */
+/** A model id is printed by the opt-in probe; a key-shaped value must never reach stdout or a log. */
 export function displayModelId(id: string): string {
   return redact(id);
 }
 
-/** Prefer an explicitly requested free model, else the first free model, else nothing. Paid models are never selected. */
-export function preferFreeModel(models: readonly ModelInfo[], preferredId?: string): ModelInfo | null {
-  if (preferredId) {
-    const requested = models.find((model) => model.id === preferredId);
-    if (requested && isFreeModel(requested)) return requested;
-  }
-  return models.find((model) => isFreeModel(model)) ?? null;
-}
-
 /**
- * A named free-model request must not be answered by validating a different model: D-116 forbids
- * hidden model substitution. When the caller names a model, report whether it actually qualified
- * even though the probe still reports what free models are available.
+ * How a named free-model request was resolved. D-116 forbids hidden substitution: when the named
+ * model is absent or paid, the caller must say so instead of presenting another model as verified.
  */
 export interface FreeModelChoice {
+  /** The free model that would be available: the named one, or the first free model as a disclosed fallback. */
   model: ModelInfo | null;
+  /** Redacted id for display, never the raw caller value. */
   requestedId: string | null;
-  /** Absent from the catalogue or present but paid; null when nothing was named or it qualified. */
+  /** Why the named request could not be used; null when none was named or it qualified. */
   requestedProblem: "absent" | "paid" | null;
 }
 
+/**
+ * Resolve a free-model request without ever treating a different model as the named one. The raw
+ * requested id is used only for the catalogue lookup; the returned id is redacted for display.
+ */
 export function chooseFreeModel(models: readonly ModelInfo[], preferredId?: string): FreeModelChoice {
-  const requestedId = preferredId?.trim() || null;
-  if (requestedId) {
-    const named = models.find((model) => model.id === requestedId);
-    if (named && isFreeModel(named)) return { model: named, requestedId, requestedProblem: null };
-    return {
-      model: models.find((model) => isFreeModel(model)) ?? null,
-      requestedId,
-      requestedProblem: named ? "paid" : "absent"
-    };
-  }
-  return {
-    model: models.find((model) => isFreeModel(model)) ?? null,
-    requestedId: null,
-    requestedProblem: null
-  };
+  const rawRequestedId = preferredId?.trim() || undefined;
+  const requestedId = rawRequestedId ? displayModelId(rawRequestedId) : null;
+  const firstFree = models.find((model) => isFreeModel(model)) ?? null;
+  if (!rawRequestedId) return { model: firstFree, requestedId: null, requestedProblem: null };
+  const requested = models.find((model) => model.id === rawRequestedId);
+  if (requested && isFreeModel(requested)) return { model: requested, requestedId, requestedProblem: null };
+  return { model: firstFree, requestedId, requestedProblem: requested ? "paid" : "absent" };
+}
+
+/** Prefer an explicitly requested free model, else the first free model, else nothing. Paid models are never selected. */
+export function preferFreeModel(models: readonly ModelInfo[], preferredId?: string): ModelInfo | null {
+  return chooseFreeModel(models, preferredId).model;
 }
 
 /** OpenRouter's rate-limit headers, read as numbers without trusting their shape. */
