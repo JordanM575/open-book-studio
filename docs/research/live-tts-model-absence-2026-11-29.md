@@ -75,6 +75,12 @@ On `fdbf4b9c` (PR #175, not merged at the time of this note):
   `blocked: requested model fish-audio/s2.1-pro-free:free is absent from the catalogue; first free model is baidu/ernie-5.5-flash-preview:free. Another model is not a substitute. No model call was made.`
   Exit 0, still 0c, no inference.
 - A key-shaped `LIVE_FREE_MODEL_ID` printed `sk-or-[redacted]`, never the supplied value.
+- A full `bun run verify` on this host: all eight gates **ok**, **5,588 pass, 0 fail, 1 skip**, but
+  `[verify] budget: FAIL (total 5m18s > 5m00s fast budget)` (`test` took 303s). Overall result
+  **FAIL (over budget)**, exit 1. A separate `bun run coverage` exceeded a 10-minute cap and was
+  terminated, so this note makes **no coverage claim**. These are timing/host results, not test
+  failures; open PRs #174/#180 (full-suite waits) and #170/#171 (scan duration) address them. No gate
+  was masked or retried until green.
 
 ## What this does and does not establish
 

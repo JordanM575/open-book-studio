@@ -14,6 +14,7 @@ Update the `Unreleased` section before every commit.
 
 ### Live provider verification
 - Record a fresh opt-in Linux integration pass on public `main` and on the candidate fixes: the documented free TTS model is absent from the live OpenRouter catalogue, the unfixed probe silently substitutes another model, and the candidate reports a redacted miss with no model call. Record that the T026 failure artifact is mode `0664` on public `main` but `0600` on PR #178's candidate head, without attributing the fix to `main`. No secret was printed, no inference ran, and spend stayed at 0c under a 1c cap. Spec 012 T024/T026, FR-020, D-116.
+- Record that a full verify re-run of the free-model fix passed all eight functional gates (5,588 tests, 0 fail) but failed the 5-minute fast budget on this host, and that its coverage run did not complete; neither is claimed as passing. Spec 012 T029.
 - Add opt-in live provider checks behind `LIVE_PROVIDER_TESTS=1` (`bun run live:providers`): one cheapest read-only call per configured provider, missing keys skipped, `bun run keys:check` unchanged. Spec 012 T024, FR-019/020/021.
 - Enforce `LIVE_SPEND_CAP_CENTS` as a hard stop for live checks: strict non-negative-integer parse (fail closed), refuse any request that could exceed the cap or has unknown cost, stop before exceeding. FR-020, D-116.
 - Add a redacted T026 live-test failure artifact: provider, model, error class, latency, HTTP status and request shape with authorization redacted, no secrets. Spec 012 T026.
