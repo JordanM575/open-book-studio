@@ -51,7 +51,10 @@ edited the same chapter, and never claiming "saved" when a provider left a place
 - **FR-008** Deletions are recorded as tombstones in the journal. A chapter deleted on another device MUST
   be reported; it MUST NOT silently reappear from a stale local copy.
 - **FR-009** Atomic writes, hash checks, conflict copies, and the library trash remain the only write
-  primitives. Sync MUST NOT add a second save path or a second save-status enum.
+primitives. Sync MUST NOT add a second save path or a second save-status enum. The shared checked
+chapter save MUST refuse a body with an unpaired UTF-16 surrogate before writing a chapter, journal,
+or conflict copy. The mounted editor keeps the exact draft and shows how to replace the incomplete
+character or undo the edit. Well-formed text keeps the existing canonical save rules.
 - **FR-010** The drift report is author-readable: what changed, when it was last seen, which device changed
   it when known, and what the author can do (review, keep the disk version, keep mine, open both, export).
 - **FR-011** A corrupt or missing sync journal MUST degrade to a full comparison against the existing
@@ -114,6 +117,12 @@ edited the same chapter, and never claiming "saved" when a provider left a place
    five wrong PINs introduce a delay; the library files remain readable in Finder.
 7. **No account.** With the network monitor open, opening, editing, and syncing produce no request to a
    studio-owned host. Only the storage provider's own sync traffic appears.
+8. **Incomplete character.** With either a current or a stale save base, an incomplete character in
+  the mounted chapter is refused. The visible message and accessible save status give the reason
+  and both recovery options while focus stays in the editor. The original chapter, sync journal and
+  conflict inventory stay intact. On a current base, correcting the draft saves the exact canonical
+  text, and undoing the refused edit restores the prior buffer without a write. A newer book schema
+  still takes precedence over body validation.
 
 ## Open decisions
 

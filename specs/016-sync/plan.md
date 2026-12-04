@@ -134,6 +134,13 @@ behavior; the manual two-device pass validates the transport assumptions against
 3. **Drift report UI** (T006–T007): review before writing, settings disclosure.
 4. **App lock** (T008–T010): macOS first, then iOS; PIN last.
 5. **Real-provider pass and docs** (T011–T012).
+6. **Checked chapter body** (T014). Reuse the Markdown Folder scalar-text predicate in shared core
+   and run it in `LibraryService.saveChapter` after the book schema guard and before normalization
+   or any write intent. The existing invalid result and draft behavior carry the refusal. Use its
+   shared message in a wrapping caption under the workspace header and retain the accessible save
+   status. Verify the service's read-back and refusal footprint, the browser adapter's retained
+   draft through Keep mine, and built desktop and browser autosaves on fresh and stale bases, with
+   correction and Undo on independent current-base fixtures. D-120 and D-122 remain proposed.
 
 ## Risks
 
