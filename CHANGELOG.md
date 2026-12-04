@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+
+### Chapter headings in PDF and EPUB
+
+- Render eligible Markdown section headings in saved chapter bodies as bold headings in PDF and structural headings in EPUB. Chapter text inside fences keeps its literal presentation. Use a backslash to print a literal heading or fence prefix. Spec 035 T015, T017 and T019 remain partial.
 ### Review disposition and rerun contracts
 - Validate a stored disposition's entire event history before trusting it (Codex P2 on PR #202): replay from `open` with unique event ids, non-backward times and allowed transitions, and require the final event to match the declared state. Records with an unacted `author-resolved` state, duplicate ids, backward times, illegal steps or a state/history mismatch now refuse with `invalid-history` in both `applyDisposition` and `relateRerun`, so a fabricated resolution cannot be reported as historical fact. Spec 039 T011.
 - Add a pure disposition contract (`packages/core/src/review/disposition.ts`, 039 T011 / ADR 0020): one exact evidence reference (saved identity, finding/evidence ids, span and quote), an immutable owning report hash, and explicit author events for `open`, `ignored`, `author-resolved` and `reopen`. No state is inferred from source presence, model output or a clock; unknown fields, stale ref/report guards, duplicate event ids and backward event times refuse.
