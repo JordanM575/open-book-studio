@@ -217,6 +217,56 @@ function ttsProviderFacts(): ProviderService {
 /* -------------------------------------------------- the dictation journey */
 
 describe("the dictation journey", () => {
+  test("a pending permission request keeps the same operable control and admits one attempt", async () => {
+    const permission = deferred<ReturnType<typeof fakeStream>>();
+    const capture = mock(() => permission.promise);
+    const settings = mock(async () => ({ ok: true, data: {
+      ...DEFAULT_VOICE_PREFERENCES,
+      transcription: { connectionId: "conn_meta000001", model: "muse-voice-transcribe-1.0" }
+    } }));
+    const onAttempt = mock(() => expect(settings).toHaveBeenCalledTimes(1));
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: capture } });
+    (window as { studio?: unknown }).studio = {
+      voice: { settings, connections: async () => ({ ok: true, data: [{ id: "conn_meta000001", provider: "meta" }] }) }
+    };
+    const props = { onAttempt, onText: () => {}, onError: () => {} };
+    const view = testing.render(React.createElement(VoiceButton, props));
+    const mic = view.getByRole("button", { name: "Start dictation" }) as HTMLButtonElement;
+    const status = view.getByRole("status");
+    expect(status.textContent).toBe("");
+    mic.focus();
+    await testing.act(async () => {
+      testing.fireEvent.click(mic);
+      testing.fireEvent.click(mic);
+    });
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(onAttempt).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(mic);
+    expect(mic.disabled).toBe(false);
+    expect(mic.getAttribute("aria-disabled")).toBe("true");
+    expect(mic.getAttribute("aria-describedby")).toBe(status.id);
+    expect(view.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("Requesting microphone access…");
+    expect(testing.fireEvent.keyDown(mic, { key: "Enter" })).toBe(false);
+    expect(testing.fireEvent.keyDown(mic, { key: " " })).toBe(false);
+    testing.fireEvent.click(mic);
+    expect(capture).toHaveBeenCalledTimes(1);
+
+    await testing.act(async () => permission.resolve(fakeStream()));
+    expect(view.getByRole("button", { name: "Stop dictation" })).toBe(mic);
+    expect(document.activeElement).toBe(mic);
+    expect(mic.hasAttribute("aria-disabled")).toBe(false);
+    expect(mic.hasAttribute("aria-describedby")).toBe(false);
+    expect(status.textContent).toBe("");
+    expect(testing.fireEvent.keyUp(mic, { key: " " })).toBe(false);
+    expect(testing.fireEvent.keyDown(mic, { key: "Enter", repeat: true })).toBe(false);
+    expect(testing.fireEvent.keyDown(mic, { key: "Enter" })).toBe(true);
+    expect(testing.fireEvent.keyDown(mic, { key: " " })).toBe(true);
+    expect(testing.fireEvent.keyUp(mic, { key: " " })).toBe(true);
+    view.rerender(React.createElement(VoiceButton, { ...props, disabled: true }));
+    expect(mic.disabled).toBe(true);
+  });
+
   test("stop during transcription calls cancel once and keeps the receipt", async () => {
     const listeners: OperationListener[] = [];
     const transcribeGate = deferred<unknown>();

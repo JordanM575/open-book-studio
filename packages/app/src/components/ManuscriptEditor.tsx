@@ -147,7 +147,11 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const [content, setContent] = useState(chapter.content);
   const [title, setTitle] = useState(chapter.title);
   const [status, setStatus] = useState<SaveStatus>({ kind: "saved", at: Date.now() });
-  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<{ message: string; occurrence: number } | null>(null);
+  const voiceErrorOccurrence = useRef(0);
+  const showVoiceError = (message: string): void => {
+    setVoiceError({ message, occurrence: ++voiceErrorOccurrence.current });
+  };
   const [selectionEmpty, setSelectionEmpty] = useState(true);
   const [replaceArmed, setReplaceArmed] = useState(false);
   const [editor, setEditor] = useState<InlineEditor | null>(null);
@@ -672,7 +676,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const insertTranscript = (text: string): void => {
     const current = editorRef.current;
     if (!current) {
-      setVoiceError("The editor is not ready yet. Dictate again in a moment.");
+      showVoiceError("The editor is not ready yet. Dictate again in a moment.");
       return;
     }
     const snapshot = current.getSnapshot();
@@ -681,12 +685,16 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       disarmReplace();
       const selection = snapshot.selection;
       const matches = snapshot.revision === arm.revision && selection.anchor === arm.anchor && selection.head === arm.head;
-      if (!matches || !current.replaceDictation(text, snapshot.revision)) {
-        setVoiceError("The transcript could not be inserted while the editor is busy. Dictate again when it is ready.");
+      if (!matches) {
+        showVoiceError("The manuscript or selection changed. Select the passage and dictate again.");
         return;
       }
-    } else if (!current.insertDictation(text, snapshot.revision)) {
-      setVoiceError("The transcript could not be inserted while the editor is busy. Dictate again when it is ready.");
+    }
+    const applied = arm
+      ? current.replaceDictation(text, snapshot.revision)
+      : current.insertDictation(text, snapshot.revision);
+    if (!applied) {
+      showVoiceError("The transcript could not be inserted while the editor is busy. Dictate again when it is ready.");
       return;
     }
     setVoiceError(null);
@@ -745,7 +753,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           <span>
             {formatCount(lines)} {pluralize(lines, "line")}
           </span>
-          <span className="ml-auto inline-flex items-center gap-2">
+          <span className="ml-auto inline-flex max-w-full flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"
@@ -759,16 +767,15 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
             </Button>
             <VoiceButton
               onText={insertTranscript}
-              onError={(error) => setVoiceError(error.message)}
+              onError={(error) => showVoiceError(error.message)}
+              onAttempt={() => setVoiceError(null)}
               voiceStatusRevision={voiceStatusRevision}
             />
           </span>
         </div>
-        {voiceError ? (
-          <p role="alert" className="mb-3 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-destructive">
-            {voiceError}
-          </p>
-        ) : null}
+        <p role="alert" className="mb-3 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-destructive empty:mb-0">
+          {voiceError && <span key={voiceError.occurrence}>{voiceError.message}</span>}
+        </p>
 
         <input
           value={title}
