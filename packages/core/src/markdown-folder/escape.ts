@@ -6,6 +6,10 @@
  * This notation is not a general Markdown parser.
  */
 
+import { isWellFormedScalarText } from "../unicode";
+
+export { isWellFormedScalarText } from "../unicode";
+
 export class MarkdownFolderEscapeError extends Error {
   constructor(readonly code: string) {
     super(`Markdown folder escape refused: ${code}.`);
@@ -47,21 +51,6 @@ function isAsciiPunctuation(codePoint: number): boolean {
     (codePoint >= 0x5b && codePoint <= 0x60) ||
     (codePoint >= 0x7b && codePoint <= 0x7e)
   );
-}
-
-/** True when every UTF-16 unit belongs to a well-formed Unicode scalar sequence. */
-export function isWellFormedScalarText(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const unit = value.charCodeAt(index);
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
-      index += 1;
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function requireWellFormed(value: string): void {

@@ -39,7 +39,8 @@ import {
   type BookMatter,
   type SaveMatterResult
 } from "../matter";
-import { LibraryError, LibraryPortError } from "./errors";
+import { isWellFormedScalarText } from "../unicode";
+import { INCOMPLETE_CHAPTER_CHARACTER, LibraryError, LibraryPortError } from "./errors";
 import { atomicOverlaps, mergeValue, rewrite, sameValue } from "./book-merge";
 import { assertBookWritable, assertSchemaVersion } from "./schema-guard";
 import { planMove } from "./order";
@@ -818,6 +819,9 @@ export class LibraryService {
     expected: { baseVersion: number; baseHash: string }
   ): Promise<SaveChapterResult> {
     return this.serializeWrite(bookId, async () => {
+      if (!isWellFormedScalarText(content)) {
+        throw new LibraryError("invalid", INCOMPLETE_CHAPTER_CHARACTER);
+      }
       const normalized = normalizeBody(content);
       const located = await this.locateChapterForWrite(bookId, chapterId);
       if ("unreadableFileName" in located) {
