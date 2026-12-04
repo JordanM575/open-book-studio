@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { XMLValidator } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { newMatterSection } from "@ai-book-studio/core/matter";
 import { buildManuscriptHtml, chapterParagraphs, escapeText } from "../src/main/manuscript-html";
 import type { DocxImage } from "../src/main/export";
 import {
@@ -69,6 +70,131 @@ const JPEG: DocxImage = {
 function dataUri(image: DocxImage): string {
   return `data:${image.mimeType};base64,${Buffer.from(image.bytes).toString("base64")}`;
 }
+
+type XmlNode = Record<string, unknown>;
+
+const chapterParser = new XMLParser({
+  preserveOrder: true,
+  trimValues: false,
+  parseTagValue: false,
+  ignoreAttributes: false,
+  htmlEntities: true
+});
+
+function chapterRows(markup: string, index = 0) {
+  const section = [...markup.matchAll(/<section\b[^>]*\bclass="chapter"[^>]*>[\s\S]*?<\/section>/g)][index]?.[0];
+  if (!section) throw new Error("Chapter section missing");
+  expect(XMLValidator.validate(section)).toBe(true);
+  const [parsed] = chapterParser.parse(section) as Array<{ section: XmlNode[] }>;
+  if (!parsed) throw new Error("Chapter XML missing");
+  return parsed.section.flatMap((node) => {
+    if ("#text" in node) {
+      expect(node["#text"]).toMatch(/^\s*$/);
+      return [];
+    }
+    const tag = Object.keys(node).find((key) => key !== ":@");
+    if (!tag) throw new Error("Chapter element missing");
+    const label = (node[tag] as XmlNode[])[0]?.["#text"];
+    expect(node[tag]).toEqual([{ "#text": label }]);
+    const attrs = node[":@"] as Record<string, string> | undefined;
+    return [[attrs?.["@_class"] === "blank" ? "p.blank" : tag, label, attrs?.["@_style"]]];
+  });
+}
+
+const chapterLines = [
+  ["## \tA  & <b> *ink*\tline ## \t", "h4", "A  & <b> *ink*\tline ##"],
+  ["# B", "h3", "B"],
+  ["### C", "h5", "C"],
+  ["#### D", "h6", "D"],
+  ["##### E", "h6", "E"],
+  ["###### F", "h6", "F"],
+  ["", "p.blank", "\u00A0"],
+  ["“Wait,” said Ivo.", "p", "“Wait,” said Ivo."],
+  ["Verse  one\tends", "p", "Verse  one\tends"],
+  ["", "p.blank", "\u00A0"],
+  ["Verse two", "p", "Verse two"],
+  [" ## Indented", "p", " ## Indented"],
+  ["####### Too many", "p", "####### Too many"],
+  ["##No separator", "p", "##No separator"],
+  ["\\##", "p", "\\##"],
+  ["\\## Literal", "p", "## Literal"],
+  ["\\\\## Slash", "p", "\\## Slash"],
+  ["\\\\\\## Two slashes", "p", "\\\\## Two slashes"],
+  ["## \u0007\u000B", "p", "## "],
+  ["## \uD800\u0007\uDC00", "h4", "\uFFFD\uFFFD"],
+  ["## \uD800", "h4", "\uFFFD"],
+  ["## \u00A0", "h4", "\u00A0"],
+  [" \\~~", "p", " \\~~"],
+  [" \\\\~~~ literal", "p", " \\~~~ literal"],
+  ["## After escaped tilde", "h4", "After escaped tilde"],
+  ["\\``` literal", "p", "``` literal"],
+  ["## After escaped backtick", "h4", "After escaped backtick"],
+  ["  ```` sample", "p", "  ```` sample"],
+  ["~~~~", "p", "~~~~"],
+  ["```", "p", "```"],
+  ["\\## Still inside backticks", "p", "\\## Still inside backticks"],
+  ["   ````` \t", "p", "   `````"],
+  ["## After backticks", "h4", "After backticks"],
+  [" ~~~~ sample", "p", " ~~~~ sample"],
+  ["````", "p", "````"],
+  ["~~~", "p", "~~~"],
+  ["~~~~ trailing text", "p", "~~~~ trailing text"],
+  ["## Still inside tildes", "p", "## Still inside tildes"],
+  ["  ~~~~\t", "p", "  ~~~~"],
+  ["## After tildes", "h4", "After tildes"],
+  ["``` invalid ` opener", "p", "``` invalid ` opener"],
+  ["## After invalid opener", "h4", "After invalid opener"],
+  ["~~~ unclosed", "p", "~~~ unclosed"],
+  ["\\## Still literal", "p", "\\## Still literal"]
+];
+
+describe("Print HTML chapter headings", () => {
+  test.each([true, false])("projects exact chapter lines with Preserve line breaks = %s", (preserveLineBreaks) => {
+    const content = `${chapterLines.map(([line]) => line).join("\r\n")}\r\n`;
+    const detail = book([
+      { ...DOOR, content },
+      { ...GATE, content: "## New chapter\n" }
+    ], { preserveLineBreaks, includeTableOfContents: true });
+    const style = `font-weight: bold; white-space: ${preserveLineBreaks ? "pre-wrap" : "normal"};`;
+    const html = buildManuscriptHtml(detail);
+    expect(chapterRows(html)).toEqual([
+      ["h2", "The Door", undefined],
+      ...chapterLines.map(([, tag, label]) => [tag, label, tag === "p" || tag === "p.blank" ? undefined : style])
+    ]);
+    expect(chapterRows(html, 1)).toEqual([
+      ["h2", "The Gate", undefined],
+      ["h4", "New chapter", style]
+    ]);
+  });
+
+  test("keeps ordered matter literal and section headings out of navigation", () => {
+    const detail = book([{ ...DOOR, content: "## Section label\n" }], { includeTableOfContents: true });
+    detail.book.matter = {
+      version: 1,
+      titlePage: true,
+      author: "",
+      subtitle: "",
+      sections: [
+        newMatterSection("dedication", "mat_headingfront", "## Front label"),
+        newMatterSection("about-the-author", "mat_headingback", "## Back label")
+      ]
+    };
+    const html = buildManuscriptHtml(detail);
+    expect(html.match(/<(?:section|nav)[^>]*>/g)).toEqual([
+      '<section class="title-page generated">',
+      '<section id="front-1" class="chapter matter centered">',
+      '<nav class="contents">',
+      '<section class="chapter" id="chapter-1">',
+      '<section id="back-1" class="chapter matter">'
+    ]);
+    expect(html).toContain("<p>## Front label</p>");
+    expect(html).toContain("<p>## Back label</p>");
+    expect(html.match(/<li><a[^>]*>.*?<\/a><\/li>/g)).toEqual([
+      '<li><a href="#chapter-1">The Door</a></li>',
+      '<li><a href="#back-1">About the author</a></li>'
+    ]);
+  });
+});
 
 describe("buildManuscriptHtml", () => {
   test("applies the book's manuscript settings", () => {

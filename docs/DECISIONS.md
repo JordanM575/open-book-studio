@@ -56,6 +56,7 @@ each entry still needs its own recorded outcome before dependent implementation.
 | D-205 | Candidates stay unranked with no single suggestion, in stable catalogue order with a visible not-a-ranking note | `DECISIONS.md` §D-205 |
 | D-206 | No request-size estimator or total cost; catalogue context and unit prices only, with request fit always unknown | `DECISIONS.md` §D-206 |
 | D-207 | Only a two-step handoff, through the existing one-turn picker, for an author-chosen candidate; no persistence | `DECISIONS.md` §D-207 |
+| D-209 | Saved PDF and EPUB chapter bodies render a limited Markdown heading syntax with a literal escape | `DECISIONS.md` §D-209 |
 
 ## Open decisions
 
@@ -391,6 +392,11 @@ enforcement, and the D-124 device-identity question stands.
 | **Evidence** | `specs/035-book-formatting/research/matter-schema.md`; `packages/core/tests/matter-schema-premises.test.ts`; `packages/core/tests/matter.test.ts` (schema limits and round trip, tolerant read, plan, conversion including repeats, checked save, conflict copy, unreadable value, concurrent writer); `apps/desktop/tests/no-matter-identity.test.ts` and `apps/desktop/tests/export-matter.test.ts`; `apps/desktop/tests/format-matter.test.tsx`; `apps/desktop/tests/ipc-handlers.test.ts` (sizes and ids at the boundary). |
 | **Unblocks** | spec 035 T009–T013. The Markdown folder export (T014) stays open. |
 | **Owner** | spec 035 |
+
+**Export identity qualification (D-209).** The no-matter rule preserves title-page behavior.
+A PDF or EPUB chapter with an eligible heading or a recognized escape outside a fence has the
+chapter-body presentation specified by D-209. Books without either keep the earlier output.
+This comparison uses print HTML for PDF and container bytes for EPUB.
 
 ### D-170 · Format-profile persistence and physical-layout controls
 
@@ -1043,6 +1049,32 @@ affordance is separate from it.
    `ProviderService.models()` when the preview opens would fetch on a cache miss, touch the vault and
    violate the zero-call rule. This is an acceptance and mount condition; no mount or seam is
    implemented or authorized here.
+
+### D-209 · Saved chapter headings in PDF and EPUB
+
+Accepted after two consecutive independent design-review rounds with zero major findings or
+blockers. The reviewed design has SHA-256
+`4beb218d385b802bd85f1115737045d2fc20055d1b89c068efe56232a7c2ace1`. The accepted testing
+refinements have SHA-256 `ce01e200aaf723fd7f3f2a7b879e80ce8e2b2d616f4b8cb4d8d4db0bb54b8641`.
+The retained Wave 17 Format journey showed the raw heading prefix as paragraph text in both
+renderers at base `f7112e895667360d4bfb9476d873021c072e7c24`, tree
+`32304a7c199e889893093431faedd912f8b682fa`.
+
+Apply the [Spec 035 heading rules](../specs/035-book-formatting/spec.md#pdf-and-epub-chapter-headings)
+to all saved chapter bodies in PDF and EPUB. An older line matching the syntax can change
+presentation, including a line imported from Word. Write `\## 4 was missing` to print literal
+hashes or `\\## 4 was missing` to print one backslash before the hashes. The same escape applies
+to fence openers and each further backslash prints one more backslash. The convention requires
+no manuscript migration. Both formats keep chapter-level navigation and render ordered matter
+through the existing paragraph rules. PDF acceptance covers visible weight and reading order
+in an untagged PDF.
+
+Keeping every prefix literal would preserve older presentation while losing intended section
+headings. General Markdown rendering would also change inline marks and other block forms.
+The chosen convention preserves line order and lets the author spell both special prefixes
+literally. D-108 still governs renderer choice and determinism. D-170 supplies the canonical
+**Preserve line breaks** setting. This decision covers the chapter-heading slice of T015,
+T017 and T019.
 
 ## Resolved browser decisions
 
