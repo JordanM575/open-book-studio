@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import React from "react";
 import type { DraftInput, SaveChapterInput } from "@ai-book-studio/core/ipc";
-import { LibraryPortError } from "@ai-book-studio/core/library/errors";
+import { INCOMPLETE_CHAPTER_CHARACTER, LibraryPortError } from "@ai-book-studio/core/library/errors";
 import type { Chapter, ChapterConflict } from "@ai-book-studio/core/schema";
 import type { EditorHandle, SaveStatus } from "@ai-book-studio/app/components/ManuscriptEditor";
 import { DraftBuffer } from "../src/main/drafts";
@@ -342,13 +342,14 @@ describe("the editor's retry and its flush before a close or quit", () => {
       return replies.shift() ?? replies.at(-1);
     });
     const setDraft = mock(async (_input: DraftInput) => ok(null));
+    const clearDraft = mock(async () => ok(null));
     const answered: string[] = [];
     const flushRequests = createFlushRequests((requestId) => answered.push(requestId));
     (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
       chapters: { save, updateMeta: mock(async () => ok(null)) },
       drafts: {
         set: setDraft,
-        clear: mock(async () => ok(null)),
+        clear: clearDraft,
         onFlushRequest: (handler: () => Promise<unknown>) => flushRequests.subscribe(handler)
       }
     };
@@ -365,7 +366,7 @@ describe("the editor's retry and its flush before a close or quit", () => {
         retryDelaysMs
       })
     );
-    return { save, times, setDraft, answered, flushRequests, statuses, editor };
+    return { save, times, setDraft, clearDraft, answered, flushRequests, statuses, editor };
   }
 
   const failure = { ok: false, error: { code: "io", message: FULL } };
@@ -407,6 +408,29 @@ describe("the editor's retry and its flush before a close or quit", () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
     expect(save).toHaveBeenCalledTimes(5);
     expect(statuses.at(-1)?.kind).toBe("conflict");
+  });
+
+  test("undo during an incomplete-character retry retires the draft without another save", async () => {
+    const invalid = { ok: false, error: { code: "invalid", message: INCOMPLETE_CHAPTER_CHARACTER } };
+    const retry = Promise.withResolvers<typeof invalid>();
+    const { save, clearDraft, statuses, editor } = mountEditor([invalid, retry.promise], [40]);
+
+    type("Incomplete character: \uD800");
+    await testing.waitFor(() => expect(save).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+    expect(statuses).toContainEqual({ kind: "error", message: INCOMPLETE_CHAPTER_CHARACTER });
+    expect(clearDraft).not.toHaveBeenCalled();
+
+    testing.fireEvent(view().getByTestId("manuscript-text"),
+      new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true }));
+    expect(editorText()).toBe(CHAPTER.content);
+    expect(editor.current!.getStatus().kind).toBe("dirty");
+
+    await testing.act(async () => retry.resolve(invalid));
+    await testing.waitFor(() => expect(editor.current!.getStatus().kind).toBe("saved"), { timeout: 2_000 });
+    expect(statuses.slice(statuses.findLastIndex((status) => status.kind === "dirty")))
+      .toEqual([{ kind: "dirty" }, { kind: "saved", at: expect.any(Number) }]);
+    expect(clearDraft).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(2);
   });
 
   test("a close or quit whose save fails hands the newest words to the main process", async () => {

@@ -83,8 +83,10 @@ A task blocked on an open decision must not start until it is accepted.
   precedence, refusal before any mutation on current, stale and unreadable bases, and exact UTF-8
   read-back for valid saves and conflict copies. The browser adapter retains the rejected draft for
   Keep mine. On both built hosts verify the correlated save refusal, exact mounted draft, visible
-  recovery instruction, keyboard focus, correction and Undo. Record the exact candidate and
-  independent evidence before closing acceptance. Packaged and provider checks remain open.
+  recovery instruction, keyboard focus, correction and Undo. Exercise Undo before a retry and
+  while a matching retry response is held. Count save and draft-clear calls through settlement.
+  Record the exact candidate and independent evidence before closing acceptance. Packaged and
+  provider checks remain open.
 
 ## Dependencies
 

@@ -121,8 +121,9 @@ character or undo the edit. Well-formed text keeps the existing canonical save r
   the mounted chapter is refused. The visible message and accessible save status give the reason
   and both recovery options while focus stays in the editor. The original chapter, sync journal and
   conflict inventory stay intact. On a current base, correcting the draft saves the exact canonical
-  text, and undoing the refused edit restores the prior buffer without a write. A newer book schema
-  still takes precedence over body validation.
+  text. Undo restores the prior buffer without a manuscript write and clears the retained draft,
+  including when a retry of the refused text is still in flight. A newer book schema still takes
+  precedence over body validation.
 
 ## Open decisions
 

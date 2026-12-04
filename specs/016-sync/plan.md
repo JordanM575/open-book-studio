@@ -138,9 +138,11 @@ behavior; the manual two-device pass validates the transport assumptions against
    and run it in `LibraryService.saveChapter` after the book schema guard and before normalization
    or any write intent. The existing invalid result and draft behavior carry the refusal. Use its
    shared message in a wrapping caption under the workspace header and retain the accessible save
-   status. Verify the service's read-back and refusal footprint, the browser adapter's retained
-   draft through Keep mine, and built desktop and browser autosaves on fresh and stale bases, with
-   correction and Undo on independent current-base fixtures. D-120 and D-122 remain proposed.
+   status. Keep a refusal for incomplete text from overriding the status of a newer editor buffer.
+   Verify the service's read-back and refusal footprint, the browser adapter's retained draft
+   through Keep mine, and built desktop and browser autosaves on fresh and stale bases. Use
+   independent current-base fixtures for correction and Undo before and during a retry.
+   D-120 and D-122 remain proposed.
 
 ## Risks
 

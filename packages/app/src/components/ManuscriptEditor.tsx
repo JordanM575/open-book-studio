@@ -1,7 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Chapter, ChapterConflict } from "@ai-book-studio/core/schema";
 import type { ImageRecord } from "@ai-book-studio/core/images/schema";
-import { plainSaveReason } from "@ai-book-studio/core/library/errors";
+import { INCOMPLETE_CHAPTER_CHARACTER, plainSaveReason } from "@ai-book-studio/core/library/errors";
 import { normalizeBody } from "@ai-book-studio/core/markdown";
 import { createSharedEvidencePort } from "@ai-book-studio/core/review/shared-verifier";
 import { type InlineSpan, inlineSpanKey } from "@ai-book-studio/core/review/inline/overlap";
@@ -303,6 +303,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         });
 
         if (!result.ok) {
+          // The Unicode refusal guarantees no write. It applies only to the text submitted.
+          if (latest.current !== text && result.error.code === "invalid" &&
+              result.error.message === INCOMPLETE_CHAPTER_CHARACTER) return statusRef.current;
           failures.current += 1;
           return updateStatus({ kind: "error", message: result.error.message });
         }
