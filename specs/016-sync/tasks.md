@@ -84,7 +84,8 @@ A task blocked on an open decision must not start until it is accepted.
   read-back for valid saves and conflict copies. The browser adapter retains the rejected draft for
   Keep mine. On both built hosts verify the correlated save refusal, exact mounted draft, visible
   recovery instruction, keyboard focus, correction and Undo. Exercise Undo before a retry and
-  while a matching retry response is held. Count save and draft-clear calls through settlement.
+  while a matching retry response is held, with and without a keyboard Save queued before Undo.
+  Count save and draft-clear calls through settlement.
   Record the exact candidate and independent evidence before closing acceptance. Packaged and
   provider checks remain open.
 

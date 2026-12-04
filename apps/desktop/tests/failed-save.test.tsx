@@ -410,28 +410,35 @@ describe("the editor's retry and its flush before a close or quit", () => {
     expect(statuses.at(-1)?.kind).toBe("conflict");
   });
 
-  test("undo during an incomplete-character retry retires the draft without another save", async () => {
-    const invalid = { ok: false, error: { code: "invalid", message: INCOMPLETE_CHAPTER_CHARACTER } };
-    const retry = Promise.withResolvers<typeof invalid>();
-    const { save, clearDraft, statuses, editor } = mountEditor([invalid, retry.promise], [40]);
+  test.each([["Undo", false], ["Save then Undo", true]] as const)(
+    "%s during an incomplete-character retry retires the draft without another save",
+    async (_label, queueSave) => {
+      const invalid = { ok: false, error: { code: "invalid", message: INCOMPLETE_CHAPTER_CHARACTER } };
+      const retry = Promise.withResolvers<typeof invalid>();
+      const { save, clearDraft, statuses, editor } = mountEditor([invalid, retry.promise, invalid], [40]);
 
-    type("Incomplete character: \uD800");
-    await testing.waitFor(() => expect(save).toHaveBeenCalledTimes(2), { timeout: 2_000 });
-    expect(statuses).toContainEqual({ kind: "error", message: INCOMPLETE_CHAPTER_CHARACTER });
-    expect(clearDraft).not.toHaveBeenCalled();
+      type("Incomplete character: \uD800");
+      await testing.waitFor(() => expect(save).toHaveBeenCalledTimes(2), { timeout: 2_000 });
+      expect(statuses).toContainEqual({ kind: "error", message: INCOMPLETE_CHAPTER_CHARACTER });
+      expect(clearDraft).not.toHaveBeenCalled();
 
-    testing.fireEvent(view().getByTestId("manuscript-text"),
-      new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true }));
-    expect(editorText()).toBe(CHAPTER.content);
-    expect(editor.current!.getStatus().kind).toBe("dirty");
+      const manuscript = view().getByTestId("manuscript-text");
+      if (queueSave) {
+        expect(testing.fireEvent.keyDown(manuscript, { key: "s", ctrlKey: true })).toBe(false);
+        expect(save).toHaveBeenCalledTimes(2);
+      }
+      expect(testing.fireEvent.keyDown(manuscript, { key: "z", ctrlKey: true })).toBe(false);
+      expect(editorText()).toBe(CHAPTER.content);
+      expect(editor.current!.getStatus().kind).toBe("dirty");
 
-    await testing.act(async () => retry.resolve(invalid));
-    await testing.waitFor(() => expect(editor.current!.getStatus().kind).toBe("saved"), { timeout: 2_000 });
-    expect(statuses.slice(statuses.findLastIndex((status) => status.kind === "dirty")))
-      .toEqual([{ kind: "dirty" }, { kind: "saved", at: expect.any(Number) }]);
-    expect(clearDraft).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledTimes(2);
-  });
+      await testing.act(async () => retry.resolve(invalid));
+      await testing.waitFor(() => expect(editor.current!.getStatus().kind).toBe("saved"), { timeout: 2_000 });
+      expect(statuses.slice(statuses.findLastIndex((status) => status.kind === "dirty")))
+        .toEqual([{ kind: "dirty" }, { kind: "saved", at: expect.any(Number) }]);
+      expect(clearDraft).toHaveBeenCalledTimes(1);
+      expect(save).toHaveBeenCalledTimes(2);
+    }
+  );
 
   test("a close or quit whose save fails hands the newest words to the main process", async () => {
     const { setDraft, answered, flushRequests } = mountEditor([failure], [60_000]);

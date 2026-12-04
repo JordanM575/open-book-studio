@@ -122,8 +122,9 @@ character or undo the edit. Well-formed text keeps the existing canonical save r
   and both recovery options while focus stays in the editor. The original chapter, sync journal and
   conflict inventory stay intact. On a current base, correcting the draft saves the exact canonical
   text. Undo restores the prior buffer without a manuscript write and clears the retained draft,
-  including when a retry of the refused text is still in flight. A newer book schema still takes
-  precedence over body validation.
+  including when a retry of the refused text is still in flight. If Save was queued during that
+  retry and Undo restored the saved body, the queued malformed body is discarded before another
+  save request. A newer book schema still takes precedence over body validation.
 
 ## Open decisions
 
