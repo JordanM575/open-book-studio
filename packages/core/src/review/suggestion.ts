@@ -89,7 +89,7 @@ export type SuggestionRefusalCode =
   | "invalid-request" | "stale-source" | "target-dirty" | "target-pending"
   | "target-composing" | "target-held" | "source-limit" | "invalid-span"
   | "quote-mismatch" | "ambiguous-match" | "identity-mismatch" | "report-mismatch"
-  | "replacement-limit" | "noncanonical-body" | "duplicate-apply" | "invalid-outcome"
+  | "replacement-limit" | "noncanonical-body" | "no-change" | "duplicate-apply" | "invalid-outcome"
   | "saved-body-mismatch" | "version-mismatch" | "hash-mismatch";
 
 export type SuggestionResult =
@@ -138,6 +138,7 @@ export function prepareSuggestion(input: unknown): SuggestionResult {
   // necessarily rewrite can never be settled as an exact match, so refuse before offering an
   // edit intent rather than promising text that cannot be applied through the required path.
   if (normalizeBody(resultingBody) !== resultingBody) return refused("noncanonical-body");
+  if (resultingBody === source.body) return refused("no-change");
   const preview = freeze({
     schema: "review-suggestion-1" as const,
     useKey,
@@ -238,6 +239,10 @@ export function settleSuggestion(
     });
   }
 
+  // An idempotent writer can return a newer revision that already contains the original body.
+  if (preview.originalBody === preview.resultingBody) {
+    return receipt({ status: "refused", code: "no-change", useKey: preview.useKey, claim: "none", draftRetained: true });
+  }
   if (outcome.body !== preview.resultingBody) {
     return receipt({ status: "refused", code: "saved-body-mismatch", useKey: preview.useKey, claim: "none", draftRetained: true });
   }

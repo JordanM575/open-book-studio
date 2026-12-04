@@ -153,9 +153,11 @@ T001 was reconciled and recorded 2026-11-20.
   composition/dirty/source-change/conflict/duplicate application cannot bypass the writer.
   Source/test-level slice: `packages/core/src/review/suggestion.ts` prepares one exact verified
   span as a literal before/after preview plus a checked edit intent, refuses stale or dirty source
-  facts and ambiguous quotes, and settles only caller-proven outcomes with truthful receipts and
-  a one-use ledger guard. Host mounting, the in-editor undo unit, durable undo and independent
-  review remain separate, so this task stays unchecked.
+  facts and ambiguous quotes, and guards reuse of a settled key. An identical resulting body
+  refuses with `no-change` before an edit intent is issued. A previously supplied equal-body
+  preview also refuses a success-like settlement without claiming a save. This task stays unchecked
+  for mounted Preview/Apply, the clean-source recheck, checked publication evidence, one in-editor
+  undo unit, persistence, durable undo, author-facing refusal copy and independent mounted review.
 - [ ] T017 Add a pure all-range campaign planner, versioned source/category union coverage, boundary and
   attributed synthesis stages; test 70k/250k/oversized chapters under all per-request bounds.
   - November 8, W10 v19: new pure `review/campaign-planner.ts` and `campaign-coverage.ts` implement
