@@ -801,6 +801,9 @@ file. No writer, path, or host resume is specified here.
 The descriptor is a closed object. Extra keys are refused, including inside `owner`. There is no
 prose, path, URL, body, or credential field, and unknown fields are not preserved. A missing field
 refuses. Any `schemaVersion` other than `1` refuses and is not migrated or rewritten.
+The schema-1 encoder requires own enumerable data properties on both the descriptor and its
+`owner`. Accessors and non-enumerable fields are refused as `non-data-property` without invoking
+getters.
 
 | Field | Rule |
 | --- | --- |
