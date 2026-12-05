@@ -1434,6 +1434,8 @@ Update the `Unreleased` section before every commit.
 
 ### Agent interaction
 
+- Return keyboard focus to the same conversation's Rename button after Cancel, even when titles
+  match. If the row is missing when Cancel takes effect, a later list update keeps the current focus.
 - Give failed initial approval publication a distinct action-specific error while retaining the
   orthogonal conversation warning. Completion, visible/spoken event consumers and notifications
   no longer receive the same persistence text as both fields; no destructive action resumes.
