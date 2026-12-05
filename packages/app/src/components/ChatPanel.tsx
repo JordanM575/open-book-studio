@@ -270,8 +270,11 @@ export function ChatPanel({
   const voiceView = useRef({ epoch: 0, mounted: false, bookId, chapterId, threadId, openThreadId });
 
   // Retire the request when the dialog closes or the panel unmounts.
-  useLayoutEffect(() => () => {
-    renameFocusRequest.current = null;
+  useLayoutEffect(() => {
+    if (!historyOpen) return;
+    return () => {
+      renameFocusRequest.current = null;
+    };
   }, [historyOpen]);
 
   useLayoutEffect(() => {
