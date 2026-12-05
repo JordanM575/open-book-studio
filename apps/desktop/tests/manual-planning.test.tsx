@@ -37,7 +37,7 @@ function deferred<T>() {
   const promise = new Promise<T>((yes) => { resolve = yes; });
   return { promise, resolve };
 }
-async function setup() {
+async function setup({ openPlanning = true } = {}) {
   const root = await mkdtemp(join(tmpdir(), "w08-v19-manual-")); roots.push(root);
   const library = await Library.open(root);
   const book = await library.createBook({ title: "Synthetic manual coast" });
@@ -47,12 +47,36 @@ async function setup() {
   const navigation = new PlanningNavigation();
   const mounted = testing.render(<PlanningPanel bookId={book.id} bookTitle={book.title} api={api} navigation={navigation}
     sourceGeneration="synthetic:1" manuscriptState="clean" />);
-  click("Story planning");
-  await page().findByRole("button", { name: "New timeline event" });
+  if (openPlanning) {
+    click("Story planning");
+    await page().findByRole("button", { name: "New timeline event" });
+  }
   return { root, library, book, chapter, api, navigation, mounted };
 }
 
 describe("mounted manual planning through real filesystem Library and handler", () => {
+  test("World details and Story planning expose the same disclosure state", async () => {
+    await setup({ openPlanning: false });
+
+    function expectDisclosure(expanded: boolean) {
+      expect(page().getByRole("button", { name: "World details", expanded })).toBeTruthy();
+      expect(page().getByRole("button", { name: "Story planning", expanded })).toBeTruthy();
+      expect(Boolean(page().queryByRole("heading", { name: "World details" }))).toBe(expanded);
+      expect(Boolean(page().queryByRole("button", { name: "New world detail" }))).toBe(expanded);
+    }
+
+    expectDisclosure(false);
+    click("World details");
+    await page().findByRole("button", { name: "New world detail" });
+    expectDisclosure(true);
+    click("Story planning");
+    expectDisclosure(false);
+    click("Story planning");
+    expectDisclosure(true);
+    click("World details");
+    expectDisclosure(false);
+  });
+
   const recoveryKinds = [
     { kind: "timeline", editor: "New timeline event", group: "Timeline event 1 · read-only", fields: [["Title", "title"], ["When · literal label", "when"], ["Description", "description"], ["Notes", "notes"]] },
     { kind: "beat", editor: "New outline beat", group: "Outline beat 1 · read-only", fields: [["Title", "title"], ["Summary", "summary"], ["Notes", "notes"]] },
@@ -481,7 +505,12 @@ describe("mounted manual planning through real filesystem Library and handler", 
     const path = join(f.root, "books", f.book.id, "planning.json");
     const raw = scenario === "corrupt" ? "{bad" : JSON.stringify({ schemaVersion: 2, bookId: f.book.id });
     await writeFile(path, raw);
-    click("Refresh planning"); await page().findByText(/Planning could not be read/);
+    click("Refresh planning");
+    const alert = await page().findByRole("alert");
+    expect(alert.textContent).toBe("Planning could not be read. Refresh to inspect storage again.");
+    expect(page().getByRole("button", { name: "World details", expanded: true })).toBeTruthy();
+    expect(page().getByRole("button", { name: "Story planning", expanded: true })).toBeTruthy();
+    expect(page().queryByRole("button", { name: "New world detail" })).toBeNull();
     expect(page().queryByRole("button", { name: "New timeline event" })).toBeNull();
     expect(await readFile(path, "utf8")).toBe(raw);
   });
@@ -490,7 +519,8 @@ describe("mounted manual planning through real filesystem Library and handler", 
     testing.render(<PlanningPanel bookId="book_synthetic01" bookTitle="Synthetic unavailable" api={undefined} navigation={new PlanningNavigation()}
       sourceGeneration="1" manuscriptState="clean" />);
     expect(page().getByText("Planning is unavailable on this host.")).toBeTruthy();
-    expect(page().getByRole("button", { name: "Story planning" }).hasAttribute("disabled")).toBe(true);
+    expect(page().getByRole("button", { name: "World details", expanded: false }).hasAttribute("disabled")).toBe(true);
+    expect(page().getByRole("button", { name: "Story planning", expanded: false }).hasAttribute("disabled")).toBe(true);
   });
 
   test("known output overflow retains the baseline and exact draft, then a shortened explicit save succeeds", async () => {
