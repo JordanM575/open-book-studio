@@ -161,6 +161,20 @@ describe("reader-review read-only boundary: static scan", () => {
     });
   }
 
+  test("the transport has exactly one audited forwarding edge to its injected underlying fetch", async () => {
+    const source = await sourceOf("apps/desktop/src/main/review/transport.ts");
+    // The single forwarding edge: the guarded wrapper calls the constructor-injected underlying
+    // fetch (late-bound to the host fetch only when none is injected). No other fetch call,
+    // global-fetch invocation or unguarded fallback may appear in the transport.
+    expect(source.match(/underlying\(fetchInput, init\)/g)).toHaveLength(1);
+    expect(source).toContain("this.underlyingFetch ?? globalThis.fetch");
+    expect(source).not.toMatch(/\bfetch\s*\(/);
+    expect(source.match(/ReviewGenerationRefusedError/g)?.length).toBeGreaterThan(0);
+    const serviceSource = await sourceOf("apps/desktop/src/main/review/service.ts");
+    expect(serviceSource).not.toMatch(/\bfetch\s*\(/);
+    expect(serviceSource).toContain("ReviewGenerationRefusedError");
+  });
+
   test("the preload exposes its API only through contextBridge and keeps ipcRenderer internal", async () => {
     const source = await sourceOf("apps/desktop/src/preload/index.ts");
     expect(source).toContain("contextBridge");

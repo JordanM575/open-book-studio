@@ -67,6 +67,30 @@ async function preparedFixture(scenario = sample.scenario) {
   return { library, libraryRoot, before, check, reader, prepared };
 }
 
+async function preparedSwitchFixture(scenario = sample.librarySwitchScenario) {
+  const { launch, libraryRoot } = await fixture(scenario);
+  admitReaderReviewCheck(launch);
+  const first = await Library.open(libraryRoot);
+  const second = await Library.open(libraryRoot);
+  let current = first;
+  const before = await treeFingerprint(libraryRoot);
+  const check = createReaderReviewCheck(scenario);
+  const vault = new MemoryVault();
+  await check.seed(vault);
+  const providers = new ProviderService(vault, async () => { throw new Error("Unexpected external link"); }, check.catalogueFetch);
+  const reader = check.createReader(() => current, providers);
+  const prepared = await reader.prepare({
+    operation: "prepare", prepareId: "prepare-fixture", bookId: sample.book.id, profileId: "reader-alpha", prompt: "",
+    chapters: [{ chapterId: sample.selected.id, ranges: [{ start: 0, end: sample.selected.body.length }] }]
+  });
+  expect(prepared.kind).toBe("ready");
+  if (prepared.kind !== "ready") throw new Error("Expected synthetic disclosure");
+  return {
+    libraryRoot, before, check, reader, prepared,
+    switchToSecond() { current = second; }
+  };
+}
+
 describe("reader check launch admission", () => {
   test("detects presence even when the requested scenario is empty", () => {
     expect(readerReviewCheckRequested({})).toBe(false);
@@ -258,5 +282,51 @@ describe("synthetic catalogue and completion boundaries", () => {
       preparedDigest: next.scopeDigest, completedDigest: next.scopeDigest, fixtureRefusals: 0
     });
     expect(await treeFingerprint(libraryRoot)).toEqual(editedBytes);
+  });
+});
+
+describe("library ownership in the guarded fixture", () => {
+  test("a same-path registration switch before Start refuses with zero Start-phase reads and no generation forward", async () => {
+    const { libraryRoot, before, check, reader, prepared, switchToSecond } = await preparedSwitchFixture();
+    expect(check.snapshot()).toMatchObject({ libraryRegistrations: 1, libraryReads: 1, generationForwards: 0, completionPosts: 0 });
+    switchToSecond();
+    expect(await reader.start({ operation: "start", requestId: prepared.requestId, scopeDigest: prepared.scopeDigest }))
+      .toEqual({ kind: "blocked", reason: "changed" });
+    expect(check.snapshot()).toMatchObject({
+      libraryRegistrations: 2, libraryReads: 1, starts: 1, readerLists: 1, readerModels: 1,
+      readerCredentialReads: 0, generationArrivals: 0, generationForwards: 0, completionPosts: 0,
+      lastStart: { kind: "blocked", reason: "changed" }, fixtureRefusals: 0, outboundAttempts: 0
+    });
+    expect(await reader.stop({ operation: "stop", requestId: prepared.requestId })).toBe("unconfirmed");
+    expect(await reader.cancelPrepare({ operation: "cancelPrepare", prepareId: prepared.prepareId })).toBe("not-found");
+    expect(await treeFingerprint(libraryRoot)).toEqual(before);
+  });
+
+  test("the fetch barrier without a switch forwards exactly once and completes", async () => {
+    const { libraryRoot, before, check, reader, prepared } = await preparedSwitchFixture(sample.libraryFetchScenario);
+    const running = reader.start({ operation: "start", requestId: prepared.requestId, scopeDigest: prepared.scopeDigest });
+    const deadline = Date.now() + 2_000;
+    while (check.snapshot().generationArrivals === 0 && Date.now() < deadline) await Bun.sleep(1);
+    expect(check.snapshot()).toMatchObject({ generationArrivals: 1, generationForwards: 0, completionPosts: 0 });
+    expect(check.releaseGenerationFetch()).toBe(true);
+    expect((await running).kind).toBe("completed");
+    expect(check.snapshot()).toMatchObject({ generationArrivals: 1, generationForwards: 1, completionPosts: 1, fixtureRefusals: 0 });
+    expect(await treeFingerprint(libraryRoot)).toEqual(before);
+  });
+
+  test("a registration switch at the fetch barrier refuses with one arrival, zero forwards and zero accepted POSTs", async () => {
+    const { libraryRoot, before, check, reader, prepared, switchToSecond } = await preparedSwitchFixture(sample.libraryFetchScenario);
+    const running = reader.start({ operation: "start", requestId: prepared.requestId, scopeDigest: prepared.scopeDigest });
+    const deadline = Date.now() + 2_000;
+    while (check.snapshot().generationArrivals === 0 && Date.now() < deadline) await Bun.sleep(1);
+    expect(check.snapshot()).toMatchObject({ generationArrivals: 1, generationForwards: 0, completionPosts: 0 });
+    switchToSecond();
+    expect(check.releaseGenerationFetch()).toBe(true);
+    await expect(running).resolves.toEqual({ kind: "blocked", reason: "changed" });
+    expect(check.snapshot()).toMatchObject({
+      generationArrivals: 1, generationForwards: 0, completionPosts: 0,
+      lastStart: { kind: "blocked", reason: "changed" }, fixtureRefusals: 0, outboundAttempts: 0
+    });
+    expect(await treeFingerprint(libraryRoot)).toEqual(before);
   });
 });

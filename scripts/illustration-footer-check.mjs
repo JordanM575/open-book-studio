@@ -40,7 +40,9 @@ import { chromium, _electron } from "playwright";
 import { headlessDesktopEnvironment, mockKeychainArgs } from "./headless-environment.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const BASE = "f7112e895667360d4bfb9476d873021c072e7c24";
+// Provenance base is derived at run time from the candidate's merge-base with
+// origin/main (see runInside), never pinned: a pinned commit goes stale as
+// soon as main is integrated and makes the named-file check abort (PR #222).
 const ORIGIN = "git@github.com:JordanM575/open-book-studio.git";
 const ALLOWED_FILES = ["CHANGELOG.md", "packages/app/src/components/IllustrationDialog.tsx", "scripts/illustration-footer-check.mjs"];
 const TIMEOUT_BUDGET_MS = 240_000;
@@ -50,7 +52,7 @@ const DUMMY_KEY = `illustration-footer-${randomBytes(16).toString("hex")}`;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 const evidence = {
-  base: BASE, candidate: null, tree: null, timeoutBudgetMs: TIMEOUT_BUDGET_MS, tabBound: TAB_BOUND,
+  base: null, candidate: null, tree: null, timeoutBudgetMs: TIMEOUT_BUDGET_MS, tabBound: TAB_BOUND,
   boundary: null, provenance: null, browser: null, desktop: null, negativeControl: null, digestControls: null
 };
 
@@ -758,15 +760,18 @@ async function runInside() {
   const hostNet = argValue("--host-net"); const scratch = argValue("--scratch");
   assert(scratch?.startsWith("/tmp/obs-ifc-"), "inside run needs owned short scratch");
   evidence.boundary = await checkBoundary(hostNet);
-  // Provenance: explicit origin, clean committed candidate, exact base, only the named files.
+  // Provenance: explicit origin, clean committed candidate, only the named
+  // files changed since the candidate forked from origin/main. The base is
+  // that fork point (merge-base), resolved here and recorded, so commits
+  // integrated from main are never counted as candidate changes.
   assert.equal(git("remote", "get-url", "origin"), ORIGIN, "unexpected git origin");
   const candidate = git("rev-parse", "HEAD"); const tree = git("rev-parse", "HEAD^{tree}");
   assert.equal(git("status", "--porcelain"), "", "candidate worktree is not clean");
-  execFileSync("git", ["merge-base", "--is-ancestor", BASE, candidate], { cwd: root });
-  const changed = git("diff", "--name-only", `${BASE}..${candidate}`).split("\n").filter(Boolean).sort();
+  const base = git("merge-base", "origin/main", candidate);
+  const changed = git("diff", "--name-only", `${base}..${candidate}`).split("\n").filter(Boolean).sort();
   assert.deepEqual(changed, [...ALLOWED_FILES].sort(), `candidate files differ from the named set: ${changed.join(", ")}`);
-  evidence.candidate = candidate; evidence.tree = tree;
-  evidence.provenance = { origin: ORIGIN, base: BASE, candidate, tree, changedFiles: changed, frozenDependencies: "bun.lock unchanged (not in candidate diff)" };
+  evidence.base = base; evidence.candidate = candidate; evidence.tree = tree;
+  evidence.provenance = { origin: ORIGIN, base, baseSource: "merge-base(origin/main, candidate)", candidate, tree, changedFiles: changed, frozenDependencies: "bun.lock unchanged (not in candidate diff)" };
   const sealedBefore = await prepareSeals();
   const sealSnapshot = JSON.stringify([...sealedBefore.combined.entries()].sort());
   await runBrowserCase({ insideBoundary: true });
