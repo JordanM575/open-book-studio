@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Ambient accessibility
+
+- Expose whether the Ambient actions button is collapsed or expanded so assistive technology can announce its state.
+
 ### Planning accessibility
 - Screen readers can announce whether World details is expanded or collapsed. Both planning buttons report the same state when either one is used.
 
