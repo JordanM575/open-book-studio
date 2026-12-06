@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { XMLParser } from "fast-xml-parser";
 import { unzipSync } from "fflate";
 import { Library } from "../src/main/library/store";
 import {
@@ -25,12 +26,16 @@ async function fixture() {
   await library.attachImage(book.id, image.id, chapter.id);
   const detail = await library.readBook(book.id);
   const source = async () => {
-    const files: Record<string, Buffer> = {};
+    const files: Record<string, Buffer | null> = {};
     async function walk(dir: string) {
       for (const entry of await readdir(dir, { withFileTypes: true })) {
         const path = join(dir, entry.name);
-        if (entry.isDirectory()) await walk(path);
-        else files[path] = await readFile(path);
+        if (entry.isDirectory()) {
+          files[path] = null;
+          await walk(path);
+        } else {
+          files[path] = await readFile(path);
+        }
       }
     }
     await walk(library.root);
@@ -288,6 +293,71 @@ describe("single-file export safety with real synthetic bytes", () => {
     expect(confirmed).toBe(true);
     expect(await readFile(path, "utf8")).toBe("SYNTHETIC_PRIOR");
   });
+});
+
+describe("chapter heading exports after a checked disk edit", () => {
+  for (const [kind, rank] of [["pdf", "h4"], ["epub", "h3"]] as const) {
+    test(`${kind}: a save during the picker leaves the later heading on disk and the original heading in the export`, async () => {
+      const { root, library, detail, source } = await fixture();
+      const bookId = detail.book.id;
+      const first = detail.chapters[0];
+      if (!first) throw new Error("Synthetic chapter missing");
+      const originalLabel = "Original synthetic heading";
+      const laterLabel = "Later synthetic heading";
+      const originalContent = `## ${originalLabel}\n`;
+      const laterContent = `## ${laterLabel}\n`;
+      const initialSave = await library.saveChapter(bookId, first.id, originalContent, {
+        baseVersion: first.version,
+        baseHash: first.hash
+      });
+      expect(initialSave.status).toBe("saved");
+      const input = await library.readBook(bookId);
+      const before = structuredClone(input);
+      const current = await library.readChapter(bookId, first.id);
+      expect(current.content).toBe(originalContent);
+      expect(input.chapters[0]?.hash).toBe(current.hash);
+
+      const path = join(root, `saved.${kind}`);
+      expect(relative(library.root, path)).toBe(join("..", `saved.${kind}`));
+      let afterEdit: { inventory: Awaited<ReturnType<typeof source>>; hash: string } | undefined;
+      const result = await publish(kind, input, library, dependencies(path, {
+        pickDestination: async () => {
+          const saved = await library.saveChapter(bookId, first.id, laterContent, {
+            baseVersion: current.version,
+            baseHash: current.hash
+          });
+          expect(saved.status).toBe("saved");
+          if (saved.status !== "saved") throw new Error("Synthetic checked save failed");
+          expect(saved.chapter.hash).not.toBe(current.hash);
+          expect(saved.chapter.version).toBe(current.version + 1);
+          afterEdit = { inventory: await source(), hash: saved.chapter.hash };
+          return path;
+        }
+      }));
+      expect(result).toBe(path);
+      expect(input).toEqual(before);
+      if (!afterEdit) throw new Error("Post-edit source snapshot missing");
+
+      const output = await readFile(path);
+      let markup = output.toString("utf8").slice("%PDF-SYNTHETIC\n".length);
+      if (kind === "epub") {
+        const chapter = unzipSync(output)["EPUB/chapter-001.xhtml"];
+        if (!chapter) throw new Error("Exported EPUB chapter missing");
+        markup = Buffer.from(chapter).toString("utf8");
+      }
+      const parser = new XMLParser({ ignoreAttributes: false, isArray: (name) => name === "section" });
+      const sections = parser.parse(markup).html.body.section as Array<Record<string, unknown>>;
+      const chapter = sections.find((section) => section["@_class"] === "chapter");
+      expect(chapter?.[rank]).toEqual({
+        "#text": originalLabel,
+        "@_style": "font-weight: bold; white-space: pre-wrap;"
+      });
+      expect(markup).not.toContain(laterLabel);
+
+      expect(await library.readChapter(bookId, first.id)).toMatchObject({ content: laterContent, hash: afterEdit.hash });
+      expect(await source()).toEqual(afterEdit.inventory);
+    });
+  }
 });
 
 describe("snapshot image warnings", () => {

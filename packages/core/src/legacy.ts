@@ -112,6 +112,33 @@ function looksLikeBook(value: unknown): boolean {
 }
 
 /**
+ * Every shape the old app produced carries its marker and schema version at the
+ * top level. Both are required before an object is treated as a backup: accepting
+ * an unmarked file by implication would let an arbitrary JSON file into a
+ * library. Shape recognition happens only after identity is established (FR-002).
+ */
+function assertExportIdentity(payload: Record<string, unknown>): void {
+  const app = payload.app;
+  if (typeof app !== "string" || app.length === 0) {
+    throw new LegacyImportError(
+      "This file has no recognised old-app marker, so nothing was imported. Choose a backup exported by the old app."
+    );
+  }
+  if (app !== LEGACY_APP_ID) {
+    throw new LegacyImportError("This backup was written by another app.");
+  }
+  const version = payload.version;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+    throw new LegacyImportError(
+      "This backup has no recognised schema version, so nothing was imported. Export it again from the old app."
+    );
+  }
+  if (version > LEGACY_SCHEMA_VERSION) {
+    throw new LegacyImportError("This backup comes from a newer version of the old app. Update the importer first.");
+  }
+}
+
+/**
  * Accept the shapes the old app exported: a wrapped library, a bare library
  * state, or a single book object.
  */
@@ -120,12 +147,7 @@ export function parseLegacyExport(raw: unknown): LegacyExport {
     throw new LegacyImportError("This file is not a backup from the old app.");
   }
   const payload = raw as Record<string, unknown>;
-  if (typeof payload.app === "string" && payload.app !== LEGACY_APP_ID) {
-    throw new LegacyImportError("This backup was written by another app.");
-  }
-  if (typeof payload.version === "number" && payload.version > LEGACY_SCHEMA_VERSION) {
-    throw new LegacyImportError("This backup comes from a newer version of the old app. Update the importer first.");
-  }
+  assertExportIdentity(payload);
 
   const candidates = Array.isArray(payload.books) ? payload.books : looksLikeBook(payload) ? [payload] : null;
   if (!candidates) {
@@ -156,9 +178,107 @@ export function parseLegacyExport(raw: unknown): LegacyExport {
   };
 }
 
+/**
+ * Data the old format held but the studio deliberately does not carry across.
+ * The labels are author-facing sentences, not internal field names: a migration
+ * report has to say what was left behind in words the author can act on.
+ */
+export const LEGACY_NOT_IMPORTED_LABELS = {
+  checkpoints: "Browser checkpoints were not carried across.",
+  undoHistory: "Undo history was not carried across.",
+  tourProgress: "Tour progress was not carried across.",
+  storageRelief: "Storage relief markers were not carried across.",
+  providerKeys: "Provider keys were not carried across."
+} as const;
+
+export type LegacyNotImportedCategory = keyof typeof LEGACY_NOT_IMPORTED_LABELS;
+
+/** Alternative spellings seen in different versions of the old app's single blob. */
+const CATEGORY_KEYS: Record<LegacyNotImportedCategory, readonly string[]> = {
+  checkpoints: ["checkpoints", "browserCheckpoints", "agentCheckpoints"],
+  undoHistory: ["undoHistory", "undoRecords", "undoStack", "undos"],
+  tourProgress: ["tourProgress", "tour", "onboardingProgress"],
+  storageRelief: ["storageRelief", "storageReliefMarkers", "reliefMarkers"],
+  providerKeys: ["providerKeys", "apiKeys", "keys", "credentials"]
+};
+
+const MODEL_ID_KEYS = ["modelId", "defaultModelId"] as const;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** Containers where the old app kept data: the blob root, its settings and every book. */
+function containersOf(payload: Record<string, unknown>): Record<string, unknown>[] {
+  const containers: Record<string, unknown>[] = [payload];
+  for (const key of ["settings", "agent", "state", "studio"]) {
+    const nested = asRecord(payload[key]);
+    if (nested) containers.push(nested);
+  }
+  for (const book of Array.isArray(payload.books) ? payload.books : []) {
+    const record = asRecord(book);
+    if (record) containers.push(record);
+  }
+  return containers;
+}
+
+function hasCategory(payload: Record<string, unknown>, category: LegacyNotImportedCategory): boolean {
+  return containersOf(payload).some((container) =>
+    CATEGORY_KEYS[category].some((key) => {
+      const value = container[key];
+      if (value === undefined || value === null || value === false || value === "") return false;
+      if (Array.isArray(value)) return value.length > 0;
+      if (typeof value === "object") return Object.keys(value as object).length > 0;
+      return true;
+    })
+  );
+}
+
+function findModelId(payload: Record<string, unknown>): string | null {
+  for (const container of containersOf(payload)) {
+    for (const key of MODEL_ID_KEYS) {
+      const value = container[key];
+      if (typeof value === "string" && value.trim().length > 0) return value.trim();
+    }
+  }
+  return null;
+}
+
+export interface LegacyUnsupportedData {
+  /** Plain-language sentences naming categories the importer never carries across. */
+  notImported: string[];
+  /** An old model identifier, reported for visibility and never adopted or called. */
+  oldModelId: string | null;
+}
+
+/**
+ * Read-only description of the data that has no equivalent in the studio. This
+ * never writes to a library and never selects, opens or calls a model: it only
+ * names what the import will leave behind.
+ */
+export function unsupportedLegacyData(raw: unknown): LegacyUnsupportedData {
+  const payload = asRecord(raw);
+  if (!payload) return { notImported: [], oldModelId: null };
+
+  const notImported: string[] = (Object.keys(LEGACY_NOT_IMPORTED_LABELS) as LegacyNotImportedCategory[])
+    .filter((category) => hasCategory(payload, category))
+    .map((category) => LEGACY_NOT_IMPORTED_LABELS[category]);
+  const oldModelId = findModelId(payload);
+  if (oldModelId) {
+    notImported.push(`The old model “${oldModelId}” was reported but not adopted; the book keeps your current default model.`);
+  }
+  return { notImported, oldModelId };
+}
+
 export interface LegacyImportReport {
   imported: number;
   books: Array<{ title: string; chapters: number; characters: number; memories: number; images: number }>;
   recognised: Array<{ title: string; bookId: string }>;
   warnings: string[];
+  /** Unsupported categories present in the source, named in plain words. */
+  notImported: string[];
+  /** Old model identifier, reported only — never adopted or called. */
+  oldModelId: string | null;
 }

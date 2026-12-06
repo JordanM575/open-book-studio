@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } fro
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
 import { Button } from "@ai-book-studio/ui/button";
+import { NativeSelect, NativeSelectOption } from "@ai-book-studio/ui/components/native-select";
 import { must } from "../lib/utils";
 import { useSpeech } from "../hooks/use-speech";
 import { useDictation } from "../hooks/use-dictation";
@@ -370,6 +371,7 @@ export function AmbientPanel({
             variant="ghost"
             size="icon"
             onClick={() => setExpanded((open) => !open)}
+            aria-expanded={expanded}
             aria-label={expanded ? "Hide the agent's actions" : "Show the agent's actions"}
             title={expanded ? "Hide the agent's actions" : "Show the agent's actions"}
             data-testid="ambient-toggle"
@@ -472,6 +474,48 @@ export function AmbientPanel({
                     : `Listening… ${(dictation.elapsedMs / 1000).toFixed(1)}s`}
             </p>
           ) : null}
+          <div className="mt-3 space-y-2" data-testid="ambient-reading-options">
+            <p className="text-(length:--text-caption-size) font-medium text-muted-foreground">Read-aloud options</p>
+            <label className="flex items-center gap-2 text-(length:--text-caption-size)">
+              <span>Speed</span>
+              <input
+                type="range"
+                min={0.25}
+                max={4}
+                step={0.25}
+                value={speech.speed}
+                onChange={(event) => speech.setSpeed(Number(event.target.value))}
+                aria-label="Reading speed"
+                data-testid="ambient-reading-speed"
+                className="min-w-0 flex-1 accent-[var(--primary)]"
+              />
+              <span>{speech.speed}×</span>
+            </label>
+            {speech.deviceVoices.length > 0 ? (
+              <label className="flex items-center gap-2 text-(length:--text-caption-size)">
+                <span>Computer voice</span>
+                <NativeSelect
+                  value={speech.deviceVoiceURI ?? ""}
+                  onChange={(event) => speech.setDeviceVoiceURI(event.target.value || null)}
+                  aria-label="Computer voice for reading"
+                  data-testid="ambient-reading-voice"
+                  className="min-w-0 flex-1"
+                >
+                  <NativeSelectOption value="">Device default</NativeSelectOption>
+                  {speech.deviceVoices.map((voice) => (
+                    <NativeSelectOption key={voice.uri} value={voice.uri}>
+                      {voice.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </label>
+            ) : null}
+            <p className="text-(length:--text-caption-size) text-muted-foreground">
+              Speed applies to read-aloud and spoken replies. The computer voice applies when no
+              speaking service is selected; a provider voice is chosen in Settings. These choices
+              stay on this screen and are not sent to the agent.
+            </p>
+          </div>
           {speech.using === "device" ? (
             <p className="mt-2 text-(length:--text-caption-size) text-muted-foreground">
               Speaking with this computer&apos;s own voice. Choose a provider, model and voice in Settings for read-aloud and spoken replies.
