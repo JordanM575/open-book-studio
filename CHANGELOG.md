@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Live check spend-cap hard stop
+- Enforce FR-020 after a call as well as before it: `commitWithinCap` posts a provider's reported charge to the run ledger and refuses to record success when that charge would cross `LIVE_SPEND_CAP_CENTS`. An overrun is reported as `blocked` with a plain reason and the ledger is left at its prior value; nothing is silently clamped into a false "within cap" result. Zero-cost read-only calls still work with a `0c` cap, and negative/non-finite reports count as zero. Spec 012 T024.
+- Post both opt-in live checks (`bun run live:providers`, `bun run live:free`) through the checked ledger: an over-cap report becomes an honest blocked result or a redacted T026 failure artifact instead of a successful summary. Tests cover exact-cap, over-cap, accumulated-spend and zero-cap boundaries in `packages/core/tests/live-check.test.ts`.
+
 ### Checked chapter saves
 
 - Refuse incomplete Unicode characters before a checked chapter save can write the chapter or a conflict copy. Keep the text in the open editor and show how to correct the character or undo the edit. Undo can restore the saved state while a refused retry settles, including when Save was queued during the retry. Spec 016 T014.
