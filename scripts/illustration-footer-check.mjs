@@ -77,10 +77,10 @@ async function launcher() {
     'test "$(ip -o link show | wc -l)" -eq 1',
     'test -z "$(ip route show default)"',
     'test -z "$(ip -6 route show default)"',
-    `exec setpriv --no-new-privs --ambient-caps=-all --inh-caps=-all --bounding-set=-all timeout --kill-after=5s ${Math.round(TIMEOUT_BUDGET_MS / 1000)}s env -u ELECTRON_RUN_AS_NODE xvfb-run -a -f "$TMPDIR/obs.Xauthority" --server-args="-screen 0 1600x1000x24 -nolisten tcp -extension GLX" "$@"`
+    `exec timeout --kill-after=5s ${Math.round(TIMEOUT_BUDGET_MS / 1000)}s env -u ELECTRON_RUN_AS_NODE xvfb-run -a -f "$TMPDIR/obs.Xauthority" --server-args="-screen 0 1600x1000x24 -nolisten tcp -extension GLX" "$@"`
   ].join("; ");
   const args = [
-    "--unshare-user", "--unshare-net", "--unshare-pid", "--die-with-parent", "--new-session", "--cap-add", "CAP_NET_ADMIN",
+    "--unshare-user", "--unshare-net", "--unshare-pid", "--die-with-parent", "--new-session",
     "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
     "--bind", scratch, scratch,
     "bash", "-eu", "-c", innerScript, "obs-illustration-footer",
