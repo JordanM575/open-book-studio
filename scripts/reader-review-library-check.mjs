@@ -252,16 +252,6 @@ try {
   const electron = createRequire(join(appDir, "package.json"))("electron");
   await access(electron);
   record.electronSha256 = sha256(await readFile(electron));
-  // The normal Electron sandbox needs its SUID helper configured in this confined fixture.
-  // When it is not, the built binary aborts with the FATAL setuid_sandbox_host message rather
-  // than running unsandboxed; record that launch blocker instead of weakening the sandbox.
-  const sandboxHelper = join(electron, "..", "chrome-sandbox");
-  const helperInfo = await lstat(sandboxHelper);
-  record.sandboxHelper = { uid: helperInfo.uid, mode: (helperInfo.mode & 0o7777).toString(8) };
-  assert(helperInfo.uid === 0 && (helperInfo.mode & 0o7777) === 0o4755,
-    `launch blocker: chrome-sandbox is uid ${helperInfo.uid} mode ${(helperInfo.mode & 0o7777).toString(8)}, ` +
-    "not root-owned mode 4755; the sandboxed built Electron binary aborts in this confined fixture " +
-    "(FATAL setuid_sandbox_host.cc: The SUID sandbox helper binary was found, but is not configured correctly)");
   const buildFiles = [];
   async function collect(directory) {
     for (const name of await readdir(directory)) {
@@ -276,6 +266,16 @@ try {
 
   await verifyConfinement(record);
 
+  // The normal Electron sandbox needs its SUID helper configured in this confined fixture.
+  // When it is not, the built binary aborts with the FATAL setuid_sandbox_host message rather
+  // than running unsandboxed; record that launch blocker instead of weakening the sandbox.
+  const sandboxHelper = join(electron, "..", "chrome-sandbox");
+  const helperInfo = await lstat(sandboxHelper);
+  record.sandboxHelper = { uid: helperInfo.uid, mode: (helperInfo.mode & 0o7777).toString(8) };
+  assert(helperInfo.uid === 0 && (helperInfo.mode & 0o7777) === 0o4755,
+    `launch blocker: chrome-sandbox is uid ${helperInfo.uid} mode ${(helperInfo.mode & 0o7777).toString(8)}, ` +
+    "not root-owned mode 4755; the sandboxed built Electron binary aborts in this confined fixture " +
+    "(FATAL setuid_sandbox_host.cc: The SUID sandbox helper binary was found, but is not configured correctly)");
   record.phase = "fixture and Electron launch with the normal sandbox";
   scratch = await mkdtemp(join(await realpath(tmpdir()), sample.scratchPrefix));
   const fixture = await writeFixture(scratch);
