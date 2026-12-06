@@ -7,6 +7,13 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Editor dictation
+
+- Keep Start dictation focusable while microphone permission is pending and announce the request.
+  Require a fresh keyboard gesture after a phase change and announce each refused attempt.
+- Explain when the manuscript revision or directed selection invalidates an armed replacement.
+  Preserve the author's text, selection and save state on mismatch or when the editor is busy.
+
 ### Host permission descriptor validation
 - Require own enumerable data properties on the schema-1 descriptor's owner. Refuse getters without invoking them and preserve canonical bytes for valid owners. Spec 037 T018.
 
