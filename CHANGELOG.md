@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Story bible memory labels
+- Give each Memories textarea in the Story Bible dialog a stable unique per-row accessible name (`Memory 1`, `Memory 2`, …), so assistive technology can distinguish rows that previously were unnamed textboxes beside the shared "Importance" select and "Remove memory" button. No layout, behavior or save-flow change. Spec 002 FR-018/FR-019/FR-070, Spec 012 T016.
+- Cover two populated memories and an added blank row in `apps/desktop/tests/story-bible-dialog.test.tsx`: both textboxes are findable by label with the right text, editing one leaves the other unchanged, and a new row added via "Add memory" is findable by its label.
+
 ### Verification scratch directory
 - Give the `bun run verify` test gate its own owned scratch directory under `~/.open-book-studio/verify-tmp`, removed when the run ends. Synthetic many-file fixtures no longer fail with `EDQUOT` on a quota-limited system `/tmp` unless the host cannot create the scratch at all, in which case the inherited `TMPDIR` is kept and the gate reports its real result. No assertion, timeout, quarantine entry or runtime budget changed. Spec 012 T004/T029.
 - Cover the scratch root helper's path and purity in `apps/desktop/tests/verify-gates.test.ts`, and record the behaviour in `docs/TESTING.md`.

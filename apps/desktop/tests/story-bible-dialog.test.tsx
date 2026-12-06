@@ -154,6 +154,35 @@ describe("StoryBibleDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(testing.within(document.body).getByTestId("save-story-bible")).toBeTruthy();
   });
+
+  test("each memory has a stable unique per-row accessible name", () => {
+    mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
+    const book = bibleBook();
+    book.memories = [
+      { id: "mem_bible000001", text: "The lighthouse went dark once.", importance: "high", createdAt: NOW, updatedAt: NOW },
+      { id: "mem_bible000002", text: "Mara keeps a spare key.", importance: "low", createdAt: NOW, updatedAt: NOW }
+    ];
+    renderDialog(book);
+
+    const first = testing.within(document.body).getByLabelText("Memory 1") as HTMLTextAreaElement;
+    const second = testing.within(document.body).getByLabelText("Memory 2") as HTMLTextAreaElement;
+    expect(first.value).toBe("The lighthouse went dark once.");
+    expect(second.value).toBe("Mara keeps a spare key.");
+
+    testing.fireEvent.change(first, { target: { value: "The lighthouse went dark twice." } });
+    expect((testing.within(document.body).getByLabelText("Memory 1") as HTMLTextAreaElement).value).toBe(
+      "The lighthouse went dark twice."
+    );
+    expect((testing.within(document.body).getByLabelText("Memory 2") as HTMLTextAreaElement).value).toBe("Mara keeps a spare key.");
+
+    testing.fireEvent.click(testing.within(document.body).getByText("Add memory"));
+    const third = testing.within(document.body).getByLabelText("Memory 3") as HTMLTextAreaElement;
+    expect(third.value).toBe("");
+    expect((testing.within(document.body).getByLabelText("Memory 1") as HTMLTextAreaElement).value).toBe(
+      "The lighthouse went dark twice."
+    );
+    expect((testing.within(document.body).getByLabelText("Memory 2") as HTMLTextAreaElement).value).toBe("Mara keeps a spare key.");
+  });
 });
 
 /*

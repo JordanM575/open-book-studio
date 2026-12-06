@@ -281,6 +281,7 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
                 {memories.map((memory, index) => (
                   <div key={memory.id} className="flex items-start gap-2">
                     <textarea
+                      aria-label={`Memory ${index + 1}`}
                       value={memory.text}
                       onChange={(event) => updateMemory(index, { text: event.target.value }, setMemories)}
                       rows={2}
