@@ -4,6 +4,8 @@
   "staleScenario": "keyboard-changed-source-refusal",
   "stopScenario": "keyboard-stop-late-response",
   "pairedScenario": "keyboard-paired-revisions",
+  "librarySwitchScenario": "library-before-start-switch",
+  "libraryFetchScenario": "library-fetch-barrier-switch",
   "scratchPrefix": "studio-reader-review-check-",
   "sentinelPrefix": "reader-review-fixture-secret-",
   "book": {

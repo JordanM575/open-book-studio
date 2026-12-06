@@ -166,7 +166,7 @@ function readChildObservation(payload) {
   const snapshot = JSON.parse(payload);
   const counters = [
     "catalogues", "preparations", "cancelledPreparations", "starts", "readerLists", "readerModels", "readerCredentialReads", "completionPosts",
-    "stoppedRuns", "lateResponses",
+    "stoppedRuns", "lateResponses", "libraryRegistrations", "libraryReads", "generationArrivals", "generationForwards",
     "fixtureRefusals", "outboundAttempts", "permissionAttempts", "protectedStorageAttempts", "guardedStorageMethods"
   ];
   const digests = ["preparedDigest", "completedDigest", "requestHash"];
