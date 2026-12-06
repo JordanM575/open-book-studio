@@ -562,7 +562,7 @@ following them. Apply §1 scan bounds across all three components, including bot
 records expected inventory, not a transaction or authenticated origin.
 
 Preflight all three inventories and all destination absences. Compatibility dispatch requires a
-schema-2 `review-campaign` manifest; anything else refuses `unsupported` before the first move.
+schema-2 `review-campaign` manifest; anything else readable refuses `unsupported` before the first move.
 Move segments and intents first, then manifest last, verifying location/inventory and journaling
 after each. Restore uses inverse locations
 and the same order; all active destinations must be absent. Partial trash can leave an active manifest

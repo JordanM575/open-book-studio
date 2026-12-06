@@ -6,6 +6,7 @@ import { toLibraryFilePath } from "../../src/library/path";
 import { readSyncJournal } from "../../src/sync/journal";
 import { ReviewRecordError } from "../../src/review/record-error";
 import { decodeReviewRecord, encodeReviewRecord, type CampaignDraft } from "../../src/review/record-format";
+import { REVIEW_RECORD_BYTES } from "../../src/review/record-json";
 import {
   ReviewRecordStore, campaignPath, dispositionPath, profilePath, reportPath, reviewTrashGroupPath,
   reviewTrashPath
@@ -471,6 +472,30 @@ describe("checked review record store", () => {
     expect(trashed.status).toBe("trashed");
     if (trashed.status !== "trashed") throw new Error("Expected string-version campaign trash");
     expect(await port.readFile(campaignPath(book.id, "campaign-strver"))).toBeNull();
+  });
+
+  test("an over-limit schema-2 occupant trashes raw because the guard never refuses on size", async () => {
+    const { library, book, port } = await makeBook();
+    const occupant = encoder.encode(`{"schemaVersion":2,"pad":"${"x".repeat(REVIEW_RECORD_BYTES)}"}`);
+    expect(occupant.byteLength).toBeGreaterThan(REVIEW_RECORD_BYTES);
+    await port.commitFile(campaignPath(book.id, "campaign-overlimit"), occupant, { kind: "any" });
+    const trashed = await library.reviewRecords.trashCampaign(book.id, "campaign-overlimit");
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected over-limit campaign trash");
+    expect(await port.readFile(campaignPath(book.id, "campaign-overlimit"))).toBeNull();
+    const group = trashed.trashedAt.split("/");
+    expect((await port.readFile(toLibraryFilePath([...group, "campaigns", "campaign-overlimit.json"])))?.bytes)
+      .toEqual(occupant);
+  });
+
+  test("a fractional schemaVersion is not newer-schema, so its campaign trashes raw", async () => {
+    const { library, book, port } = await makeBook();
+    const occupant = encoder.encode('{"schemaVersion":2.5}');
+    await port.commitFile(campaignPath(book.id, "campaign-fracver"), occupant, { kind: "any" });
+    const trashed = await library.reviewRecords.trashCampaign(book.id, "campaign-fracver");
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected fractional-version campaign trash");
+    expect(await port.readFile(campaignPath(book.id, "campaign-fracver"))).toBeNull();
   });
 
   test("a schema-2 campaign occupant refuses saves and keeps no conflict copy", async () => {

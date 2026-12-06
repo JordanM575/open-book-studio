@@ -904,9 +904,12 @@ are never active records.
   may not exceed `Number.MAX_SAFE_INTEGER`; `9007199254740993`, `1.0000000000000001`, `1e400` and
   `-0` are refused.
 - **Schema and identity.** Every record has `schemaVersion: 1`, `kind`, `owner`, `id` and `revision`.
-  A newer `schemaVersion` is refused with an "update the app" error. A read, a checked write and a
-  create against a newer occupant all refuse `newer-schema` and keep no conflict copy: the author's
-  record is refused whole, since a copy would mint a schema-1 record the author did not save.
+  A newer `schemaVersion` is refused with an "update the app" error. A read and a checked write
+  against a newer occupant refuse `newer-schema` and keep no conflict copy. Campaign creation via
+  absent-base `saveCampaign` against a newer occupant likewise refuses `newer-schema` with no
+  conflict copy: the author's record is refused whole, since a copy would mint a schema-1 record
+  the author did not save. Report creation is different: `createReport` against a differing
+  occupant keeps the intended report as a conflict copy and reports `conflict`.
   An unknown member of a closed
   semantic union (report kind, claim, category, evidence state, disposition state/action, campaign or
   stage status, lens origin, tool name) makes the file read-only `unsupported`; it is never
@@ -1095,8 +1098,9 @@ retries belong to 037.
 - **Deletion.** Trashing a report moves the report and its dispositions together into
   `.studio/trash/<bookId>/reviews/<stamp>[-N]/`, preserving their relative names. Profiles and
   campaigns use the same group shape. Campaign trash dispatches on version first: an occupant that
-  parses as JSON with `schemaVersion > 1` refuses `newer-schema` and moves nothing, so a schema-2
-  manifest is never split from its segments and intents. Anything else — valid schema 1, corrupt or
+  parses as JSON with `schemaVersion > 1` refuses `newer-schema` and moves nothing, so a valid
+  schema-2 manifest is never split from its segments and intents. Anything else — valid schema 1,
+  corrupt or
   unparseable — trashes raw as before, which is the only removal path for a corrupt campaign.
   A refused file is recovered by moving the whole campaigns group by hand; a group an earlier build
   already split is reassembled by copying the manifest back beside its segments and intents.
