@@ -272,6 +272,7 @@ try {
   const { _electron } = await import("playwright");
   application = await _electron.launch({
     executablePath: electron,
+    chromiumSandbox: true,
     args: [appDir],
     cwd: appDir,
     timeout: 40_000,
