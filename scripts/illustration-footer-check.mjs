@@ -699,10 +699,13 @@ async function runDesktopCase({ scratch }) {
       await driftDone.click();
       await driftDone.waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
     }
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(390, 816));
+    await page.waitForTimeout(300);
     await page.click('[data-testid="book-card"]');
     await page.waitForSelector('[data-testid="workspace-view"]');
     await openChapterInWorkspace(page);
     out.viewport = await proof.inspect(() => ({ width: innerWidth, height: innerHeight }));
+    assert.deepEqual([out.viewport.width, out.viewport.height], [390, 816], `desktop compact viewport mismatch: ${JSON.stringify(out.viewport)}`);
     // Open Illustration through the workspace and set a synthetic prompt; never activate Generate/Attach.
     await openIllustrationCompact(page);
     await page.getByTestId("illustration-prompt").fill("A synthetic lighthouse for the footer check");
