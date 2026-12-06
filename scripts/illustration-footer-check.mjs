@@ -284,6 +284,7 @@ async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPa
   cdp.on("Debugger.scriptParsed", (event) => contexts.get(event.executionContextId)?.scripts.push(event));
   cdp.on("Network.responseReceived", (event) => { if (event.type === "Document") documents.push(event); });
   cdp.on("CSS.styleSheetAdded", ({ header }) => sheets.push(header));
+  cdp.on("CSS.styleSheetRemoved", ({ styleSheetId }) => { const i = sheets.findIndex((h) => h.styleSheetId === styleSheetId); if (i >= 0) sheets.splice(i, 1); });
   await cdp.send("Page.enable"); await cdp.send("Runtime.enable"); await cdp.send("Debugger.enable");
   await cdp.send("Network.enable"); await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
   await cdp.send("DOM.enable"); await cdp.send("CSS.enable");
