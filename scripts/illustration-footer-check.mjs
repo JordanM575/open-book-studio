@@ -78,10 +78,10 @@ async function launcher() {
     'test "$(ip -o link show | wc -l)" -eq 1',
     'test -z "$(ip route show default)"',
     'test -z "$(ip -6 route show default)"',
-    `exec timeout --kill-after=5s ${Math.round(TIMEOUT_BUDGET_MS / 1000)}s env -u ELECTRON_RUN_AS_NODE xvfb-run -a -f "$TMPDIR/obs.Xauthority" --server-args="-screen 0 1600x1000x24 -nolisten tcp -extension GLX" "$@"`
+    `exec setpriv --no-new-privs --ambient-caps=-all --inh-caps=-all --bounding-set=-all timeout --kill-after=5s ${Math.round(TIMEOUT_BUDGET_MS / 1000)}s env -u ELECTRON_RUN_AS_NODE xvfb-run -a -f "$TMPDIR/obs.Xauthority" --server-args="-screen 0 1600x1000x24 -nolisten tcp -extension GLX" "$@"`
   ].join("; ");
   const args = [
-    "--unshare-user", "--unshare-net", "--unshare-pid", "--die-with-parent", "--new-session",
+    "--unshare-user", "--unshare-net", "--unshare-pid", "--die-with-parent", "--new-session", "--cap-add", "NET_ADMIN",
     "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
     "--bind", scratch, scratch,
     "bash", "-eu", "-c", innerScript, "obs-illustration-footer",
@@ -330,7 +330,8 @@ async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPa
     for (const resource of frameTree.resources ?? []) if (resource.type === "Script") expectedScripts.add(resource.url);
     const parsed = [...appContext.scripts]; const scriptResults = [];
     for (const script of parsed) {
-      const key = resolveKey(script.url);
+      if (!script.url) { const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId }); if (!scriptSource.trim()) continue; throw new Error(`${label}: unexpected inline script in app context (${scriptSource.length} chars)`); }
+      let key; try { key = resolveKey(script.url); } catch { throw new Error(`${label}: unresolvable parsed script URL ${JSON.stringify(script.url)}`); }
       assert(sealed.has(key), `${label}: parsed script is absent from seal: ${key}`);
       const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId });
       const hash = sha256(scriptSource);
