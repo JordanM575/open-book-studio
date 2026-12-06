@@ -32,7 +32,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { connect } from "node:net";
+import { connect, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -146,7 +146,7 @@ async function checkBoundary(hostNet) {
   assert.equal(field("NoNewPrivs"), "1", "NoNewPrivs is not set");
   await execFileP("xdpyinfo", []);
   // Positive loopback and unreachable documentation addresses.
-  const server = createServer((socket) => socket.end("ok"));
+  const server = createTcpServer((socket) => socket.end("ok"));
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
   const positive = await new Promise((resolveP, rejectP) => {
