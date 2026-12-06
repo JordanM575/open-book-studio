@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Coverage gate scratch
+- Give `bun run coverage` its own owned scratch directory under `~/.open-book-studio/coverage-tmp` for the inner `bun test --coverage` run, and remove it when the run finishes. On a host whose system `/tmp` is quota-limited, the many-file plugin fixtures failed with EDQUOT and the gate reported "the test run did not complete" even though the assertions were sound. Without a scratch the inherited `TMPDIR` still stands and the real result is reported; no coverage floor, assertion or budget changes. Spec 012 T003/T033.
+- Cover the pure scratch path and environment plumbing in `apps/desktop/tests/coverage-check.test.ts`.
+
 ### Legacy backup identity
 - Require the old app's marker and schema version on every legacy import input before its shape is recognised or any book is mapped (spec 003 T002, FR-002). A marker-less or empty-marker file, a non-string marker, another app's marker, and a missing, non-integer, zero, negative or newer version now refuse with a plain reason instead of being accepted by implication. The three real export shapes still work when both fields are present.
 - Add pure parser tests for all three shapes, every refusal reason, check order, and a frozen input that parsing leaves untouched; extend the desktop import test so an unmarked or unversioned file writes zero books.
