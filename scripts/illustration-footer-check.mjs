@@ -33,7 +33,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { connect, createServer as createTcpServer } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium, _electron } from "playwright";
@@ -91,7 +91,8 @@ async function launcher() {
     PATH: "/usr/bin:/usr/sbin:/home/linuxbrew/.linuxbrew/bin:/home/jordan/.local/bin",
     HOME: join(scratch, "home"), XDG_CACHE_HOME: join(scratch, "cache"),
     XDG_CONFIG_HOME: join(scratch, "config"), XDG_RUNTIME_DIR: join(scratch, "runtime"),
-    TMPDIR: join(scratch, "tmp")
+    TMPDIR: join(scratch, "tmp"),
+    PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH ?? join(homedir(), ".cache", "ms-playwright")
   };
   const result = await new Promise((resolveP) => {
     const child = spawn("/usr/bin/bwrap", args, { env, stdio: ["ignore", "pipe", "pipe"] });
