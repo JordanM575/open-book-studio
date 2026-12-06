@@ -385,10 +385,13 @@ async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPa
 function footerLocator(page) { return page.locator('[data-slot="dialog-footer"]'); }
 function footerClose(page) { return footerLocator(page).getByRole("button", { name: "Close", exact: true }); }
 
-async function tabTo(page, locator, bound = TAB_BOUND) {
+async function tabToFooterClose(page, inspect, bound = TAB_BOUND) {
   let tabs = 0;
   while (tabs <= bound) {
-    if (await locator.evaluate((el) => el === document.activeElement).catch(() => false)) return tabs;
+    const active = inspect
+      ? await inspect(() => { const f = document.querySelector('[data-slot="dialog-footer"]'); if (!f) return false; const b = [...f.querySelectorAll("button")].find((x) => (x.textContent || "").replace(/\s+/g, " ").trim() === "Close"); return document.activeElement === b; })
+      : await footerClose(page).evaluate((el) => el === document.activeElement).catch(() => false);
+    if (active) return tabs;
     if (tabs === bound) break;
     await page.keyboard.press("Tab"); tabs += 1;
   }
@@ -535,7 +538,7 @@ async function runBrowserCase({ insideBoundary }) {
       let geo = assertGeometry(await proof.inspect(readFooterGeometry));
       assert(geo.rowCount >= 2, `browser compact: expected at least 2 footer rows, got ${geo.rowCount}`);
       assert.deepEqual(geo.buttons.map((b) => b.label), ["Close", "Use for this chapter", "Generate · $0.01"]);
-      const tabs = await tabTo(page, footerClose(page), TAB_BOUND);
+      const tabs = await tabToFooterClose(page, proof.inspect, TAB_BOUND);
       geo = await proof.inspect(readFooterGeometry);
       const closeGeo = geo.buttons.find((b) => b.label === "Close");
       assert(closeGeo.focused && closeGeo.hit, "browser compact: footer Close is not focused/hit before Enter");
@@ -708,7 +711,7 @@ async function runDesktopCase({ scratch }) {
     let geo = assertGeometry(await proof.inspect(readFooterGeometry));
     assert(geo.body && geo.body.scrollHeight > geo.body.clientHeight, `desktop: dialog body does not scroll (${JSON.stringify(geo.body)})`);
     assert(geo.rowCount >= 2, `desktop: expected at least 2 footer rows, got ${geo.rowCount}`);
-    const tabs = await tabTo(page, footerClose(page), TAB_BOUND);
+    const tabs = await tabToFooterClose(page, proof.inspect, TAB_BOUND);
     geo = await proof.inspect(readFooterGeometry);
     const closeGeo = geo.buttons.find((b) => b.label === "Close");
     assert(closeGeo.focused && closeGeo.hit, "desktop: footer Close is not focused/hit before Enter");
