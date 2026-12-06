@@ -6,6 +6,7 @@ import { toLibraryFilePath } from "../../src/library/path";
 import { readSyncJournal } from "../../src/sync/journal";
 import { ReviewRecordError } from "../../src/review/record-error";
 import { decodeReviewRecord, encodeReviewRecord, type CampaignDraft } from "../../src/review/record-format";
+import { REVIEW_RECORD_BYTES } from "../../src/review/record-json";
 import {
   ReviewRecordStore, campaignPath, dispositionPath, profilePath, reportPath, reviewTrashGroupPath,
   reviewTrashPath
@@ -423,6 +424,127 @@ describe("checked review record store", () => {
     expect(await port.readFile(campaignPath(book.id, "campaign-1"))).toBeNull();
     expect((await library.reviewRecords.restoreCampaign(book.id, "campaign-1", trashedCampaign.trashedAt)).hash).toHaveLength(64);
     expect(reviewTrashPath(book.id).join("/")).toBe(`.studio/trash/${book.id}/reviews`);
+  });
+
+  test("a newer-schema campaign occupant refuses trash and stays whole", async () => {
+    const { library, book, port } = await makeBook();
+    const occupant = encoder.encode('{"schemaVersion":2}');
+    await port.commitFile(campaignPath(book.id, "campaign-v2"), occupant, { kind: "any" });
+    await expect(library.reviewRecords.trashCampaign(book.id, "campaign-v2"))
+      .rejects.toMatchObject({ code: "newer-schema" });
+    expect((await port.readFile(campaignPath(book.id, "campaign-v2")))?.bytes).toEqual(occupant);
+    expect(await port.listDirectory(reviewTrashPath(book.id))).toHaveLength(0);
+  });
+
+  test("a corrupt campaign occupant still trashes raw, and restore refuses it at decode", async () => {
+    const { library, book, port } = await makeBook();
+    const occupant = encoder.encode("not json{{{");
+    await port.commitFile(campaignPath(book.id, "campaign-corrupt"), occupant, { kind: "any" });
+    const trashed = await library.reviewRecords.trashCampaign(book.id, "campaign-corrupt");
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected corrupt campaign trash");
+    expect(await port.readFile(campaignPath(book.id, "campaign-corrupt"))).toBeNull();
+    const group = trashed.trashedAt.split("/");
+    expect((await port.readFile(toLibraryFilePath([...group, "campaigns", "campaign-corrupt.json"])))?.bytes)
+      .toEqual(occupant);
+    await expect(library.reviewRecords.restoreCampaign(book.id, "campaign-corrupt", trashed.trashedAt))
+      .rejects.toMatchObject({ code: "corrupt" });
+  });
+
+  test("a torn campaign manifest trashes raw instead of misreading as newer-schema", async () => {
+    const { library, book, port } = await makeBook();
+    const occupant = encoder.encode('{"schemaVersion":2,"kind":"review-camp');
+    await port.commitFile(campaignPath(book.id, "campaign-torn"), occupant, { kind: "any" });
+    const trashed = await library.reviewRecords.trashCampaign(book.id, "campaign-torn");
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected torn campaign trash");
+    expect(await port.readFile(campaignPath(book.id, "campaign-torn"))).toBeNull();
+    const group = trashed.trashedAt.split("/");
+    expect((await port.readFile(toLibraryFilePath([...group, "campaigns", "campaign-torn.json"])))?.bytes)
+      .toEqual(occupant);
+  });
+
+  test("a string schemaVersion is not newer-schema, so its campaign trashes raw", async () => {
+    const { library, book, port } = await makeBook();
+    const occupant = encoder.encode('{"schemaVersion":"2"}');
+    await port.commitFile(campaignPath(book.id, "campaign-strver"), occupant, { kind: "any" });
+    const trashed = await library.reviewRecords.trashCampaign(book.id, "campaign-strver");
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected string-version campaign trash");
+    expect(await port.readFile(campaignPath(book.id, "campaign-strver"))).toBeNull();
+  });
+
+  test("an over-limit schema-2 occupant trashes raw because the guard never refuses on size", async () => {
+    const { library, book, port } = await makeBook();
+    const occupant = encoder.encode(`{"schemaVersion":2,"pad":"${"x".repeat(REVIEW_RECORD_BYTES)}"}`);
+    expect(occupant.byteLength).toBeGreaterThan(REVIEW_RECORD_BYTES);
+    await port.commitFile(campaignPath(book.id, "campaign-overlimit"), occupant, { kind: "any" });
+    const trashed = await library.reviewRecords.trashCampaign(book.id, "campaign-overlimit");
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected over-limit campaign trash");
+    expect(await port.readFile(campaignPath(book.id, "campaign-overlimit"))).toBeNull();
+    const group = trashed.trashedAt.split("/");
+    expect((await port.readFile(toLibraryFilePath([...group, "campaigns", "campaign-overlimit.json"])))?.bytes)
+      .toEqual(occupant);
+  });
+
+  test("a fractional schemaVersion is not newer-schema, so its campaign trashes raw", async () => {
+    const { library, book, port } = await makeBook();
+    const occupant = encoder.encode('{"schemaVersion":2.5}');
+    await port.commitFile(campaignPath(book.id, "campaign-fracver"), occupant, { kind: "any" });
+    const trashed = await library.reviewRecords.trashCampaign(book.id, "campaign-fracver");
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected fractional-version campaign trash");
+    expect(await port.readFile(campaignPath(book.id, "campaign-fracver"))).toBeNull();
+  });
+
+  test("a schema-2 campaign occupant refuses saves and keeps no conflict copy", async () => {
+    const { library, book, port } = await makeBook();
+    const alpha = await builtinReaderProfile("alpha");
+    const created = await library.reviewRecords.createReport(book.id, await readerRun(book.id));
+    const planned = [{ start: citationFor(book.id).start, end: citationFor(book.id).end }];
+    const draft: CampaignDraft = {
+      status: "incomplete",
+      profile: { id: alpha.id, version: alpha.version, digest: alpha.digest },
+      sources: [
+        {
+          sourceId: "source-1",
+          bookId: book.id,
+          chapterId: "ch_123456",
+          title: "Synthetic chapter",
+          position: 1,
+          version: 3,
+          hash: "a".repeat(64),
+          planned
+        }
+      ],
+      stages: [
+        {
+          stageId: "stage-1",
+          kind: "range",
+          sourceIds: ["source-1"],
+          planned,
+          status: "completed",
+          report: { runId, hash: created.report.hash },
+          at: afterRun
+        }
+      ],
+      synthesis: [],
+      plannedAt: stamp,
+      sourceBytes: 40
+    };
+    const campaign = await library.reviewRecords.saveCampaign(book.id, "campaign-1", draft, { kind: "absent" });
+    const occupant = encoder.encode('{"schemaVersion":2}');
+    await port.commitFile(campaignPath(book.id, "campaign-1"), occupant, { kind: "any" });
+    await expect(library.reviewRecords.saveCampaign(book.id, "campaign-1", draft, { kind: "absent" }))
+      .rejects.toMatchObject({ code: "newer-schema" });
+    await expect(library.reviewRecords.saveCampaign(book.id, "campaign-1", draft, {
+      kind: "sha256",
+      value: campaign.record.hash,
+      revision: 1
+    })).rejects.toMatchObject({ code: "newer-schema" });
+    expect((await port.readFile(campaignPath(book.id, "campaign-1")))?.bytes).toEqual(occupant);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
   });
 
   test("refuses an unavailable or foreign owning book and never writes outside reviews", async () => {

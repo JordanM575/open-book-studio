@@ -12,10 +12,11 @@ import { builtinReaderProfile, validateReaderProfile } from "./profiles";
 import { ReviewRecordError } from "./record-error";
 import { prepareDispositionIntent, type DispositionIntent } from "./record-intent";
 import { reviewConfirmationSchema, reviewGroupHash, validateReviewGroup, type ReviewGroup, type ReviewInspection, type ReviewConfirmation, type ReviewTrashList, type ReviewMoveReceipt } from "./record-recovery";
-import { bytesEqual, canonicalJsonText, jsonBytes, REVIEW_RECORD_BYTES } from "./record-json";
+import { bytesEqual, canonicalJsonText, decodeStrictJsonBytes, jsonBytes, REVIEW_RECORD_BYTES } from "./record-json";
 import {
   applyDispositionEvent, buildCampaignRecord, buildProfileRecord, buildReviewReport, decodeReviewRecord,
   dispositionStateSchema, encodeReviewRecord, newDispositionsRecord, recordIdSchema, reportRecordBytes,
+  REVIEW_RECORD_SCHEMA_VERSION,
   type CampaignDraft, type DecodedReviewRecord, type DispositionState,
   type ReviewRecordBase, type ReviewRecordKind
 } from "./record-format";
@@ -946,8 +947,40 @@ export class ReviewRecordStore {
     return this.host.withBook(bookId, async () => {
       await this.assertOwner(bookId);
       await this.writable(bookId);
+      if (kind === "review-campaign") {
+        await this.refuseNewerCampaignTrash(bookId, id);
+      }
       return this.trashEntries(bookId, [{ kind, id, path: pathFor(kind, bookId, id) }]);
     });
+  }
+
+  /**
+   * Version dispatch for campaign trash (039 T014): a campaigns/ occupant this build cannot read
+   * must never be moved away from its schema-2 group. Only a valid occupant with a newer
+   * schemaVersion refuses, exactly as the read path; anything unparseable trashes raw as before,
+   * preserving the only removal path for corrupt campaigns.
+   */
+  private async refuseNewerCampaignTrash(bookId: string, id: string): Promise<void> {
+    let snapshot: LibraryFileSnapshot | null;
+    try {
+      snapshot = await this.host.storage.readFile(campaignPath(bookId, id));
+    } catch {
+      return;
+    }
+    if (!snapshot) return;
+    let raw: unknown;
+    try {
+      raw = decodeStrictJsonBytes(snapshot.bytes, { maxBytes: REVIEW_RECORD_BYTES });
+    } catch {
+      return;
+    }
+    const version = (raw as { schemaVersion?: unknown } | null)?.schemaVersion;
+    if (typeof version === "number" && Number.isSafeInteger(version) && version > REVIEW_RECORD_SCHEMA_VERSION) {
+      throw new ReviewRecordError(
+        "newer-schema",
+        "This review record was written by a newer version of Open Book Studio. Update the app to open it. The file was left untouched."
+      );
+    }
   }
 
   private async restoreSingle(

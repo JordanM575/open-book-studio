@@ -904,7 +904,13 @@ are never active records.
   may not exceed `Number.MAX_SAFE_INTEGER`; `9007199254740993`, `1.0000000000000001`, `1e400` and
   `-0` are refused.
 - **Schema and identity.** Every record has `schemaVersion: 1`, `kind`, `owner`, `id` and `revision`.
-  A newer `schemaVersion` is refused with an "update the app" error. An unknown member of a closed
+  A newer `schemaVersion` is refused with an "update the app" error. A read and a checked write
+  against a newer occupant refuse `newer-schema` and keep no conflict copy. Campaign creation via
+  absent-base `saveCampaign` against a newer occupant likewise refuses `newer-schema` with no
+  conflict copy: the author's record is refused whole, since a copy would mint a schema-1 record
+  the author did not save. Report creation is different: `createReport` against a differing
+  occupant keeps the intended report as a conflict copy and reports `conflict`.
+  An unknown member of a closed
   semantic union (report kind, claim, category, evidence state, disposition state/action, campaign or
   stage status, lens origin, tool name) makes the file read-only `unsupported`; it is never
   relabelled or rewritten.
@@ -935,7 +941,11 @@ are never active records.
 | Interpretation scalars per finding | 2,000 |
 | Disposition findings / events per finding | 50 / 200 |
 | Campaign sources / stages / synthesis entries | 64 / 64 / 64 |
-| Planned spans per campaign source | 64 |
+| Planned spans per campaign source | 1–64 |
+| Enabled tools per report book | at most 6, unique |
+| Synthesis source stages | at least 1 |
+| Withheld evidence index | at most 7 |
+| Campaign `plan.sourceBytes` | at most 2,500,000 bytes |
 | Report list page | 1–200, default 50 |
 
 The report also records the accepted envelope's aggregate facts: `sourceBytes` at most 65,536,
@@ -1010,7 +1020,10 @@ empty string or whitespace, is present and preserved exactly. If a confirmed sav
 baseline of retained newer typing or another draft on the same report, that draft stays blocked until
 the author explicitly adopts the inspected saved history. An unconfirmed save first requires a fresh
 inspection, and blocks existing or newly typed drafts on other findings until they adopt that history;
-retaining a draft is not permission to replay its previous note automatically.
+retaining a draft is not permission to replay its previous note automatically. The T011 pure contract
+(`disposition.ts`, imported only by its own test) names this state `reopen`; the saved format names
+the state `reopened` and keeps `reopen` for the transition action only. That split is a recorded
+T011/T014 vocabulary divergence, not yet reconciled; neither schema changes.
 Disposition is independent of freshness: a rerun never resolves or relabels an earlier finding.
 The writer checks that the finding exists in the saved report and that the report hash has not
 changed. The connected checked command supplies the inspected report raw JSON/hash and an absent
@@ -1076,14 +1089,23 @@ retries belong to 037.
   `baseline`, `observed`) and is bounded by the same 2,500,000 bytes. Colliding names use absent-only
   suffixes. A long record ID cannot overflow the filesystem name limit: a readable name is used when
   it fits, otherwise `<kind>.conflict-<reason>.<id digest>[-N].json` is used and the complete identity
-  remains inside the document. A copy cannot be read as an active record.
+  remains inside the document. A copy cannot be read as an active record. If a newer occupant lands
+  between the read and the commit instead, the commit expectation fails and the intended schema-1
+  record is kept as a normal conflict copy.
 - **Readback.** After every write the exact bytes and SHA-256 are compared with the intended bytes.
   A mismatch or an adapter error after publication is reported as `uncertain`, never as success and
   never replayed automatically.
 - **Deletion.** Trashing a report moves the report and its dispositions together into
   `.studio/trash/<bookId>/reviews/<stamp>[-N]/`, preserving their relative names. Profiles and
-  campaigns use the same group shape. A destination collision gets the next suffix; nothing is
-  unlinked. Restore requires both active destinations to be absent, re-verifies each record's
+  campaigns use the same group shape. Campaign trash dispatches on version first: an occupant that
+  parses as JSON with `schemaVersion > 1` refuses `newer-schema` and moves nothing, so a valid
+  schema-2 manifest is never split from its segments and intents. Anything else — valid schema 1,
+  corrupt or
+  unparseable — trashes raw as before, which is the only removal path for a corrupt campaign.
+  A refused file is recovered by moving the whole campaigns group by hand; a group an earlier build
+  already split is reassembled by copying the manifest back beside its segments and intents.
+  A destination collision gets the next suffix; nothing is unlinked. Restore requires both active
+  destinations to be absent, re-verifies each record's
   identity and the disposition's owning report hash, and verifies the bytes after the move. A
   pre-move refusal leaves every file where it was. Multi-file moves are not a transaction: after a
   move is attempted, any exception or mismatched readback is uncertain, and already moved files
@@ -1093,7 +1115,9 @@ retries belong to 037.
   IDs are single portable components, never renderer paths. At most 64 inspections are retained
   per store; eviction expires permission only, never files. Confirmation consumes the token before
   mutation in the existing queue and rechecks every hash, absent member and group membership.
-  Copying an inspected snapshot or digest cannot mint permission. Confirmed results echo the exact
+  Copying an inspected snapshot or digest cannot mint permission. A token is bound to its inspected
+  view — book, record, group and content hash — and has no time-to-live; only use, or eviction past
+  the retained-inspection cap, ends it. Confirmed results echo the exact
   group identity/content; malformed receipts are uncertain. Every move checks source and free
   destination immediately before moving and verifies source absence/destination bytes afterwards.
   External filesystem writers are not locked by the Library queue; a race during a primitive move
