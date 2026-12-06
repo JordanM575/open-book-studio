@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Earlier-studio import planning
+- Add the missing `plan.md` and `tasks.md` for spec 003, reconciled against public `main` at `9a34210d`: all 39 FRs map to an ordered task, with current evidence named and unchecked work kept honest. The working first slice (shape recognition, field mapping, fingerprint idempotency, byte-identical pictures) is distinguished from preflight selection, staged publication, cancellation, durable reports and migration undo, which remain open.
+- Keep D-180 and D-181 marked Proposed. Image page versions, anchors, cover flags and image style stay blocked on an accepted decision; no task is checked by implication and no product code, format or gate changed in this documentation lane. Spec 003 / RF-06.
+
 ### Scheduled full-send verification evidence
 - Record a fresh 2026-11-29 opt-in live pass on `main` at `a68f58f7`: both provider catalogues reachable under a hard 1c cap, 3 providers skipped for absent keys, 0c spent, 475 models/13 free with quota reported as unknown, a named-model miss that refuses substitution, a malformed-cap control that exits before any request, and a redacted `0600` T026 artifact with no key material. Spec 012 T024/T026, FR-019/020/021, D-116.
 - Keep the verification record honest: both full `verify` runs failed (a `/tmp` user-quota `EDQUOT` on one 25 MB fixture write, then two 2-second UI waits and the 5m budget under shared-box load), and `coverage` failed because its suite failed. No gate was marked passing and no budget was widened. Record open-PR readiness and the PR-tool remote blocker without merging.

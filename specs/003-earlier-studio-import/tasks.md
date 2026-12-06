@@ -1,0 +1,116 @@
+# Tasks: import an earlier studio's export
+
+**Plan**: [plan.md](plan.md) · **Spec**: [spec.md](spec.md)
+
+Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is checked only when the behaviour exists **and** a named committed test exercises it; "partly present" stays unchecked and says what is missing. Evidence names in this file refer to tests in `apps/desktop/tests/legacy-import.test.ts` unless another path is given. This list owns the remaining implementation work; it does not assert product acceptance.
+
+## Phase 1 — Recognise and preflight before writing
+
+- [x] T001 Accept the three shapes the old app produced — wrapped library, bare library state and single book object — through one shared parser. **Evidence:** `packages/core/src/legacy.ts` `parseLegacyExport`; test "accepts a bare library state and rejects another app" and `packages/core/tests/` legacy shape tests.
+- [ ] T002 Validate the application marker and schema version on every input, including a file that omits the marker, before any library call. Current code checks them only when the fields are present; a marker-less object is accepted and a damaged book aborts the whole parse. Refusal text names the reason per [FR-002].
+- [ ] T003 Add a pure preflight that returns books, chapters, words, characters, memories, images and unsupported categories, computed from the parsed export with no library write. Show it before confirmation [FR-003, SC-007].
+- [ ] T004 Return a per-book list from preflight and let the author choose a subset; a single-book export skips the choice [FR-004].
+- [ ] T005 Refuse an export above a configured byte limit with a plain explanation before parsing. Do not claim streaming until an incremental parser exists [FR-035].
+- [ ] T006 Prove the selected file is never modified, moved or deleted: compare path, bytes, size and mtime before and after success, failure and cancellation [FR-028].
+
+## Phase 2 — Map books and chapters
+
+- [x] T007 Map title, description, genres, explicit flag, chapter range, outline, story arc and stage into the new book [FR-006]. **Evidence:** tests "imports a book with its chapters, cast and memories" and "carries outline, story arc, front matter and scene notes across".
+- [x] T008 Map characters and memories with their text and importance, defaulting a missing importance to medium [FR-007, FR-008]. **Evidence:** test "imports a book with its chapters, cast and memories". Verify the default-importance case with a fixture when T008 is revisited.
+- [ ] T009 Map manuscript settings exactly, field by field; an unknown value must be reported rather than silently replaced by defaults [FR-009]. Current code falls back wholesale to defaults when the loose schema fails.
+- [x] T010 Carry front matter fields into editable new-book front matter [FR-010]. **Evidence:** test "carries outline, story arc, front matter and scene notes across".
+- [ ] T011 Carry the image style once [D-181](../../docs/DECISIONS.md#d-181--legacy-picture-pages-import-plain-image-records) names a home for it; do not guess an anchor format [FR-011].
+- [ ] T012 Preserve parseable creation/update timestamps and never invent a newer update time that reorders the library [FR-012].
+- [x] T013 Write one chapter per scene in old order with title and scene metadata [FR-013]. **Evidence:** tests "imports a book with its chapters, cast and memories" and "carries outline, story arc, front matter and scene notes across".
+- [ ] T014 Prove chapter text survives exactly after the documented newline normalisation, with verse blanks, leading spaces, CRLF and a `---` line [FR-014, SC-001]. No byte-level fixture exists yet.
+- [x] T015 Turn a manuscript-only backup into one "Manuscript" chapter with a warning [FR-015]. **Evidence:** test "keeps a manuscript-only backup as one chapter".
+- [ ] T016 When scenes and a manuscript string coexist, archive the string in the book folder instead of adding an "Earlier manuscript" chapter, and say so in the report [FR-016]. The current extra-chapter behaviour is partial.
+- [ ] T017 Create an empty chapter with its planning fields when `draftContent` is missing [FR-017].
+- [ ] T018 Make chapter file names unique and safe for hostile titles, with a path-traversal negative control [FR-018].
+- [ ] T019 Record a per-chapter old identifier in derived data so a re-run can recognise what it wrote [FR-019].
+
+## Phase 3 — Images and unsupported data
+
+- [x] T020 Decode exported image bytes into the book's image store with verified dimensions and MIME, keeping source, prompt, model and cost where present [FR-020]. **Evidence:** test "imports pictures byte-identical with their data and counts them" (SC-004).
+- [ ] T021 Preserve multiple versions of an image page and mark the old current one — blocked on [D-181](../../docs/DECISIONS.md#d-181--legacy-picture-pages-import-plain-image-records) [FR-021].
+- [ ] T022 Map image page anchors, captions and alt text with chapter ids rebound — blocked on D-181 [FR-022].
+- [ ] T023 Mark the old cover page as the book cover including include-in-export — blocked on D-181 [FR-023].
+- [x] T024 Report a referenced-but-absent or unreadable picture and keep the page without dropping the book [FR-024]. **Evidence:** test "missing and unreadable pictures warn and keep the book".
+- [ ] T025 Store an old conversation as a read-only archive in the book folder; never replay it as agent history [FR-025].
+- [ ] T026 Refuse to import checkpoints, undo records, tour progress, storage relief markers and provider keys, and name each category in the report as not imported [FR-026].
+- [ ] T027 Report the old model id without adopting it or calling it [FR-027].
+
+## Phase 4 — Staged publication, cancellation and undo
+
+- [ ] T028 Replace incremental `createBook` / `createChapter` calls with one staged publication: temporary folder inside the selected library, read back and validate, then one checked directory move; targets lacking that promise refuse [FR-029, SC-006].
+- [x] T029 Keep the content-fingerprint record in `.studio/migrations.json`, atomically written; a second run creates zero books and zero chapter files and names recognised books [FR-030, SC-002]. **Evidence:** tests "a second run over the same export creates nothing and names what it recognised", "an export with an added book imports only the new one", "a second run over pictures recognises the book and adds nothing". Acceptance caveat in [D-180](../../docs/DECISIONS.md#d-180--legacy-import-idempotency-by-content-fingerprint) remains.
+- [ ] T030 Continue past a damaged book or chapter, importing the valid remainder and reporting the skip. Current `parseLegacyExport` throws on the first damaged book [FR-031].
+- [ ] T031 Honour cancellation between books and during staging; disable it at the publish point and never call a published import "cancelled" [FR-032].
+- [ ] T032 Write machine-readable and human-readable reports into the library studio folder with source, time, per-book counts, skipped items and warnings [FR-033].
+- [ ] T033 Let the author remove exactly one migration's books to trash with confirmation, warning when an imported book was edited [FR-034, SC-008].
+- [ ] T034 Abort cleanly on a full or read-only library, remove only this run's staging folder and leave existing books and their bytes untouched [FR-036, SC-006].
+
+## Phase 5 — Reporting
+
+- [ ] T035 Derive report counts from the files actually written and assert they match preflight [FR-037, SC-003]. Current counts come from source arrays and an image count.
+- [ ] T036 List every skipped item with book, kind and author-words reason, including missing pictures and unsupported data [FR-038, SC-007]. Current `warnings` is an unstructured string list.
+- [ ] T037 Keep past reports reachable from the library after restart, not only in the moment [FR-039].
+- [ ] T038 Keep the whole journey offline; no provider, account, key or network call at any preflight, import or report step [SC-009].
+
+## Phase 6 — Verification and acceptance
+
+- [ ] T039 Add synthetic fixtures for a hostile title, a `---` chapter line, duplicate ids, a damaged book, a missing picture and an oversized file; assert no library write on refusal.
+- [ ] T040 Add fault-injection tests at the staging and publish boundaries: cancellation, full library, read-only library and a mid-run kill; assert zero partial books visible and no leftover staging folder.
+- [ ] T041 Extend the hidden desktop smoke run with a synthetic export: picker → preflight → selection → confirmed import → report → removal, reading the result from disk. No real backup or author library.
+- [ ] T042 Record exact-head results for `bun run verify` and `bun run coverage`, naming pass/fail/skip and any budget failure honestly. Do not mark a gate green from a partial run or an earlier head.
+- [ ] T043 Record separate native platform evidence before exposing the action there. macOS is the reference; Windows, Linux, web and mobile remain unavailable until their picker and atomic publication contracts are checked.
+
+## Requirement coverage
+
+Statuses: **Done** = behaviour and named test on current main; **Partial** = some FR behaviour exists but the stated criterion is not fully met; **Open** = no implementation; **Blocked** = needs an accepted decision or a format home first.
+
+| FR | Task | Status | Boundary on current main |
+| --- | --- | --- | --- |
+| FR-001 | T001 | Done | Three shapes recognised by one parser. |
+| FR-002 | T002 | Partial | Marker/version checked only when present; damaged book aborts all. |
+| FR-003 | T003 | Open | No preflight summary before confirm. |
+| FR-004 | T004 | Open | No per-book selection. |
+| FR-005 | T007 | Partial | New folder and book created; no old-id field carried in book data. |
+| FR-006 | T007 | Done | Field mapping exercised for outline, arc, front matter and scenes. |
+| FR-007 | T008 | Done | Characters with role/description/motivations/notes. |
+| FR-008 | T008 | Partial | Memory text and importance mapped; default case untested. |
+| FR-009 | T009 | Partial | Settings mapped when parseable; wholesale defaults otherwise. |
+| FR-010 | T010 | Done | Front matter carried and editable. |
+| FR-011 | T011 | Blocked | Image style needs D-181 accepted. |
+| FR-012 | T012 | Open | Timestamps not preserved. |
+| FR-013 | T013 | Done | One chapter per scene with title and metadata. |
+| FR-014 | T014 | Partial | Text written; exact-byte fixture absent. |
+| FR-015 | T015 | Done | Manuscript-only backup becomes one chapter. |
+| FR-016 | T016 | Partial | Manuscript with scenes becomes an extra chapter, not an archive. |
+| FR-017 | T017 | Partial | Missing `draftContent` becomes empty text; metadata case untested. |
+| FR-018 | T018 | Partial | Safe names come from the common writer; hostile-title test absent. |
+| FR-019 | T019 | Open | No per-chapter old id. |
+| FR-020 | T020 | Done | Byte-identical images with metadata. |
+| FR-021 | T021 | Blocked | Version/current needs D-181. |
+| FR-022 | T022 | Blocked | Anchors need D-181 and chapter id rebinding. |
+| FR-023 | T023 | Blocked | Cover flag and include-in-export need D-181. |
+| FR-024 | T024 | Done | Missing/unreadable pictures warn; book kept. |
+| FR-025 | T025 | Open | Conversations not archived. |
+| FR-026 | T026 | Open | Unsupported categories not named. |
+| FR-027 | T027 | Open | Old model id not reported. |
+| FR-028 | T006 | Partial | Source is read-only in code; no before/after assertion. |
+| FR-029 | T028 | Open | Incremental writes, no staging folder. |
+| FR-030 | T029 | Done | Fingerprint record and double-run recognition exercised. |
+| FR-031 | T030 | Open | First damaged book refuses the whole file. |
+| FR-032 | T031 | Open | No cancellation path. |
+| FR-033 | T032 | Open | No report persisted in the library. |
+| FR-034 | T033 | Open | No migration-specific removal action. |
+| FR-035 | T005 | Open | No size refusal or bounded incremental parser. |
+| FR-036 | T034 | Partial | Book-level catch reports errors; no disk-full staging contract. |
+| FR-037 | T035 | Partial | Counts come from source arrays, not written files. |
+| FR-038 | T036 | Partial | Unstructured warning strings; no item/kind/reason list. |
+| FR-039 | T037 | Open | Report not reachable after the moment. |
+
+## Completion condition
+
+All 39 FRs have a checked task or an explicit author-approved scope change recorded in [DECISIONS.md](../../docs/DECISIONS.md) and [RETAINED-DELIVERY.md](../../docs/RETAINED-DELIVERY.md). Every file-writing task has a temporary-library test, the hidden smoke journey passes against a synthetic export, and the exact-head verification results are recorded without weakening a gate. D-180 and D-181 stay Proposed until accepted; no task blocked on them is checked by implication.
