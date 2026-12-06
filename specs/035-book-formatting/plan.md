@@ -88,6 +88,30 @@ The D-108 renderers now exist: `manuscript-html.ts` and `pdf.ts`
 behind `exportManuscriptPdf` and `exportManuscriptEpub` in `export.ts`. They read the same saved
 `BookDetail` and the same collected illustrations as DOCX; no export-model package was added.
 
+### Chapter heading projection (D-209)
+
+Add one chapter-only projection in `apps/desktop/src/main/manuscript-html.ts`. Both it and the
+legacy paragraph projection use the same line normalization, paragraph and XML escaping logic.
+Pass the host chapter heading rank and canonical **Preserve line breaks** value from print HTML
+and `apps/desktop/src/main/epub.ts`. Track fence state within a chapter. Use inline heading
+weight and whitespace so documents without an eligible heading or recognized escape keep their
+existing output. Matter continues through the legacy paragraph projection. Keep the print and
+publication seams.
+
+Test exact structure and text in `manuscript-html.test.ts` and `epub.test.ts`, including heading
+levels, whitespace, Unicode filtering order, backslashes, both valid fence closers, mismatches
+and chapter resets, and matter and navigation order. In `export-safety.test.ts`, exercise
+in-memory mutation and a checked on-disk save as independent controls. Compare the complete
+library inventory and bytes with the snapshot taken after the checked save.
+
+Run focused tests and preserve no-matter goldens and the pinned ordered-matter compatibility
+fixture. Integrated acceptance also uses repository verification, coverage and a built desktop
+Format journey with PDF and EPUB read-back. Bind evidence to the base, candidate and integration
+tree. The fresh-destination journey is partial evidence for T017, with warning, conflict, cancel
+and failure paths still required. T015, T017 and T019 remain partial. Repeat-export, exact-base
+landing, publisher, packaged and physical targets, live providers and author acceptance retain
+their separate gates.
+
 ## Likely files in a future implementation
 
 These paths are planning references, not files changed by this authoring task.

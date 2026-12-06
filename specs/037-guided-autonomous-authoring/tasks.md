@@ -82,11 +82,14 @@ with an explicit 037 exception. Earlier open/Proposed phrasing above is the hist
   **Partial (2026-11-07):** workflow record schema 1 — run/brief/policy/plans/directions/tasks/
   command journal/attempts/effects/questions/artifacts/contexts/admission records — is specified in
   FORMAT with a pure raw codec in `packages/core/src/authoring/wire.ts` and synthetic round-trip/refusal
-  tests. Shared thread migration, host-permission schemas, checked writers, real streaming and
-  independent review remain; T018 stays open.
+  tests. FORMAT also specifies the schema-1 host-permission descriptor with a pure codec. Shared
+  thread semantics and migration, checked writers, host-permission storage, real streaming and
+  independent review remain. T018 stays open.
   **Partial (host permission):** the schema-1 host-permission wire schema and pure codec now exist.
-  A copied descriptor is not execution permission. Shared thread migration, checked writers, storage,
-  streaming, and independent review remain; T018 stays open.
+  Regression tests verify that the encoder refuses accessor and non-enumerable owner fields without
+  invoking getters and preserves canonical bytes for valid owners. A copied descriptor conveys no
+  execution permission. Shared thread semantics and migration, checked writers, host-permission
+  storage, real streaming and independent review remain. T018 stays open.
 - [ ] T019 Implement checked/lossless shared threads, explicit migration, recoverable deletion and all callers.
   **Partial (2026-11-08):** v1 conversation storage now writes through the Library's per-book queue and
   journal-aware checked raw-hash commit, verifies readback, keeps stale intended documents as
