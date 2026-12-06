@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Chapter title keyboard focus
+- Show the keyboard focus outline inside the chapter title field so it stays visible where the manuscript pane clips its lower edge. Spec 002 FR-070.
+
 ### Review disposition and rerun contracts
 - Validate a stored disposition's entire event history before trusting it (Codex P2 on PR #202): replay from `open` with unique event ids, non-backward times and allowed transitions, and require the final event to match the declared state. Records with an unacted `author-resolved` state, duplicate ids, backward times, illegal steps or a state/history mismatch now refuse with `invalid-history` in both `applyDisposition` and `relateRerun`, so a fabricated resolution cannot be reported as historical fact. Spec 039 T011.
 - Add a pure disposition contract (`packages/core/src/review/disposition.ts`, 039 T011 / ADR 0020): one exact evidence reference (saved identity, finding/evidence ids, span and quote), an immutable owning report hash, and explicit author events for `open`, `ignored`, `author-resolved` and `reopen`. No state is inferred from source presence, model output or a clock; unknown fields, stale ref/report guards, duplicate event ids and backward event times refuse.
