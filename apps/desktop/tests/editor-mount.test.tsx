@@ -340,6 +340,139 @@ describe("mounted editor surface", () => {
     });
   });
 
+  test("each fast dictation refusal updates the same alert even when the wording repeats", async () => {
+    const mounted = mount();
+    const scope = testing.within(document.body);
+    const mic = scope.getByRole("button", { name: "Start dictation" });
+    const alert = scope.getByRole("alert");
+    expect(alert.textContent).toBe("");
+    const settings = mock(async () => ({ ok: false, error: { message: "Voice is unavailable in this fixture." } }));
+    Object.assign(window.studio, { voice: { settings } });
+    const mutations: MutationRecord[] = [];
+    const observer = new MutationObserver((records) => mutations.push(...records));
+    observer.observe(alert, { childList: true, subtree: true });
+    try {
+      await testing.act(async () => { testing.fireEvent.click(mic); });
+      const first = alert.firstChild;
+      expect(first?.textContent).toBe("Voice is unavailable in this fixture.");
+      await testing.act(async () => { testing.fireEvent.click(mic); });
+      expect(scope.getByRole("alert")).toBe(alert);
+      expect(alert.firstChild).not.toBe(first);
+      expect(alert.firstChild?.textContent).toBe(first?.textContent);
+      await testing.waitFor(() => {
+        expect(mutations.some(({ addedNodes }) => Array.from(addedNodes).some((node) => node === alert.firstChild))).toBe(true);
+      });
+      expect(settings).toHaveBeenCalledTimes(2);
+      expect(mounted.statuses.map(({ kind }) => kind)).toEqual(["saved"]);
+      expect(mounted.save).not.toHaveBeenCalled();
+      expect(mounted.setDraft).not.toHaveBeenCalled();
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  test("a matching armed dictation reports the held editor and replaces the range once writable", async () => {
+    const mounted = mount();
+    const scope = testing.within(document.body);
+    const editor = mounted.editor();
+    const handle = mountedHandle(mounted);
+    const initialStatus = handle.getStatus();
+    const start = CHAPTER.content.indexOf(PASSAGE);
+    const selection = { anchor: start, head: start + PASSAGE.length };
+    const transcript = "Fresh verse.\n\nAnother line.";
+    const transcribe = mock(async () => ({
+      ok: true, data: { status: "success", transcript: { text: transcript }, receipt: null }
+    }));
+    Object.assign(window.studio, { voice: {
+      settings: async () => ({ ok: true, data: {
+        transcription: { connectionId: "conn_meta000001", model: "muse-voice-transcribe-1.0" }
+      } }),
+      connections: async () => ({ ok: true, data: [{ id: "conn_meta000001", provider: "meta" }] }),
+      transcribe
+    } });
+    const mediaDescriptors = [
+      [navigator, "mediaDevices"], [globalThis, "MediaRecorder"], [globalThis, "AudioContext"]
+    ] as const;
+    const originals = mediaDescriptors.map(([target, key]) => Object.getOwnPropertyDescriptor(target, key));
+    class Recorder extends EventTarget {
+      static isTypeSupported() { return true; }
+      state = "inactive";
+      mimeType = "audio/webm";
+      start() { this.state = "recording"; }
+      stop() {
+        this.state = "inactive";
+        const data = new Blob([new Uint8Array([1])]);
+        this.dispatchEvent(Object.assign(new Event("dataavailable"), { data }));
+        this.dispatchEvent(new Event("stop"));
+      }
+    }
+    class Decoder {
+      async decodeAudioData() {
+        return { numberOfChannels: 1, length: 2, sampleRate: 16_000, getChannelData: () => new Float32Array([0.1, 0.2]) };
+      }
+      async close() {}
+    }
+    const replacements = [{ getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) }, Recorder, Decoder];
+    const release = Promise.withResolvers<void>();
+    const holding = handle.hold(() => release.promise);
+    const arm = async () => {
+      await testing.act(async () => { expect(editor.setSelection(selection)).toBe(true); });
+      const button = scope.getByRole("button", { name: "Replace selection" });
+      testing.fireEvent.click(button);
+      expect(button.getAttribute("aria-pressed")).toBe("true");
+      return button;
+    };
+    const dictate = async () => {
+      await testing.act(async () => { testing.fireEvent.click(scope.getByRole("button", { name: "Start dictation" })); });
+      await testing.act(async () => { testing.fireEvent.click(scope.getByRole("button", { name: "Stop dictation" })); });
+      await testing.waitFor(() => expect(scope.getByRole("button", { name: "Start dictation" })).toBeTruthy());
+    };
+    try {
+      mediaDescriptors.forEach(([target, key], index) => {
+        Object.defineProperty(target, key, { configurable: true, value: replacements[index] });
+      });
+      const replace = await arm();
+      const armed = editor.getSnapshot();
+      expect(armed.held).toBe(true);
+      expect(armed.selection).toEqual(selection);
+      await dictate();
+      expect(transcribe).toHaveBeenCalledTimes(1);
+      expect(editor.getSnapshot()).toMatchObject({ held: true, revision: armed.revision, selection });
+      expect(replace.getAttribute("aria-pressed")).toBe("false");
+      expect(scope.getByRole("alert").textContent).toBe(
+        "The transcript could not be inserted while the editor is busy. Dictate again when it is ready."
+      );
+
+      release.resolve();
+      await holding;
+      expect(editorText()).toBe(CHAPTER.content);
+      expect(handle.getStatus()).toBe(initialStatus);
+      expect(mounted.statuses).toEqual([initialStatus]);
+      expect(mounted.setDraft).not.toHaveBeenCalled();
+      expect(mounted.save).not.toHaveBeenCalled();
+
+      await arm();
+      expect(editor.getSnapshot().held).toBe(false);
+      await dictate();
+      expect(transcribe).toHaveBeenCalledTimes(2);
+      const expected = CHAPTER.content.slice(0, selection.anchor) + transcript + CHAPTER.content.slice(selection.head);
+      expect(editorText()).toBe(expected);
+      expect(scope.getByRole("alert").textContent).toBe("");
+      expect((await handle.flush()).kind).toBe("saved");
+      expect(mounted.save).toHaveBeenCalledWith({
+        bookId: BOOK, chapterId: CHAPTER_ID, content: expected, baseVersion: CHAPTER.version, baseHash: HASH
+      });
+    } finally {
+      release.resolve();
+      await holding;
+      mediaDescriptors.forEach(([target, key], index) => {
+        const original = originals[index];
+        if (original) Object.defineProperty(target, key, original);
+        else Reflect.deleteProperty(target, key);
+      });
+    }
+  });
+
   test("undo, redo and save commands delegate to the wrapper's one owner", async () => {
     const mounted = mount();
     const surface = mounted.surface();

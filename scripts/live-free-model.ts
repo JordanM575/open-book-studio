@@ -24,7 +24,7 @@ import {
   chooseFreeModel,
   classifyHttpResponse,
   classifyLiveError,
-  commitCost,
+  commitWithinCap,
   displayModelId,
   isFreeModel,
   liveTestsEnabled,
@@ -120,7 +120,26 @@ async function main(): Promise<number> {
     say(`[free] FAIL catalogue read: ${cls.message} → ${artifact}`);
     return 1;
   }
-  cap = commitCost(cap, 0);
+  // A read-only catalogue read costs nothing, but FR-020 checks the reported charge after the
+  // call too. Never silently clamp an overrun into a "within cap" result.
+  const posted = commitWithinCap(cap, 0);
+  if (posted.status === "blocked") {
+    const artifact = await writeArtifact(artifactRoot, {
+      provider: "openrouter",
+      providerName: "OpenRouter",
+      model: null,
+      errorClass: "provider",
+      providerCode: null,
+      latencyMs: Date.now() - started,
+      requestShape,
+      message: posted.reason,
+      httpStatus: response.status,
+      createdAt: new Date().toISOString()
+    });
+    say(`[free] FAIL spend cap: ${posted.reason} → ${artifact}`);
+    return 1;
+  }
+  cap = posted.cap;
 
   if (!response.ok) {
     const body = (await response.text().catch(() => "")).slice(0, 500);

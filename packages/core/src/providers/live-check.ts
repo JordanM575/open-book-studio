@@ -184,6 +184,35 @@ export function commitCost(cap: SpendCap, actualCents: number): SpendCap {
   return { capCents: cap.capCents, spentCents: cap.spentCents + safe };
 }
 
+/**
+ * The result of posting a completed call's actual cost to the run's ledger. `blocked` means the
+ * reported charge would cross the ceiling: the ledger is left at its previous value and the caller
+ * must report the breach instead of quietly claiming the run stayed inside the cap.
+ */
+export type CostCommit =
+  | { readonly status: "committed"; readonly cap: SpendCap }
+  | { readonly status: "blocked"; readonly cap: SpendCap; readonly reason: string };
+
+/**
+ * FR-020 hard stop at the other end of the ledger. `admitRequest` bounds what may be *started*;
+ * this checks what the provider actually reported *after* the call. A charge above the bound cannot
+ * be un-spent, so the honest response is a refusal to record success and a plain reason — never a
+ * silent clamp, which would make the ledger lie about spend. A zero-cost read-only call keeps a zero
+ * cap usable, and negative/non-finite reports are treated as zero (see `commitCost`).
+ */
+export function commitWithinCap(cap: SpendCap, actualCents: number): CostCommit {
+  const safe = Number.isFinite(actualCents) && actualCents > 0 ? actualCents : 0;
+  const total = cap.spentCents + safe;
+  if (total > cap.capCents) {
+    return {
+      status: "blocked",
+      cap,
+      reason: `reported cost ${total}c would exceed the ${cap.capCents}c spend cap; the cap was breached by a completed call`
+    };
+  }
+  return { status: "committed", cap: { capCents: cap.capCents, spentCents: total } };
+}
+
 /* ------------------------------------------------------------- request shape */
 
 const SECRET_HEADERS = /^(authorization|proxy-authorization|x-api-key|x-goog-api-key|api-key)$/i;
