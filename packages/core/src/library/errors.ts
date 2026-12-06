@@ -5,6 +5,9 @@
  */
 export type LibraryErrorCode = "not-found" | "invalid" | "format" | "newer-schema" | "io";
 
+export const INCOMPLETE_CHAPTER_CHARACTER =
+  "The chapter contains an incomplete character. Replace it or undo the edit to save your changes.";
+
 export class LibraryError extends Error {
   constructor(
     readonly code: LibraryErrorCode,

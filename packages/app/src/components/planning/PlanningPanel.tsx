@@ -76,7 +76,7 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
   return <section aria-label="Book planning" className="glass mb-4 rounded-[var(--corner-lg)] p-3 space-y-3 [&_button]:min-h-11 [&_button]:min-w-11">
     <div className="flex flex-wrap gap-2">
       <Button variant="secondary" disabled={!api} onClick={() => open({ kind: "goal" })}>Set saved-word goal</Button>
-      <Button variant="secondary" disabled={!api} onClick={() => setExpanded((value) => !value)}>World details</Button>
+      <Button variant="secondary" disabled={!api} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>World details</Button>
       <Button variant="secondary" disabled={!api} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>Story planning</Button>
       <Button variant="ghost" disabled={!api} onClick={() => setRevision((value) => value + 1)}>Refresh planning</Button>
     </div>

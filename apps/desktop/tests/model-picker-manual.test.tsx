@@ -2,7 +2,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import React from "react";
 import { manualModel } from "@ai-book-studio/core/providers/manual";
-import { bookSchema, type BookMeta } from "@ai-book-studio/core/schema";
+import { bookSchema, type BookChanges, type BookMeta } from "@ai-book-studio/core/schema";
 import { mountDom, unmountDom } from "./support/dom";
 
 let testing!: typeof import("@testing-library/react/pure");
@@ -40,7 +40,8 @@ const LISTED = {
 interface Options {
   models?: () => Promise<unknown>;
   addModel?: (connectionId: string, modelId: string) => Promise<unknown>;
-  edit?: (bookId: string, changes: Record<string, { to: unknown }>) => Promise<unknown>;
+  edit?: (bookId: string, changes: BookChanges) => Promise<unknown>;
+  book?: BookMeta;
   platform?: string;
 }
 
@@ -51,14 +52,18 @@ function mockStudio(options: Options = {}) {
   const models = mock(options.models ?? (async () => ({ ok: true, data: { models: [LISTED], fetchedAt: NOW } })));
   const edit = mock(
     options.edit ??
-      (async (_bookId: string, changes: Record<string, { to: unknown }>) => ({
+    (async (_bookId: string, changes: BookChanges) => ({
         ok: true,
         data: {
           status: "saved",
-          book: { ...BOOK, ...Object.fromEntries(Object.entries(changes).map(([key, change]) => [key, change.to])) }
+          book: {
+            ...(options.book ?? BOOK),
+            ...Object.fromEntries(Object.entries(changes).flatMap(([key, change]) => change ? [[key, change.to]] : []))
+          }
         }
       }))
   );
+  const update = mock(() => Promise.reject(new Error("Unexpected book update")));
   (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
     platform: options.platform ?? "darwin",
     providers: {
@@ -67,9 +72,9 @@ function mockStudio(options: Options = {}) {
       addModel
     },
     connections: { list: mock(async () => ({ ok: true, data: [META] })) },
-    books: { edit }
+    books: { edit, update }
   };
-  return { addModel, models, edit };
+  return { addModel, models, edit, update };
 }
 
 function renderPicker() {
@@ -89,6 +94,88 @@ async function enterId(view: ReturnType<typeof testing.within>, id: string): Pro
     testing.fireEvent.click(view.getByTestId("manual-model-add"));
   });
 }
+
+describe("model picker catalogue prices", () => {
+  const outputOnly = {
+    ...LISTED,
+    id: "output-only",
+    name: "Output-only model",
+    inputPricePerMillion: null,
+    outputPricePerMillion: 4.5
+  };
+
+  const cases = [
+    { label: "both unknown", input: null, output: null, price: "Price not reported" },
+    { label: "input only", input: 1.25, output: null, price: "Input: USD 1.25 per million tokens · Output: Unknown" },
+    { label: "output only", input: null, output: 4.5, price: "Input: Unknown · Output: USD 4.5 per million tokens" },
+    {
+      label: "published zero and a small positive rate",
+      input: 0,
+      output: 0.004,
+      price: "Input: USD 0 per million tokens · Output: USD 0.004 per million tokens"
+    },
+    { label: "both known", input: 1, output: 2, price: "Input: USD 1 per million tokens · Output: USD 2 per million tokens" }
+  ];
+
+  test.each(cases)("shows $label in the row and its accessible name", async ({ input, output, price }) => {
+    const model = { ...LISTED, inputPricePerMillion: input, outputPricePerMillion: output };
+    mockStudio({ models: async () => ({ ok: true, data: { models: [model], fetchedAt: NOW } }) });
+    const { view } = renderPicker();
+    await view.findByText(model.name);
+    const dialog = testing.within(view.getByRole("dialog", { name: "Model for this book" }));
+    const row = button(dialog, model.name);
+    const visible = `64k context · ${price}`;
+    const name = `${model.name} ${visible} Uses tools · No pictures`;
+    expect({
+      visible: testing.within(row).getByText(/^64k context · /).textContent,
+      accessibleName: dialog.queryByRole("button", { name }) === row ? name : null
+    }).toEqual({ visible, accessibleName: name });
+  });
+
+  test.each(["book", "turn"] as const)("chooses a different listed model for this %s", async (mode) => {
+    const book: BookMeta = {
+      ...BOOK,
+      defaultProvider: "meta",
+      defaultConnectionId: META.id,
+      defaultModelId: LISTED.id
+    };
+    const { edit, update, addModel } = mockStudio({
+      book,
+      models: async () => ({ ok: true, data: { models: [LISTED, outputOnly], fetchedAt: NOW } })
+    });
+    const onClose = mock(() => {});
+    const onSaved = mock((_book: BookMeta) => {});
+    const onPick = mock((_choice: { connectionId: string; modelId: string }) => {});
+    const callbacks = mode === "book" ? { onSaved } : { onPick };
+    const view = testing.render(React.createElement(ModelPickerDialog, { open: true, book, onClose, ...callbacks }));
+    const dialog = testing.within(await view.findByRole("dialog", { name: `Model for this ${mode}` }));
+    testing.fireEvent.click(await dialog.findByRole("button", { name: /^Output-only model / }));
+    const confirm = mode === "book" ? "Use this model" : "Use for this turn";
+    testing.fireEvent.click(dialog.getByRole("button", { name: confirm }));
+    await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+
+    if (mode === "book") {
+      expect(edit.mock.calls).toEqual([
+        [
+          book.id,
+          {
+            defaultProvider: { from: "meta", to: "meta" },
+            defaultConnectionId: { from: META.id, to: META.id },
+            defaultModelId: { from: LISTED.id, to: outputOnly.id }
+          }
+        ]
+      ]);
+      expect(onSaved.mock.calls).toEqual([[{ ...book, defaultModelId: outputOnly.id }]]);
+      expect(onPick.mock.calls).toEqual([]);
+    } else {
+      expect(onPick.mock.calls).toEqual([[{ connectionId: META.id, modelId: outputOnly.id }]]);
+      expect(edit.mock.calls).toEqual([]);
+      expect(onSaved.mock.calls).toEqual([]);
+    }
+    expect(update.mock.calls).toEqual([]);
+    expect(addModel.mock.calls).toEqual([]);
+  });
+});
 
 describe("entering a model id by hand", () => {
   test("the listed path is unchanged until the author asks, then an unknown model shows what is not reported", async () => {

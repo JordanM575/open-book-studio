@@ -13,6 +13,7 @@ import {
   LegacyImportError,
   legacyImageSchema,
   parseLegacyExport,
+  unsupportedLegacyData,
   type LegacyBook,
   type LegacyImagePage,
   type LegacyImportReport
@@ -237,7 +238,9 @@ function exportFrom(raw: unknown): unknown {
 }
 
 export async function importLegacyBackup(library: Library, raw: unknown): Promise<LegacyImportReport> {
-  const parsed = parseLegacyExport(exportFrom(raw));
+  const exported = exportFrom(raw);
+  const parsed = parseLegacyExport(exported);
+  const unsupported = unsupportedLegacyData(exported);
   const books: LegacyImportReport["books"] = [];
   const recognised: LegacyImportReport["recognised"] = [];
   const warnings: string[] = [];
@@ -355,5 +358,12 @@ export async function importLegacyBackup(library: Library, raw: unknown): Promis
   if (changed) {
     await writeMigrationRecord(library, record.entries);
   }
-  return { imported: books.length, books, recognised, warnings };
+  return {
+    imported: books.length,
+    books,
+    recognised,
+    warnings,
+    notImported: unsupported.notImported,
+    oldModelId: unsupported.oldModelId
+  };
 }

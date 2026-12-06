@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { buildFailureArtifact } from "../packages/core/src/providers/live-check";
 
@@ -28,5 +28,9 @@ export async function writeLiveFailureArtifact(
   await mkdir(dir, { recursive: true });
   const file = join(dir, safeArtifactName(fileName));
   await writeFile(file, `${JSON.stringify(artifact, null, 2)}\n`, { mode: LIVE_ARTIFACT_MODE });
+  // writeFile's mode applies only on creation; an existing artifact may be world-readable.
+  if (process.platform !== "win32") {
+    await chmod(file, LIVE_ARTIFACT_MODE);
+  }
   return file;
 }
