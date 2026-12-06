@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Model picker prices
+
+- Show the input and output rates independently in the book and turn model pickers. A missing rate reads “Unknown” beside the published rate, and a published zero remains distinct from a small positive price. When both rates are missing, the picker says “Price not reported.” Spec 011 FR-033 and T030.
+
 ### Saved illustrations
 - Keep the keyboard focus outline fully visible at the edges of the saved illustration gallery by drawing it inside each saved image button.
 
