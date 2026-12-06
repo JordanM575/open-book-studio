@@ -115,11 +115,19 @@ T001 was reconciled and recorded 2026-11-20.
 
 ## Inline, retained and whole-book follow-through — ADR 0020
 
-- [ ] T010 Correct and independently re-review the existing scoped core/UI boundary findings before integration.
+- [x] T010 Correct and independently re-review the existing scoped core/UI boundary findings before integration.
   - Coordinator correction covers registered-envelope evidence, plain/lossless input and canonical
     data, strict current facts, malformed-Unicode overflow, sparse terms, malformed callback reasons
     and same-view cancellation ownership. Focused regression files accompany the change; fresh
     independent exact-head review and mounted/runtime gates remain required.
+  Completed 2026-12-07: two consecutive independent clean reviews of the scoped core/UI boundary at
+  `3e40485cfd6d06908a042d22f5c286aa93f9690c` accepted the correction (308 focused tests green);
+  full verify+coverage ran on the identical tree. Close-out slice: a nullish or otherwise
+  non-literal `onStop` outcome in `ReaderReviewPanel` no longer maps to the success copy via a
+  request-based fallback; it fails closed to the existing unconfirmed copy, consistent with
+  unknown strings. Regression tests cover unknown-string and null/undefined outcomes; the
+  stopped/not-started tests pass unchanged. No built-app, live-provider, packaged-app or device
+  claim is made here; those stay with T009/T019.
 - [ ] T011 Add shared exact-source/evidence identity, complete overlap index, disposition and rerun relations.
   - Partial evidence: `packages/core/src/review/shared-verifier.ts` with
     `packages/core/tests/review/shared-verifier.test.ts` verifies one saved-chapter

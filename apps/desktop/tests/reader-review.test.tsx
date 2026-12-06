@@ -714,6 +714,38 @@ describe("provider-named start and truthful stop states", () => {
     expect(onStart).toHaveBeenCalledTimes(1);
   });
 
+  test("an unknown onStop outcome fails closed to the unconfirmed copy without claiming success", async () => {
+    const value = await envelope();
+    const pending = deferred<StartOutcome>();
+    const onStart = mock(() => pending.promise);
+    const onStop = mock(async () => "stopped-late" as unknown as "stopped");
+    render(value, { onStart, onStop });
+    await disclose();
+    click("Start with Synthetic provider");
+    await testing.waitFor(() => expect(statusText()).toContain("Review in progress"));
+    click("Stop review");
+    await testing.waitFor(() => expect(statusText()).toContain("Stop could not be confirmed · Incomplete"));
+    expect(statusText()).not.toContain("Review stopped");
+    expect(statusText()).not.toContain("No provider request started");
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([null, undefined] as const)("a nullish onStop outcome (%s) fails closed to the unconfirmed copy", async (outcome) => {
+    const value = await envelope();
+    const pending = deferred<StartOutcome>();
+    const onStart = mock(() => pending.promise);
+    const onStop = mock(async () => outcome as unknown as "stopped");
+    render(value, { onStart, onStop });
+    await disclose();
+    click("Start with Synthetic provider");
+    await testing.waitFor(() => expect(statusText()).toContain("Review in progress"));
+    click("Stop review");
+    await testing.waitFor(() => expect(statusText()).toContain("Stop could not be confirmed · Incomplete"));
+    expect(statusText()).not.toContain("Review stopped");
+    expect(statusText()).not.toContain("No provider request started");
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
   test("a host-stopped outcome is not a completed run", async () => {
     const value = await envelope();
     render(value, { onStart: async () => ({ kind: "stopped" }) });

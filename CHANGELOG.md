@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Reader review truthful stop outcomes
+- Fail a Reader Review stop closed when the host's `onStop` outcome is not an exact `stopped` or `not-started` literal (Spec 039 T010): `ReaderReviewPanel` no longer maps a nullish outcome to the success copy via a request-based fallback, so null, undefined and unknown strings all render the existing unconfirmed copy, consistent with the unknown-string path. A producer audit confirmed no legitimate `onStop`/`stopReview` path returns nullish to mean success. No other panel behavior changed.
+- Cover the fail-closed mapping in `apps/desktop/tests/reader-review.test.tsx`: an unknown-string outcome and null/undefined outcomes each render the unconfirmed copy with no success claim; the existing stopped/not-started tests pass unchanged.
+- Close Spec 039 T010: two consecutive independent clean reviews of the scoped core/UI boundary at `3e40485` (308 focused tests), full verify+coverage on the identical tree. No built-app, live-provider, packaged-app or device claim.
+
 ### Review campaign trash version guard
 - Refuse to trash a campaign file this build cannot read (Spec 039 T014): `trashCampaign` pre-reads the occupant's `schemaVersion` through the existing bounded record reader, and a valid occupant with `schemaVersion > 1` refuses `newer-schema` with the file untouched, so a valid schema-2 manifest is never split from its segments and intents. Anything else — valid schema 1, corrupt or unparseable — trashes raw exactly as before, preserving the only removal path for corrupt campaigns. No schema, codec, IPC, UI or disposition change; T014 stays open behind the T010 gate.
 - Cover the dispatch in `packages/core/tests/review/record-store.test.ts`: a schema-2 occupant refuses trash with bytes unchanged and nothing in trash; corrupt and torn occupants trash raw with restore refusing at decode; a string `schemaVersion` is not newer-schema; and a schema-2 occupant refuses `saveCampaign` with both absent and recorded bases while keeping no conflict copy.

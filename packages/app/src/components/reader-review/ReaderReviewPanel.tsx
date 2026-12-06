@@ -101,11 +101,11 @@ function ReaderReviewSession(props: ReaderReviewProps) {
     if (!operation) return Promise.resolve("stopped");
     const notice = { message: operation.requestId ? stopRequestedCopy : cancelCopy };
     cancellation.current = notice;
-    const fallback: ReaderReviewStopResult = operation.requestId ? "stopped" : "not-started";
     let result: Promise<ReaderReviewStopResult>;
     try {
       result = Promise.resolve(operation.stop({ requestId: operation.requestId })).then(
-        (outcome) => outcome ?? fallback,
+        // Only exact literals confirm a stop; nullish or unknown outcomes fail closed to unconfirmed.
+        (outcome) => outcome === "stopped" || outcome === "not-started" ? outcome : "unconfirmed",
         () => "unconfirmed" as const
       );
     } catch { result = Promise.resolve("unconfirmed"); }
