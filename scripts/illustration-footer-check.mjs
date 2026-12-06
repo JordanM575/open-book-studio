@@ -453,6 +453,9 @@ async function computeDriverInlineHashes(browser) {
   cdp.on("Debugger.scriptParsed", (e) => parsed.push(e));
   await cdp.send("Debugger.enable");
   await page.goto("about:blank"); await page.evaluate(() => 1);
+  await page.waitForFunction(() => true).catch(() => {});
+  await page.locator("body").evaluate(() => 1).catch(() => {});
+  await page.keyboard.press("Tab").catch(() => {});
   await page.waitForTimeout(250);
   const hashes = new Set();
   for (const script of parsed) {
