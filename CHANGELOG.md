@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Verification scratch directory
+- Give the `bun run verify` test gate its own owned scratch directory under `~/.open-book-studio/verify-tmp`, removed when the run ends. Synthetic many-file fixtures no longer fail with `EDQUOT` on a quota-limited system `/tmp` unless the host cannot create the scratch at all, in which case the inherited `TMPDIR` is kept and the gate reports its real result. No assertion, timeout, quarantine entry or runtime budget changed. Spec 012 T004/T029.
+- Cover the scratch root helper's path and purity in `apps/desktop/tests/verify-gates.test.ts`, and record the behaviour in `docs/TESTING.md`.
+
 ### Earlier-studio import report
 - Name the old data that does not survive an import: `unsupportedLegacyData` in `packages/core/src/legacy.ts` detects checkpoints, undo history, tour progress, storage relief markers and provider keys in the source and returns author-facing "not carried across" sentences plus any old model id. It reads only and never selects or calls a model.
 - Add `notImported` and `oldModelId` to `LegacyImportReport`. The importer reports an old model id for visibility and keeps the book's `defaultModelId`, `defaultProvider` and `defaultConnectionId` unset, so no unavailable model or key is adopted. Spec 003 T026/T027, FR-026/FR-027.
