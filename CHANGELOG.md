@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Legacy backup identity
+- Require the old app's marker and schema version on every legacy import input before its shape is recognised or any book is mapped (spec 003 T002, FR-002). A marker-less or empty-marker file, a non-string marker, another app's marker, and a missing, non-integer, zero, negative or newer version now refuse with a plain reason instead of being accepted by implication. The three real export shapes still work when both fields are present.
+- Add pure parser tests for all three shapes, every refusal reason, check order, and a frozen input that parsing leaves untouched; extend the desktop import test so an unmarked or unversioned file writes zero books.
+
 ### Exact suggestion contract
 - Add a pure one-suggestion contract (`packages/core/src/review/suggestion.ts`, 039 T016 / 002 FR-012, ADR 0020): prepare binds one exact verified inline span to a literal before/after preview and a checked-edit intent with `baseVersion`/`baseHash`. It refuses stale saved facts, dirty/pending/composing/held sources, malformed or surrogate-splitting bounds, a quote that is not the exact bytes at those offsets, a second identical quote, and a foreign evidence key. No quote search, paste normalisation, clock, provider, IPC or writer is involved.
 - Settle only caller-proven outcomes: an exact saved body with a forward version and new hash reports `saved`; a failed review-state write after a saved body reports `saved-review-state-not-saved`; conflict, uncertain and failed writes keep `claim: "none"` and the draft retained; a repeated use key refuses `duplicate-apply`. Malformed previews/outcomes refuse without claiming a write. This is a source/test-level pure slice; host mounting, one in-editor undo unit, durable undo and independent review stay separate and T016 stays unchecked.
