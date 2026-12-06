@@ -693,6 +693,12 @@ async function runDesktopCase({ scratch }) {
     // retired document, and the proof below sees only the reloaded app document.
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.waitForSelector('[data-testid="library-view"]', { timeout: 15_000 });
+    // Seeding images on disk is an external change; the library may report it before opening.
+    const driftDone = page.getByTestId("drift-done");
+    if (await driftDone.waitFor({ timeout: 3000 }).then(() => true).catch(() => false)) {
+      await driftDone.click();
+      await driftDone.waitFor({ state: "detached", timeout: 10_000 }).catch(() => {});
+    }
     await page.click('[data-testid="book-card"]');
     await page.waitForSelector('[data-testid="workspace-view"]');
     await openChapterInWorkspace(page);
