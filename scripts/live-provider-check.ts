@@ -26,7 +26,7 @@ import {
   cheapestReadOnlyRequest,
   classifyHttpResponse,
   classifyLiveError,
-  commitCost,
+  commitWithinCap,
   liveTestsEnabled,
   newSpendCap,
   parseSpendCapCents,
@@ -126,9 +126,17 @@ async function main(): Promise<number> {
       const latencyMs = Date.now() - started;
 
       if (response.ok) {
-        cap = commitCost(cap, 0); // read-only call, no charge
-        // A catalogue read proves reachability, not that the key would be accepted for a turn (D-208).
-        results.push({ provider, providerName, outcome: "ok", detail: `catalogue reachable in ${latencyMs}ms`, latencyMs });
+        // FR-020 covers the completed call as well as the admission decision. A zero-cost catalogue
+        // read cannot breach the cap, but post through the checked ledger so it never claims success
+        // on a reported overrun.
+        const posted = commitWithinCap(cap, 0);
+        if (posted.status === "blocked") {
+          results.push({ provider, providerName, outcome: "blocked", detail: `spend cap ${cap.capCents}c: ${posted.reason}`, latencyMs });
+        } else {
+          cap = posted.cap;
+          // A catalogue read proves reachability, not that the key would be accepted for a turn (D-208).
+          results.push({ provider, providerName, outcome: "ok", detail: `catalogue reachable in ${latencyMs}ms`, latencyMs });
+        }
       } else {
         const body = await response.text().catch(() => ""); // inspected for class, never printed or kept
         const retryAfterSeconds = parseRetryAfter(response.headers.get("retry-after"));

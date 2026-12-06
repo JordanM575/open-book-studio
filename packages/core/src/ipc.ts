@@ -40,6 +40,7 @@ import type {
 import type {
   HistoryCaptureInput,
   HistoryComparison,
+  HistoryDeleteInput,
   HistoryListing,
   HistoryReadInput,
   HistoryScope,
@@ -258,7 +259,9 @@ export const IPC = {
     /** Open one history record by its stored file name. */
     read: "history:read",
     /** Compare one snapshot with the current saved chapter. */
-    compare: "history:compare"
+    compare: "history:compare",
+    /** Move one named history record to this book's recoverable trash. */
+    delete: "history:delete"
   },
   chapters: {
     create: "chapters:create",
@@ -800,7 +803,8 @@ export interface StudioApi {
   };
   /**
    * Saved chapter history. Absent where the host does not expose it.
-   * Capture, list, open, and compare only: restore, undo, reconcile, and delete stay off this surface.
+   * Restore, undo and reconcile stay off this surface. Deletion is optional: a host with no
+   * recoverable-trash channel omits it and the interface says so instead of offering a control.
    * A record is named by the stored history file name, never by a host path.
    */
   history?: {
@@ -812,6 +816,8 @@ export interface StudioApi {
     read(input: HistoryReadInput): Promise<Result<StoredHistoryRecord>>;
     /** Compare one snapshot with the current saved chapter, not with an editor draft. */
     compare(input: HistoryReadInput): Promise<Result<HistoryComparison>>;
+    /** Move a listed record to recoverable trash; intents and their dependencies are kept. */
+    delete?(input: HistoryDeleteInput): Promise<Result<{ trashedAt: string }>>;
   };
   chapters: {
     create(bookId: string, input: { title?: string }): Promise<Result<Chapter>>;
