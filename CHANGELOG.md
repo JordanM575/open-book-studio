@@ -11,6 +11,9 @@ Update the `Unreleased` section before every commit.
 
 - Show the input and output rates independently in the book and turn model pickers. A missing rate reads “Unknown” beside the published rate, and a published zero remains distinct from a small positive price. When both rates are missing, the picker says “Price not reported.” Spec 011 FR-033 and T030.
 
+### Saved illustrations
+- Keep the keyboard focus outline fully visible at the edges of the saved illustration gallery by drawing it inside each saved image button.
+
 ### Chapter title keyboard focus
 - Show the keyboard focus outline inside the chapter title field so it stays visible where the manuscript pane clips its lower edge. Spec 002 FR-070.
 
