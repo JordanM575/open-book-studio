@@ -15,9 +15,8 @@ import { LibraryError } from "./library/errors";
  *
  * It follows the Word export: a title page, the front matter, then each chapter in reading order
  * with the book's manuscript settings and the chapter's illustration after its text, then the back
- * matter. A book without matter gets exactly the document it always got. The markup is also
- * well-formed XHTML, so the EPUB can use the same pieces. Every piece of author text is escaped,
- * and nothing depends on the clock, so the same book always gives the same document.
+ * matter. The well-formed XHTML can also be used in EPUB. Author text is escaped and the
+ * same book always gives the same document.
  */
 
 const LINE_HEIGHT: Record<ManuscriptSettings["lineSpacing"], string> = {
@@ -40,16 +39,22 @@ const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
 /** Half of a surrogate pair on its own, which no encoder can write. It becomes U+FFFD. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-/** Author text, safe inside an element or a quoted attribute in both HTML and XHTML. */
-export function escapeText(text: string): string {
+function sanitizeText(text: string): string {
+  return text.replace(LONE_SURROGATE, "�").replace(XML_INVALID, "");
+}
+
+function escapeMarkup(text: string): string {
   return text
-    .replace(LONE_SURROGATE, "�")
-    .replace(XML_INVALID, "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+/** Author text, safe inside an element or a quoted attribute in HTML and XHTML. */
+export function escapeText(text: string): string {
+  return escapeMarkup(sanitizeText(text));
 }
 
 export function readingOrder(detail: BookDetail): Chapter[] {
@@ -111,21 +116,51 @@ export function matterCss(): string {
   ].join("\n");
 }
 
-/**
- * The chapter body, one paragraph per line as in the Word export. A blank line keeps its height,
- * so stanza gaps survive. The final newline every chapter file ends with is not a blank line.
- */
-export function chapterParagraphs(content: string): string {
+function manuscriptLines(content: string): string[] {
   const body = content.replace(/\r\n/g, "\n");
-  if (!body.trim()) return "";
-  return body
-    .replace(/\n$/, "")
-    .split("\n")
-    .map((line) => {
-      const text = line.trimEnd();
-      return text.trim() ? `<p>${escapeText(text)}</p>` : `<p class="blank">&#160;</p>`;
-    })
-    .join("\n");
+  return body.trim() ? body.replace(/\n$/, "").split("\n") : [];
+}
+
+function paragraph(line: string): string {
+  const text = line.trimEnd();
+  return text.trim() ? `<p>${escapeText(text)}</p>` : `<p class="blank">&#160;</p>`;
+}
+
+/** One paragraph per line, with blank paragraphs for stanza gaps. */
+export function chapterParagraphs(content: string): string {
+  return manuscriptLines(content).map(paragraph).join("\n");
+}
+
+/** Section headings and literal fences in a saved PDF or EPUB chapter (D-209). */
+export function chapterBody(content: string, chapterRank: 1 | 2, preserveLineBreaks: boolean): string {
+  const whitespace = preserveLineBreaks ? "pre-wrap" : "normal";
+  let openingRun: string | undefined;
+  return manuscriptLines(content).map((line) => {
+    const fence = /^( {0,3})(\\*)(`{3,}|~{3,})([^\n]*)$/.exec(line);
+    if (fence) {
+      const [, indent = "", escapes, run = "", rest = ""] = fence;
+      if (openingRun) {
+        if (!escapes && run[0] === openingRun[0] && run.length >= openingRun.length && /^[ \t]*$/.test(rest)) {
+          openingRun = undefined;
+        }
+      } else if (run[0] === "~" || !rest.includes("`")) {
+        if (escapes) return paragraph(indent + line.slice(indent.length + 1));
+        openingRun = run;
+      }
+      return paragraph(line);
+    }
+    if (openingRun) return paragraph(line);
+
+    const heading = /^(\\*)(#{1,6})[ \t]+([^\n]*)$/.exec(line);
+    if (!heading) return paragraph(line);
+    const [, escapes, hashes = "", rawLabel = ""] = heading;
+    const label = sanitizeText(rawLabel).replace(/^[ \t]+|[ \t]+$/g, "");
+    if (!label) return paragraph(line);
+    if (escapes) return paragraph(line.slice(1));
+
+    const tag = `h${Math.min(6, chapterRank + hashes.length)}`;
+    return `<${tag} style="font-weight: bold; white-space: ${whitespace};">${escapeMarkup(label)}</${tag}>`;
+  }).join("\n");
 }
 
 /** The Word export's picture box: the image scaled to fit 480 by 640 pixels. */
@@ -228,7 +263,7 @@ export function buildManuscriptHtml(detail: BookDetail, illustrations: Map<strin
       [
         `<section class="chapter" id="chapter-${index + 1}">`,
         `<h2 class="chapter-title">${escapeText(heading)}</h2>`,
-        chapterParagraphs(chapter.content),
+        chapterBody(chapter.content, 2, settings.preserveLineBreaks),
         image ? illustrationFigure(image, dataUri(image), heading) : "",
         `</section>`
       ]
