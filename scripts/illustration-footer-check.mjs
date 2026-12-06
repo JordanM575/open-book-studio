@@ -347,6 +347,7 @@ async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPa
     const cssResults = []; const seenSheets = new Set();
     for (const header of sheets) {
       const sheetUrl = header.sourceURL || header.url;
+      if (header.frameId && header.frameId !== frameId) continue;
       if (!sheetUrl || seenSheets.has(header.styleSheetId)) continue;
       let key; try { key = resolveKey(sheetUrl); } catch { continue; }
       if (!key.endsWith(".css")) continue;
