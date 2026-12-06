@@ -124,9 +124,14 @@ T001 was reconciled and recorded 2026-11-20.
   - Partial evidence: `packages/core/src/review/shared-verifier.ts` with
     `packages/core/tests/review/shared-verifier.test.ts` verifies one saved-chapter
     snapshot from raw bytes/text, reuses the accepted envelope/citation/overlap
-    contracts and returns a frozen inline layer or a bounded refusal. Disposition and
-    rerun relations, host mounting/export and independent review remain open, so this
-    task stays unchecked. 038 T022 remains unchecked.
+    contracts and returns a frozen inline layer or a bounded refusal. A further pure slice added
+    `packages/core/src/review/disposition.ts`: exact evidence identity and an owning report hash bind
+    an explicitly authored disposition (`open`/`ignored`/`author-resolved`/`reopen`) with event history,
+    and `relateRerun` requires the exact prior citation and a new run id while starting the new finding
+    `open` with no inherited disposition; same-source variation cannot claim improvement and a changed
+    source cannot relocate a disposition by quote search. The checked FORMAT schemas/writers of T014/T015,
+    host mounting/export and independent review remain open, so this task stays unchecked.
+    038 T022 remains unchecked.
 - [ ] T012 Implement a minimal CodeMirror plain-text surface/current-source handle with the existing one
   undo owner; prove canonical roundtrip, no writes on navigation, IME/paste/voice and save fidelity.
   - November 8: the accepted surface is now mounted inside `ManuscriptEditor` with the wrapper's one
@@ -146,6 +151,13 @@ T001 was reconciled and recorded 2026-11-20.
   review is claimed, and T015 stays unchecked for the remaining work.
 - [ ] T016 Add one exact suggestion preview/apply, isolated undo, checked save and truthful receipt;
   composition/dirty/source-change/conflict/duplicate application cannot bypass the writer.
+  Source/test-level slice: `packages/core/src/review/suggestion.ts` prepares one exact verified
+  span as a literal before/after preview plus a checked edit intent, refuses stale or dirty source
+  facts and ambiguous quotes, and guards reuse of a settled key. An identical resulting body
+  refuses with `no-change` before an edit intent is issued. A previously supplied equal-body
+  preview also refuses a success-like settlement without claiming a save. This task stays unchecked
+  for mounted Preview/Apply, the clean-source recheck, checked publication evidence, one in-editor
+  undo unit, persistence, durable undo, author-facing refusal copy and independent mounted review.
 - [ ] T017 Add a pure all-range campaign planner, versioned source/category union coverage, boundary and
   attributed synthesis stages; test 70k/250k/oversized chapters under all per-request bounds.
   - November 8, W10 v19: new pure `review/campaign-planner.ts` and `campaign-coverage.ts` implement

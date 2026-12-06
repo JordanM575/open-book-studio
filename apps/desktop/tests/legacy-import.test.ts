@@ -150,13 +150,29 @@ describe("legacy import", () => {
 
   test("accepts a bare library state and rejects another app", async () => {
     const library = await fixture();
-    const state = { books: [{ title: "Bare", manuscript: "Text." }] };
+    const state = { app: "moms-ai-book-studio", version: 1, books: [{ title: "Bare", manuscript: "Text." }] };
     const report = await importLegacyBackup(library, state);
     expect(report.imported).toBe(1);
 
     await expect(
       importLegacyBackup(library, { app: "another-app", version: 1, books: [] })
     ).rejects.toThrow(/another app/i);
+  });
+
+  test("refuses an unmarked file before writing anything to the library", async () => {
+    const library = await fixture();
+    await expect(importLegacyBackup(library, { books: [{ title: "Unmarked", manuscript: "Text." }] })).rejects.toThrow(
+      /no recognised old-app marker/i
+    );
+    expect(await library.listBooks()).toEqual([]);
+  });
+
+  test("refuses a backup with no schema version before writing anything", async () => {
+    const library = await fixture();
+    await expect(importLegacyBackup(library, { app: "moms-ai-book-studio", books: [] })).rejects.toThrow(
+      /no recognised schema version/i
+    );
+    expect(await library.listBooks()).toEqual([]);
   });
 
   test("a second run over the same export creates nothing and names what it recognised", async () => {

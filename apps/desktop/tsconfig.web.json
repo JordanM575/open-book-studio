@@ -44,6 +44,7 @@
     "tests/manual-planning.test.tsx",
     "tests/settings-status.test.tsx",
     "tests/voice-settings.test.tsx",
+    "tests/read-aloud-options.test.tsx",
     "tests/dictation-hook.test.ts",
     "tests/ambient-panel.test.ts",
     "tests/voice-cancel-journey.test.tsx",

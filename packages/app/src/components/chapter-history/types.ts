@@ -30,6 +30,8 @@ export interface ChapterHistoryApi {
   read: (target: ChapterHistoryTarget, input: HistoryReadInput) => Promise<StoredHistoryRecord>;
   compare: (target: ChapterHistoryTarget, input: HistoryReadInput) => Promise<HistoryComparison>;
   capture: (target: ChapterHistoryTarget, input: HistoryCaptureInput) => Promise<StoredHistoryRecord>;
+  /** Absent when the host has no recoverable-trash channel; the dialog then offers no control. */
+  delete?: (target: ChapterHistoryTarget, input: { fileName: string; hash: string }) => Promise<{ trashedAt: string }>;
 }
 
 export interface ChapterHistoryDialogProps {
