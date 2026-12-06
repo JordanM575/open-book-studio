@@ -274,7 +274,7 @@ function assertGeometry(geo, expectedRows) {
 
 /* ------------------------------------------------------------ CDP provenance */
 
-async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPath }) {
+async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPath, driverInlineHashes = new Set() }) {
   const cdp = await page.context().newCDPSession(page);
   const contexts = new Map(); const documents = []; const sheets = [];
   cdp.on("Runtime.executionContextCreated", ({ context }) => contexts.set(context.id, { context, scripts: [] }));
@@ -329,7 +329,7 @@ async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPa
     for (const resource of frameTree.resources ?? []) if (resource.type === "Script") expectedScripts.add(resource.url);
     const parsed = [...appContext.scripts]; const scriptResults = [];
     for (const script of parsed) {
-      if (!script.url) { const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId }); if (!scriptSource.trim()) continue; throw new Error(`${label}: unexpected inline script in app context (${scriptSource.length} chars)`); }
+      if (!script.url) { const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId }); if (!scriptSource.trim()) continue; const inlineHash = sha256(scriptSource); if (driverInlineHashes.has(inlineHash)) { scriptResults.push({ path: "(playwright-driver)", sha256: inlineHash, driver: true }); continue; } throw new Error(`${label}: unexpected inline script in app context (${scriptSource.length} chars)`); }
       let key; try { key = resolveKey(script.url); } catch { throw new Error(`${label}: unresolvable parsed script URL ${JSON.stringify(script.url)}`); }
       assert(sealed.has(key), `${label}: parsed script is absent from seal: ${key}`);
       const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId });
@@ -445,6 +445,25 @@ async function loadDistAssets(dist) {
 
 /* -------------------------------------------------------------- browser case */
 
+let DRIVER_INLINE_HASHES = new Set();
+async function computeDriverInlineHashes(browser) {
+  const context = await browser.newContext(); const page = await context.newPage();
+  const cdp = await context.newCDPSession(page); const parsed = [];
+  cdp.on("Debugger.scriptParsed", (e) => parsed.push(e));
+  await cdp.send("Debugger.enable");
+  await page.goto("about:blank"); await page.evaluate(() => 1);
+  await page.waitForTimeout(250);
+  const hashes = new Set();
+  for (const script of parsed) {
+    if (script.url) continue;
+    const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId });
+    if (scriptSource.trim()) hashes.add(sha256(scriptSource));
+  }
+  await context.close();
+  return hashes;
+}
+
+
 let SEALED = null; // { web: Map, desktop: Map, combined: Map, webHtml, desktopHtml }
 async function prepareSeals() {
   if (SEALED) return SEALED;
@@ -462,7 +481,7 @@ async function setupBrowserWorkspace(browser, { viewport, colorScheme = "light",
   const context = await browser.newContext({ viewport, colorScheme, reducedMotion });
   const page = await context.newPage();
   let proof = null;
-  if (withProof) proof = await attachProof(page, { sealed: SEALED.combined, resolveKey: webKey, expectedUrl: url, sealedHtmlPath: SEALED.webHtml });
+  if (withProof) proof = await attachProof(page, { sealed: SEALED.combined, resolveKey: webKey, expectedUrl: url, sealedHtmlPath: SEALED.webHtml, driverInlineHashes: DRIVER_INLINE_HASHES });
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('[data-testid="web-welcome"]');
   await page.click('[data-testid="use-browser-storage"]');
@@ -483,7 +502,8 @@ async function runBrowserCase({ insideBoundary }) {
   const server = await serveDist(SEALED.webDist, assets);
   const url = `http://127.0.0.1:${server.address().port}/`;
   const browser = await chromium.launch({ args: ["--no-sandbox", "--disable-dev-shm-usage"] });
-  const out = { insideBoundary, url: "loopback", cases: {} };
+  DRIVER_INLINE_HASHES = await computeDriverInlineHashes(browser);
+  const out = { insideBoundary, url: "loopback", cases: {}, driverInlineScriptHashes: [...DRIVER_INLINE_HASHES] };
   try {
     // Compact light: keyboard then pointer, each scoped to the footer.
     {
@@ -603,7 +623,7 @@ async function runDesktopCase({ scratch }) {
     const procStatus = await readFile(`/proc/${pid}/status`, "utf8");
     assert.match(procStatus, /^NoNewPrivs:\s+1$/m, "Electron process does not have NoNewPrivs");
     const page = await app.firstWindow();
-    const proof = await attachProof(page, { sealed: SEALED.combined, resolveKey: desktopKey, expectedUrl: pathToFileURL(SEALED.desktopHtml).href, sealedHtmlPath: SEALED.desktopHtml });
+    const proof = await attachProof(page, { sealed: SEALED.combined, resolveKey: desktopKey, expectedUrl: pathToFileURL(SEALED.desktopHtml).href, sealedHtmlPath: SEALED.desktopHtml, driverInlineHashes: DRIVER_INLINE_HASHES });
     await page.reload({ waitUntil: "domcontentloaded" });
     const identity = await app.evaluate(({ app: electronApp, BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]; win.setContentSize(390, 816);
