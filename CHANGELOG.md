@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Project framing
+- Present Open Book Studio in the README as what it is: an independent, model-agnostic project by Jordan McLaughlin. Remove the event-attribution framing and the front-page submission links, and fold the former "Meta models" section into "Models and providers", where Meta appears as one connectable provider among OpenRouter, OpenAI, Anthropic, Google and the other catalogues, with named-model handling noted where a catalogue omits facts. No provider support, model handling or code changed; dated historical records (decisions, specs, the retained event packet) are unchanged.
+
 ### Illustration footer on compact screens
 - Keep the Illustration dialog footer controls readable on compact screens: this dialog's footer wraps intrinsically (`flex-wrap`) and its Close, Attach and Generate buttons keep their intrinsic width (`shrink-0`), so the existing labels, price, states and actions stay inside their buttons and add rows only when the complete controls no longer fit. The shared dialog and button components are unchanged. Add `scripts/illustration-footer-check.mjs`, a built browser and desktop runner that proves the footer geometry, keyboard and pointer dismissal, and a clipped-label negative control with synthetic fixtures only and no live provider call. Spec 019 T006/T009, FR-009/014/015.
 - Derive the footer check's provenance base from the candidate's merge-base with `origin/main` instead of a pinned commit, so integrating newer `main` commits does not make the named-file check abort before either case runs. The resolved base is recorded in the evidence. Codex P2 on PR #222.
