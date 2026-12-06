@@ -7,7 +7,7 @@ Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is
 ## Phase 1 — Recognise and preflight before writing
 
 - [x] T001 Accept the three shapes the old app produced — wrapped library, bare library state and single book object — through one shared parser. **Evidence:** `packages/core/src/legacy.ts` `parseLegacyExport`; test "accepts a bare library state and rejects another app" and `packages/core/tests/` legacy shape tests.
-- [ ] T002 Validate the application marker and schema version on every input, including a file that omits the marker, before any library call. Current code checks them only when the fields are present; a marker-less object is accepted and a damaged book aborts the whole parse. Refusal text names the reason per [FR-002].
+- [ ] T002 Validate the application marker and schema version on wrapped exports before any library call, without rejecting the marker-less bare library state and single-book object shapes T001 accepts [FR-001, FR-002]. Current code checks them only when the fields are present; a foreign or malformed marker on a wrapped export is not refused and a damaged book aborts the whole parse. Refusal text names the reason per [FR-002]. Keep the "accepts a bare library state and rejects another app" case as the regression guard.
 - [ ] T003 Add a pure preflight that returns books, chapters, words, characters, memories, images and unsupported categories, computed from the parsed export with no library write. Show it before confirmation [FR-003, SC-007].
 - [ ] T004 Return a per-book list from preflight and let the author choose a subset; a single-book export skips the choice [FR-004].
 - [ ] T005 Refuse an export above a configured byte limit with a plain explanation before parsing. Do not claim streaming until an incremental parser exists [FR-035].
@@ -35,7 +35,8 @@ Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is
 - [ ] T021 Preserve multiple versions of an image page and mark the old current one — blocked on [D-181](../../docs/DECISIONS.md#d-181--legacy-picture-pages-import-plain-image-records) [FR-021].
 - [ ] T022 Map image page anchors, captions and alt text with chapter ids rebound — blocked on D-181 [FR-022].
 - [ ] T023 Mark the old cover page as the book cover including include-in-export — blocked on D-181 [FR-023].
-- [x] T024 Report a referenced-but-absent or unreadable picture and keep the page without dropping the book [FR-024]. **Evidence:** test "missing and unreadable pictures warn and keep the book".
+- [ ] T024 Report a referenced-but-absent or unreadable picture and keep the book without dropping it [FR-024]. **Partial:** the test "missing and unreadable pictures warn and keep the book" proves only that the book survives zero pictures; it does not keep the page. Preserving a page with no picture is deferred work under [D-181], which needs a page model, so FR-024 stays Partial/Blocked. The flat-record subset in T020 is complete.
+- [ ] T024a Preserve the page that referenced a missing or unreadable picture as an explicit no-image page, without dropping the book — blocked on [D-181] [FR-024].
 - [ ] T025 Store an old conversation as a read-only archive in the book folder; never replay it as agent history [FR-025].
 - [ ] T026 Refuse to import checkpoints, undo records, tour progress, storage relief markers and provider keys, and name each category in the report as not imported [FR-026].
 - [ ] T027 Report the old model id without adopting it or calling it [FR-027].
@@ -94,7 +95,7 @@ Statuses: **Done** = behaviour and named test on current main; **Partial** = som
 | FR-021 | T021 | Blocked | Version/current needs D-181. |
 | FR-022 | T022 | Blocked | Anchors need D-181 and chapter id rebinding. |
 | FR-023 | T023 | Blocked | Cover flag and include-in-export need D-181. |
-| FR-024 | T024 | Done | Missing/unreadable pictures warn; book kept. |
+| FR-024 | T020/T024/T024a | Partial — blocked on D-181 | Flat image records and warnings land; book kept, page preservation open. |
 | FR-025 | T025 | Open | Conversations not archived. |
 | FR-026 | T026 | Open | Unsupported categories not named. |
 | FR-027 | T027 | Open | Old model id not reported. |
