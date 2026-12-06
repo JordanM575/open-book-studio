@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Scheduled full-send verification evidence
+- Record a fresh 2026-11-29 opt-in live pass on `main` at `a68f58f7`: both provider catalogues reachable under a hard 1c cap, 3 providers skipped for absent keys, 0c spent, 475 models/13 free with quota reported as unknown, a named-model miss that refuses substitution, a malformed-cap control that exits before any request, and a redacted `0600` T026 artifact with no key material. Spec 012 T024/T026, FR-019/020/021, D-116.
+- Keep the verification record honest: both full `verify` runs failed (a `/tmp` user-quota `EDQUOT` on one 25 MB fixture write, then two 2-second UI waits and the 5m budget under shared-box load), and `coverage` failed because its suite failed. No gate was marked passing and no budget was widened. Record open-PR readiness and the PR-tool remote blocker without merging.
+
 ### Full-send live integration evidence
 - Record a fresh opt-in live pass on `a68f58f7` with harness proxy variables removed and an explicit 1c hard cap: `live:providers` reaches OpenRouter and Meta, skips three absent keys with reasons, spends 0c, and exits 0. Spec 012 T024, FR-019/FR-020/FR-021, D-116.
 - Exercise the integrated free-model honesty fix at runtime: the repo's named `fish-audio/s2.1-pro-free:free` TTS route is absent from the live catalogue and the probe now reports `blocked` instead of substituting another free model. The catalogue probe still reports quota as unknown, never unlimited, and makes no inference call.
