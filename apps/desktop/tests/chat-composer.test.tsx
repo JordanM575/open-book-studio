@@ -4,6 +4,7 @@ import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import { agentThreadSchema, type AgentThread } from "@ai-book-studio/core/agent/messages";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
+import type { Result, ThreadSummary } from "@ai-book-studio/core/ipc";
 
 let testing!: typeof import("@testing-library/react/pure");
 let ChatPanel!: typeof import("@ai-book-studio/app/components/ChatPanel").ChatPanel;
@@ -51,12 +52,20 @@ function renderComposer(
   startImpl: ((_request: unknown) => Promise<unknown>) | null = null,
   undoImpl: (() => Promise<unknown>) | null = null,
   seed: AgentThread | null = null,
-  onPreviewModels?: () => void
+  onPreviewModels?: () => void,
+  fixture?: {
+    listThreads: (bookId: string) => Promise<Result<ThreadSummary[]>>;
+    onCommit?: React.ProfilerOnRenderCallback;
+  }
 ): ComposerMocks & {
   onChooseModel: ReturnType<typeof mock>;
   fire: (event: AgentEvent) => void;
   undoLast: ReturnType<typeof mock>;
   approve: ReturnType<typeof mock>;
+  listThreads: ReturnType<typeof mock>;
+  readThread: ReturnType<typeof mock>;
+  rename: ReturnType<typeof mock>;
+  onNotice: ReturnType<typeof mock>;
 } {
   const start = mock(
     startImpl ??
@@ -90,15 +99,19 @@ function renderComposer(
           preview: ""
         }
       ];
+  const listThreads = mock(fixture?.listThreads ?? (async () => ({ ok: true as const, data: listed })));
+  const readThread = mock(() => Promise.resolve({ ok: true, data: { thread: seed ?? emptyThread(), planRuntime: null } }));
+  const rename = mock(() => Promise.resolve({ ok: true, data: null }));
+  const onNotice = mock(() => {});
   (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
     platform: "darwin",
     agent: {
       threads: {
-        list: mock(() => Promise.resolve({ ok: true, data: listed })),
-        read: mock(() => Promise.resolve({ ok: true, data: { thread: seed ?? emptyThread(), planRuntime: null } })),
+        list: listThreads,
+        read: readThread,
         fork: mock(() => Promise.resolve({ ok: true, data: emptyThread() })),
         remove: mock(() => Promise.resolve({ ok: true, data: null })),
-        rename: mock(() => Promise.resolve({ ok: true, data: null }))
+        rename
       },
       start,
       stop: mock(() => Promise.resolve({ ok: true, data: null })),
@@ -112,26 +125,27 @@ function renderComposer(
       })
     }
   };
-  testing.render(
-    React.createElement(ChatPanel, {
-      bookId: BOOK,
-      chapterId: CHAPTER,
-      onClose: () => {},
-      onBeforeSend: async () => {},
-      onChanged,
-      onReconnect: () => {},
-      onChooseModel,
-      onChooseTurnModel: () => {},
-      ...(onPreviewModels ? { onPreviewModels } : {}),
-      turnModel,
-      onTurnModelUsed,
-      onNotice: () => {}
-    })
-  );
+  const panel = React.createElement(ChatPanel, {
+    bookId: BOOK,
+    chapterId: CHAPTER,
+    onClose: () => {},
+    onBeforeSend: async () => {},
+    onChanged,
+    onReconnect: () => {},
+    onChooseModel,
+    onChooseTurnModel: () => {},
+    ...(onPreviewModels ? { onPreviewModels } : {}),
+    turnModel,
+    onTurnModelUsed,
+    onNotice
+  });
+  testing.render(fixture?.onCommit
+    ? <React.Profiler id="conversations" onRender={fixture.onCommit}>{panel}</React.Profiler>
+    : panel);
   const fire = (event: AgentEvent): void => {
     emit?.(event);
   };
-  return { start, onTurnModelUsed, onChanged, onChooseModel, fire, undoLast, approve };
+  return { start, onTurnModelUsed, onChanged, onChooseModel, fire, undoLast, approve, listThreads, readThread, rename, onNotice };
 }
 
 function composer(): { input: HTMLElement; view: ReturnType<typeof testing.within> } {
@@ -966,5 +980,271 @@ describe("chat composer", () => {
     const send = view.getByTestId("chat-send");
     (send as HTMLElement).focus();
     expect(document.activeElement).toBe(send);
+  });
+});
+
+describe("conversation rename cancellation", () => {
+  const target: ThreadSummary = {
+    id: "thread_cmp000003",
+    title: "Matching synthetic title",
+    preview: "Later synthetic preview",
+    createdAt: AT,
+    updatedAt: AT,
+    messageCount: 1
+  };
+  const earlier: ThreadSummary = { ...target, id: "thread_cmp000002", preview: "Earlier synthetic preview" };
+  const rows = [earlier, target];
+  type ListRequest = ReturnType<typeof Promise.withResolvers<Result<ThreadSummary[]>>>;
+  const renameName = `Rename ${target.title}`;
+  const unsavedTitle = "Unsaved synthetic title";
+
+  async function conversations(onCommit?: React.ProfilerOnRenderCallback) {
+    const requests: ListRequest[] = [];
+    const seed = agentThreadSchema.parse({
+      ...emptyThread(),
+      ...target,
+      messages: [{
+        id: "msg_cmp000003",
+        role: "assistant",
+        parts: [{ type: "text", text: target.preview }],
+        createdAt: AT
+      }]
+    });
+    let initialList = true;
+    const mocks = renderComposer(null, null, null, seed, undefined, {
+      listThreads: () => {
+        if (initialList) {
+          initialList = false;
+          return Promise.resolve({ ok: true, data: [target] });
+        }
+        const request = Promise.withResolvers<Result<ThreadSummary[]>>();
+        requests.push(request);
+        return request.promise;
+      },
+      ...(onCommit ? { onCommit } : {})
+    });
+    const view = testing.within(document.body);
+    await view.findByText(target.preview);
+    expect(mocks.readThread.mock.calls).toEqual([[BOOK, target.id]]);
+    const opener = view.getByRole("button", { name: "Conversation history" });
+    const queryDialog = () => view.queryByRole("dialog", { name: "Conversations" });
+    const dialog = () => view.getByRole("dialog", { name: "Conversations" });
+    const closeButton = () => testing.within(dialog()).getByRole("button", { name: "Close" });
+
+    function open() {
+      const count = requests.length;
+      opener.focus();
+      testing.fireEvent.click(opener);
+      expect(requests).toHaveLength(count + 1);
+      expect(testing.within(dialog()).getByText("Loading conversations…")).toBeTruthy();
+      return requests[count]!;
+    }
+
+    async function close() {
+      const button = closeButton();
+      button.focus();
+      testing.fireEvent.click(button);
+      await testing.waitFor(() => {
+        expect(queryDialog()).toBeNull();
+        expect(document.activeElement === opener).toBe(true);
+      });
+    }
+
+    function expectNoActions(historyVisits: number) {
+      expect(mocks.listThreads.mock.calls).toEqual(Array.from({ length: historyVisits + 1 }, () => [BOOK]));
+      expect(mocks.rename).not.toHaveBeenCalled();
+      expect(mocks.start).not.toHaveBeenCalled();
+      expect(mocks.onNotice).not.toHaveBeenCalled();
+    }
+
+    return { open, close, queryDialog, dialog, closeButton, expectNoActions };
+  }
+
+  async function resolveList(request: ListRequest, data = rows) {
+    await testing.act(async () => request.resolve({ ok: true, data }));
+  }
+
+  function rowFor(dialog: HTMLElement, thread: ThreadSummary) {
+    return testing.within(dialog).getByText(thread.preview).closest("li")!;
+  }
+
+  function beginRename(row: HTMLElement) {
+    const withinRow = testing.within(row);
+    testing.fireEvent.click(withinRow.getByRole("button", { name: renameName }));
+    const field = withinRow.getByRole<HTMLInputElement>("textbox", { name: "Conversation title" });
+    expect(field.value).toBe(target.title);
+    testing.fireEvent.change(field, { target: { value: unsavedTitle } });
+    expect(field.value).toBe(unsavedTitle);
+    const cancel = withinRow.getByRole("button", { name: "Cancel" });
+    cancel.focus();
+    expect(document.activeElement).toBe(cancel);
+    return cancel;
+  }
+
+  async function cancelRename(history: Awaited<ReturnType<typeof conversations>>, row: HTMLElement) {
+    testing.fireEvent.click(beginRename(row));
+    const restored = testing.within(row).getByRole("button", { name: renameName });
+    const sameRowFocused = document.activeElement === restored;
+    if (!sameRowFocused) await history.close();
+    expect(sameRowFocused).toBe(true);
+    return restored;
+  }
+
+  async function observeReturningRename(run: () => Promise<void>) {
+    const entries: HTMLElement[] = [];
+    const onFocus = (event: FocusEvent) => {
+      const control = event.target;
+      if (control instanceof HTMLElement && control.matches('[data-testid="agent-rename-thread"]') &&
+          control.closest("li")?.textContent?.includes(target.preview)) entries.push(control);
+    };
+    document.addEventListener("focusin", onFocus);
+    try {
+      await run();
+      return entries;
+    } finally {
+      document.removeEventListener("focusin", onFocus);
+    }
+  }
+
+  test("matched cancel focuses the same row with duplicate titles", async () => {
+    const history = await conversations();
+    await resolveList(history.open());
+    const dialog = history.dialog();
+    const firstRow = rowFor(dialog, earlier);
+    const laterRow = rowFor(dialog, target);
+    const firstRename = testing.within(firstRow).getByRole("button", { name: renameName });
+    const laterRename = testing.within(laterRow).getByRole("button", { name: renameName });
+    expect(firstRow).not.toBe(laterRow);
+    expect(firstRow.compareDocumentPosition(laterRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(testing.within(dialog).getAllByRole("button", { name: renameName })).toEqual([firstRename, laterRename]);
+
+    const restored = await cancelRename(history, laterRow);
+    expect(restored).not.toBe(laterRename);
+    expect(history.dialog()).toBe(dialog);
+    expect(rowFor(dialog, target)).toBe(laterRow);
+    expect(rowFor(dialog, earlier)).toBe(firstRow);
+    expect(testing.within(firstRow).getByRole("button", { name: renameName })).toBe(firstRename);
+    expect(testing.within(dialog).getAllByText(`${target.title} · current`)).toEqual([
+      testing.within(laterRow).getByText(`${target.title} · current`)
+    ]);
+
+    testing.fireEvent.click(restored);
+    expect(testing.within(laterRow).getByRole<HTMLInputElement>("textbox", { name: "Conversation title" }).value)
+      .toBe(target.title);
+    await history.close();
+    history.expectNoActions(1);
+  });
+
+  test("close and reopen with a missing then returning row keeps default dialog focus", async () => {
+    const history = await conversations();
+    await resolveList(history.open());
+    const initialDialog = history.dialog();
+    const originalRename = await cancelRename(history, rowFor(initialDialog, target));
+    await history.close();
+
+    let returnedRename: HTMLElement | undefined;
+    const entries = await observeReturningRename(async () => {
+      const missing = history.open();
+      const missingDialog = history.dialog();
+      expect(missingDialog).not.toBe(initialDialog);
+      const missingClose = history.closeButton();
+      await resolveList(missing, [earlier]);
+      expect(testing.within(missingDialog).queryByText(target.preview)).toBeNull();
+      expect(document.activeElement).toBe(missingClose);
+      await history.close();
+
+      const returning = history.open();
+      const returningDialog = history.dialog();
+      expect(returningDialog).not.toBe(missingDialog);
+      await resolveList(returning);
+      returnedRename = testing.within(rowFor(returningDialog, target)).getByRole("button", { name: renameName });
+      expect(returnedRename).not.toBe(originalRename);
+    });
+    expect(entries).toHaveLength(0);
+    expect(document.activeElement).toBe(history.closeButton());
+    expect(document.activeElement).not.toBe(returnedRename);
+    await history.close();
+    history.expectNoActions(3);
+  });
+
+  test("a held return after reopening keeps focus on the pinned Close button", async () => {
+    const history = await conversations();
+    await resolveList(history.open());
+    await cancelRename(history, rowFor(history.dialog(), target));
+    await history.close();
+
+    const returning = history.open();
+    const dialog = history.dialog();
+    const close = history.closeButton();
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    expect(testing.within(dialog).queryByText(target.preview)).toBeNull();
+
+    const entries = await observeReturningRename(() => resolveList(returning));
+    expect(rowFor(dialog, target)).toBeTruthy();
+    expect(history.dialog()).toBe(dialog);
+    expect(history.closeButton()).toBe(close);
+    expect(entries).toHaveLength(0);
+    expect(document.activeElement).toBe(close);
+    await history.close();
+    history.expectNoActions(2);
+  });
+
+  test("unmatched cancel expires before the same row returns in the open dialog", async () => {
+    let recordCommit: (() => void) | undefined;
+    const history = await conversations(() => recordCommit?.());
+    const oldest = history.open();
+    await history.close();
+    const middle = history.open();
+    await history.close();
+    await resolveList(history.open());
+    const dialog = history.dialog();
+    const close = history.closeButton();
+    const laterRow = rowFor(dialog, target);
+    const firstRow = rowFor(dialog, earlier);
+    expect(testing.within(dialog).getAllByRole("button", { name: renameName })).toEqual(
+      [firstRow, laterRow].map((row) => testing.within(row).getByRole("button", { name: renameName }))
+    );
+
+    const cancel = beginRename(laterRow);
+    const canceled = mock(() => {});
+    cancel.addEventListener("click", canceled);
+    const commits: string[] = [];
+    recordCommit = () => {
+      if (history.queryDialog() !== dialog || history.closeButton() !== close) {
+        commits.push("different dialog");
+        return;
+      }
+      const content = testing.within(dialog);
+      commits.push(content.queryByRole("textbox", { name: "Conversation title" })
+        ? "form"
+        : content.queryByText(target.preview) ? "returned" : "absent");
+    };
+    // Let the oldest reply queue its omission before Cancel runs in the same outer act.
+    await testing.act(async () => {
+      oldest.resolve({ ok: true, data: [earlier] });
+      await oldest.promise;
+      await Promise.resolve();
+      testing.fireEvent.click(cancel);
+    });
+    expect(canceled).toHaveBeenCalledTimes(1);
+    expect([...new Set(commits)]).toEqual(["absent"]);
+    const firstReturnCommit = commits.length;
+    expect(laterRow.isConnected).toBe(false);
+    expect(rowFor(dialog, earlier)).toBe(firstRow);
+
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    const lateRenameFocus = await observeReturningRename(() => resolveList(middle));
+    recordCommit = undefined;
+    expect([...new Set(commits.slice(firstReturnCommit))]).toEqual(["returned"]);
+    expect(rowFor(dialog, target)).not.toBe(laterRow);
+    expect(rowFor(dialog, earlier)).toBe(firstRow);
+    expect(history.dialog()).toBe(dialog);
+    expect(history.closeButton()).toBe(close);
+    history.expectNoActions(3);
+    expect(lateRenameFocus).toHaveLength(0);
+    expect(document.activeElement).toBe(close);
+    await history.close();
   });
 });
