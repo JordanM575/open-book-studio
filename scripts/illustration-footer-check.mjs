@@ -345,19 +345,26 @@ async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPa
     const declaredInHtml = new Set([...htmlText.matchAll(/href="([^"]+\.css)"/g)].map((m) => resolveKey(new URL(m[1], expectedUrl).href)));
     const declaredLive = new Set(dom.styles.map((href) => resolveKey(href)));
     assert.deepEqual([...declaredLive].sort(), [...declaredInHtml].sort(), `${label}: live stylesheet declarations differ from sealed HTML`);
-    const cssResults = []; const seenSheets = new Set();
+    const cssResults = [];
+    const sheetsByKey = new Map();
     for (const header of sheets) {
       const sheetUrl = header.sourceURL || header.url;
       if (header.frameId && header.frameId !== frameId) continue;
-      if (!sheetUrl || seenSheets.has(header.styleSheetId)) continue;
+      if (!sheetUrl) continue;
       let key; try { key = resolveKey(sheetUrl); } catch { continue; }
       if (!key.endsWith(".css")) continue;
-      seenSheets.add(header.styleSheetId);
-      const { text } = await cdp.send("CSS.getStyleSheetText", { styleSheetId: header.styleSheetId });
-      const hash = sha256(text);
+      if (!sheetsByKey.has(key)) sheetsByKey.set(key, []);
+      sheetsByKey.get(key).push(header.styleSheetId);
+    }
+    for (const [key, ids] of sheetsByKey) {
+      let hash = null; let lastError = null;
+      for (const styleSheetId of [...ids].reverse()) {
+        try { const { text } = await cdp.send("CSS.getStyleSheetText", { styleSheetId }); hash = sha256(text); break; } catch (error) { lastError = error; }
+      }
+      assert(hash, `${label}: no live stylesheet text for ${key}: ${lastError?.message ?? "unknown"}`);
       assert(sealed.has(key), `${label}: stylesheet is absent from seal: ${key}`);
       compareDigest("stylesheet", key, sealed.get(key), hash);
-      if (!cssResults.some((r) => r.path === key)) cssResults.push({ path: key, sha256: hash });
+      cssResults.push({ path: key, sha256: hash });
     }
     for (const key of declaredInHtml) assert(cssResults.some((r) => r.path === key), `${label}: declared stylesheet did not load: ${key}`);
     return { frameId, loaderId, contextUniqueId: appContext.context.uniqueId, document: { path: docKey, sha256: docHash }, scripts: scriptResults, stylesheets: cssResults };
