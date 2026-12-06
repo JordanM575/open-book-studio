@@ -169,15 +169,23 @@ using a microphone. New work does not close 038 T022 or the remaining manual/dev
   uses checked editor mutation/undo and exact-source confirmation.
   Partial evidence: default dictation inserts at the selection start and keeps the selected characters.
   Replace selection is an explicit one-shot control that removes only that range when the editor
-  revision and selection still match. Intended line breaks stay. The insert still uses the existing
-  compare-and-set path and one isolated undo. This note does not close the task.
+  revision and directed selection still match. Intended line breaks stay. The insert uses the
+  existing compare-and-set path and one isolated Undo. The editor explains a changed snapshot and
+  a matching busy refusal separately. The same microphone control stays reachable while permission
+  is pending, announces that state, and requires a fresh keyboard gesture after a phase change.
+  Each admitted retry can announce the same refusal again. Other T018 acceptance remains open.
 - [ ] T019 Integrate qualified interruption/playback arbitration with real settlement; no premature Stopped
   or lost save/accounting warnings, including Result failures and never-settling effects.
 - [ ] T020 Add source-bound paragraph reading/following, speed, selectable qualified local voices and
   positively local dictation capability with explicit cloud choice where local is unavailable.
   Partial evidence: the pure cursor covers frozen paragraph order, source id/revision mismatch, and
-  the speed bound only. Local voices, device choice, positively local dictation, and cloud opt-in
-  remain open. This note does not close the task.
+  the speed bound only. A renderer slice now exposes a bounded speed control and a browser voice
+  choice in the agent strip: `useSpeech` passes speed to `voice.speak` while leaving provider
+  playback at normal rate, sets `rate`/`voice` on the device utterance, and re-resolves the chosen voice from
+  the browser's live list (`apps/desktop/tests/read-aloud-options.test.tsx`, 4 pass). The choices are
+  screen-local and do not change the saved Settings voice or write to the library/profile. Source-bound
+  paragraph following, positively local dictation, persistence of these options, qualified native
+  voices and cloud opt-in remain open. This note does not close the task.
 - [ ] T021 Bind check-in/approval/revision commands to 037 question/epoch and exact named action identities.
 - [ ] T022 Pass synthetic host/UI race, backpressure, echo/noise, permission, lifecycle and accessibility matrix.
 - [ ] T023 Separately qualify actual microphone/near-end/echo/latency/local-engine behavior on each claimed host.

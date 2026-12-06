@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { VoiceOperationView, VoiceSpeakers } from "@ai-book-studio/core/ipc";
+import { clampSpeed } from "@ai-book-studio/core/providers/tts";
 import { toSpeechText } from "@ai-book-studio/core/speech-text";
 
 /** Where the speaking pipeline actually is, across the host operation and local playback. */
@@ -38,6 +39,16 @@ export interface Speech {
   playbackStopped: boolean;
   /** The voices the service offers, when there is one. */
   voices: string[];
+  /** How fast read-aloud speaks. 1 is the normal rate. */
+  speed: number;
+  /** Set the read-aloud rate, bounded to the same range the host accepts. */
+  setSpeed: (speed: number) => void;
+  /** The device voice chosen for offline reading, identified by its `voiceURI`. */
+  deviceVoiceURI: string | null;
+  /** Choose a device voice by `voiceURI`, or clear it to use the device default. */
+  setDeviceVoiceURI: (uri: string | null) => void;
+  /** The device's own voices, for offline reading. Empty when the browser exposes none. */
+  deviceVoices: ReadonlyArray<{ uri: string; name: string; lang: string }>;
   /** Say something. Resolves false when nothing could be said. */
   speak: (text: string) => Promise<boolean>;
   /** Hold the current utterance. Does nothing when nothing is being said. */
@@ -68,11 +79,32 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   const playAttempt = useRef(0);
   const pendingResume = useRef<HTMLAudioElement | null>(null);
   const speakerRead = useRef(0);
+  /**
+   * Reading options are local to this screen. They are not authoring data: nothing is written to
+   * the library or the profile, and a provider voice still comes from the saved Settings choice.
+   */
+  const [speed, setSpeedState] = useState(1);
+  const [deviceVoiceURI, setDeviceVoiceURI] = useState<string | null>(null);
+  const [deviceVoices, setDeviceVoices] = useState<ReadonlyArray<{ uri: string; name: string; lang: string }>>([]);
 
   const deviceSupported =
     typeof window !== "undefined" &&
     "speechSynthesis" in window &&
     "SpeechSynthesisUtterance" in window;
+
+  // A device voice is a local capability, not a provider choice: read it only from this browser.
+  useEffect(() => {
+    if (!deviceSupported) return undefined;
+    const synthesis = window.speechSynthesis;
+    const read = () => {
+      const voices = typeof synthesis.getVoices === "function" ? synthesis.getVoices() : [];
+      setDeviceVoices(voices.map((voice) => ({ uri: voice.voiceURI, name: voice.name, lang: voice.lang })));
+    };
+    read();
+    if (typeof synthesis.addEventListener !== "function") return undefined;
+    synthesis.addEventListener("voiceschanged", read);
+    return () => synthesis.removeEventListener("voiceschanged", read);
+  }, [deviceSupported]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the revision deliberately triggers a fresh local status read after Settings changes
   useEffect(() => {
@@ -210,7 +242,19 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
 
       try {
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = "en-US";
+        const voice = deviceVoices.find((entry) => entry.uri === deviceVoiceURI);
+        if (voice) {
+          utterance.lang = voice.lang;
+          // An unavailable voice is a no-op in most engines; look it up from the live list so a
+          // retired URI cannot be passed through as if it were still installed.
+          const installed = typeof window.speechSynthesis.getVoices === "function"
+            ? window.speechSynthesis.getVoices().find((entry) => entry.voiceURI === voice.uri)
+            : undefined;
+          if (installed) utterance.voice = installed;
+        } else {
+          utterance.lang = "en-US";
+        }
+        utterance.rate = speed;
         utterance.onend = () => {
           if (current()) settle(false);
         };
@@ -231,7 +275,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       }
       return true;
     },
-    [deviceSupported]
+    [deviceSupported, deviceVoiceURI, deviceVoices, speed]
   );
 
   const pause = useCallback(() => {
@@ -345,7 +389,11 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
 
       if (currentSpeakers?.available) {
         try {
-          const result = await window.studio.voice.speak({ text: trimmed });
+          // Leave the default request unchanged; only an author-chosen speed travels with it.
+          const result = await window.studio.voice.speak({
+            text: trimmed,
+            ...(speed === 1 ? {} : { speed })
+          });
           // A newer request arrived while this one was being spoken; drop this one.
           if (mine !== token.current) return false;
           if (result.ok) {
@@ -358,6 +406,8 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
               return false;
             }
             const element = new Audio(outcome.reply.dataUrl);
+            // The provider already synthesised at the requested speed. Playback stays at normal
+            // rate so the choice is not applied twice; the receipt describes the actual request.
             audio.current = element;
             element.onended = () => {
               if (mine !== token.current || audio.current !== element || source.current !== "tts") return;
@@ -414,7 +464,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
 
       return speakWithDevice(trimmed, mine);
     },
-    [stopPlayback, speakWithDevice, stopAudio]
+    [stopPlayback, speakWithDevice, stopAudio, speed]
   );
 
   // Leaving the screen must not leave a voice talking.
@@ -436,6 +486,11 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     error,
     statusMessage,
     voices: speakers?.voices ?? [],
+    speed,
+    setSpeed: (value: number) => setSpeedState(clampSpeed(value)),
+    deviceVoiceURI,
+    setDeviceVoiceURI,
+    deviceVoices,
     speak,
     pause,
     resume,

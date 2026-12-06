@@ -18,7 +18,7 @@ dependencies, decision gates and coverage of all retained features.
 | --- | --- | --- |
 | [001](001-foundation/spec.md) | Foundation: library, format, editor | Implemented (retroactive) |
 | [002](002-studio-v1/spec.md) | AI Book Studio v1: the whole product, white-room | In progress (current) — library, editor, Story Bible, provider connections, a first agent loop, Word export, legacy import and book search |
-| [003](003-earlier-studio-import/spec.md) | Earlier studio import: an export into the new library | In progress — backup parser, importer, library import button and tests |
+| [003](003-earlier-studio-import/spec.md) | Earlier studio import: an export into the new library | In progress — backup parser, importer, library import button and tests; plan and task list written 2026-11-29 against `9a34210d` ([plan](003-earlier-studio-import/plan.md), [tasks](003-earlier-studio-import/tasks.md)). Staged publication, preflight selection, cancellation, durable report and migration undo remain open; D-180/D-181 stay Proposed |
 | 004 | Story Bible: returnable planning, cast, outline, memories | Folded into 002 |
 | 005 | Writing agent: runtime, keychain, tool edits, checkpoints | Folded into 002 |
 | 006 | Index: SQLite cache for search, conversations and usage | Folded into 002 |

@@ -24,12 +24,30 @@ the run ends, so a quota-limited system `/tmp` cannot turn a sound many-file fix
 runtime budget is widened, and a host that cannot create the scratch keeps its inherited
 `TMPDIR` and reports the gate's real result.
 
+The coverage gate runs the same unit suite underneath, so its synthetic fixtures need the same
+care: `bun run coverage` gives the inner test run its own scratch directory under
+`~/.open-book-studio/coverage-tmp` and removes it when the run ends. A host that cannot create
+that directory keeps its inherited `TMPDIR` and reports the gate's real result. This changes where
+fixtures are written only — no threshold, assertion or budget is widened.
+
 The slow checks stay out of the fast command on purpose. Each is marked here with the
 command that runs it: `bun run smoke` (hidden desktop smoke), `bun run smoke:web` (web
 journey), `node scripts/browser-matrix.mjs` (multi-engine findings), `bun run a11y`
 (accessibility scans), `bun run visual` (visual baselines), `node scripts/e2e.mjs` (the
 all-up run), `bun run smoke:packaged` (packaged app), and `bun run release` (the release
 gate). `bun run live:check` is further out still: opt-in, cheapest call, real cost.
+
+### Temporary space for fixtures
+
+Synthetic fixtures use `os.tmpdir()`, and some are large: the Markdown-folder capture policy
+fixture serves its oversized chapter through the storage seam instead of writing ~25 MB to disk,
+but the suite still creates thousands of small files and several multi-megabyte libraries per run.
+On a host with a small `/tmp` quota those writes fail with `EDQUOT` and a gate reports a test
+failure even though the product is unchanged. Point `TMPDIR` at an owned scratch directory with
+room for the run, for example `TMPDIR=/path/to/owned-scratch bun run verify`, and use the same
+setting for `bun run coverage`. An `EDQUOT` failure is an environment limit, not a passing gate
+and not a waived test: re-run the unchanged command with a roomy `TMPDIR` and record the result
+at the exact commit.
 
 ## Recorded baseline
 
@@ -220,6 +238,18 @@ is an account fact to fix before release. `live:free` read 476 models / 13 free,
 catalogue quota headers as unknown, and selected `baidu/ernie-5.5-flash-preview:free` because the
 requested `fish-audio/s2.1-pro-free:free` was not present in the live catalogue; no inference was
 made and no key was printed.
+
+Dated run record, 2026-11-29 at `f7112e89` (Linux, top-level `.env` in the product checkout, keys
+never printed; opt-in `LIVE_PROVIDER_TESTS=1`, hard cap `LIVE_SPEND_CAP_CENTS=1`, throwaway artifact
+directory outside the repository): `live:providers` reported the OpenRouter and Meta catalogues
+reachable, three providers skipped for absent keys, 0c spent against the 1c cap and no failure
+artifacts. The OpenRouter result is a public `/api/v1/models` read, so it proves connectivity,
+**not** key validity; the key-info route is the separate save/re-test path. `live:free` read 475
+models / 13 free, reported no rate-limit headers, selected the first free model, made no inference
+and spent 0c. A second read-only probe naming `fish-audio/s2.1-pro-free:free` reported that model
+absent from the catalogue, disclosed the first free model but refused to substitute it, and made no
+model call. Neither run proves generation, browser, keychain, packaged or device acceptance, or a
+green provider matrix.
 
 `bun run live:check` runs **inside the app**, so it uses the key from the operating system's
 keychain through the app's own vault. It copies the committed sample into a temporary folder, works

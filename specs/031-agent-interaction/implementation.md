@@ -43,6 +43,11 @@ writer, checkpoint and undo behavior remain in use.
 - `chat-composer.test.tsx`: default/reset mode, historical/legacy attribution,
   verbatim guidance limit, Enter refusal, fixed retry, clear-on-send and focusable
   native controls. Existing approval and undo UI regressions remain covered.
+- T011 typed-composer regression: Send in Discuss and Enter in Edit omit
+  whitespace-only guidance from Start and the visible turn. The raw count still
+  blocks 2,001 characters and retains both fields. Exactly 2,000 characters of
+  padded nonblank guidance reach Start verbatim, and Retry keeps the submitted
+  guidance. Mounted four-turn acceptance and FR-020 focus clipping stay open.
 - `agent-tone-prompt.test.ts`: unchanged 4,000-token system budget including maximum
   tone and fixed mode. One-turn guidance is current user-request content, not part
   of the static system prompt. Research and alternatives are recorded in
@@ -89,3 +94,12 @@ guided execution are delivered at the source/test level; 037 autonomy remains se
 - Oversized hand-edited tone is preserved and runtime refusal explains the bound.
   The existing strict book parser can prevent opening that book; tolerant settings
   repair is a central Library/schema/UI seam, not silently added here.
+
+## Conversation rename cancellation
+
+FR-020 and T019 mounted coverage drives the Conversations controls with two same-title rows.
+Cancel discards the draft and returns focus to the same row's Rename button. Reopening Rename
+shows the saved title. The tests also hold list replies across dialog visits and remove the
+target during the cancellation commit. When that row returns, Close keeps focus without a
+late Rename focus event. Trusted keyboard activation, painted focus and the next Tab stop
+are checked in the separate built Linux replay.

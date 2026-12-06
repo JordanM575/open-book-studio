@@ -86,6 +86,10 @@
       "types": "./src/agent/*.ts",
       "default": "./src/agent/*.ts"
     },
+    "./unicode": {
+      "types": "./src/unicode.ts",
+      "default": "./src/unicode.ts"
+    },
     "./matter": {
       "types": "./src/matter.ts",
       "default": "./src/matter.ts"

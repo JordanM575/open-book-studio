@@ -10,6 +10,7 @@ import {
   classifyHttpResponse,
   classifyLiveError,
   commitCost,
+  commitWithinCap,
   displayModelId,
   isFreeModel,
   liveTestsEnabled,
@@ -90,6 +91,31 @@ describe("spend cap (FR-020 / LIVE_SPEND_CAP_CENTS)", () => {
     cap = commitCost(cap, Number.NaN);
     expect(cap.spentCents).toBe(3);
     expect(commitCost(cap, 2).spentCents).toBe(5);
+  });
+
+  test("the post-call ledger refuses a reported overrun instead of clamping it", () => {
+    const cap = newSpendCap(5);
+    expect(commitWithinCap(cap, 0)).toEqual({ status: "committed", cap: { capCents: 5, spentCents: 0 } });
+    expect(commitWithinCap(cap, 5)).toEqual({ status: "committed", cap: { capCents: 5, spentCents: 5 } });
+    const over = commitWithinCap(cap, 6);
+    expect(over.status).toBe("blocked");
+    expect(over.status === "blocked" && over.reason).toContain("exceed the 5c spend cap");
+    // The ledger is left untouched: a breach is reported, never re-labelled as spend inside the cap.
+    expect(over.cap).toEqual(cap);
+    expect(cap.spentCents).toBe(0);
+  });
+
+  test("prior spend counts against the post-call ceiling, and a zero cap still allows reads", () => {
+    const spent = { capCents: 5, spentCents: 4 };
+    expect(commitWithinCap(spent, 1)).toEqual({ status: "committed", cap: { capCents: 5, spentCents: 5 } });
+    const over = commitWithinCap(spent, 2);
+    expect(over.status).toBe("blocked");
+    expect(over.status === "blocked" && over.reason).toContain("6c");
+    const free = newSpendCap(0);
+    expect(commitWithinCap(free, 0)).toEqual({ status: "committed", cap: { capCents: 0, spentCents: 0 } });
+    expect(commitWithinCap(free, -1).status).toBe("committed");
+    expect(commitWithinCap(free, Number.NaN).status).toBe("committed");
+    expect(commitWithinCap(free, 1).status).toBe("blocked");
   });
 });
 

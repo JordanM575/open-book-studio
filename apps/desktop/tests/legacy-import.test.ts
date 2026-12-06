@@ -150,13 +150,29 @@ describe("legacy import", () => {
 
   test("accepts a bare library state and rejects another app", async () => {
     const library = await fixture();
-    const state = { books: [{ title: "Bare", manuscript: "Text." }] };
+    const state = { app: "moms-ai-book-studio", version: 1, books: [{ title: "Bare", manuscript: "Text." }] };
     const report = await importLegacyBackup(library, state);
     expect(report.imported).toBe(1);
 
     await expect(
       importLegacyBackup(library, { app: "another-app", version: 1, books: [] })
     ).rejects.toThrow(/another app/i);
+  });
+
+  test("refuses an unmarked file before writing anything to the library", async () => {
+    const library = await fixture();
+    await expect(importLegacyBackup(library, { books: [{ title: "Unmarked", manuscript: "Text." }] })).rejects.toThrow(
+      /no recognised old-app marker/i
+    );
+    expect(await library.listBooks()).toEqual([]);
+  });
+
+  test("refuses a backup with no schema version before writing anything", async () => {
+    const library = await fixture();
+    await expect(importLegacyBackup(library, { app: "moms-ai-book-studio", books: [] })).rejects.toThrow(
+      /no recognised schema version/i
+    );
+    expect(await library.listBooks()).toEqual([]);
   });
 
   test("a second run over the same export creates nothing and names what it recognised", async () => {
@@ -319,5 +335,43 @@ describe("legacy import", () => {
     const first = detail.chapters[0];
     expect(first?.purpose).toBe("Open the story");
     expect(first?.notes).toBe("Quiet.");
+  });
+
+  test("names unsupported old data and never adopts the old model", async () => {
+    const library = await fixture();
+    const report = await importLegacyBackup(library, {
+      ...backup({
+        modelId: "retired-provider/old-model",
+        checkpoints: [{ id: "c1" }],
+        undoHistory: [{ id: "u1" }],
+        tourProgress: { step: 2 },
+        storageRelief: true,
+        providerKeys: ["secret-looking-value"]
+      })
+    });
+
+    expect(report.imported).toBe(1);
+    expect(report.notImported.join("\n")).toContain("Browser checkpoints were not carried across.");
+    expect(report.notImported.join("\n")).toContain("Undo history was not carried across.");
+    expect(report.notImported.join("\n")).toContain("Tour progress was not carried across.");
+    expect(report.notImported.join("\n")).toContain("Storage relief markers were not carried across.");
+    expect(report.notImported.join("\n")).toContain("Provider keys were not carried across.");
+    expect(report.oldModelId).toBe("retired-provider/old-model");
+    expect(report.notImported.join("\n")).toContain("reported but not adopted");
+
+    const summary = (await library.listBooks())[0];
+    const detail = await library.readBook(summary!.id);
+    expect(detail.book.defaultModelId).toBeNull();
+    expect(detail.book.defaultProvider).toBeNull();
+    expect(detail.book.defaultConnectionId).toBeNull();
+    expect(JSON.stringify(detail.book)).not.toContain("retired-provider/old-model");
+    expect(JSON.stringify(detail.book)).not.toContain("secret-looking-value");
+  });
+
+  test("keeps a plain clean report when no unsupported data is present", async () => {
+    const library = await fixture();
+    const report = await importLegacyBackup(library, backup());
+    expect(report.notImported).toEqual([]);
+    expect(report.oldModelId).toBeNull();
   });
 });

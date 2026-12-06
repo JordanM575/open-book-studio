@@ -154,6 +154,37 @@ what happened and does not replace a previous export with a partial one.
 - **FR-022** Export MUST work offline and MUST NOT send manuscript content or images to a studio
   service, telemetry endpoint or model provider.
 
+### PDF and EPUB chapter headings
+
+Under D-209, PDF and EPUB project saved chapter lines using the following rules. These rules
+apply equally to imported chapters. Word, Markdown, ordered matter and the **Approximate
+preview** retain their existing interpretation.
+
+- A heading starts in column one with one to six ASCII hashes followed by an ASCII space or
+  tab and a nonempty label. Replace lone surrogates with U+FFFD, remove XML-invalid characters
+  and trim ASCII space and tab at the label edges, in that order. A label empty after these
+  steps follows the ordinary paragraph path. Preserve internal spacing, tabs, punctuation,
+  closing hashes and inline marks as text, escaped for the output.
+- Outside a fence, a maximal run of backslashes before an otherwise eligible heading or fence
+  opener escapes that prefix. Heading escapes start in column one. Fence escapes can follow up
+  to three leading ASCII spaces. Drop exactly the first backslash and render the line through
+  the ordinary paragraph path. An escaped opener leaves the following line outside a fence.
+  Keep other backslashes literal.
+- A fence opens with three or more identical backticks or tildes after zero to three ASCII
+  spaces. The rest of a backtick opener contains no backticks. A closer uses the opening
+  marker with a run at least as long, the same indentation allowance, and only ASCII space or
+  tab afterward. Render all fenced lines as ordinary paragraphs, including the opener and
+  closer. An unmatched opener ends at the chapter boundary.
+- EPUB places headings at rank `min(6, 1 + sourceLevel)` under its chapter h1. Print HTML
+  uses `min(6, 2 + sourceLevel)` under its chapter h2. Both explicitly use bold and inherit the
+  manuscript font, with the heading element supplying the size. Apply `pre-wrap` when
+  **Preserve line breaks** is on and `normal` otherwise. Ordinary lines and stanza gaps keep
+  their paragraph layout. Navigation stays at chapter level. PDF acceptance verifies appearance
+  and reading order in the published file. Chromium's current print mode is untagged.
+- Rendering reads the frozen export bundle. A checked save while the picker is open leaves the
+  later source on disk and the original heading in the published copy. Failures use the
+  existing staging, cleanup and prior-output protections.
+
 ### Illustration boundary
 
 - **FR-023** Export MUST resolve images only through the existing spec 019 image store and attachment
@@ -219,7 +250,8 @@ unresolved with D-108; this spec makes no claim about actual pagination.
 - **Ordered matter and legacy conversion — D-169 Accepted (2026-11-04, on the author's
   delegation).** A separate optional `matter` value in `book.json` holds the generated title page
   (title, subtitle, author), and ordered sections each with a kind, a front or back position, a
-  heading and Markdown text. Absent or empty matter exports exactly as before. Conversion of the
+  heading and Markdown text. Absent or empty matter preserves the earlier output subject to
+  the [D-209 chapter-body projection](#pdf-and-epub-chapter-headings). Conversion of the
   legacy `frontMatter` record is explicit and reviewed in the Format dialog; the record is never
   changed. The `matterOrder` proposal in `research/matter-schema.md` was rejected.
 - **Format profiles and physical-layout options — D-170 Accepted (2026-11-04, on the author's

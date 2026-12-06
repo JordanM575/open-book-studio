@@ -27,8 +27,11 @@ Spec 017 is voice/background, 031 owns ordinary interaction and 037 owns full-bo
 create the historical proposed `017-agent-suite`. [Retained follow-through](RETAINED-DELIVERY.md)
 assigns the original omissions. Accepted contracts and isolated leaves do not establish an integrated
 full agentic product. The check-in channel and presenter refuse truthfully because no real coordinator
-session exists yet. Two gate failures predate the presenter and stay with their owners: the browser
-editor-focus check and bundle baseline drift. All 039, 037 and 038 task boxes for their gate owners
+session exists yet. The earlier browser editor-focus and bundle-baseline gate failures were repaired
+on `main` by PR #183 (candidate #161, head `60febcae`): a finite, tested focus budget and an explicitly
+re-baselined performance reference, verified at that head with 5,589 pass / 0 fail / 1 skip, 32 clean
+a11y scans and perf within SC-009. This is gate-baseline repair, not connected-journey acceptance.
+All 039, 037 and 038 task boxes for their gate owners
 remain unchecked. The original audit follows unchanged.
 
 ## Historical October audit
