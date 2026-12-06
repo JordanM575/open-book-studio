@@ -1062,7 +1062,7 @@ export function ChatPanel({
     await sendPrompt(prompt, {
       mode,
       threadId: threadId ?? undefined,
-      guidance: guidance || undefined,
+      guidance: guidance.trim().length > 0 ? guidance : undefined,
       model: turnModel ?? undefined,
       background,
       resetComposer: true

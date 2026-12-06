@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### One-turn writing guidance
+- Send and Enter now accept typed messages with whitespace-only optional guidance within the 2,000-character limit. Nonblank guidance keeps its original spacing, and over-limit entries keep both fields and block submission. Spec 031 T011.
+
 ### Ambient accessibility
 
 - Expose whether the Ambient actions button is collapsed or expanded so assistive technology can announce its state.

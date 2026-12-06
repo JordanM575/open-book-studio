@@ -222,22 +222,23 @@ describe("chat composer", () => {
   test("Discuss is the default; Edit is explicit, fixed on retry, and reset for the next turn", async () => {
     const { start } = renderComposer(null, () => Promise.resolve({ ok: false, error: { code: "offline", message: "Synthetic offline" } }));
     const { input, view } = composer();
+    const guidance = " \tPlain words only\n ";
     const select = view.getByRole("combobox", { name: "Mode for next turn" }) as HTMLSelectElement;
     expect(select.value).toBe("discuss");
     select.focus();
     expect(document.activeElement).toBe(select);
     testing.fireEvent.change(select, { target: { value: "edit" } });
     testing.fireEvent.change(input, { target: { value: "Append a line" } });
-    testing.fireEvent.change(view.getByTestId("agent-guidance"), { target: { value: "Plain words only" } });
+    testing.fireEvent.change(view.getByTestId("agent-guidance"), { target: { value: guidance } });
     testing.fireEvent.keyDown(input, { key: "Enter" });
     await testing.waitFor(() => expect(view.getByTestId("agent-retry-request")).toBeDefined());
-    expect(start.mock.calls[0]?.[0]).toMatchObject({ mode: "edit", guidance: "Plain words only" });
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ mode: "edit", guidance });
     expect(select.value).toBe("discuss");
     expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "");
     expect(view.getAllByTestId("agent-message-mode").map((node: HTMLElement) => node.textContent)).toEqual(["Edit", "Edit"]);
     testing.fireEvent.click(view.getByTestId("agent-retry-request"));
     await testing.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
-    expect(start.mock.calls[1]?.[0]).toMatchObject({ mode: "edit", guidance: "Plain words only" });
+    expect(start.mock.calls[1]?.[0]).toMatchObject({ mode: "edit", guidance });
     await testing.waitFor(() => expect(view.getByTestId("chat-send")).toBeDefined());
     testing.fireEvent.change(input, { target: { value: "Explain instead" } });
     testing.fireEvent.keyDown(input, { key: "Enter" });
@@ -246,22 +247,59 @@ describe("chat composer", () => {
     expect(start.mock.calls[2]?.[0]).not.toHaveProperty("guidance");
   });
 
+  test.each([
+    { action: "Send", mode: "discuss", whitespace: " \t\n " },
+    { action: "Enter", mode: "edit", whitespace: " \t\n ".repeat(500) }
+  ])("$action in $mode omits whitespace-only guidance", async ({ action, mode, whitespace }) => {
+    const { start } = renderComposer();
+    const { input, view } = composer();
+    const guidance = view.getByTestId("agent-guidance");
+    const prompt = "Read the opening";
+    testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: mode } });
+    testing.fireEvent.change(input, { target: { value: prompt } });
+    testing.fireEvent.change(guidance, { target: { value: whitespace } });
+    expect(guidance).toHaveProperty("value", whitespace);
+    expect(guidance.getAttribute("aria-invalid")).toBe("false");
+    expect(view.getByText(`${whitespace.length.toLocaleString()} / 2,000 characters · This turn only`)).toBeDefined();
+    if (action === "Send") {
+      testing.fireEvent.click(view.getByTestId("chat-send"));
+    } else {
+      testing.fireEvent.keyDown(input, { key: "Enter" });
+    }
+    await testing.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    const request = start.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(request).toMatchObject({ prompt, mode });
+    expect(Object.hasOwn(request, "guidance")).toBe(false);
+    expect(view.getByText(prompt)).toBeDefined();
+    expect(view.queryByText("Guidance for this turn")).toBeNull();
+    expect(guidance).toHaveProperty("value", "");
+  });
+
   test("oversized guidance blocks both button and Enter without truncation, and exact limit sends", async () => {
     const { start } = renderComposer();
     const { input, view } = composer();
     const guidance = view.getByRole("textbox", { name: "Guidance for next turn", hidden: true });
-    testing.fireEvent.change(input, { target: { value: "Read the opening" } });
-    testing.fireEvent.change(guidance, { target: { value: "g".repeat(2001) } });
-    expect(guidance).toHaveProperty("value", "g".repeat(2001));
+    const prompt = "Read the opening";
+    const oversized = " ".repeat(2001);
+    testing.fireEvent.change(input, { target: { value: prompt } });
+    testing.fireEvent.change(guidance, { target: { value: oversized } });
     expect(guidance.getAttribute("aria-invalid")).toBe("true");
     expect(view.getByRole("alert").textContent).toContain("Your text is kept");
-    expect(view.getByTestId("chat-send")).toHaveProperty("disabled", true);
-    testing.fireEvent.keyDown(input, { key: "Enter" });
+    const send = view.getByTestId("chat-send");
+    expect(send).toHaveProperty("disabled", true);
+    await testing.act(async () => {
+      testing.fireEvent.click(send);
+      testing.fireEvent.keyDown(input, { key: "Enter" });
+    });
     expect(start).not.toHaveBeenCalled();
-    testing.fireEvent.change(guidance, { target: { value: "g".repeat(2000) } });
+    expect(input).toHaveProperty("value", prompt);
+    expect(guidance).toHaveProperty("value", oversized);
+    const padded = ` \t${"g".repeat(1996)}\n `;
+    expect(padded.length).toBe(2000);
+    testing.fireEvent.change(guidance, { target: { value: padded } });
     testing.fireEvent.keyDown(input, { key: "Enter" });
     await testing.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
-    expect(start.mock.calls[0]?.[0]).toMatchObject({ mode: "discuss", guidance: "g".repeat(2000) });
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ mode: "discuss", guidance: padded });
     expect(view.getByTestId("agent-mode")).toHaveProperty("disabled", true);
     expect(guidance).toHaveProperty("disabled", true);
   });

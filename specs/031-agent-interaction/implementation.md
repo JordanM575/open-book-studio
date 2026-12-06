@@ -43,6 +43,11 @@ writer, checkpoint and undo behavior remain in use.
 - `chat-composer.test.tsx`: default/reset mode, historical/legacy attribution,
   verbatim guidance limit, Enter refusal, fixed retry, clear-on-send and focusable
   native controls. Existing approval and undo UI regressions remain covered.
+- T011 typed-composer regression: Send in Discuss and Enter in Edit omit
+  whitespace-only guidance from Start and the visible turn. The raw count still
+  blocks 2,001 characters and retains both fields. Exactly 2,000 characters of
+  padded nonblank guidance reach Start verbatim, and Retry keeps the submitted
+  guidance. Mounted four-turn acceptance and FR-020 focus clipping stay open.
 - `agent-tone-prompt.test.ts`: unchanged 4,000-token system budget including maximum
   tone and fixed mode. One-turn guidance is current user-request content, not part
   of the static system prompt. Research and alternatives are recorded in
