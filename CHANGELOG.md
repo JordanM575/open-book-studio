@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Illustration footer on compact screens
+- Keep the Illustration dialog footer controls readable on compact screens: this dialog's footer wraps intrinsically (`flex-wrap`) and its Close, Attach and Generate buttons keep their intrinsic width (`shrink-0`), so the existing labels, price, states and actions stay inside their buttons and add rows only when the complete controls no longer fit. The shared dialog and button components are unchanged. Add `scripts/illustration-footer-check.mjs`, a built browser and desktop runner that proves the footer geometry, keyboard and pointer dismissal, and a clipped-label negative control with synthetic fixtures only and no live provider call. Spec 019 T006/T009, FR-009/014/015.
+
 ### Review disposition and rerun contracts
 - Validate a stored disposition's entire event history before trusting it (Codex P2 on PR #202): replay from `open` with unique event ids, non-backward times and allowed transitions, and require the final event to match the declared state. Records with an unacted `author-resolved` state, duplicate ids, backward times, illegal steps or a state/history mismatch now refuse with `invalid-history` in both `applyDisposition` and `relateRerun`, so a fabricated resolution cannot be reported as historical fact. Spec 039 T011.
 - Add a pure disposition contract (`packages/core/src/review/disposition.ts`, 039 T011 / ADR 0020): one exact evidence reference (saved identity, finding/evidence ids, span and quote), an immutable owning report hash, and explicit author events for `open`, `ignored`, `author-resolved` and `reopen`. No state is inferred from source presence, model output or a clock; unknown fields, stale ref/report guards, duplicate event ids and backward event times refuse.

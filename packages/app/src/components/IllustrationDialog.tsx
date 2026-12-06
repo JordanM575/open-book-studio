@@ -148,12 +148,13 @@ export function IllustrationDialog({ open, bookId, chapter, onClose, onChanged, 
         }
         className="w-[calc(100vw-48px)] max-w-[720px]"
         footer={
-          <DialogFooter>
-            <Button variant="ghost" onClick={onClose}>
+          <DialogFooter className="flex-wrap">
+            <Button variant="ghost" className="shrink-0" onClick={onClose}>
               Close
             </Button>
             <Button
               variant="secondary"
+              className="shrink-0"
               onClick={() => void attach()}
               disabled={!selected || !chapter || attached || busy}
               data-testid="attach-illustration"
@@ -162,6 +163,7 @@ export function IllustrationDialog({ open, bookId, chapter, onClose, onChanged, 
             </Button>
             <Button
               variant="primary"
+              className="shrink-0"
               onClick={() => void generate()}
               disabled={!chapter || !connected || busy || !prompt.trim()}
               data-testid="generate-illustration"
