@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Live failure artifact permissions
+- Enforce author-only mode `0600` after writing a T026 failure artifact even when the destination file already existed with looser permissions, and route all three free-model failure paths through the shared redacted writer and name sanitizer so both opt-in checks get the same guarantee. Spec 012 T026.
+
 ### Coverage gate scratch
 - Give `bun run coverage` its own owned scratch directory under `~/.open-book-studio/coverage-tmp` for the inner `bun test --coverage` run, and remove it when the run finishes. On a host whose system `/tmp` is quota-limited, the many-file plugin fixtures failed with EDQUOT and the gate reported "the test run did not complete" even though the assertions were sound. Without a scratch the inherited `TMPDIR` still stands and the real result is reported; no coverage floor, assertion or budget changes. Spec 012 T003/T033.
 - Cover the pure scratch path and environment plumbing in `apps/desktop/tests/coverage-check.test.ts`.

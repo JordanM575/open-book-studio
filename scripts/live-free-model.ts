@@ -12,8 +12,7 @@
  * There is deliberately NO inference call: D-116 forbids treating inference as zero-cost, and this
  * tool reports availability and quota, not generation. No paid fallback exists. No key is printed.
  */
-import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseOpenRouterModels } from "../packages/core/src/providers/catalogue";
 import { parseRetryAfter } from "../packages/core/src/providers/errors";
 import {
@@ -22,7 +21,6 @@ import {
   LIVE_PROVIDER_TESTS_ENV,
   LIVE_SPEND_CAP_CENTS_ENV,
   admitRequest,
-  buildFailureArtifact,
   chooseFreeModel,
   classifyHttpResponse,
   classifyLiveError,
@@ -40,6 +38,7 @@ import {
 } from "../packages/core/src/providers/live-check";
 import { OPENROUTER_MODELS_URL } from "../packages/core/src/providers/openrouter";
 import type { ModelInfo } from "../packages/core/src/providers/types";
+import { safeArtifactName, writeLiveFailureArtifact } from "./live-artifact";
 
 const REQUEST_TIMEOUT_MS = 15_000;
 /** A catalogue read is free; an unknown or paid cost still has to pass the cap's admission rule. */
@@ -51,27 +50,12 @@ function say(line: string): void {
   console.log(line);
 }
 
-function safeName(value: string): string {
-  return value.replace(/[^a-z0-9._-]+/gi, "-").slice(0, 80);
-}
-
 function headersFor(secret: string): Record<string, string> {
   return {
     authorization: `Bearer ${secret}`,
     "http-referer": "https://open-book-studio.local",
     "x-title": "Open Book Studio live validation"
   };
-}
-
-async function writeArtifact(
-  dir: string,
-  input: Parameters<typeof buildFailureArtifact>[0]
-): Promise<string> {
-  const artifact = buildFailureArtifact(input);
-  await mkdir(dir, { recursive: true });
-  const file = join(dir, `openrouter-free-${safeName(new Date().toISOString())}.json`);
-  await writeFile(file, `${JSON.stringify(artifact, null, 2)}\n`, { mode: 0o600 });
-  return file;
 }
 
 async function main(): Promise<number> {
@@ -117,18 +101,22 @@ async function main(): Promise<number> {
     });
   } catch (error) {
     const cls = classifyLiveError(error, "openrouter");
-    const artifact = await writeArtifact(artifactRoot, {
-      provider: "openrouter",
-      providerName: "OpenRouter",
-      model: null,
-      errorClass: cls.errorClass,
-      providerCode: cls.providerCode,
-      latencyMs: Date.now() - started,
-      requestShape,
-      message: cls.message,
-      httpStatus: null,
-      createdAt: new Date().toISOString()
-    });
+    const artifact = await writeLiveFailureArtifact(
+      artifactRoot,
+      `openrouter-free-${safeArtifactName(new Date().toISOString())}.json`,
+      {
+        provider: "openrouter",
+        providerName: "OpenRouter",
+        model: null,
+        errorClass: cls.errorClass,
+        providerCode: cls.providerCode,
+        latencyMs: Date.now() - started,
+        requestShape,
+        message: cls.message,
+        httpStatus: null,
+        createdAt: new Date().toISOString()
+      }
+    );
     say(`[free] FAIL catalogue read: ${cls.message} → ${artifact}`);
     return 1;
   }
@@ -161,18 +149,22 @@ async function main(): Promise<number> {
       body,
       parseRetryAfter(response.headers.get("retry-after"))
     );
-    const artifact = await writeArtifact(artifactRoot, {
-      provider: "openrouter",
-      providerName: "OpenRouter",
-      model: null,
-      errorClass: cls.errorClass,
-      providerCode: cls.providerCode,
-      latencyMs: Date.now() - started,
-      requestShape,
-      message: cls.message,
-      httpStatus: response.status,
-      createdAt: new Date().toISOString()
-    });
+    const artifact = await writeLiveFailureArtifact(
+      artifactRoot,
+      `openrouter-free-${safeArtifactName(new Date().toISOString())}.json`,
+      {
+        provider: "openrouter",
+        providerName: "OpenRouter",
+        model: null,
+        errorClass: cls.errorClass,
+        providerCode: cls.providerCode,
+        latencyMs: Date.now() - started,
+        requestShape,
+        message: cls.message,
+        httpStatus: response.status,
+        createdAt: new Date().toISOString()
+      }
+    );
     say(`[free] FAIL catalogue read (${response.status}): ${cls.message} → ${artifact}`);
     return 1;
   }
@@ -182,18 +174,22 @@ async function main(): Promise<number> {
     models = parseOpenRouterModels(await response.json());
   } catch (error) {
     const cls = classifyLiveError(error, "openrouter");
-    const artifact = await writeArtifact(artifactRoot, {
-      provider: "openrouter",
-      providerName: "OpenRouter",
-      model: null,
-      errorClass: cls.errorClass,
-      providerCode: cls.providerCode,
-      latencyMs: Date.now() - started,
-      requestShape,
-      message: cls.message,
-      httpStatus: response.status,
-      createdAt: new Date().toISOString()
-    });
+    const artifact = await writeLiveFailureArtifact(
+      artifactRoot,
+      `openrouter-free-${safeArtifactName(new Date().toISOString())}.json`,
+      {
+        provider: "openrouter",
+        providerName: "OpenRouter",
+        model: null,
+        errorClass: cls.errorClass,
+        providerCode: cls.providerCode,
+        latencyMs: Date.now() - started,
+        requestShape,
+        message: cls.message,
+        httpStatus: response.status,
+        createdAt: new Date().toISOString()
+      }
+    );
     say(`[free] FAIL catalogue parse (${response.status}): ${cls.message} → ${artifact}`);
     return 1;
   }
