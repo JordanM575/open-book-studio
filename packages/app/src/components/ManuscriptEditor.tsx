@@ -784,7 +784,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           spellCheck={false}
           aria-label="Chapter title"
           placeholder="Untitled chapter"
-          className="chapter-title w-full bg-transparent tracking-[-0.2px] outline-none placeholder:text-muted-foreground/60"
+          className="chapter-title w-full bg-transparent px-1 tracking-[-0.2px] focus-visible:-outline-offset-2 placeholder:text-muted-foreground/60"
         />
 
         <div ref={surface} className="manuscript thin-scroll mt-8">

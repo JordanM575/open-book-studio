@@ -242,6 +242,7 @@ export function ChatPanel({
   const [historyLoading, setHistoryLoading] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const renameFocusRequest = useRef<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ThreadSummary | null>(null);
   const turnRef = useRef<string | null>(null);
   const stoppingRef = useRef<string | null>(null);
@@ -267,6 +268,19 @@ export function ChatPanel({
   const noticeRef = useRef(onNotice);
   const threadIdRef = useRef<string | null>(threadId);
   const voiceView = useRef({ epoch: 0, mounted: false, bookId, chapterId, threadId, openThreadId });
+
+  // Retire the request when the dialog closes or the panel unmounts.
+  useLayoutEffect(() => {
+    if (!historyOpen) return;
+    return () => {
+      renameFocusRequest.current = null;
+    };
+  }, [historyOpen]);
+
+  useLayoutEffect(() => {
+    // The matching button's ref attaches first. An absent row expires in this commit.
+    if (renamingId === null) renameFocusRequest.current = null;
+  }, [renamingId]);
 
   useLayoutEffect(() => {
     voiceView.current = { epoch: voiceView.current.epoch + 1, mounted: true, bookId, chapterId, threadId, openThreadId };
@@ -2104,7 +2118,10 @@ export function ChatPanel({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        onClick={() => setRenamingId(null)}
+                        onClick={() => {
+                          renameFocusRequest.current = thread.id;
+                          setRenamingId(null);
+                        }}
                       >
                         Cancel
                       </Button>
@@ -2146,6 +2163,11 @@ export function ChatPanel({
                           onClick={() => beginRename(thread)}
                           aria-label={`Rename ${thread.title}`}
                           data-testid="agent-rename-thread"
+                          ref={(button) => {
+                            if (!button || !historyOpen || renameFocusRequest.current !== thread.id) return;
+                            renameFocusRequest.current = null;
+                            button.focus();
+                          }}
                         >
                           <Pencil size={14} />
                         </Button>
