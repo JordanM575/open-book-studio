@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Scheduled full-send verification r3
+- Record fresh 2026-11-29 opt-in run on public `main` at `a68f58f7`: both full gates run once under shared-box load and both failed (5,623 pass / 2 fail / 1 skip; coverage refused because the suite failed). Name both failures without waiving them: a `manual-planning.test.tsx` `waitFor` timeout and a `/tmp` user-quota `EDQUOT` writing the 25 MB `markdown-folder-capture.test.ts` fixture. Isolate the quota failure with a separate `TMPDIR`-on-ext4 single-file diagnostic (64 pass / 0 fail); no gate marked green and no budget widened. Spec 012 T004/T029.
+- Record real opt-in live pass against repository `.env` under hard 1c cap with harness proxy variables removed: `live:providers` 2 passed / 3 skipped / 0 blocked / 0 failed and `live:free` 475 models / 13 free, first free model selected, quota unknown, 0c spent, no inference or model switch. Malformed-cap control `LIVE_SPEND_CAP_CENTS=-1` fails closed exit 2 in both scripts before any request. Forced Meta fault produced one redacted `0600` T026 artifact in a `0700` throwaway dir outside the repo, authorization `[redacted]` and no secret bytes. Spec 012 T024/T026, FR-019/020/021, D-116.
+
 ### Test type-check coverage
 - Register `apps/desktop/tests/read-aloud-options.test.tsx` in both desktop TypeScript projects: the web `include` list and the node `exclude` list. Without it Bun still ran the DOM test, but `bun run typecheck` checked it in neither project, so a TypeScript regression in the new read-aloud options test could ship unseen (Codex P1 review finding on PR #191).
 - Fix the two errors that registration exposed in that test: the `AmbientStatus` fixture allows a null chapter, so the helper now narrows it before reading the chapter id and title instead of asserting non-null implicitly. No assertion or product behavior changed.
