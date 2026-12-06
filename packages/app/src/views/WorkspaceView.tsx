@@ -9,7 +9,7 @@ import type {
 } from "@ai-book-studio/core/schema";
 import type { ImageRecord } from "@ai-book-studio/core/images/schema";
 import type { ManuscriptExportOutcome, RecoveredDraft, Result } from "@ai-book-studio/core/ipc";
-import { plainSaveReason } from "@ai-book-studio/core/library/errors";
+import { INCOMPLETE_CHAPTER_CHARACTER, plainSaveReason } from "@ai-book-studio/core/library/errors";
 import { modelDisplayName } from "@ai-book-studio/core/providers/compatibility";
 import type { StorageSummary } from "@ai-book-studio/core/library/storage";
 import { findModel, canRunAgent } from "@ai-book-studio/core/providers/models";
@@ -1413,6 +1413,7 @@ export function WorkspaceView({
   const displayedReportLifetime = reportLifetime.current;
   const wordTotal = detail?.chapters.reduce((total, chapter) => total + chapter.wordCount, 0) ?? 0;
   const conflict = status.kind === "conflict" ? status.conflict : null;
+  const incompleteCharacter = status.kind === "error" && status.message === INCOMPLETE_CHAPTER_CHARACTER;
 
   return (
     <div
@@ -1458,7 +1459,7 @@ export function WorkspaceView({
             <span className="shrink-0 text-(length:--text-caption-2-size) min-[700px]:text-(length:--text-caption-size)">
               {compactStatus(status)}
             </span>
-            {status.kind === "error" ? (
+            {status.kind === "error" && !incompleteCharacter ? (
               // The reason the library gave; the full sentence, with the retry, is the status's label.
               <span
                 className="max-w-[16ch] truncate text-(length:--text-caption-2-size) min-[700px]:max-w-[34ch] min-[700px]:text-(length:--text-caption-size)"
@@ -1640,6 +1641,11 @@ export function WorkspaceView({
           </div>
         </div>
       </header>
+      {incompleteCharacter ? (
+        <p className="shrink-0 px-3 pb-2 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-destructive-text min-[700px]:px-4">
+          {INCOMPLETE_CHAPTER_CHARACTER}
+        </p>
+      ) : null}
 
       {readIssues.length > 0 && !issuesDismissed ? (
         <p

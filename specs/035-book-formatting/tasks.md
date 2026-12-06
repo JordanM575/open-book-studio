@@ -233,6 +233,21 @@ manuscripts, credentials, live providers, paid services or devices.
   single-file Cancel export control and a folder-name field for repeat exports; the folder save-conflict,
   refusal and preflight-order tests are added. No built-app journey has been run on this head.
 
+### PDF and EPUB chapter headings (D-209)
+
+- [x] T015 slice. Share the chapter projection, assert exact node labels and ranks in print HTML
+  and EPUB, and keep compatibility for ordinary prose and ordered matter.
+- [x] T017 snapshot controls. Independently exercise clone isolation and a checked save during
+  destination selection for both formats. Verify the original output and later source bytes.
+- [ ] T017 mounted read-back. Exercise the fresh-destination Format journey offline and verify
+  the Saved receipt, exact EPUB structure and text (including whitespace-only section text
+  and child tails), published PDF weight and verse spacing, and source inventory through quit.
+  Verify the EPUB check rejects a raw heading injected in a child tail. Mounted warning,
+  save conflict, cancel and failure evidence stays open for the full T017 gate.
+- [ ] T019 slice. Bind the D-209 evidence to the base, candidate and integration tree and review
+  it independently. Keep the repeat-export and exact-base landing holds and the publisher,
+  packaged, physical-target, live-provider and author acceptance gates.
+
 ## Phase 5 — Public format and acceptance record
 
 - [ ] **T018** Update `docs/FORMAT.md`, the public decision record and any required ADRs for accepted
