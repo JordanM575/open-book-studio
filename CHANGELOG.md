@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Host permission descriptor validation
+- Require own enumerable data properties on the schema-1 descriptor's owner. Refuse getters without invoking them and preserve canonical bytes for valid owners. Spec 037 T018.
+
 ### One-turn writing guidance
 - Send and Enter now accept typed messages with whitespace-only optional guidance within the 2,000-character limit. Nonblank guidance keeps its original spacing, and over-limit entries keep both fields and block submission. Spec 031 T011.
 
