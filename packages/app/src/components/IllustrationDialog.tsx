@@ -255,7 +255,7 @@ export function IllustrationDialog({ open, bookId, chapter, onClose, onChanged, 
                       <button
                         type="button"
                         onClick={() => void showImage(image)}
-                        className={`w-full rounded-[var(--corner-sm)] px-2 py-1 text-left text-(length:--text-caption-size) transition-colors hover:bg-[var(--accent)] ${
+                        className={`w-full rounded-[var(--corner-sm)] px-2 py-1 text-left text-(length:--text-caption-size) transition-colors hover:bg-[var(--accent)] focus-visible:-outline-offset-2 ${
                           selected?.id === image.id ? "bg-[var(--accent)]" : ""
                         }`}
                         title={image.prompt}

@@ -1,14 +1,17 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import type { Result } from "@ai-book-studio/core/ipc";
 import type { HistoryComparison, HistoryListing, StoredHistoryRecord } from "@ai-book-studio/core/library/history";
 import type { ChapterHistoryDialogProps, ChapterHistoryState } from "../../../packages/app/src/components/chapter-history/types";
 import { mountDom, unmountDom } from "./support/dom";
 
 let testing: Awaited<ReturnType<typeof mountDom>>;
 let ChapterHistoryDialog: typeof import("../../../packages/app/src/components/chapter-history/ChapterHistoryDialog").ChapterHistoryDialog;
+let createChapterHistoryApi: typeof import("../../../packages/app/src/lib/chapter-history-host").createChapterHistoryApi;
 beforeAll(async () => {
   testing = await mountDom();
   ({ ChapterHistoryDialog } = await import("../../../packages/app/src/components/chapter-history/ChapterHistoryDialog"));
+  ({ createChapterHistoryApi } = await import("../../../packages/app/src/lib/chapter-history-host"));
 });
 afterEach(() => testing.cleanup());
 afterAll(unmountDom);
@@ -498,6 +501,72 @@ describe("isolated saved chapter history UI", () => {
     expect(host.view.queryByLabelText("Snapshot body")).toBeNull();
   });
 
+  test("a host without a delete channel says so instead of offering a control", async () => {
+    const host = setup();
+    await host.loaded();
+    expect(host.view.getByText("Deletion is not available in this host. No record can be moved to trash here.")).toBeDefined();
+    expect(host.view.queryByRole("button", { name: /delete/i })).toBeNull();
+  });
+
+  test("delete is two-step and forwards only the listed record's name and raw hash", async () => {
+    const remove = mock(async () => ({ trashedAt: `.studio/trash/${target.bookId}/stamp-first.md` }));
+    const list = mock(async () => listing(record(), record("second")));
+    const host = setup({ api: { ...setupApi(), list, delete: remove } });
+    await host.loaded();
+    host.click("Delete record");
+    expect(remove).not.toHaveBeenCalled();
+    host.click("Confirm delete");
+    await testing.waitFor(() => expect(host.view.getByText(/Moved “first” to \.studio\/trash\/book_synthetic\/stamp-first\.md/)).toBeDefined());
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledWith(target, { fileName: "first.md", hash: "c".repeat(64) });
+    expect(list.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  test("cancelling a pending delete dispatches nothing", async () => {
+    const remove = mock(async () => ({ trashedAt: `.studio/trash/${target.bookId}/stamp.md` }));
+    const host = setup({ api: { ...setupApi(), delete: remove } });
+    await host.loaded();
+    host.click("Delete record");
+    expect(host.view.getByRole("button", { name: "Confirm delete" })).toBeDefined();
+    host.click("Cancel delete");
+    expect(host.view.queryByRole("button", { name: "Confirm delete" })).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  test("an intent offers no delete control", async () => {
+    const remove = mock(async () => ({ trashedAt: `.studio/trash/${target.bookId}/stamp.md` }));
+    const intent = record("intent", "");
+    intent.meta = { ...intent.meta, kind: "intent", state: "prepared", selected: { fileName: "chosen.md", id: "hist_chosen0", hash: "a".repeat(64) }, safety: { fileName: "safety.md", id: "hist_safety0", hash: "b".repeat(64) }, intendedBodyHash: "d".repeat(64) };
+    const host = setup({ api: { ...setupApi(), list: async () => listing(intent), delete: remove } });
+    await host.loaded();
+    expect(host.view.queryByRole("button", { name: "Delete record" })).toBeNull();
+    expect(host.view.getByText("Restore intents are kept for recovery and cannot be deleted.")).toBeDefined();
+  });
+
+  test("a refused delete is shown in the author's words and keeps the record listed", async () => {
+    const remove = mock(async () => { throw new Error("A restore intent uses this record. It is kept for recovery; nothing was moved."); });
+    const list = mock(async () => listing(record(), record("second")));
+    const host = setup({ api: { ...setupApi(), list, delete: remove } });
+    await host.loaded();
+    const listed = list.mock.calls.length;
+    host.click("Delete record");
+    host.click("Confirm delete");
+    await testing.waitFor(() => expect(host.view.getByText(/A restore intent uses this record/)).toBeDefined());
+    expect(host.view.queryByText(/Moved “first”/)).toBeNull();
+    expect(host.view.getAllByRole("button", { name: "Delete record" }).length).toBeGreaterThan(0);
+    expect(list.mock.calls.length).toBe(listed);
+  });
+
+  test("a trash address outside this book is not reported as a moved record", async () => {
+    const remove = mock(async () => ({ trashedAt: "/tmp/outside.md" }));
+    const host = setup({ api: { ...setupApi(), delete: remove } });
+    await host.loaded();
+    host.click("Delete record");
+    host.click("Confirm delete");
+    await testing.waitFor(() => expect(host.view.getByText(/Delete was not confirmed.*did not confirm a record/)).toBeDefined());
+    expect(host.view.queryByText(/Moved “first”/)).toBeNull();
+  });
+
   test("Escape returns keyboard focus to the opener", async () => {
     const opener = document.createElement("button");
     opener.textContent = "Show history";
@@ -511,6 +580,44 @@ describe("isolated saved chapter history UI", () => {
     await testing.waitFor(() => expect(host.view.queryByRole("dialog")).toBeNull());
     await testing.waitFor(() => expect(document.activeElement).toBe(opener));
     opener.remove();
+  });
+});
+
+describe("chapter history delete host adapter", () => {
+  const visit = { viewId: target.viewId, current: () => true };
+  type DeleteChannel = (input: { bookId: string; chapterId: string; fileName: string; hash: string }) => Promise<Result<{ trashedAt: string }>>;
+  function client(remove?: DeleteChannel) {
+    return {
+      list: mock(async () => ({ ok: true as const, data: listing(record()) })),
+      read: mock(async () => ({ ok: true as const, data: record() })),
+      compare: mock(async () => ({ ok: true as const, data: comparison() })),
+      capture: mock(async () => ({ ok: true as const, data: record() })),
+      ...(remove ? { delete: remove } : {})
+    };
+  }
+
+  test("a host without a delete channel exposes no delete method", () => {
+    const api = createChapterHistoryApi(client(), visit);
+    expect(api.delete).toBeUndefined();
+  });
+
+  test("delete forwards only the listed address and raw hash and unwraps the trash address", async () => {
+    const remove = mock(async () => ({ ok: true as const, data: { trashedAt: `.studio/trash/${target.bookId}/stamp-first.md` } }));
+    const api = createChapterHistoryApi(client(remove), visit);
+    if (!api.delete) throw new Error("Expected the adapter to expose delete");
+    const result = await api.delete(target, { fileName: "first.md", hash: "c".repeat(64) });
+    expect(remove).toHaveBeenCalledWith({ bookId: target.bookId, chapterId: target.chapterId, fileName: "first.md", hash: "c".repeat(64) });
+    expect(result).toEqual({ trashedAt: `.studio/trash/${target.bookId}/stamp-first.md` });
+  });
+
+  test("a refusal keeps its author-facing message and a stale visit never dispatches", async () => {
+    const remove = mock(async () => ({ ok: false as const, error: { code: "preserved", message: "A restore intent uses this record. It is kept for recovery; nothing was moved." } }));
+    const api = createChapterHistoryApi(client(remove), visit);
+    if (!api.delete) throw new Error("Expected the adapter to expose delete");
+    await expect(api.delete(target, { fileName: "first.md", hash: "c".repeat(64) })).rejects.toThrow("nothing was moved");
+    expect(remove).toHaveBeenCalledTimes(1);
+    await expect(api.delete({ ...target, viewId: "another-visit" }, { fileName: "first.md", hash: "c".repeat(64) })).rejects.toThrow("another visit");
+    expect(remove).toHaveBeenCalledTimes(1);
   });
 });
 

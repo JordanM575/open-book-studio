@@ -98,6 +98,7 @@ import {
 import {
   HistoryError,
   historyCaptureSchema,
+  historyDeleteSchema,
   historyReadSchema,
   historyScopeSchema
 } from "@ai-book-studio/core/library/history";
@@ -389,6 +390,12 @@ export function registerIpc(
   handle(IPC.history.compare, async (payload) => {
     const input = historyReadSchema.parse(payload);
     return studio.requireLibrary().compareChapterHistory(input);
+  });
+
+  handle(IPC.history.delete, async (payload) => {
+    // Only a listed record's ids, file name and raw hash cross this boundary.
+    const input = historyDeleteSchema.parse(payload);
+    return studio.requireLibrary().deleteChapterHistory(input);
   });
 
   /* ---------------------------------------------------------------------- app */

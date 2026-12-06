@@ -801,6 +801,9 @@ file. No writer, path, or host resume is specified here.
 The descriptor is a closed object. Extra keys are refused, including inside `owner`. There is no
 prose, path, URL, body, or credential field, and unknown fields are not preserved. A missing field
 refuses. Any `schemaVersion` other than `1` refuses and is not migrated or rewritten.
+The schema-1 encoder requires own enumerable data properties on both the descriptor and its
+`owner`. Accessors and non-enumerable fields are refused as `non-data-property` without invoking
+getters.
 
 | Field | Rule |
 | --- | --- |
@@ -1465,8 +1468,15 @@ history inspection lists unsupported `.md` entry names as unavailable without re
 targets. They remain excluded from ordinary archive traversal.
 No automatic pruning, count/size quota, expiry or compaction applies, including to intents.
 List sizes come from storage stats, not a format field. Storage failures never delete recovery
-material. Future explicit deletion must move a record to recoverable chapter trash and protect
-restore dependencies; no deletion operation is provided by the saved-only core.
+material. Explicit deletion takes a listed record's `bookId`, `chapterId`, `fileName` and raw-file
+`hash`; a changed hash is refused. It refuses every `intent` record and any snapshot or safety copy
+named by an intent's `selected` or `safety` reference, by id or by file name, in every intent state.
+The dependency check runs under the book's write queue immediately before the move. An accepted
+deletion moves the record to `.studio/trash/<bookId>/<stamp>-<record name>[-n].md` with the same
+stamped, collision-suffixed and sync-journal-noted convention as a deleted chapter, and returns
+that library-relative address. Bytes are never unlinked by this operation; a storage failure
+reports without removing recovery material. A record that cannot be read and names the target is
+kept as well.
 
 ## Conversation files
 

@@ -437,14 +437,23 @@ describe("the status line", () => {
     await testing.waitFor(() => expect(spoken.at(-1)).toBe(later.say));
   });
 
-  test("offers the actions the status offers, and only the ones available", async () => {
+  test("exposes the expanded state and shows actions only while open", async () => {
     const { view } = render();
     await testing.waitFor(() =>
       expect(view.getByTestId("ambient-line").textContent).toContain("Chapter One")
     );
-    await testing.fireEvent.click(view.getByTestId("ambient-toggle"));
-    expect(view.getByTestId("ambient-action-read_aloud")).toBeDefined();
-    expect(view.getByTestId("ambient-action-where_am_i")).toBeDefined();
+    const showActions = { name: "Show the agent's actions", expanded: false };
+    const readAloud = { name: "Read it aloud" };
+    expect(view.queryByRole("button", readAloud)).toBeNull();
+
+    testing.fireEvent.click(view.getByRole("button", showActions));
+    const hideActions = view.getByRole("button", { name: "Hide the agent's actions", expanded: true });
+    expect(view.getByRole("button", readAloud)).toBeDefined();
+    expect(view.getByRole("button", { name: "Where am I" })).toBeDefined();
+
+    testing.fireEvent.click(hideActions);
+    expect(view.getByRole("button", showActions)).toBeDefined();
+    expect(view.queryByRole("button", readAloud)).toBeNull();
   });
 
   test("an undo that leaves a chapter changed since says so", async () => {
