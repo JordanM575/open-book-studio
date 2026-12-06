@@ -20,7 +20,7 @@ import {
 } from "@ai-book-studio/core/library/service";
 import type { BookMatter, SaveMatterResult } from "@ai-book-studio/core/matter";
 import type {
-  HistoryCaptureInput, HistoryComparison, HistoryListing, HistoryReadInput, HistoryScope, StoredHistoryRecord,
+  HistoryCaptureInput, HistoryComparison, HistoryDeleteInput, HistoryListing, HistoryReadInput, HistoryScope, StoredHistoryRecord,
   HistoryRestoreInput, HistoryUndoInput
 } from "@ai-book-studio/core/library/history";
 import type { HistoryMutationResult, HistoryRecovery } from "@ai-book-studio/core/library/history-restore";
@@ -167,6 +167,10 @@ export class Library {
 
   compareChapterHistory(input: HistoryReadInput): Promise<HistoryComparison> {
     return this.service.compareChapterHistory(input);
+  }
+
+  deleteChapterHistory(input: HistoryDeleteInput): Promise<{ trashedAt: string }> {
+    return this.service.deleteChapterHistory(input);
   }
 
   restoreChapterHistory(input: HistoryRestoreInput, signal?: AbortSignal): Promise<HistoryMutationResult> {
