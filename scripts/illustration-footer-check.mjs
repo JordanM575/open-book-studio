@@ -630,6 +630,7 @@ async function runDesktopCase({ scratch }) {
   const appDir = join(root, "apps/desktop");
   const electronPath = createRequire(join(appDir, "package.json"))("electron");
   const env = headlessDesktopEnvironment(process.env, profile, "memory");
+  env.STUDIO_WINDOW_SIZE = "390x816";
   let app = null; const out = {};
   try {
     app = await _electron.launch({ executablePath: electronPath, args: [...mockKeychainArgs(), appDir], cwd: appDir, env, timeout: 30_000 });
