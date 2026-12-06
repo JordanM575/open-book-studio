@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { Result, StudioApi } from "@ai-book-studio/core/ipc";
+import { chapterPath, conflictsPath, syncJournalPath } from "@ai-book-studio/core/library/paths";
 import { PROVIDER_LIST } from "@ai-book-studio/core/providers/registry";
 import { createBrowserStudioApi } from "../../src/runtime/browser-api";
 import { BrowserLibraries } from "../../src/runtime/browser-libraries";
@@ -348,6 +349,52 @@ describe("a book written in the browser", () => {
     expect(value(await studio.sync.discardDraft(book.id, chapter.id))).toBeNull();
     expect(value(await studio.drafts.clear(book.id, chapter.id))).toBeNull();
     expect(value(await studio.sync.keepMine(book.id, chapter.id))).toBeNull();
+  });
+
+  test("Keep mine can still retrieve the exact draft after a Unicode save refusal", async () => {
+    const { libraries, studio } = await openStudio();
+    const book = value(await studio.books.create({ title: "Drafts" }));
+    const chapter = await chapterWith(studio, book.id, "One", "Disk text.\n");
+    expect(value(await studio.sync.check())?.clean).toBe(true);
+    const port = libraries.requirePort();
+    const journal = syncJournalPath((await port.deviceInfo()).id);
+    const footprint = async () => ({
+      chapter: await port.readFile(chapterPath(book.id, chapter.path)),
+      journal: await port.readFile(journal),
+      copies: await port.listDirectory(conflictsPath(book.id))
+    });
+    const before = await footprint();
+    expect(before.chapter?.sha256).toBe(chapter.hash);
+    expect(before.journal).not.toBeNull();
+
+    const base = { baseVersion: chapter.version, baseHash: chapter.hash };
+    const content = "Held text with \uD800 an incomplete character.";
+    const draft = { bookId: book.id, chapterId: chapter.id, content, ...base };
+    const invalid = {
+      ok: false,
+      error: {
+        code: "invalid",
+        message: "The chapter contains an incomplete character. Replace it or undo the edit to save your changes."
+      }
+    } as const;
+    const save = spyOn(libraries.require(), "saveChapter");
+    try {
+      expect(await studio.drafts.set(draft)).toEqual({ ok: true, data: null });
+      expect(await studio.chapters.save(draft)).toEqual(invalid);
+      expect(save.mock.calls).toEqual([[book.id, chapter.id, content, base]]);
+      expect(await footprint()).toEqual(before);
+      expect(await studio.sync.keepMine(book.id, chapter.id)).toEqual(invalid);
+      expect(save.mock.calls).toEqual([
+        [book.id, chapter.id, content, base], [book.id, chapter.id, content, base]
+      ]);
+      expect(await footprint()).toEqual(before);
+
+      expect(value(await studio.drafts.clear(book.id, chapter.id))).toBeNull();
+      expect(value(await studio.sync.keepMine(book.id, chapter.id))).toBeNull();
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      save.mockRestore();
+    }
   });
 
   test("a drift check over a quiet library reports nothing to review", async () => {

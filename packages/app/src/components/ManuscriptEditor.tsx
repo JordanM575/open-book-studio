@@ -1,10 +1,11 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Chapter, ChapterConflict } from "@ai-book-studio/core/schema";
 import type { ImageRecord } from "@ai-book-studio/core/images/schema";
-import { plainSaveReason } from "@ai-book-studio/core/library/errors";
+import { INCOMPLETE_CHAPTER_CHARACTER, plainSaveReason } from "@ai-book-studio/core/library/errors";
 import { normalizeBody } from "@ai-book-studio/core/markdown";
 import { createSharedEvidencePort } from "@ai-book-studio/core/review/shared-verifier";
 import { type InlineSpan, inlineSpanKey } from "@ai-book-studio/core/review/inline/overlap";
+import { isWellFormedScalarText } from "@ai-book-studio/core/unicode";
 import { Button } from "@ai-book-studio/ui/button";
 import { pushHistory, redoHistory, undoHistory } from "../lib/editor-history";
 import { countWords, formatCount, formatWords, pluralize, savedTime } from "../lib/utils";
@@ -274,6 +275,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const saveNow = useCallback(
     async (text: string): Promise<SaveStatus> => {
+      // A superseded malformed draft cannot be published. Leave the current buffer's status alone.
+      if (text !== latest.current && !isWellFormedScalarText(text)) return statusRef.current;
+
       if (text === base.current.content) {
         if (latest.current !== text || statusRef.current.kind !== "dirty") return statusRef.current;
         // Typing and then undoing back to the saved text leaves nothing to write. The chapter on
@@ -307,6 +311,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         });
 
         if (!result.ok) {
+          // The Unicode refusal guarantees no write. It applies only to the text submitted.
+          if (latest.current !== text && result.error.code === "invalid" &&
+              result.error.message === INCOMPLETE_CHAPTER_CHARACTER) return statusRef.current;
           failures.current += 1;
           return updateStatus({ kind: "error", message: result.error.message });
         }

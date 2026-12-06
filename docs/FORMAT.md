@@ -1362,6 +1362,11 @@ a chapter written in another editor from being invisible.
 
 ### Canonical body text
 
+The checked chapter save refuses a submitted body with an unpaired UTF-16 surrogate before
+normalizing or writing it, even when the base would otherwise produce a conflict copy. The chapter,
+sync journal and conflict directory stay intact, and the mounted editor keeps the exact draft so the
+author can correct or undo the edit. Supplementary characters and a literal U+FFFD are valid text.
+
 Saving normalises the body so a re-save is a no-op:
 
 - CRLF and CR become LF.
