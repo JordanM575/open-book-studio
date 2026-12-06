@@ -15,7 +15,8 @@ import { AiSdkReviewTransport } from "./transport";
 import sample from "./reader-review-sample.json";
 
 const SCENARIO_FLAG = "STUDIO_READER_REVIEW_CHECK";
-const scenarios = [sample.scenario, sample.preStartScenario, sample.staleScenario, sample.stopScenario, sample.pairedScenario];
+const scenarios = [sample.scenario, sample.preStartScenario, sample.staleScenario, sample.stopScenario, sample.pairedScenario,
+  sample.librarySwitchScenario, sample.libraryFetchScenario];
 const launchFlags = new Set([
   SCENARIO_FLAG, "STUDIO_TEST", "STUDIO_HEADLESS", "STUDIO_TEST_MEMORY_VAULT",
   "STUDIO_USER_DATA", "STUDIO_WINDOW_SIZE"
@@ -120,8 +121,17 @@ export function createReaderReviewCheck(scenario = sample.scenario) {
   const counts = {
     catalogues: 0, preparations: 0, cancelledPreparations: 0, starts: 0, readerLists: 0, readerModels: 0, readerCredentialReads: 0,
     completionPosts: 0, stoppedRuns: 0, lateResponses: 0, fixtureRefusals: 0, outboundAttempts: 0, permissionAttempts: 0,
-    protectedStorageAttempts: 0, guardedStorageMethods: 0
+    protectedStorageAttempts: 0, guardedStorageMethods: 0,
+    libraryRegistrations: 0, libraryReads: 0, generationArrivals: 0, generationForwards: 0
   };
+  let heldGenerationRelease: (() => void) | null = null;
+  function releaseGenerationFetch(): boolean {
+    if (!heldGenerationRelease) return false;
+    const release = heldGenerationRelease;
+    heldGenerationRelease = null;
+    release();
+    return true;
+  }
   let prepared: ReviewEnvelope | null = null;
   let completedDigest: string | null = null;
   let requestHash: string | null = null;
@@ -182,7 +192,7 @@ export function createReaderReviewCheck(scenario = sample.scenario) {
     globalThis.fetch = Object.assign(async () => refuseOutbound(), { preconnect: refuseOutbound });
     channel("undici:request:create").subscribe(noteOutbound);
     channel("http.client.request.start").subscribe(noteOutbound);
-    Object.defineProperty(globalThis, observationKey, { value: Object.freeze({ snapshot, releaseStoppedResponse }) });
+    Object.defineProperty(globalThis, observationKey, { value: Object.freeze({ snapshot, releaseStoppedResponse, releaseGenerationFetch }) });
   }
 
   async function seed(vault: CredentialVault): Promise<void> {
@@ -228,9 +238,34 @@ export function createReaderReviewCheck(scenario = sample.scenario) {
   }
 
   function createReader(library: () => ReviewLibrary, providers: ReviewProviders): ReaderReviewServiceContract {
-    const sdk = new AiSdkReviewTransport(undefined, (credential, modelId) => modelFor(credential, modelId, completionFetch));
+    const wrappers = new WeakMap<object, ReviewLibrary>();
+    const wrappedLibrary = (): ReviewLibrary => {
+      const underlying = library();
+      let wrapped = wrappers.get(underlying);
+      if (!wrapped) {
+        counts.libraryRegistrations++;
+        wrapped = {
+          readBook: async (bookId: string) => {
+            counts.libraryReads++;
+            return underlying.readBook(bookId);
+          }
+        };
+        wrappers.set(underlying, wrapped);
+      }
+      return wrapped;
+    };
+    const generationFetch = (fetchImpl?: typeof fetch): typeof fetch => {
+      if (!fetchImpl) throw new Error("Missing guarded generation fetch.");
+      if (scenario !== sample.libraryFetchScenario) return fetchImpl;
+      return Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+        counts.generationArrivals++;
+        await new Promise<void>((release) => { heldGenerationRelease = release; });
+        return fetchImpl(input, init);
+      }, { preconnect: () => {} }) as typeof fetch;
+    };
+    const sdk = new AiSdkReviewTransport(undefined, (credential, modelId, fetchImpl) => modelFor(credential, modelId, generationFetch(fetchImpl)), completionFetch);
     const service = new ReaderReviewService({
-      library,
+      library: wrappedLibrary,
       providers: {
         list: () => { counts.readerLists++; return providers.list(); },
         models: (id) => { counts.readerModels++; return providers.models(id); },
@@ -273,6 +308,7 @@ export function createReaderReviewCheck(scenario = sample.scenario) {
   }
 
   const completionFetch: typeof fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+    counts.generationForwards++;
     const request = fixtureRequest(input, init);
     const envelope = prepared;
     const source = envelope?.sources[0];
@@ -327,5 +363,5 @@ export function createReaderReviewCheck(scenario = sample.scenario) {
     return response;
   }, { preconnect: refuseFixture });
 
-  return { snapshot, guardHost, seed, catalogueFetch, createReader, noteOutbound, refusePermission, releaseStoppedResponse };
+  return { snapshot, guardHost, seed, catalogueFetch, createReader, noteOutbound, refusePermission, releaseStoppedResponse, releaseGenerationFetch };
 }
