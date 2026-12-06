@@ -1,12 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { LibraryError } from "../src/library/errors";
 import { LibraryService } from "../src/library/service";
-import { bookFilePath, chapterPath, conflictsPath } from "../src/library/paths";
+import { bookFilePath, chapterPath, conflictsPath, syncJournalPath } from "../src/library/paths";
 import { matterHash, NO_MATTER } from "../src/matter";
+import { SCHEMA_VERSION } from "../src/schema";
 import type { LibraryPath } from "../src/library/path";
 import { InMemoryLibraryPort } from "./support/in-memory-port";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const fatalDecoder = new TextDecoder("utf-8", { fatal: true });
 
 class TestPort extends InMemoryLibraryPort {
   unreadable = false;
@@ -22,6 +25,110 @@ async function setup() {
   const book = await service.createBook({ title: "Original" });
   return { port, service, book };
 }
+
+function watchMutations(port: TestPort) {
+  return ([
+    "ensureDirectory", "commitFile", "createImmutableFile", "moveFile",
+    "moveDirectory", "removeFile", "removeDirectory"
+  ] as const).map((method) => spyOn(port, method));
+}
+
+async function chapterFootprint(port: TestPort, bookId: string, fileName: string) {
+  const { id } = await port.deviceInfo();
+  return {
+    chapter: (await port.readFile(chapterPath(bookId, fileName)))?.bytes ?? null,
+    book: (await port.readFile(bookFilePath(bookId)))?.bytes ?? null,
+    journal: (await port.readFile(syncJournalPath(id)))?.bytes ?? null,
+    copies: await port.listDirectory(conflictsPath(bookId))
+  };
+}
+
+function readBody(bytes: Uint8Array): string {
+  const raw = fatalDecoder.decode(bytes);
+  const separator = "\n---\n\n";
+  const endOfHeader = raw.indexOf(separator);
+  expect(endOfHeader).toBeGreaterThan(0);
+  return raw.slice(endOfHeader + separator.length);
+}
+
+describe("checked chapter body Unicode", () => {
+  for (const base of ["matching", "stale", "unreadable"] as const) {
+    test(`refuses malformed bodies without storage mutations (${base} base)`, async () => {
+      const { port, service, book } = await setup();
+      const chapter = await service.createChapter(book.id, { title: "Door", content: "Original." });
+      const expected = { baseVersion: chapter.version, baseHash: chapter.hash };
+      if (base !== "unreadable") await service.establishBaseline();
+      if (base === "stale") {
+        const outside = await service.saveChapter(book.id, chapter.id, "Outside edit.", expected);
+        if (outside.status !== "saved") throw new Error("Could not advance the fixture base");
+        expect(outside.chapter.version).toBe(chapter.version + 1);
+        expect(outside.chapter.hash).not.toBe(chapter.hash);
+      }
+      const before = await chapterFootprint(port, book.id, chapter.path);
+      expect(before.chapter).not.toBeNull();
+      if (base === "unreadable") expect(before.journal).toBeNull();
+      else expect(before.journal).not.toBeNull();
+      const mutations = watchMutations(port);
+      port.unreadable = base === "unreadable";
+      for (const content of ["Intent \uD800 here", "Intent ends \uDBFF", "Intent \uDC00 here", "Intent \uD800\n\uDC00 here"]) {
+        const refusal: unknown = await service.saveChapter(book.id, chapter.id, content, expected).catch((error: unknown) => error);
+        expect(refusal).toBeInstanceOf(LibraryError);
+        expect(refusal).toMatchObject({
+          code: "invalid",
+          message: "The chapter contains an incomplete character. Replace it or undo the edit to save your changes."
+        });
+      }
+      port.unreadable = false;
+      for (const mutation of mutations) expect(mutation).not.toHaveBeenCalled();
+      expect(await chapterFootprint(port, book.id, chapter.path)).toEqual(before);
+
+      if (base === "matching") {
+        const corrected = "Corrected \u{1F30A}\r\nLiteral \uFFFD\r\n";
+        const canonical = "Corrected \u{1F30A}\nLiteral \uFFFD\n";
+        const saved = await service.saveChapter(book.id, chapter.id, corrected, expected);
+        if (saved.status !== "saved") throw new Error("The corrected body did not save");
+        expect(saved.chapter.version).toBe(chapter.version + 1);
+        expect(saved.chapter.content).toBe(canonical);
+        const after = await chapterFootprint(port, book.id, chapter.path);
+        if (!after.chapter) throw new Error("The corrected chapter was absent");
+        expect(readBody(after.chapter)).toBe(canonical);
+        expect(await port.sha256(after.chapter)).toBe(saved.chapter.hash);
+
+        for (const mutation of mutations) mutation.mockClear();
+        const unchanged = await service.saveChapter(book.id, chapter.id, canonical, {
+          baseVersion: saved.chapter.version,
+          baseHash: saved.chapter.hash
+        });
+        expect(unchanged).toEqual(saved);
+        for (const mutation of mutations) expect(mutation).not.toHaveBeenCalled();
+        expect(await chapterFootprint(port, book.id, chapter.path)).toEqual(after);
+      }
+    });
+  }
+
+  test("a newer book schema takes precedence over the malformed body", async () => {
+    const { port, service, book } = await setup();
+    const chapter = await service.createChapter(book.id, { title: "Door", content: "Original." });
+    await service.establishBaseline();
+    const bookPath = bookFilePath(book.id);
+    const original = await port.readFile(bookPath);
+    if (!original) throw new Error("The fixture book was absent");
+    const newer = encoder.encode(JSON.stringify({
+      ...JSON.parse(decoder.decode(original.bytes)), schemaVersion: SCHEMA_VERSION + 1
+    }));
+    expect((await port.commitFile(bookPath, newer, { kind: "sha256", value: original.sha256 })).status).toBe("written");
+    const before = await chapterFootprint(port, book.id, chapter.path);
+    expect(before.book).toEqual(newer);
+    expect(before.chapter).not.toBeNull();
+    expect(before.journal).not.toBeNull();
+    const mutations = watchMutations(port);
+    await expect(service.saveChapter(book.id, chapter.id, "Intent \uD800", {
+      baseVersion: chapter.version, baseHash: chapter.hash
+    })).rejects.toMatchObject({ code: "newer-schema" });
+    for (const mutation of mutations) expect(mutation).not.toHaveBeenCalled();
+    expect(await chapterFootprint(port, book.id, chapter.path)).toEqual(before);
+  });
+});
 
 describe("conflict copy integrity", () => {
   test("same-time stale matter saves keep distinct intents and an occupied sentinel", async () => {
@@ -75,12 +182,15 @@ describe("conflict copy integrity", () => {
       if (!unreadable) await service.saveChapter(book.id, chapter.id, "disk", expected);
       const before = await port.readFile(chapterPath(book.id, chapter.path));
       port.unreadable = unreadable;
-      const first = await service.saveChapter(book.id, chapter.id, "first intent", expected);
-      const second = await service.saveChapter(book.id, chapter.id, "second intent", expected);
+      const first = await service.saveChapter(book.id, chapter.id, "first intent \u{1F30A}\r\n", expected);
+      const second = await service.saveChapter(book.id, chapter.id, "second intent \uFFFD\r\n", expected);
       if (first.status !== "conflict" || second.status !== "conflict") throw new Error("Expected conflicts");
       expect(first.conflict.savedAs).not.toBe(second.conflict.savedAs);
-      expect(decoder.decode((await port.readFile(first.conflict.savedAs.split("/")))?.bytes)).toContain("first intent");
-      expect(decoder.decode((await port.readFile(second.conflict.savedAs.split("/")))?.bytes)).toContain("second intent");
+      for (const [copy, body] of [[first, "first intent \u{1F30A}\n"], [second, "second intent \uFFFD\n"]] as const) {
+        const raw = await port.readFile(copy.conflict.savedAs.split("/"));
+        if (!raw) throw new Error("The reported conflict copy was absent");
+        expect(readBody(raw.bytes)).toBe(body);
+      }
       port.unreadable = false;
       expect((await port.readFile(chapterPath(book.id, chapter.path)))?.bytes).toEqual(before?.bytes);
     });

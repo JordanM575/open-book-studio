@@ -12,6 +12,20 @@ the expansion; the original plan below remains historical first-slice context.
 
 **Spec:** [spec.md](spec.md) · **Tasks:** [tasks.md](tasks.md)
 
+## One-shot editor dictation
+
+Keep the native microphone button mounted through permission, recording and transcription.
+During permission, link the focusable button to the mounted polite status and guard activation.
+Ignore repeated Enter and require a fresh Space keydown in the same committed phase for a native
+Space release to activate. Blur and changes to phase or native disabled state retire that gesture.
+The hook notifies the editor when an attempt is admitted, so the editor clears the prior error.
+Each refusal updates the mounted alert, including identical refusals in one render batch.
+
+At transcript delivery, consume the replacement arm and compare the editor revision and both
+directed offsets before asking the editor to apply it. A mismatch and a matching busy refusal have
+distinct explanations. Verify both mounted paths and use the isolated built workspace to exercise
+native keys, reversed selection, checked readback, normal quit and browser refusal.
+
 ## Shape
 
 Two independent features share one seam: the Electron main process already owns the provider
@@ -45,8 +59,8 @@ No audio is persisted. The main process rejects before the request when the head
 or duration is wrong. The form uses the provider's documented `request` JSON part and `audio` WAV part,
 not the OpenAI `file`/`model` shape.
 
-The web build exposes the same `window.studio.voice` surface but returns a specific refusal. The button
-is hidden or disabled with that reason; it never records audio first.
+The web build exposes the same `window.studio.voice` surface but returns a specific refusal. Activating
+Start dictation explains the refusal before any capture.
 
 ## Background path
 

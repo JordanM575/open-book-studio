@@ -68,6 +68,43 @@ describe('host permission descriptor', () => {
     }
   });
 
+  for (const key of ['libraryRegistration', 'bookId', 'runId'] as const) {
+    test(`refuses an enumerable owner getter for ${key} without invoking it`, () => {
+      const record = descriptor('continue');
+      let getterCalls = 0;
+      Object.defineProperty(record.owner, key, {
+        enumerable: true,
+        get() {
+          getterCalls++;
+          return owner[key];
+        },
+      });
+
+      expect(refusal(() => encodeHostPermission(record))).toBe('non-data-property');
+      expect(getterCalls).toBe(0);
+    });
+
+    test(`refuses a non-enumerable owner data property for ${key}`, () => {
+      const record = descriptor('continue');
+      Object.defineProperty(record.owner, key, { enumerable: false, value: owner[key] });
+
+      expect(refusal(() => encodeHostPermission(record))).toBe('non-data-property');
+    });
+  }
+
+  test('matches the fixed schema-1 digest with ordinary and frozen null-prototype owners', () => {
+    const expectedHash = '198b4bbd2c34a0566559bd9063d5f78884b374b678481c53e4f5cc11e236d6ee';
+    const nullPrototypeOwner = Object.freeze(
+      Object.assign(Object.create(null) as HostPermission['owner'], owner),
+    );
+
+    for (const inputOwner of [{ ...owner }, nullPrototypeOwner]) {
+      const bytes = encodeHostPermission(descriptor('continue', { owner: inputOwner }));
+      expect(sha256(bytes)).toBe(expectedHash);
+      expect(decodeHostPermission(bytes, options({ expectedHash }))).toEqual(descriptor('continue'));
+    }
+  });
+
   test('accepts a non-canonical spelling and re-encodes canonically', () => {
     const canonical = encodeHostPermission(descriptor('continue'));
     const loose = `{

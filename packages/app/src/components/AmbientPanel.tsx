@@ -371,6 +371,7 @@ export function AmbientPanel({
             variant="ghost"
             size="icon"
             onClick={() => setExpanded((open) => !open)}
+            aria-expanded={expanded}
             aria-label={expanded ? "Hide the agent's actions" : "Show the agent's actions"}
             title={expanded ? "Hide the agent's actions" : "Show the agent's actions"}
             data-testid="ambient-toggle"
