@@ -13,7 +13,7 @@ import type { ReviewEnvelope } from "@ai-book-studio/core/review/envelope";
 import type { ReaderReviewPrepareRequest } from "@ai-book-studio/core/review/reader-api";
 import { Library } from "../src/main/library/store";
 import { ReaderReviewService, type ReviewProviders } from "../src/main/review/service";
-import type { ReviewTransport } from "../src/main/review/transport";
+import { ReviewGenerationRefusedError, type ReviewTransport } from "../src/main/review/transport";
 
 const stamp = "2026-11-07T12:00:00Z";
 const roots: string[] = [];
@@ -66,7 +66,7 @@ class FakeProviders implements ReviewProviders {
 }
 
 class FakeTransport implements ReviewTransport {
-  readonly calls: Array<{ envelope: ReviewEnvelope; credential: StoredCredential; signal: AbortSignal }> = [];
+  readonly calls: Array<{ envelope: ReviewEnvelope; credential: StoredCredential; signal: AbortSignal; guard: () => boolean }> = [];
   output: ((envelope: ReviewEnvelope) => string) | null = null;
   error: unknown = null;
   pending: Promise<{ output: string }> | null = null;
@@ -75,7 +75,7 @@ class FakeTransport implements ReviewTransport {
   rawResult: unknown = undefined;
   /** Test-only hook invoked synchronously inside run(), before it returns. */
   callDuringRun: (() => void) | undefined = undefined;
-  async run(input: { envelope: ReviewEnvelope; credential: StoredCredential; signal: AbortSignal }): Promise<{ output: string }> {
+  async run(input: { envelope: ReviewEnvelope; credential: StoredCredential; signal: AbortSignal; guard: () => boolean }): Promise<{ output: string }> {
     this.calls.push(input);
     this.started.resolve();
     this.callDuringRun?.();
@@ -363,6 +363,30 @@ describe("volatile selected-source reader service", () => {
     expect(await f.service.stop({ operation: "stop", requestId: result.requestId })).toBe("stopped");
     expect(f.transport.calls[0]?.signal.aborted).toBe(true);
     pending.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    await expect(start).resolves.toEqual({ kind: "stopped" });
+    expect(f.transport.calls).toHaveLength(1);
+  });
+
+  test("refusal-error -> blocked/changed", async () => {
+    const f = await fixture();
+    const result = await prepared(f);
+    f.transport.error = new ReviewGenerationRefusedError();
+    await expect(f.service.start({ operation: "start", requestId: result.requestId, scopeDigest: result.scopeDigest }))
+      .resolves.toEqual({ kind: "blocked", reason: "changed" });
+    expect(f.transport.calls).toHaveLength(1);
+    expect(await f.service.stop({ operation: "stop", requestId: result.requestId })).toBe("unconfirmed");
+    expect(await f.service.cancelPrepare({ operation: "cancelPrepare", prepareId: result.prepareId })).toBe("not-found");
+  });
+
+  test("refusal-error with overlapping Stop -> stopped", async () => {
+    const f = await fixture();
+    const result = await prepared(f);
+    const pending = deferred<{ output: string }>();
+    f.transport.pending = pending.promise;
+    const start = f.service.start({ operation: "start", requestId: result.requestId, scopeDigest: result.scopeDigest });
+    await f.transport.started.promise;
+    expect(await f.service.stop({ operation: "stop", requestId: result.requestId })).toBe("stopped");
+    pending.reject(new ReviewGenerationRefusedError());
     await expect(start).resolves.toEqual({ kind: "stopped" });
     expect(f.transport.calls).toHaveLength(1);
   });

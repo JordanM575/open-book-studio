@@ -17,7 +17,7 @@ import type {
   ReaderReviewStartRequest, ReaderReviewStartResult, ReaderReviewStopRequest, ReaderReviewStopResult, ReaderReviewSupport
 } from "@ai-book-studio/core/review/reader-api";
 import { captureReaderSelection, type CapturedReaderSelection, type ReaderSelectionRequest } from "@ai-book-studio/core/review/selection";
-import type { ReviewTransport } from "./transport";
+import { ReviewGenerationRefusedError, type ReviewTransport } from "./transport";
 
 /** The only library capability this slice receives. It has no save, create, delete, thread or report method. */
 export interface ReviewLibrary {
@@ -35,6 +35,7 @@ interface PendingReaderReview {
   readonly prepareId: string;
   readonly requestId: string;
   readonly bookId: string;
+  readonly library: ReviewLibrary;
   readonly selection: ReaderSelectionRequest;
   readonly prompt: string;
   readonly profileId: "reader-alpha" | "reader-beta";
@@ -139,9 +140,15 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
     if (this.pendingByPrepare.has(request.prepareId) || this.pendingByRequest.has(requestId)) {
       return { kind: "blocked", reason: "changed" };
     }
+    let capturedLibrary: ReviewLibrary;
+    try {
+      capturedLibrary = this.library();
+    } catch {
+      return { kind: "blocked", reason: "unavailable" };
+    }
     let detail: BookDetail;
     try {
-      detail = await this.library().readBook(request.bookId);
+      detail = await capturedLibrary.readBook(request.bookId);
     } catch {
       return { kind: "blocked", reason: "unavailable" };
     }
@@ -215,6 +222,7 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
       prepareId: request.prepareId,
       requestId,
       bookId: request.bookId,
+      library: capturedLibrary,
       selection: { bookId: request.bookId, chapters: request.chapters.map((chapter) => ({
         chapterId: chapter.chapterId, ranges: chapter.ranges.map((range) => ({ start: range.start, end: range.end }))
       })) },
@@ -226,6 +234,16 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
       priceFacts: host.facts.priceFacts,
       capturedAt: this.now()
     };
+    let registrationMatches = false;
+    try {
+      registrationMatches = this.library() === capturedLibrary;
+    } catch {
+      registrationMatches = false;
+    }
+    if (!registrationMatches || this.pendingByPrepare.has(request.prepareId) || this.pendingByRequest.has(requestId) ||
+        this.starting.has(requestId) || this.activeRuns.has(requestId)) {
+      return { kind: "blocked", reason: "changed" };
+    }
     this.pendingByRequest.set(requestId, pending);
     this.pendingByPrepare.set(request.prepareId, pending);
     return {
@@ -253,30 +271,61 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
     this.starting.add(request.requestId);
     let active: ActiveReaderReview | null = null;
     try {
-      const cancelled = () => this.pendingByRequest.get(request.requestId) !== pending;
+      const retirePending = () => {
+        if (this.pendingByRequest.get(pending.requestId) === pending) this.pendingByRequest.delete(pending.requestId);
+        if (this.pendingByPrepare.get(pending.prepareId) === pending) this.pendingByPrepare.delete(pending.prepareId);
+      };
+      const pendingGone = () =>
+        this.pendingByRequest.get(pending.requestId) !== pending || this.pendingByPrepare.get(pending.prepareId) !== pending;
+      const registrationChanged = () => {
+        try {
+          return this.library() !== pending.library;
+        } catch {
+          return true;
+        }
+      };
+      const preDispatchSettlement = (): ReaderReviewStartResult | null => {
+        if (pendingGone()) return { kind: "stopped" };
+        if (registrationChanged()) {
+          retirePending();
+          return { kind: "blocked", reason: "changed" };
+        }
+        return null;
+      };
+      const initialSettlement = preDispatchSettlement();
+      if (initialSettlement) return initialSettlement;
       let detail: BookDetail;
       try {
-        detail = await this.library().readBook(pending.bookId);
+        detail = await pending.library.readBook(pending.bookId);
       } catch {
-        return cancelled() ? { kind: "stopped" } : { kind: "blocked", reason: "unavailable" };
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "unavailable" };
       }
-      if (cancelled()) return { kind: "stopped" };
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
 
       let captured: CapturedReaderSelection;
       try {
         captured = captureReaderSelection({ selection: pending.selection, book: detail, capturedAt: this.now() });
       } catch {
-        return { kind: "blocked", reason: "changed" };
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "changed" };
       }
-      if (cancelled()) return { kind: "stopped" };
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
 
       let connections: readonly ConnectionSummary[];
       try {
         connections = await this.providers.list();
       } catch {
-        return cancelled() ? { kind: "stopped" } : { kind: "blocked", reason: "unavailable" };
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "unavailable" };
       }
-      if (cancelled()) return { kind: "stopped" };
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
       const connection = connections.find((candidate) => candidate.id === pending.envelope.destination.connectionId);
       if (!connection) return { kind: "blocked", reason: "changed" };
 
@@ -284,18 +333,31 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
       try {
         catalogue = await this.providers.models(connection.id);
       } catch {
-        return cancelled() ? { kind: "stopped" } : { kind: "blocked", reason: "unavailable" };
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "unavailable" };
       }
-      if (cancelled()) return { kind: "stopped" };
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
 
-      const host = await deriveReaderHostFacts({
-        hostSupported: this.supported,
-        book: { bookId: pending.bookId, title: detail.book.title, allowContributorTraining: detail.book.allowContributorTraining === true },
-        destination: { connectionId: pending.envelope.destination.connectionId, model: pending.envelope.destination.model },
-        connections,
-        catalogue
-      });
-      if (cancelled()) return { kind: "stopped" };
+      let host: Awaited<ReturnType<typeof deriveReaderHostFacts>>;
+      try {
+        host = await deriveReaderHostFacts({
+          hostSupported: this.supported,
+          book: { bookId: pending.bookId, title: detail.book.title, allowContributorTraining: detail.book.allowContributorTraining === true },
+          destination: { connectionId: pending.envelope.destination.connectionId, model: pending.envelope.destination.model },
+          connections,
+          catalogue
+        });
+      } catch (error) {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+        throw error;
+      }
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
       if (host.kind === "blocked") {
         return { kind: "blocked", reason: host.reason === "permission" ? "permission" : host.reason === "no-model" ? "changed" : "unavailable" };
       }
@@ -316,38 +378,75 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
         }],
         profile: pending.envelope.profile
       };
-      const reasons = await checkReviewStart(
-        pending.envelope,
-        { kind: "start", requestId: request.requestId, scopeDigest: request.scopeDigest },
-        currentFacts,
-        currentSources
-      );
-      if (cancelled()) return { kind: "stopped" };
+      let reasons: Awaited<ReturnType<typeof checkReviewStart>>;
+      try {
+        reasons = await checkReviewStart(
+          pending.envelope,
+          { kind: "start", requestId: request.requestId, scopeDigest: request.scopeDigest },
+          currentFacts,
+          currentSources
+        );
+      } catch (error) {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+        throw error;
+      }
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
       if (reasons.length) {
         return { kind: "blocked", reason: startRefusal(reasons, host.facts.environment.connectionAvailable) };
       }
 
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
       // Consume the request once before resolving a credential or making the provider call.
-      this.pendingByRequest.delete(pending.requestId);
-      this.pendingByPrepare.delete(pending.prepareId);
+      retirePending();
       active = { requestId: pending.requestId, controller: new AbortController() };
       this.activeRuns.set(pending.requestId, active);
       const stillActive = () => this.activeRuns.get(pending.requestId) === active && !active?.controller.signal.aborted;
+      const activeSettlement = (): ReaderReviewStartResult | null => {
+        if (!stillActive()) return { kind: "stopped" };
+        if (registrationChanged()) return { kind: "blocked", reason: "changed" };
+        return null;
+      };
 
       let credential: StoredCredential;
       try {
         credential = await this.providers.credential(pending.envelope.destination.connectionId);
       } catch {
-        return stillActive() ? { kind: "blocked", reason: "unavailable" } : { kind: "stopped" };
+        return activeSettlement() ?? { kind: "blocked", reason: "unavailable" };
       }
-      if (!stillActive() || !active) return { kind: "stopped" };
+      {
+        const settlement = activeSettlement();
+        if (settlement) return settlement;
+      }
+      if (!active) return { kind: "stopped" };
 
       const startedAt = this.now();
       let output: string;
       try {
-        output = (await this.transport.run({ envelope: pending.envelope, credential, signal: active.controller.signal })).output;
+        output = (await this.transport.run({
+          envelope: pending.envelope,
+          credential,
+          signal: active.controller.signal,
+          guard: () => {
+            const current = active;
+            if (!current) return false;
+            try {
+              return this.activeRuns.get(pending.requestId) === current && !current.controller.signal.aborted &&
+                this.library() === pending.library;
+            } catch {
+              return false;
+            }
+          }
+        })).output;
       } catch (error) {
         if (!stillActive() || !active) return { kind: "stopped" };
+        if (error instanceof ReviewGenerationRefusedError) return { kind: "blocked", reason: "changed" };
         const reason = failure(error, active.controller.signal, credential.provider);
         return reason ? { kind: "failed", reason } : { kind: "stopped" };
       }
@@ -361,6 +460,7 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
           envelope: pending.envelope,
           output
         });
+        if (!stillActive()) return { kind: "stopped" };
         return { kind: "completed", run };
       } catch (error) {
         if (!stillActive()) return { kind: "stopped" };

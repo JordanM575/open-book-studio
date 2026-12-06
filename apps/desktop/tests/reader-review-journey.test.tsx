@@ -67,12 +67,12 @@ class FakeProviders implements ReviewProviders {
 }
 
 class FakeTransport implements ReviewTransport {
-  readonly calls: Array<{ envelope: ReviewEnvelope; credential: StoredCredential; signal: AbortSignal }> = [];
+  readonly calls: Array<{ envelope: ReviewEnvelope; credential: StoredCredential; signal: AbortSignal; guard: () => boolean }> = [];
   error: unknown = null;
   pending: Promise<{ output: string }> | null = null;
   output: ((envelope: ReviewEnvelope) => string) | null = null;
   started = deferred<void>();
-  async run(input: { envelope: ReviewEnvelope; credential: StoredCredential; signal: AbortSignal }): Promise<{ output: string }> {
+  async run(input: { envelope: ReviewEnvelope; credential: StoredCredential; signal: AbortSignal; guard: () => boolean }): Promise<{ output: string }> {
     this.calls.push(input);
     this.started.resolve();
     if (this.pending) return this.pending;
