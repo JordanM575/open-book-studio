@@ -346,15 +346,16 @@ async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPa
     assert.deepEqual([...declaredLive].sort(), [...declaredInHtml].sort(), `${label}: live stylesheet declarations differ from sealed HTML`);
     const cssResults = []; const seenSheets = new Set();
     for (const header of sheets) {
-      if (!header.url || seenSheets.has(header.styleSheetId)) continue;
-      let key; try { key = resolveKey(header.url); } catch { continue; }
+      const sheetUrl = header.sourceURL || header.url;
+      if (!sheetUrl || seenSheets.has(header.styleSheetId)) continue;
+      let key; try { key = resolveKey(sheetUrl); } catch { continue; }
       if (!key.endsWith(".css")) continue;
       seenSheets.add(header.styleSheetId);
       const { text } = await cdp.send("CSS.getStyleSheetText", { styleSheetId: header.styleSheetId });
       const hash = sha256(text);
       assert(sealed.has(key), `${label}: stylesheet is absent from seal: ${key}`);
       compareDigest("stylesheet", key, sealed.get(key), hash);
-      cssResults.push({ path: key, sha256: hash });
+      if (!cssResults.some((r) => r.path === key)) cssResults.push({ path: key, sha256: hash });
     }
     for (const key of declaredInHtml) assert(cssResults.some((r) => r.path === key), `${label}: declared stylesheet did not load: ${key}`);
     return { frameId, loaderId, contextUniqueId: appContext.context.uniqueId, document: { path: docKey, sha256: docHash }, scripts: scriptResults, stylesheets: cssResults };
