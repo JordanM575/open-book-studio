@@ -94,3 +94,12 @@ guided execution are delivered at the source/test level; 037 autonomy remains se
 - Oversized hand-edited tone is preserved and runtime refusal explains the bound.
   The existing strict book parser can prevent opening that book; tolerant settings
   repair is a central Library/schema/UI seam, not silently added here.
+
+## Conversation rename cancellation
+
+FR-020 and T019 mounted coverage drives the Conversations controls with two same-title rows.
+Cancel discards the draft and returns focus to the same row's Rename button. Reopening Rename
+shows the saved title. The tests also hold list replies across dialog visits and remove the
+target during the cancellation commit. When that row returns, Close keeps focus without a
+late Rename focus event. Trusted keyboard activation, painted focus and the next Tab stop
+are checked in the separate built Linux replay.

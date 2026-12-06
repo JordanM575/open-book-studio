@@ -14,7 +14,8 @@ import { mockElectron } from "./support/mock-electron";
  * Saved chapter history across the preload bridge: Zod runs before the library
  * is opened, capture refuses a held draft or a kept failed flush without
  * writing, and list, read, and compare do not change chapter or history bytes.
- * Restore, undo, reconcile, and delete stay off this surface.
+ * Explicit deletion moves a listed record to this book's recoverable trash.
+ * Restore, undo, and reconcile stay off this surface.
  */
 
 type Handler = (event: unknown, payload: unknown) => Promise<unknown>;
@@ -193,7 +194,12 @@ describe("chapter history IPC", () => {
       [IPC.history.read, { bookId, chapterId, fileName: "no-extension" }],
       [IPC.history.read, { bookId: "../outside", chapterId, fileName: "record.md" }],
       [IPC.history.compare, { bookId, chapterId, fileName: "..\\outside.md" }],
-      [IPC.history.compare, { bookId, chapterId: "../outside", fileName: "record.md" }]
+      [IPC.history.compare, { bookId, chapterId: "../outside", fileName: "record.md" }],
+      [IPC.history.delete, null],
+      [IPC.history.delete, { bookId, chapterId, fileName: "../outside.md", hash }],
+      [IPC.history.delete, { bookId, chapterId, fileName: "record.md", hash: "not-a-hash" }],
+      [IPC.history.delete, { bookId, chapterId, fileName: "record.md" }],
+      [IPC.history.delete, { bookId: "../outside", chapterId, fileName: "record.md", hash }]
     ];
     for (const [channel, payload] of refused) {
       const handler = handlers.get(channel);
@@ -206,9 +212,9 @@ describe("chapter history IPC", () => {
     expect(handlers.has("history:restore")).toBe(false);
     expect(handlers.has("history:undo")).toBe(false);
     expect(handlers.has("history:reconcile")).toBe(false);
-    expect(handlers.has("history:delete")).toBe(false);
-    expect(Object.keys(IPC.history).sort()).toEqual(["capture", "compare", "list", "read"]);
-    expect(Object.keys(historyApi()).sort()).toEqual(["capture", "compare", "list", "read"]);
+    expect(handlers.has("history:delete")).toBe(true);
+    expect(Object.keys(IPC.history).sort()).toEqual(["capture", "compare", "delete", "list", "read"]);
+    expect(Object.keys(historyApi()).sort()).toEqual(["capture", "compare", "delete", "list", "read"]);
   });
 
   test("capture is refused while a draft or a kept failed flush is held, and writes nothing", async () => {
@@ -306,5 +312,37 @@ describe("chapter history IPC", () => {
       [foreignName, "identity"]
     ]);
     await expect(readFile(historyFile(root, book.id, chapter.id, "missing.md"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  test("delete moves a listed record to this book's trash over the bridge and refuses a stale hash", async () => {
+    const { root, library, book, chapter } = await savedBook();
+    const api = historyApi();
+    const remove = api.delete;
+    if (!remove) throw new Error("Preload did not expose history deletion");
+    const captured = await api.capture(captureInput(book.id, chapter));
+    expect(captured.ok).toBe(true);
+    if (!captured.ok) return;
+    const scope = { bookId: book.id, chapterId: chapter.id };
+    const address = { ...scope, fileName: captured.data.fileName, hash: captured.data.hash };
+    const stored = historyFile(root, book.id, chapter.id, captured.data.fileName);
+    const bytesBefore = await readFile(stored);
+    const chapterBefore = await digest(chapterFile(root, book.id, chapter));
+
+    const stale = await remove({ ...address, hash: "0".repeat(64) });
+    expect(stale).toMatchObject({ ok: false, error: { code: "stale-source" } });
+    expect(await readFile(stored)).toEqual(bytesBefore);
+
+    const deleted = await remove(address);
+    expect(deleted.ok).toBe(true);
+    if (!deleted.ok) return;
+    expect(deleted.data.trashedAt.startsWith(`.studio/trash/${book.id}/`)).toBe(true);
+    const trashName = deleted.data.trashedAt.split("/").at(-1);
+    if (!trashName) throw new Error("Expected a trash file name");
+    expect(await readFile(join(root, ".studio", "trash", book.id, trashName))).toEqual(bytesBefore);
+    await expect(readFile(stored)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await digest(chapterFile(root, book.id, chapter))).toBe(chapterBefore);
+    const listed = await api.list(scope);
+    expect(listed.ok && listed.data.records.length === 0).toBe(true);
+    expect(JSON.stringify(deleted)).not.toContain(library.root);
   });
 });
