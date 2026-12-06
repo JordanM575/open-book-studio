@@ -767,11 +767,12 @@ async function runInside() {
   assert.equal(git("remote", "get-url", "origin"), ORIGIN, "unexpected git origin");
   const candidate = git("rev-parse", "HEAD"); const tree = git("rev-parse", "HEAD^{tree}");
   assert.equal(git("status", "--porcelain"), "", "candidate worktree is not clean");
+  const originMain = git("rev-parse", "origin/main");
   const base = git("merge-base", "origin/main", candidate);
   const changed = git("diff", "--name-only", `${base}..${candidate}`).split("\n").filter(Boolean).sort();
   assert.deepEqual(changed, [...ALLOWED_FILES].sort(), `candidate files differ from the named set: ${changed.join(", ")}`);
   evidence.base = base; evidence.candidate = candidate; evidence.tree = tree;
-  evidence.provenance = { origin: ORIGIN, base, baseSource: "merge-base(origin/main, candidate)", candidate, tree, changedFiles: changed, frozenDependencies: "bun.lock unchanged (not in candidate diff)" };
+  evidence.provenance = { origin: ORIGIN, originMain, base, baseSource: "merge-base(origin/main, candidate)", candidate, tree, changedFiles: changed, frozenDependencies: "bun.lock unchanged (not in candidate diff)" };
   const sealedBefore = await prepareSeals();
   const sealSnapshot = JSON.stringify([...sealedBefore.combined.entries()].sort());
   await runBrowserCase({ insideBoundary: true });
