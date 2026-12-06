@@ -9,6 +9,8 @@ export type DictationState = "idle" | "requesting" | "recording" | "transcribing
 export interface DictationOptions {
   onText: (text: string) => void;
   onError: (error: Error) => void;
+  /** Called synchronously once Start has been admitted, before the readiness check. */
+  onAttempt?: (() => void) | undefined;
   /** Meta accepts at most ten minutes. */
   maxMs?: number;
 }
@@ -50,7 +52,7 @@ export async function dictationReadiness(): Promise<
  * Microphone lifecycle for one dictation. It records, converts to the WAV Meta accepts and calls
  * the desktop transcription service. The hook never persists audio and stops every track on exit.
  */
-export function useDictation({ onText, onError, maxMs = MAX_DICTATION_MS }: DictationOptions) {
+export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION_MS }: DictationOptions) {
   const [state, setState] = useState<DictationState>("idle");
   const [elapsedMs, setElapsedMs] = useState(0);
   const [receipt, setReceipt] = useState<VoiceOperationView | null>(null);
@@ -173,6 +175,7 @@ export function useDictation({ onText, onError, maxMs = MAX_DICTATION_MS }: Dict
     if (state !== "idle" && state !== "cancelling") return;
     if (starting.current) return;
     starting.current = true;
+    onAttempt?.();
     cancelArmed.current = false;
     operationId.current = null;
     operationRevision.current = 0;
@@ -307,7 +310,7 @@ export function useDictation({ onText, onError, maxMs = MAX_DICTATION_MS }: Dict
       if (mounted.current) setElapsedMs(elapsed);
       if (elapsed >= maxMs) stop();
     }, 250);
-  }, [clearTimer, fail, maxMs, onError, onText, release, state, stop]);
+  }, [clearTimer, fail, maxMs, onAttempt, onError, onText, release, state, stop]);
 
   useEffect(() => {
     mounted.current = true;

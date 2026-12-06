@@ -286,7 +286,11 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       - the search, book settings, new book and blocked-review dialogs.
 
       Verified: `bun run coverage` PASS at 90.70% of functions and 93.26% of lines over 180 files
-      (bun's summary 87.85/93.21); full suite 1566 pass, twice; `bun run verify` PASS. Two product
+      (bun's summary 87.85/93.21); full suite 1566 pass, twice; `bun run verify` PASS. The gate now gives its inner `bun test --coverage`
+       run an owned local scratch `TMPDIR` so a quota-limited system `/tmp` cannot turn sound
+       many-file fixtures into EDQUOT; the inherited `TMPDIR` still stands when no scratch can be
+       created. Measured on the current tree: 95.03% functions / 96.88% lines over 379 repository
+       files, with the floor and method unchanged. Two product
       defects were found and are left for a product change:
       - `DesktopCredentialVault.status()` tests `safeStorage.isAsyncEncryptionAvailable()` without
         awaiting the promise, so the status read always reports protected storage as available;
@@ -315,7 +319,11 @@ results and Linux job evidence. Older task-local counts below remain evidence of
       `classifyHttpResponse`, `buildFailureArtifact`) with `packages/core/tests/live-check.test.ts`.
       FR-020: `LIVE_SPEND_CAP_CENTS` (default 5c, strict non-negative integer, fail-closed on malformed;
       `admitRequest` refuses before a request that could exceed the cap, `spent + maxCost <= cap`,
-      unknown/unbounded cost blocks per D-116, `commitCost` accumulates; our read-only calls are
+      unknown/unbounded cost blocks per D-116, `commitCost` accumulates; the post-call end of the hard stop is
+      `commitWithinCap`: both opt-in scripts post the reported charge through it, so an over-cap report
+      becomes a plain `blocked` result (or a redacted artifact) instead of a clamped success, with
+      exact-cap, accumulated-spend and zero-cap boundaries covered in `packages/core/tests/live-check.test.ts`;
+      our read-only calls are
       provider-bounded at 0c). FR-021: `auth`/`quota`/`network`/`provider`, `providerCode` preserved.
       FR-019: missing key skipped not failed; Meta without base URL skipped. ChatGPT plan stays manual (T025).
       Free-model validation (`bun run live:free`, `scripts/live-free-model.ts`) adds one read-only

@@ -25,6 +25,11 @@ interface Measured extends Numbers {
 
 interface CoverageCheck {
   FLOOR: Numbers;
+  coverageTempRoot(base?: string): string;
+  coverageScratchEnv(
+    scratchDir: string | null,
+    inherited?: Record<string, string>
+  ): Record<string, string> | undefined;
   parseCoverageTable(output: string): { summary: Numbers; files: Array<Numbers & { file: string }> };
   insideRoot(root: string, file: string): boolean;
   measure(output: string, root: string): Measured;
@@ -341,5 +346,29 @@ describe("coverage failure diagnostics", () => {
       messages: [["error", "[coverage] the test run did not complete"]]
     });
     expect(check.judge({ status: null, signal: "SIGTERM", stderr: failedOutput([failed(name)]) }, root)).toEqual(generic);
+  });
+});
+
+/**
+ * The inner coverage run writes plugin fixtures through TMPDIR. On a quota-limited tmpfs that
+ * fails with EDQUOT even though the assertions are sound, so the runner gives it an owned local
+ * scratch. These cover the pure path and env plumbing, not the filesystem Creation itself.
+ */
+describe("coverage scratch directory", () => {
+  test("names a stable root under an owned base", () => {
+    expect(check.coverageTempRoot("/home/author")).toBe("/home/author/.open-book-studio/coverage-tmp");
+  });
+
+  test("a scratch overrides TMPDIR without dropping other environment values", () => {
+    const inherited = { KEEP: "yes", TMPDIR: "/system/tmp" };
+    expect(check.coverageScratchEnv("/owned/run-1", inherited)).toEqual({
+      KEEP: "yes",
+      TMPDIR: "/owned/run-1"
+    });
+    expect(inherited.TMPDIR).toBe("/system/tmp"); // no mutation of the caller's environment
+  });
+
+  test("no scratch leaves the inherited environment alone", () => {
+    expect(check.coverageScratchEnv(null, { KEEP: "yes" })).toBeUndefined();
   });
 });

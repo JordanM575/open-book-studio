@@ -1,10 +1,11 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Chapter, ChapterConflict } from "@ai-book-studio/core/schema";
 import type { ImageRecord } from "@ai-book-studio/core/images/schema";
-import { plainSaveReason } from "@ai-book-studio/core/library/errors";
+import { INCOMPLETE_CHAPTER_CHARACTER, plainSaveReason } from "@ai-book-studio/core/library/errors";
 import { normalizeBody } from "@ai-book-studio/core/markdown";
 import { createSharedEvidencePort } from "@ai-book-studio/core/review/shared-verifier";
 import { type InlineSpan, inlineSpanKey } from "@ai-book-studio/core/review/inline/overlap";
+import { isWellFormedScalarText } from "@ai-book-studio/core/unicode";
 import { Button } from "@ai-book-studio/ui/button";
 import { pushHistory, redoHistory, undoHistory } from "../lib/editor-history";
 import { countWords, formatCount, formatWords, pluralize, savedTime } from "../lib/utils";
@@ -147,7 +148,11 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const [content, setContent] = useState(chapter.content);
   const [title, setTitle] = useState(chapter.title);
   const [status, setStatus] = useState<SaveStatus>({ kind: "saved", at: Date.now() });
-  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<{ message: string; occurrence: number } | null>(null);
+  const voiceErrorOccurrence = useRef(0);
+  const showVoiceError = (message: string): void => {
+    setVoiceError({ message, occurrence: ++voiceErrorOccurrence.current });
+  };
   const [selectionEmpty, setSelectionEmpty] = useState(true);
   const [replaceArmed, setReplaceArmed] = useState(false);
   const [editor, setEditor] = useState<InlineEditor | null>(null);
@@ -270,6 +275,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const saveNow = useCallback(
     async (text: string): Promise<SaveStatus> => {
+      // A superseded malformed draft cannot be published. Leave the current buffer's status alone.
+      if (text !== latest.current && !isWellFormedScalarText(text)) return statusRef.current;
+
       if (text === base.current.content) {
         if (latest.current !== text || statusRef.current.kind !== "dirty") return statusRef.current;
         // Typing and then undoing back to the saved text leaves nothing to write. The chapter on
@@ -303,6 +311,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         });
 
         if (!result.ok) {
+          // The Unicode refusal guarantees no write. It applies only to the text submitted.
+          if (latest.current !== text && result.error.code === "invalid" &&
+              result.error.message === INCOMPLETE_CHAPTER_CHARACTER) return statusRef.current;
           failures.current += 1;
           return updateStatus({ kind: "error", message: result.error.message });
         }
@@ -672,7 +683,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const insertTranscript = (text: string): void => {
     const current = editorRef.current;
     if (!current) {
-      setVoiceError("The editor is not ready yet. Dictate again in a moment.");
+      showVoiceError("The editor is not ready yet. Dictate again in a moment.");
       return;
     }
     const snapshot = current.getSnapshot();
@@ -681,12 +692,16 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       disarmReplace();
       const selection = snapshot.selection;
       const matches = snapshot.revision === arm.revision && selection.anchor === arm.anchor && selection.head === arm.head;
-      if (!matches || !current.replaceDictation(text, snapshot.revision)) {
-        setVoiceError("The transcript could not be inserted while the editor is busy. Dictate again when it is ready.");
+      if (!matches) {
+        showVoiceError("The manuscript or selection changed. Select the passage and dictate again.");
         return;
       }
-    } else if (!current.insertDictation(text, snapshot.revision)) {
-      setVoiceError("The transcript could not be inserted while the editor is busy. Dictate again when it is ready.");
+    }
+    const applied = arm
+      ? current.replaceDictation(text, snapshot.revision)
+      : current.insertDictation(text, snapshot.revision);
+    if (!applied) {
+      showVoiceError("The transcript could not be inserted while the editor is busy. Dictate again when it is ready.");
       return;
     }
     setVoiceError(null);
@@ -745,7 +760,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           <span>
             {formatCount(lines)} {pluralize(lines, "line")}
           </span>
-          <span className="ml-auto inline-flex items-center gap-2">
+          <span className="ml-auto inline-flex max-w-full flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="outline"
@@ -759,16 +774,15 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
             </Button>
             <VoiceButton
               onText={insertTranscript}
-              onError={(error) => setVoiceError(error.message)}
+              onError={(error) => showVoiceError(error.message)}
+              onAttempt={() => setVoiceError(null)}
               voiceStatusRevision={voiceStatusRevision}
             />
           </span>
         </div>
-        {voiceError ? (
-          <p role="alert" className="mb-3 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-destructive">
-            {voiceError}
-          </p>
-        ) : null}
+        <p role="alert" className="mb-3 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-destructive empty:mb-0">
+          {voiceError && <span key={voiceError.occurrence}>{voiceError.message}</span>}
+        </p>
 
         <input
           value={title}
@@ -784,7 +798,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           spellCheck={false}
           aria-label="Chapter title"
           placeholder="Untitled chapter"
-          className="chapter-title w-full bg-transparent tracking-[-0.2px] outline-none placeholder:text-muted-foreground/60"
+          className="chapter-title w-full bg-transparent px-1 tracking-[-0.2px] focus-visible:-outline-offset-2 placeholder:text-muted-foreground/60"
         />
 
         <div ref={surface} className="manuscript thin-scroll mt-8">

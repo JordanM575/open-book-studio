@@ -112,6 +112,33 @@ function looksLikeBook(value: unknown): boolean {
 }
 
 /**
+ * Every shape the old app produced carries its marker and schema version at the
+ * top level. Both are required before an object is treated as a backup: accepting
+ * an unmarked file by implication would let an arbitrary JSON file into a
+ * library. Shape recognition happens only after identity is established (FR-002).
+ */
+function assertExportIdentity(payload: Record<string, unknown>): void {
+  const app = payload.app;
+  if (typeof app !== "string" || app.length === 0) {
+    throw new LegacyImportError(
+      "This file has no recognised old-app marker, so nothing was imported. Choose a backup exported by the old app."
+    );
+  }
+  if (app !== LEGACY_APP_ID) {
+    throw new LegacyImportError("This backup was written by another app.");
+  }
+  const version = payload.version;
+  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+    throw new LegacyImportError(
+      "This backup has no recognised schema version, so nothing was imported. Export it again from the old app."
+    );
+  }
+  if (version > LEGACY_SCHEMA_VERSION) {
+    throw new LegacyImportError("This backup comes from a newer version of the old app. Update the importer first.");
+  }
+}
+
+/**
  * Accept the shapes the old app exported: a wrapped library, a bare library
  * state, or a single book object.
  */
@@ -120,12 +147,7 @@ export function parseLegacyExport(raw: unknown): LegacyExport {
     throw new LegacyImportError("This file is not a backup from the old app.");
   }
   const payload = raw as Record<string, unknown>;
-  if (typeof payload.app === "string" && payload.app !== LEGACY_APP_ID) {
-    throw new LegacyImportError("This backup was written by another app.");
-  }
-  if (typeof payload.version === "number" && payload.version > LEGACY_SCHEMA_VERSION) {
-    throw new LegacyImportError("This backup comes from a newer version of the old app. Update the importer first.");
-  }
+  assertExportIdentity(payload);
 
   const candidates = Array.isArray(payload.books) ? payload.books : looksLikeBook(payload) ? [payload] : null;
   if (!candidates) {

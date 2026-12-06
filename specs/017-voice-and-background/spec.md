@@ -48,15 +48,21 @@ first target; the web build says plainly where a capability is unavailable.
 - **FR-004** Audio MUST NOT be written to the library, the archive, the thread store, logs or a
   temporary file. It exists in memory for one request and is discarded.
 - **FR-005** Under D-200, default dictation MUST insert at selection start while retaining selected
-  text; Replace selection is an explicit action. Preserve intended newlines. Use the normal editor
-  text/draft/checked-save path. Current replacement/whitespace behavior needs correction under T018.
+  text and intended newlines. Replace selection is a one-shot action bound to the editor revision
+  and directed selection. If either differs at delivery, clear the arm and explain that the
+  manuscript or selection changed. If the snapshot matches and the editor is busy, explain the
+  busy refusal. Both refusals preserve the author's text, selection, draft and save status.
+  Successful dictation uses the normal editor draft and checked save path with one Undo.
 - **FR-006** A failed transcription MUST NOT change the chapter, the draft or the save status.
 - **FR-007** The request MUST send `mode: "PUSH_TO_TALK"`, `audioEncoding: "WAV"`, optional
   `languageBias` and optional `keywords`. No author prose is added to the request.
 - **FR-008** The browser build MUST NOT send audio until Meta browser access is verified. It shows the
   desktop-only reason instead of a microphone that fails after recording.
-- **FR-009** Microphone permission is requested only after the author presses the button. A denied or
-  unavailable microphone is explained once, without a permission loop.
+- **FR-009** Microphone permission is requested only after the author activates the button. While
+  permission is pending, keep the same control in the tab order, announce “Requesting microphone
+  access…” and respect the author's focus navigation. A held activation key cannot trigger a
+  different action when the phase changes. Explain a denial or unavailable microphone on each
+  admitted attempt and require explicit activation to retry.
 
 ### Background runs
 

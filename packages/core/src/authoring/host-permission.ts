@@ -167,9 +167,9 @@ function closedRecord(value: unknown): HostPermission {
   const ownerRecord = plainObject(data(record, 'owner'), 'invalid-owner');
   exactKeys(ownerRecord, OWNER_KEYS);
   const owner: Owner = {
-    libraryRegistration: ownerRecord.libraryRegistration as string,
-    bookId: ownerRecord.bookId as string,
-    runId: ownerRecord.runId as string,
+    libraryRegistration: data(ownerRecord, 'libraryRegistration') as string,
+    bookId: data(ownerRecord, 'bookId') as string,
+    runId: data(ownerRecord, 'runId') as string,
   };
   validateOwner(owner);
   const hostId = data(record, 'hostId');
