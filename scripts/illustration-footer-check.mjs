@@ -74,14 +74,13 @@ async function launcher() {
   const sub = ["home", "cache", "config", "runtime", "tmp"];
   for (const name of sub) await mkdir(join(scratch, name), { mode: 0o700 });
   const innerScript = [
-    "ip link set lo up",
     'test "$(ip -o link show | wc -l)" -eq 1',
     'test -z "$(ip route show default)"',
     'test -z "$(ip -6 route show default)"',
     `exec setpriv --no-new-privs --ambient-caps=-all --inh-caps=-all --bounding-set=-all timeout --kill-after=5s ${Math.round(TIMEOUT_BUDGET_MS / 1000)}s env -u ELECTRON_RUN_AS_NODE xvfb-run -a -f "$TMPDIR/obs.Xauthority" --server-args="-screen 0 1600x1000x24 -nolisten tcp -extension GLX" "$@"`
   ].join("; ");
   const args = [
-    "--unshare-user", "--unshare-net", "--unshare-pid", "--die-with-parent", "--new-session", "--cap-add", "NET_ADMIN",
+    "--unshare-user", "--unshare-net", "--unshare-pid", "--die-with-parent", "--new-session", "--cap-add", "CAP_NET_ADMIN",
     "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
     "--bind", scratch, scratch,
     "bash", "-eu", "-c", innerScript, "obs-illustration-footer",
@@ -386,7 +385,7 @@ async function tabTo(page, locator, bound = TAB_BOUND) {
 }
 
 async function openChapterInWorkspace(page) {
-  await page.waitForFunction(() => document.querySelectorAll('[data-testid="chapter-item"]').length > 0, null, { timeout: 10_000 }).catch(() => {});
+  await page.locator('[data-testid="chapter-item"]').first().waitFor({ timeout: 10_000 }).catch(() => {});
   for (let attempt = 0; attempt < 3; attempt++) {
     const items = page.locator('[data-testid="chapter-item"]');
     for (let i = 0, count = await items.count(); i < count; i++) {
@@ -415,7 +414,7 @@ async function openIllustrationWide(page) {
   await page.waitForSelector('[data-slot="dialog-footer"]', { timeout: 10_000 });
 }
 async function waitDialogGone(page) {
-  await page.waitForFunction(() => !document.querySelector('[data-slot="dialog-footer"]'), null, { timeout: 10_000 });
+  await page.locator('[data-slot="dialog-footer"]').waitFor({ state: "detached", timeout: 10_000 });
 }
 async function studioCall(page, path, ...args) {
   const result = await page.evaluate(async ({ path: p, args: a }) => {
@@ -507,7 +506,7 @@ async function runBrowserCase({ insideBoundary }) {
       const closeGeo = geo.buttons.find((b) => b.label === "Close");
       assert(closeGeo.focused && closeGeo.hit, "browser compact: footer Close is not focused/hit before Enter");
       await page.keyboard.press("Enter"); await waitDialogGone(page);
-      const postCloseFocus = await page.evaluate(() => ({ tag: document.activeElement?.tagName ?? null, testid: document.activeElement?.getAttribute?.("data-testid") ?? null, text: (document.activeElement?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60) }));
+      const postCloseFocus = await proof.inspect(() => ({ tag: document.activeElement?.tagName ?? null, testid: document.activeElement?.getAttribute?.("data-testid") ?? null, text: (document.activeElement?.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 60) }));
       await proof.verify("browser compact after keyboard close");
       // Pointer trial.
       await openIllustrationCompact(page);
@@ -628,11 +627,6 @@ async function runDesktopCase({ scratch }) {
     await writeFile(join(bookDir, "images.json"), `${JSON.stringify({ schemaVersion: 1, images: records }, null, 2)}\n`);
     const seededIds = records.map((r) => r.id);
     const beforeFiles = await snapshotBookFiles(library, book.id);
-    await page.click('[data-testid="book-card"]');
-    await page.waitForSelector('[data-testid="workspace-view"]');
-    await openChapterInWorkspace(page);
-    const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
-    out.viewport = viewport;
     // Dummy Meta connection through the preload API; baseUrl is <loopback-origin>/v1 (wave82 r4 nit).
     const status = await studioCall(page, "connections.status");
     assert.equal(status.backend, "In-memory test vault", `expected in-memory vault, got ${status.backend}`);
@@ -658,6 +652,14 @@ async function runDesktopCase({ scratch }) {
     for (const id of seededIds) assert(listedIds.includes(id), `images.list is missing seeded ${id}`);
     const countsAfterList = await app.evaluate(() => JSON.parse(JSON.stringify(globalThis.__ifcCounts)));
     assert.equal(countsAfterList["images:list"].entries - countsBeforeList["images:list"].entries, 1, "page images.list did not add exactly one list entry");
+    // Controlled reload of the disposable window: every main-world fixture call above is in the
+    // retired document, and the proof below sees only the reloaded app document.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForSelector('[data-testid="library-view"]', { timeout: 15_000 });
+    await page.click('[data-testid="book-card"]');
+    await page.waitForSelector('[data-testid="workspace-view"]');
+    await openChapterInWorkspace(page);
+    out.viewport = await proof.inspect(() => ({ width: innerWidth, height: innerHeight }));
     // Open Illustration through the workspace and set a synthetic prompt; never activate Generate/Attach.
     await openIllustrationCompact(page);
     await page.getByTestId("illustration-prompt").fill("A synthetic lighthouse for the footer check");
