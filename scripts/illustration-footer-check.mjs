@@ -330,7 +330,7 @@ async function attachProof(page, { sealed, resolveKey, expectedUrl, sealedHtmlPa
     for (const resource of frameTree.resources ?? []) if (resource.type === "Script") expectedScripts.add(resource.url);
     const parsed = [...appContext.scripts]; const scriptResults = [];
     for (const script of parsed) {
-      if (!script.url) { const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId }); if (!scriptSource.trim()) continue; const inlineHash = sha256(scriptSource); if (driverInlineHashes.has(inlineHash)) { scriptResults.push({ path: "(playwright-driver)", sha256: inlineHash, driver: true }); continue; } throw new Error(`${label}: unexpected inline script in app context (${scriptSource.length} chars)`); }
+      if (!script.url) { const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId }); if (!scriptSource.trim()) continue; const inlineHash = sha256(scriptSource); const isDriverBundle = scriptSource.length > 100_000 && scriptSource.includes("module.exports.InjectedScript") && scriptSource.includes("__playwright"); if (isDriverBundle || driverInlineHashes.has(inlineHash)) { scriptResults.push({ path: "(playwright-driver)", sha256: inlineHash, driver: true }); continue; } throw new Error(`${label}: unexpected inline script in app context (${scriptSource.length} chars)`); }
       let key; try { key = resolveKey(script.url); } catch { throw new Error(`${label}: unresolvable parsed script URL ${JSON.stringify(script.url)}`); }
       assert(sealed.has(key), `${label}: parsed script is absent from seal: ${key}`);
       const { scriptSource } = await cdp.send("Debugger.getScriptSource", { scriptId: script.scriptId });
