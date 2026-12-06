@@ -2,8 +2,9 @@ import type { ChapterHistoryApi, ChapterHistoryTarget } from "../components/chap
 import { must } from "./utils";
 
 /**
- * The history methods this writing screen may call. Restore, undo, reconcile, and delete
- * are not on it. Absent when the host does not expose saved chapter history.
+ * The history methods this writing screen may call. Restore, undo and reconcile are not on it.
+ * An explicit delete is available only where the host exposes a recoverable-trash channel.
+ * Absent when the host does not expose saved chapter history.
  */
 export type ChapterHistoryClient = NonNullable<Window["studio"]["history"]>;
 
@@ -15,9 +16,10 @@ export interface ChapterHistoryVisit {
 }
 
 /**
- * Bind list, read, compare, and capture to one library visit. A call that arrives after
- * the author has moved on is refused before any history request. Each call forwards only
- * the book, chapter, and the operation's own input. It does not save, flush, or export.
+ * Bind list, read, compare, capture, and (where exposed) delete to one library visit. A call
+ * that arrives after the author has moved on is refused before any history request. Each call
+ * forwards only the book, chapter, and the operation's own input. It does not save, flush, or
+ * export. A host with no delete channel leaves that method absent; the dialog says so.
  */
 export interface BoundChapterHistoryApi extends ChapterHistoryApi {
   /** The visit this adapter serves. Not sent with any history request. */
@@ -30,6 +32,7 @@ export function createChapterHistoryApi(client: ChapterHistoryClient, visit: Cha
       throw new Error("This chapter history belongs to another visit.");
     }
   };
+  const remove = client.delete;
 
   return {
     viewId: visit.viewId,
@@ -53,6 +56,17 @@ export function createChapterHistoryApi(client: ChapterHistoryClient, visit: Cha
         label: input.label,
         source: input.source
       }));
-    }
+    },
+    ...(remove ? {
+      async delete(target: ChapterHistoryTarget, input: { fileName: string; hash: string }) {
+        accept(target);
+        return must(remove({
+          bookId: target.bookId,
+          chapterId: target.chapterId,
+          fileName: input.fileName,
+          hash: input.hash
+        }));
+      }
+    } : {})
   };
 }

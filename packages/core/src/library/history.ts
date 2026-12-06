@@ -6,7 +6,7 @@ import type { LibraryRuntime } from "./port";
 
 export type HistoryErrorCode =
   | "invalid" | "not-found" | "newer-schema" | "corrupt" | "identity"
-  | "stale-source" | "saved-source-required" | "io";
+  | "stale-source" | "saved-source-required" | "preserved" | "io";
 
 export class HistoryError extends Error {
   constructor(readonly code: HistoryErrorCode, message: string) {
@@ -39,6 +39,8 @@ export const historyFileNameSchema = z.string().refine((value) => {
 
 export const historyScopeSchema = z.strictObject({ bookId, chapterId });
 export const historyReadSchema = z.strictObject({ bookId, chapterId, fileName: historyFileNameSchema });
+/** The listed record's raw-file hash travels with an explicit deletion so a changed record is refused. */
+export const historyDeleteSchema = z.strictObject({ bookId, chapterId, fileName: historyFileNameSchema, hash });
 export const historyCaptureSchema = z.strictObject({
   bookId,
   chapterId,
@@ -111,6 +113,7 @@ export function sameHistoryBase(a: HistoryBase, b: HistoryBase): boolean {
 
 export type HistoryScope = z.infer<typeof historyScopeSchema>;
 export type HistoryReadInput = z.infer<typeof historyReadSchema>;
+export type HistoryDeleteInput = z.infer<typeof historyDeleteSchema>;
 export type HistoryCaptureInput = z.infer<typeof historyCaptureSchema>;
 export type HistoryMeta = z.infer<typeof historyMetaSchema>;
 export interface HistoryRecord { meta: HistoryMeta; content: string }
