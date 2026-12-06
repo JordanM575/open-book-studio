@@ -9,17 +9,15 @@ works on that folder directly: it reads the Story Bible and the chapters, edits 
 you can undo, and can keep working after you close the window.
 The agent works on the actual book, and the author keeps the actual files.
 
-Built for the Meta Global AI Developer Hackathon (Indie Developer track, "Build for Your World").
-This local-first studio is a fresh implementation of an earlier cloud/web writing idea, developed
-with Spec Kit's specification-driven workflow. The idea, designs and specifications predated the
-event. The public history preserves a labelled October 26 implementation baseline, followed by
-the event additions. The [submission packet](hackathon/SUBMISSION.md) explains the rewrite,
-the dated baseline, Meta integration and what the demo actually verifies.
+Open Book Studio is an independent project by Jordan McLaughlin. It is a fresh, local-first
+implementation of an earlier cloud/web writing idea, developed with Spec Kit's
+specification-driven workflow. It is model-agnostic: the studio works with the provider
+connections you bring — OpenRouter, Meta, OpenAI, Anthropic, Google and others — and no model
+or provider is built in, preferred or required.
 
 [![Watch the Open Book Studio demo](https://img.youtube.com/vi/0RsFzUq97xU/hqdefault.jpg)](https://youtu.be/0RsFzUq97xU)
 
-[Watch the current demo](https://youtu.be/0RsFzUq97xU) ·
-[Original submitted hackathon cut](https://www.youtube.com/watch?v=tLFCn9V193E)
+[Watch the current demo](https://youtu.be/0RsFzUq97xU)
 
 ## Current state
 
@@ -49,8 +47,6 @@ status table below says what is complete, in progress and planned.
   names the first slices and their decision gates.
 
 ## What it does
-
-[SUBMISSION.md](hackathon/SUBMISSION.md) separates what existed before the event from event work.
 
 ### Feature status
 
@@ -183,16 +179,21 @@ is sent without the author pressing Confirm and send.
 - **Plain warnings** for a library location or provider that needs attention; one studio per profile.
 - **Licenses.** Settings lists every open-source package each build ships, with its license text.
 
-## Meta models
+## Models and providers
+
+The studio is model-agnostic. You connect the providers you have keys or sign-ins for —
+OpenRouter, Meta, OpenAI, Anthropic, Google and other catalogue providers — and choose a model
+per book and per job (writing, dictation, speech, illustration). Nothing is bundled, preferred
+or sent anywhere until you pick it. A few models get named handling because their catalogues
+omit facts the studio needs:
 
 | Need | Model | How the studio uses it |
 | --- | --- | --- |
-| Planning, drafting, revision | Muse Spark 1.3 | The writing agent, through your own Meta connection (Meta Model API) |
-| Larger writing model | Muse Wonder 1.0 | Recognised as a tool-capable writing model, using its documented context size and Standard-mode prices when the catalogue omits them; Wonder Full and unverified Contributor variants are not enabled |
-| Cheap agent testing | Muse Spark 1.3 Contributor | Off by default and refused until the book opts in, because it may train on prompts and outputs; intended for the sample only |
-| Illustration | Muse Image 1.0 | Chapter illustrations, priced on the button before you generate |
-| Dictation and listening | Muse Voice Transcribe 1.0 | Dictation at the caret, and questions spoken to the ambient strip |
-| Spoken replies | Selected OpenRouter/OpenAI speech model, or device voice when no provider is selected | **Not a Meta model.** Configured separately from dictation and writing |
+| Writing models with named handling | Muse Spark 1.3, Muse Wonder 1.0 (Meta) | Recognised as tool-capable writing models, using documented context sizes and Standard-mode prices when the catalogue omits them; Wonder Full and unverified Contributor variants are not enabled |
+| Cheap agent testing | Muse Spark 1.3 Contributor (Meta) | Off by default and refused until the book opts in, because it may train on prompts and outputs; intended for the sample only |
+| Illustration | The image model on your selected connection (for example Muse Image 1.0 on Meta) | Chapter illustrations, priced on the button before you generate |
+| Dictation and listening | Your selected transcription model (for example Muse Voice Transcribe 1.0 on Meta, or a curated OpenRouter Whisper model) | Dictation at the caret, and questions spoken to the ambient strip |
+| Spoken replies | Selected OpenRouter/OpenAI speech model, or device voice when no provider is selected | Configured separately from dictation and writing |
 
 The cutout feature is not in the build. SAM 3.1 cutouts were built, but every request returned no
 records, so they were removed ([D-158](docs/DECISIONS.md)).
@@ -307,7 +308,6 @@ keeps its screenshot and console log for seven days.
 | `bun run coverage` | Function and line coverage stay at or above a floor that only moves up |
 
 The current recorded results and their limits are in [docs/TESTING.md](docs/TESTING.md#recorded-baseline).
-The [submission packet](hackathon/SUBMISSION.md#verification-and-limits) retains the historical event evidence.
 
 ## Documentation
 
@@ -322,7 +322,6 @@ The [submission packet](hackathon/SUBMISSION.md#verification-and-limits) retains
 - [specs/README.md](specs/README.md) — the spec index and roadmap
 - [docs/PRODUCT-COMPLETION.md](docs/PRODUCT-COMPLETION.md) — remaining work, lane dependencies and completion gates
 - [docs/CONCURRENT-DELIVERY.md](docs/CONCURRENT-DELIVERY.md) — concurrent work packages, ownership and delivery sequence
-- [hackathon/SUBMISSION.md](hackathon/SUBMISSION.md) — the submission packet
 - [samples/README.md](samples/README.md) — the sample library
 
 ## Repository
