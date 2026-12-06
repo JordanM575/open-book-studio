@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Review campaign trash version guard
+- Refuse to trash a campaign file this build cannot read (Spec 039 T014): `trashCampaign` pre-reads the occupant's `schemaVersion` through the existing bounded record reader, and a valid occupant with `schemaVersion > 1` refuses `newer-schema` with the file untouched, so a schema-2 manifest is never split from its segments and intents. Anything else — valid schema 1, corrupt or unparseable — trashes raw exactly as before, preserving the only removal path for corrupt campaigns. No schema, codec, IPC, UI or disposition change; T014 stays open behind the T010 gate.
+- Cover the dispatch in `packages/core/tests/review/record-store.test.ts`: a schema-2 occupant refuses trash with bytes unchanged and nothing in trash; corrupt and torn occupants trash raw with restore refusing at decode; a string `schemaVersion` is not newer-schema; and a schema-2 occupant refuses `saveCampaign` with both absent and recorded bases while keeping no conflict copy.
+- Record the T014 wording in `docs/FORMAT.md` (newer-schema read/write/create refusal with the read-to-commit race qualification, the trash dispatch rule with corrupt-removal and manual-recovery paths, single-use view-bound confirmation tokens with no TTL, the five codec-only bounds, and the T011 `reopen` vs saved `reopened` vocabulary divergence) and in `docs/formats/campaign-continuation.md` (publication `conflict` for a prior unreadable as a manifest, move `unsupported` for a non-schema-2 manifest).
+
 ### Story bible memory labels
 - Give each Memories textarea in the Story Bible dialog a stable unique per-row accessible name (`Memory 1`, `Memory 2`, …), so assistive technology can distinguish rows that previously were unnamed textboxes beside the shared "Importance" select and "Remove memory" button. No layout, behavior or save-flow change. Spec 002 FR-018/FR-019/FR-070, Spec 012 T016.
 - Cover two populated memories and an added blank row in `apps/desktop/tests/story-bible-dialog.test.tsx`: both textboxes are findable by label with the right text, editing one leaves the other unchanged, and a new row added via "Add memory" is findable by its label.

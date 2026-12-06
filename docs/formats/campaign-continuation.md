@@ -492,6 +492,8 @@ book queue and journal-aware writer, never direct adapter commits.
    supported, an inactive conflict copy under existing policy; never overwrite the newer active file.
    If copy metadata cannot fit or be confirmed, report `not-kept`/`uncertain`, retain the in-memory
    draft and name an intent only if it was actually verified. A disk-full/readback failure is not success.
+   A prior that cannot be read as a continuation manifest is likewise `conflict`: its revision chain
+   cannot be checked, so nothing is overwritten.
 
 The manifest is a publication pointer, **not** a multi-file transaction. Preflight plus readback
 does not exclude an independent writer, and the per-book queue or a file expectation alone does not
@@ -559,8 +561,10 @@ lengths, not an inline list. Include empty directories; refuse unsupported entri
 following them. Apply §1 scan bounds across all three components, including both roots. The intent
 records expected inventory, not a transaction or authenticated origin.
 
-Preflight all three inventories and all destination absences. Move segments and intents first, then
-manifest last, verifying location/inventory and journaling after each. Restore uses inverse locations
+Preflight all three inventories and all destination absences. Compatibility dispatch requires a
+schema-2 `review-campaign` manifest; anything else refuses `unsupported` before the first move.
+Move segments and intents first, then manifest last, verifying location/inventory and journaling
+after each. Restore uses inverse locations
 and the same order; all active destinations must be absent. Partial trash can leave an active manifest
 with moved segments; readers show missing/partial, not complete. Partial restore can leave inactive
 files at both locations. On error, race or uncertainty stop and retain both locations and the intent;
