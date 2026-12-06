@@ -266,6 +266,7 @@ try {
 
   await verifyConfinement(record);
 
+  record.phase = "fixture and Electron launch with the normal sandbox";
   // The normal Electron sandbox needs its SUID helper configured in this confined fixture.
   // When it is not, the built binary aborts with the FATAL setuid_sandbox_host message rather
   // than running unsandboxed; record that launch blocker instead of weakening the sandbox.
