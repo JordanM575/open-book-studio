@@ -4,6 +4,7 @@ import type { BookMeta } from "@ai-book-studio/core/schema";
 import type { ConnectionSummary, ModelInfo, ProviderDescription, ProviderId } from "@ai-book-studio/core/providers/types";
 import { canRunAgent, unavailableReason, type Catalogue } from "@ai-book-studio/core/providers/models";
 import { contributorWarning, isContributorModel } from "@ai-book-studio/core/providers/compatibility";
+import { unitPriceViews } from "@ai-book-studio/core/routing/presentation";
 import { Button } from "@ai-book-studio/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@ai-book-studio/ui/dialog";
 import { editBook, keptCopyText, must } from "../lib/utils";
@@ -476,6 +477,10 @@ function ModelPickerVisit({
                 filtered.map((model) => {
                   const usable = canRunAgent(model);
                   const reason = unavailableReason(model);
+                  const prices = unitPriceViews(model).filter(({ field }) => field === "input" || field === "output");
+                  const price = prices.some(({ state }) => state === "known")
+                    ? prices.map(({ label, text }) => `${label}: ${text}`).join(" · ")
+                    : "Price not reported";
                   return (
                     <button
                       key={model.id}
@@ -496,9 +501,7 @@ function ModelPickerVisit({
                         <span className="tabular block text-(length:--text-caption-size) text-muted-foreground">
                           {model.contextLength ? `${Math.round(model.contextLength / 1000)}k context` : "Context not reported"}
                           {" · "}
-                          {model.inputPricePerMillion === null
-                            ? "Price not reported"
-                            : `$${model.inputPricePerMillion.toFixed(2)} in · $${(model.outputPricePerMillion ?? 0).toFixed(2)} out per million`}
+                          {price}
                         </span>
                         <span className="block text-(length:--text-caption-size) text-muted-foreground">
                           {model.supportsTools === null

@@ -112,6 +112,11 @@ export async function makeFixture(options: {
   matter?: unknown;
   frontMatter?: Record<string, string>;
   storageWrap?: (port: LibraryPort) => LibraryPort;
+  /**
+   * Chapter bodies served through the storage seam instead of written to the temporary folder.
+   * Used for oversized policy fixtures that would otherwise need tens of megabytes of disk quota.
+   */
+  virtualBodies?: Record<string, string>;
 } = {}): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), "abs-md-folder-capture-"));
   cleanups.push(root);
@@ -135,7 +140,8 @@ export async function makeFixture(options: {
       "---",
       ""
     ].join("\n");
-    await writeFile(join(bookDir, "chapters", chapter.fileName), `${front}\n${chapter.body}`);
+    const virtual = options.virtualBodies?.[chapter.fileName];
+    await writeFile(join(bookDir, "chapters", chapter.fileName), `${front}\n${virtual === undefined ? chapter.body : ""}`);
   }
   const book: Record<string, unknown> = {
     schemaVersion: 1,
@@ -161,7 +167,22 @@ export async function makeFixture(options: {
   }
   const env = createFileSystemEnvironment(root);
   await LibraryService.open(env);
-  const storage = options.storageWrap ? options.storageWrap(env.storage) : env.storage;
+  let storage = options.storageWrap ? options.storageWrap(env.storage) : env.storage;
+  const virtual = new Map<string, Uint8Array>();
+  for (const [fileName, body] of Object.entries(options.virtualBodies ?? {})) {
+    virtual.set(`books/${bookId}/chapters/${fileName}`, new TextEncoder().encode(body));
+  }
+  if (virtual.size > 0) {
+    const underlying = storage;
+    storage = wrapPort(underlying, (path, readOptions) => {
+      const bytes = virtual.get(path.join("/"));
+      if (!bytes) return underlying.readFile(path, readOptions);
+      if (readOptions?.maxBytes !== undefined && bytes.byteLength > readOptions.maxBytes) {
+        throw new LibraryPortError("too-large", "The virtual source file is larger than this read allows.");
+      }
+      return Promise.resolve({ bytes, sha256: sha(bytes), createdAt: NOW, modifiedAt: NOW });
+    });
+  }
   return { root, bookId, env, host: new MarkdownFolderHostService({ libraryRoot: root, storage }), bookDir };
 }
 
@@ -1192,10 +1213,15 @@ describe("Q0 production policy v1 planning boundaries", () => {
 
   test("host planning returns a structured refusal at plus one through the capture path", async () => {
     const body = "a".repeat(Q0_PRODUCTION_POLICY_V1.maxInputStringCodeUnits + 1);
-    const { host, bookId } = await makeFixture({
+    const { host, bookId, bookDir } = await makeFixture({
       images: [],
-      chapters: [{ id: "ch_first001", title: "Big", order: 1, body, fileName: "0001-big.md" }]
+      chapters: [{ id: "ch_first001", title: "Big", order: 1, body: "", fileName: "0001-big.md" }],
+      virtualBodies: { "0001-big.md": body }
     });
+    // The oversized source is served through the storage seam, not written to the temporary
+    // folder: a ~25 MB fixture file exceeds the quota of small temporary filesystems.
+    const onDisk = await readFile(join(bookDir, "chapters", "0001-big.md"), "utf8");
+    expect(onDisk.length).toBeLessThan(2_000);
     const capture = await host.capture(bookId);
     expect(capture.acquisition.protocolFileReads).toBe(2 * (1 + 1 + 1 + 0));
     const planned = host.planCapture(capture);
