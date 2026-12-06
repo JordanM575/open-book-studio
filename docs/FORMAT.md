@@ -1249,8 +1249,9 @@ update as a conflict copy rather than writing over the change.
 At most 40 sections. The app writes the front sections first, then the back ones, each side in the
 author's order. Every export uses one order: the title page, the front sections, the contents page
 when the book asks for one, the chapters, then the back sections. A book whose `matter` is absent,
-`null`, or empty (title page on, no author, no subtitle, no sections) exports exactly as before
-ordered matter existed, with the title and description on its title page. Once the matter holds
+`null`, or empty (title page on, no author, no subtitle, no sections) keeps the title and
+description on its title page and the earlier output, subject to the PDF and EPUB chapter
+presentation below. Once the matter holds
 anything, the title page shows the title, subtitle and author, and the description stays out of
 it (Word and EPUB files keep it in their metadata).
 
@@ -1259,6 +1260,25 @@ is, the Format dialog says so, saves never write over it, and every export stops
 rather than leaving the matter out. Fields inside `matter` that the app does not know are kept when it
 saves. Only the matter save writes `matter`; a general book update never does. The format of
 `matter` changes only with `schemaVersion`.
+
+## Chapter headings in PDF and EPUB
+
+In a saved chapter, start a line with one to six hashes followed by a space or tab and a label.
+For example, `## Tide ledger` becomes a bold section heading in PDF and a structural heading in
+EPUB. Heading labels keep punctuation and inline marks as text. **Preserve line breaks**
+also controls whitespace inside the heading. The contents list links to chapters.
+
+Fenced lines, including the delimiters, print as ordinary chapter lines. A fence starts with
+three or more backticks or tildes after up to three spaces. A backtick opener can have a label
+with no backticks. A matching run at least as long as the opener closes the fence when only
+spaces or tabs follow it. An unclosed fence ends at the chapter boundary.
+
+Existing chapter lines can change appearance, including lines imported from Word. Outside a
+fence, write `\## 4 was missing` to print `## 4 was missing`, or write `\\## 4 was missing`
+to print `\## 4 was missing`. Escape a fence opener the same way. For example, `\~~~ example`
+prints `~~~ example` and the following lines remain outside a fence. Each additional backslash
+prints one additional backslash. This convention applies only to PDF and EPUB chapter bodies.
+[D-209](DECISIONS.md#d-209--saved-chapter-headings-in-pdf-and-epub)
 
 ## Markdown folder export
 

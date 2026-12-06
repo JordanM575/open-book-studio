@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Chapter headings in PDF and EPUB
+
+- Render eligible Markdown section headings in saved chapter bodies as bold headings in PDF and structural headings in EPUB. Chapter text inside fences keeps its literal presentation. Use a backslash to print a literal heading or fence prefix. Spec 035 T015, T017 and T019 remain partial.
+
 ### Editor dictation
 
 - Keep Start dictation focusable while microphone permission is pending and announce the request.
