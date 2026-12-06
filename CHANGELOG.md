@@ -24,6 +24,9 @@ Update the `Unreleased` section before every commit.
 ### Verification gate reliability under shared-box load
 - Give the `bun run verify` test gate a bounded 60s per-test timeout instead of Bun's 5s default. Under concurrent full-suite load a hook deadline can expire before the test body starts, and the shared happy-dom lifecycle then reports unrelated DOM failures as a cascade. The timeout changes no assertion and does not hide a real failure: the 5m fast-command and 20m suite budgets still gate total runtime.
 - Move the gate list into `scripts/verify-gates.mjs` so the command and its timeout are covered by committed tests rather than an untested literal in the runner. Spec 012 T004/T029.
+### Synthetic fixture temp footprint
+- Serve the oversized Markdown-folder capture-policy chapter through the storage seam instead of writing ~25 MB into `os.tmpdir()`, and assert that the on-disk fixture stays small. On a host with a small `/tmp` quota the old fixture failed with `EDQUOT` and failed the whole test gate although the product was unchanged. Spec 012 T005/T029.
+- Record that the remaining multi-file fixtures still need a roomy, owned `TMPDIR` (`docs/TESTING.md`); an `EDQUOT` is an environment limit, not a passing gate and not a waived test.
 ### Verification gate baselines
 - Restore the two stale verification gates recorded in 039 T019. The browser focus gate's editor budget was set at 20 tab stops when the workspace had few controls; the measured tab order now reaches `manuscript-text` at stop 27 through named controls with no trap, so the budget is a finite 30, not the observed count. Composer stays at 40.
 - Move the focus verdict into pure, committed gate logic (`reachFrom`, `focusTrapped`) with tests for reach, miss, trap detection and finite budgets; the Playwright driver records stops and asks that logic for the result.
