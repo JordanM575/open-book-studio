@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { strFromU8, unzipSync } from "fflate";
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { newMatterSection } from "@ai-book-studio/core/matter";
 import { buildEpub, epubIdentifier } from "../src/main/epub";
 import type { DocxImage } from "../src/main/export";
 import {
@@ -103,6 +104,127 @@ function localHeaders(bytes: Uint8Array): Array<{ name: string; method: number; 
   }
   return headers;
 }
+
+type XmlNode = Record<string, unknown>;
+
+const chapterParser = new XMLParser({
+  preserveOrder: true,
+  trimValues: false,
+  parseTagValue: false,
+  ignoreAttributes: false,
+  htmlEntities: true
+});
+
+function chapterRows(markup: string, index = 0) {
+  const section = [...markup.matchAll(/<section\b[^>]*\bclass="chapter"[^>]*>[\s\S]*?<\/section>/g)][index]?.[0];
+  if (!section) throw new Error("Chapter section missing");
+  expect(XMLValidator.validate(section)).toBe(true);
+  const [parsed] = chapterParser.parse(section) as Array<{ section: XmlNode[] }>;
+  if (!parsed) throw new Error("Chapter XML missing");
+  return parsed.section.flatMap((node) => {
+    if ("#text" in node) {
+      expect(node["#text"]).toMatch(/^\s*$/);
+      return [];
+    }
+    const tag = Object.keys(node).find((key) => key !== ":@");
+    if (!tag) throw new Error("Chapter element missing");
+    const label = (node[tag] as XmlNode[])[0]?.["#text"];
+    expect(node[tag]).toEqual([{ "#text": label }]);
+    const attrs = node[":@"] as Record<string, string> | undefined;
+    return [[attrs?.["@_class"] === "blank" ? "p.blank" : tag, label, attrs?.["@_style"]]];
+  });
+}
+
+const chapterLines = [
+  ["## \tA  & <b> *ink*\tline ## \t", "h3", "A  & <b> *ink*\tline ##"],
+  ["# B", "h2", "B"],
+  ["### C", "h4", "C"],
+  ["#### D", "h5", "D"],
+  ["##### E", "h6", "E"],
+  ["###### F", "h6", "F"],
+  ["", "p.blank", "\u00A0"],
+  ["“Wait,” said Ivo.", "p", "“Wait,” said Ivo."],
+  ["Verse  one\tends", "p", "Verse  one\tends"],
+  ["", "p.blank", "\u00A0"],
+  ["Verse two", "p", "Verse two"],
+  [" ## Indented", "p", " ## Indented"],
+  ["####### Too many", "p", "####### Too many"],
+  ["##No separator", "p", "##No separator"],
+  ["\\##", "p", "\\##"],
+  ["\\## Literal", "p", "## Literal"],
+  ["\\\\## Slash", "p", "\\## Slash"],
+  ["\\\\\\## Two slashes", "p", "\\\\## Two slashes"],
+  ["## \u0007\u000B", "p", "## "],
+  ["## \uD800\u0007\uDC00", "h3", "\uFFFD\uFFFD"],
+  ["## \uD800", "h3", "\uFFFD"],
+  ["## \u00A0", "h3", "\u00A0"],
+  [" \\~~", "p", " \\~~"],
+  [" \\\\~~~ literal", "p", " \\~~~ literal"],
+  ["## After escaped tilde", "h3", "After escaped tilde"],
+  ["\\``` literal", "p", "``` literal"],
+  ["## After escaped backtick", "h3", "After escaped backtick"],
+  ["  ```` sample", "p", "  ```` sample"],
+  ["~~~~", "p", "~~~~"],
+  ["```", "p", "```"],
+  ["\\## Still inside backticks", "p", "\\## Still inside backticks"],
+  ["   ````` \t", "p", "   `````"],
+  ["## After backticks", "h3", "After backticks"],
+  [" ~~~~ sample", "p", " ~~~~ sample"],
+  ["````", "p", "````"],
+  ["~~~", "p", "~~~"],
+  ["~~~~ trailing text", "p", "~~~~ trailing text"],
+  ["## Still inside tildes", "p", "## Still inside tildes"],
+  ["  ~~~~\t", "p", "  ~~~~"],
+  ["## After tildes", "h3", "After tildes"],
+  ["``` invalid ` opener", "p", "``` invalid ` opener"],
+  ["## After invalid opener", "h3", "After invalid opener"],
+  ["~~~ unclosed", "p", "~~~ unclosed"],
+  ["\\## Still literal", "p", "\\## Still literal"]
+];
+
+describe("EPUB chapter headings", () => {
+  test.each([true, false])("projects exact chapter lines with Preserve line breaks = %s", (preserveLineBreaks) => {
+    const content = `${chapterLines.map(([line]) => line).join("\r\n")}\r\n`;
+    const detail = book([
+      { ...DOOR, content },
+      { ...GATE, content: "## New chapter\n" }
+    ], { preserveLineBreaks, includeTableOfContents: true });
+    const style = `font-weight: bold; white-space: ${preserveLineBreaks ? "pre-wrap" : "normal"};`;
+    const bytes = buildEpub(detail);
+    expect(chapterRows(text(bytes, "EPUB/chapter-001.xhtml"))).toEqual([
+      ["h1", "The Door", undefined],
+      ...chapterLines.map(([, tag, label]) => [tag, label, tag === "p" || tag === "p.blank" ? undefined : style])
+    ]);
+    expect(chapterRows(text(bytes, "EPUB/chapter-002.xhtml"))).toEqual([
+      ["h1", "The Gate", undefined],
+      ["h3", "New chapter", style]
+    ]);
+  });
+
+  test("keeps ordered matter literal and section headings out of navigation", () => {
+    const detail = book([{ ...DOOR, content: "## Section label\n" }], { includeTableOfContents: true });
+    detail.book.matter = {
+      version: 1,
+      titlePage: true,
+      author: "",
+      subtitle: "",
+      sections: [
+        newMatterSection("dedication", "mat_headingfront", "## Front label"),
+        newMatterSection("about-the-author", "mat_headingback", "## Back label")
+      ]
+    };
+    const bytes = buildEpub(detail);
+    const nav = parser.parse(text(bytes, "EPUB/nav.xhtml")).html.body.nav;
+    expect(asList<Record<string, unknown>>(nav.ol.li).map((li) => li.a)).toEqual([
+      { "@href": "title.xhtml", "#text": "The Salt Road" },
+      { "@href": "front-01.xhtml", "#text": "Dedication" },
+      { "@href": "chapter-001.xhtml", "#text": "The Door" },
+      { "@href": "back-01.xhtml", "#text": "About the author" }
+    ]);
+    expect(text(bytes, "EPUB/front-01.xhtml")).toContain("<p>## Front label</p>");
+    expect(text(bytes, "EPUB/back-01.xhtml")).toContain("<p>## Back label</p>");
+  });
+});
 
 describe("buildEpub", () => {
   test("starts with the stored mimetype entry and no extra field", () => {

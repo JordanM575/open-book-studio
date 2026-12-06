@@ -4,8 +4,8 @@ import type { BookDetail } from "@ai-book-studio/core/schema";
 import type { DocxImage } from "./export";
 import {
   bookTitle,
+  chapterBody,
   chapterHeading,
-  chapterParagraphs,
   escapeText,
   exportPlan,
   illustrationFigure,
@@ -138,7 +138,7 @@ export function buildEpub(detail: BookDetail, illustrations: Map<string, DocxIma
       text: xhtml(heading, [
         `<section epub:type="chapter" class="chapter">`,
         `<h1 class="chapter-title">${escapeText(heading)}</h1>`,
-        chapterParagraphs(chapter.content),
+        chapterBody(chapter.content, 1, settings.preserveLineBreaks),
         figure,
         `</section>`
       ])
