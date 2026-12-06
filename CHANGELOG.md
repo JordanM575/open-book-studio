@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Earlier-studio import report
+- Name the old data that does not survive an import: `unsupportedLegacyData` in `packages/core/src/legacy.ts` detects checkpoints, undo history, tour progress, storage relief markers and provider keys in the source and returns author-facing "not carried across" sentences plus any old model id. It reads only and never selects or calls a model.
+- Add `notImported` and `oldModelId` to `LegacyImportReport`. The importer reports an old model id for visibility and keeps the book's `defaultModelId`, `defaultProvider` and `defaultConnectionId` unset, so no unavailable model or key is adopted. Spec 003 T026/T027, FR-026/FR-027.
+- Cover the detection in `packages/core/tests/legacy-unsupported.test.ts` and the connected, no-adoption result in `apps/desktop/tests/legacy-import.test.ts`.
+
 ### Earlier-studio import planning
 - Add the missing `plan.md` and `tasks.md` for spec 003, reconciled against public `main` at `9a34210d`: all 39 FRs map to an ordered task, with current evidence named and unchecked work kept honest. The working first slice (shape recognition, field mapping, fingerprint idempotency, byte-identical pictures) is distinguished from preflight selection, staged publication, cancellation, durable reports and migration undo, which remain open.
 - Keep D-180 and D-181 marked Proposed. Image page versions, anchors, cover flags and image style stay blocked on an accepted decision; no task is checked by implication and no product code, format or gate changed in this documentation lane. Spec 003 / RF-06.
