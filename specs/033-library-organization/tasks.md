@@ -71,22 +71,34 @@ composition, complete enumeration, API/IPC and workspace exposure still remain.
 
 ## Phase 2 — Shared checked data services
 
-- [ ] T004 After T001, define validated, versioned records and service operations for the accepted
+- [x] T004 After T001, define validated, versioned records and service operations for the accepted
   storage locations in the shared core/library boundary. Use the existing library port and checked
   atomic write path; refuse corrupt, unsupported-future or stale-base writes without replacing old
   bytes. Add in-memory and temporary-library tests for round-trip, idempotence, conflict, failure,
   path safety and schema refusal. Do not add a database-only source of truth.
-  Partial evidence only: collection and annotation services, a library-root collection queue, and
-  synthetic tests for unsorted membership no-ops, prose-sized excerpts, and membership without an id-count cap. The box stays open.
+  Earlier partial evidence: collection and annotation services, a library-root collection queue, and
+  synthetic tests for unsorted membership no-ops, prose-sized excerpts, and membership without an id-count cap.
   Temporary-library pins now cover collections round-trip, idempotent no-writes, stale-base
   conflicts, corrupt/newer-schema refusal and pre-publication write-failure byte preservation;
   goal progress honesty, the stale-base byte-level delta and corrupt/newer-schema refusal;
   annotation anchor verify/stale lifecycle, idempotent no-writes, stale-base conflicts and
   corrupt/newer-schema refusal; and escaping-id path safety
-  (`apps/desktop/tests/organization-templibrary.test.ts`, test-only, no service change). Named
-  follow-ups stay deferred: oversize, recovery-as-active and foreign-owner schema cells plus an
-  annotations write-failure pin (no pin exists anywhere yet); IPC/UI, T005–T008 surfaces and
-  recents are out of scope here. The box stays open.
+  (`apps/desktop/tests/organization-templibrary.test.ts`, test-only, no service change). The four
+  former follow-ups landed test-only in cb0585d (2026-12-07) in
+  `apps/desktop/tests/organization-templibrary.test.ts`: oversize refusal at :403, recovery
+  copies refused as active sidecars at :432, foreign-owner refusal at :460, and the annotations
+  write-failure pin at :522. All six categories (round-trip, idempotence, conflict, failure,
+  path safety, schema refusal) are pinned at both levels jointly, with per-service pins over
+  the shared `CheckedSidecar` engine (collections a structural sibling). Goals write-failure is
+  pinned in memory (`packages/core/tests/organization/goals.test.ts:99`), and its filesystem
+  byte-preservation path is the same `CheckedSidecar.save` pinned at the temporary library
+  through annotations; that reading rests on T004's per-service refusal sentence with FR-012,
+  FR-016 and SC-005. Recorded symmetry gaps, not a full per-type by per-level matrix: goals
+  failure and idempotence at the temporary library, collections and annotations failure in
+  memory, annotations idempotence in memory, escaping-id in memory, and corrupt/newer-schema
+  per service in memory. Recents stay T006 scope per D-166; IPC/UI and T005–T008 surfaces
+  remain out of scope here. Closed 2026-12-07 on two consecutive independent evidence reviews
+  at eaaa6464 (no new code; this note is the close-out).
 
 ## Phase 3 — Author-facing surfaces
 
