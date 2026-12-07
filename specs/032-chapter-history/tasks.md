@@ -101,6 +101,14 @@ integration, cleanup and end-to-end acceptance remain open.
   W02 partial core evidence: strict saved-source/selected-reference requests; exact current version
   and raw hash checks; verified visible safety snapshot and prepared intent before chapter writing.
   Host draft/save gating and author confirmation are not implemented, so this task remains open.
+  Host-surface delivery (2026-12-07): desktop `history:restore` parses `historyRestoreSchema`
+  before opening the library and refuses with `saved-source-required` + `HISTORY_RESTORE_GATE_MESSAGE`
+  while `drafts.holds || recovery.holds`; the browser boundary takes the same gate; the dialog binds
+  the compare identity in an inline confirmation and dispatches the exact saved-source/selected input.
+  A safety-creation failure still proves chapter-unchanged through the core `failed`/`safety` path
+  with the dialog surfacing the message. Evidence: `chapter-history-ipc` gate/schema suites, dialog
+  happy-path suite, web storage suite, hidden smoke restore journey. T007 stays unchecked pending
+  integrated acceptance.
 - [ ] T008 **After T007.** Restore only the snapshot body with the current read's
   `baseVersion` and `baseHash` through the existing checked chapter writer. Preserve metadata and
   normal conflict behavior. Test stale/external changes, cancellation before and after the safety
@@ -110,6 +118,14 @@ integration, cleanup and end-to-end acceptance remain open.
   queue; raw current metadata preserved, including unknown runtime-name fields; exact checks even
   for equal bodies; cancellation/failure and competing-writer tests. Desktop synthetic DraftBuffer
   test retains racing text for normal conflict handling; live host coordination remains open.
+  Host-surface delivery (2026-12-07): restore runs the checked writer through validated
+  desktop IPC/preload and the browser runtime with the five statuses transported as typed union
+  data; the dialog maps stale/conflict to the kept-copy copy, canceled/failed distinctly, and
+  uncertain to Review recovery with no blind retry; racing-draft preservation is covered at the
+  mounted handoff (buffer byte-identical, next save checked against the pre-restore base).
+  Evidence: `chapter-history-ipc` transport suite, dialog result-state suite, mounted handoff
+  suite, hidden smoke restore/undo/stale journey. T008 stays unchecked pending integrated
+  acceptance.
 - [ ] T009 **Required with T008 before exposing restore.** Persist a restore-specific undo tied to the exact committed
   post-restore version/hash. Persist a prepared intent before chapter commit and reconcile it after
   interrupted finalization; undo through the same checked writer, refuse a stale undo, and retain
@@ -119,10 +135,25 @@ integration, cleanup and end-to-end acceptance remain open.
   reload-stable undo and read-only conservative reconciliation with no replay. Legacy prepared
   intents without exact identities cannot enable undo; interrupted undo plans require review.
   Author-facing recovery, validated IPC and complete integrated acceptance remain open.
+  Host-surface delivery (2026-12-07): validated `history:undo` (gated) and `history:reconcile`
+  (ungated) on desktop and browser; one-step restore-undo with exact intent/source inputs; a
+  finalized undo never re-offers Undo while an unfinalized one reconciles once and offers Undo
+  iff `undoAvailable`; recovery review reachable from uncertain results (bound by intent-id set
+  difference) and per intent record; interrupted finalization reviewed via reconcile with no
+  replay. Evidence: `chapter-history-ipc` gate suite, adapter suite, dialog undo/recovery
+  suites, web storage suite, hidden smoke undo + stale journeys. T009 stays unchecked pending
+  integrated acceptance.
 - [ ] T010 Add explicit success, stale, canceled, and failed states to the restore UI. A confirmed
   commit may update a clean editor only as an identified restore result; a racing draft remains
   visible and is not flushed or replaced. The interface must not report a commit as canceled or
   blindly retry an uncertain result.
+  Host-surface delivery (2026-12-07): explicit restored/stale/canceled/failed/uncertain states
+  with per-operation copy; confirmed commits resync a clean editor once via `onRestored` with an
+  empty undo stack while the dialog stays open on its visit; racing drafts keep buffer and stack;
+  no commit is reported as canceled and no uncertain result is retried blindly (Review recovery
+  only). Evidence: isolated dialog suites (acceptance cases 4-7), mounted handoff (case 8),
+  hidden smoke restore/undo/stale journey and 1024x672 keyboard pass (cases 10-11). T010 stays
+  unchecked pending integrated acceptance.
 
 ## Phase 4 — Retention, lifecycle, and integration
 

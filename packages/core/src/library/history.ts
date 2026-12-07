@@ -15,6 +15,13 @@ export class HistoryError extends Error {
   }
 }
 
+/**
+ * The draft-gate refusal both hosts send for restore and undo, byte-identical by construction.
+ * Capture keeps its own longer-standing wording; this constant is restore-scoped only.
+ */
+export const HISTORY_RESTORE_GATE_MESSAGE =
+  "Save this chapter before restoring history. Unsaved text or a failed save is still held.";
+
 const bookId = z.string().regex(/^book_[A-Za-z0-9-]{6,}$/);
 const chapterId = z.string().regex(/^ch_[A-Za-z0-9-]{6,}$/);
 const recordId = z.string().regex(/^hist_[A-Za-z0-9-]{6,}$/);

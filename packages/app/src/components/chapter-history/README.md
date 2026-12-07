@@ -52,15 +52,19 @@ The recovery epoch must still match at completion; an earlier pending refresh ca
 uncertainty gate. Failed refreshes never release it. Close is latched synchronously for the lifetime,
 including re-entrant events or a throwing host notification, and cannot revive a late capture.
 
-## Later extension seam
+## Restore/undo seam
 
-The parent may later add a separately reviewed restore/undo confirmation journey using W02 core
-preflight, safety snapshot, prepared intent, exact result and reconciliation contracts. It can use
-the selected record's filename/ID/raw hash and the displayed saved token as preview context only,
-not as authorization or a historical restore base. The authoritative operation must re-read the
-current source and enforce real draft gates. This leaf exposes no restore/undo action or callback.
-Intent records are inspectable status metadata, with no body comparison and no delete control: they
-and the snapshots/safety copies they name are recovery material.
+The leaf offers a restore/undo confirmation journey over the W02 core preflight, safety snapshot,
+prepared intent, exact result and reconciliation contracts. It uses the selected record's
+filename/ID/raw hash and the displayed saved token as preview context only, not as authorization
+or a historical restore base. The authoritative operation re-reads the current source and the host
+enforces its real draft gates. `api.restore`, `api.undo` and `api.reconcile` are present only
+where the host exposes the gated channels; a host without them gets no restore control. Intent
+records are inspectable status metadata, with no body comparison and no delete control: they
+and the snapshots/safety copies they name are recovery material. A saved restore or undo result,
+or a reconcile that confirms the restored or undone bytes, is reported to the parent once through
+the optional `onRestored` callback with the confirmed chapter; the parent owns the editor handoff
+and the leaf never touches the editor or any global API.
 
 ### Explicit recoverable deletion (spec 032 T011)
 

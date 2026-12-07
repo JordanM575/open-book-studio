@@ -1,7 +1,9 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import type { Result } from "@ai-book-studio/core/ipc";
-import type { HistoryComparison, HistoryListing, StoredHistoryRecord } from "@ai-book-studio/core/library/history";
+import type { HistoryComparison, HistoryListing, HistoryReference, StoredHistoryRecord } from "@ai-book-studio/core/library/history";
+import type { HistoryMutationResult, HistoryRecovery } from "@ai-book-studio/core/library/history-restore";
+import { chapterMetaSchema, type Chapter } from "@ai-book-studio/core/schema";
 import type { ChapterHistoryDialogProps, ChapterHistoryState } from "../../../packages/app/src/components/chapter-history/types";
 import { mountDom, unmountDom } from "./support/dom";
 
@@ -621,6 +623,149 @@ describe("chapter history delete host adapter", () => {
   });
 });
 
+describe("chapter history restore host adapter", () => {
+  const visit = { viewId: target.viewId, current: () => true };
+  const chapter: Chapter = {
+    ...chapterMetaSchema.parse({
+      id: target.chapterId, title: "Synthetic chapter", order: 1,
+      createdAt: "2026-11-07T10:00:00.000Z", updatedAt: "2026-11-07T11:00:00.000Z"
+    }),
+    version: 9, content: "Restored body.\n", path: "0001-synthetic-chapter.md", wordCount: 2, hash: "e".repeat(64)
+  };
+  const safety = record("safety");
+  safety.meta = { ...safety.meta, kind: "safety", label: "Before restoration" };
+  const intent = record("intent", "");
+  intent.meta = {
+    ...intent.meta, kind: "intent", state: "applied",
+    selected: { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) },
+    safety: { fileName: safety.fileName, id: safety.meta.id, hash: safety.hash },
+    intendedBodyHash: "d".repeat(64)
+  };
+  const saved: HistoryMutationResult = { status: "saved", chapter, intent, safety, finalized: true };
+  const recovered: HistoryRecovery = { status: "restore-matches", undoAvailable: true, intent, current: chapter };
+  type RestoreChannel = (input: { bookId: string; chapterId: string; selected: HistoryReference; source: { status: "saved"; version: number; hash: string } }) => Promise<Result<HistoryMutationResult>>;
+  type UndoChannel = (input: { bookId: string; chapterId: string; intent: HistoryReference; source: { status: "saved"; version: number; hash: string } }) => Promise<Result<HistoryMutationResult>>;
+  type ReconcileChannel = (input: { bookId: string; chapterId: string; fileName: string }) => Promise<Result<HistoryRecovery>>;
+  function client(restore?: RestoreChannel, undo?: UndoChannel, reconcile?: ReconcileChannel) {
+    return {
+      list: mock(async () => ({ ok: true as const, data: listing(record()) })),
+      read: mock(async () => ({ ok: true as const, data: record() })),
+      compare: mock(async () => ({ ok: true as const, data: comparison() })),
+      capture: mock(async () => ({ ok: true as const, data: record() })),
+      ...(restore ? { restore } : {}),
+      ...(undo ? { undo } : {}),
+      ...(reconcile ? { reconcile } : {})
+    };
+  }
+
+  test("a host without restore channels exposes no restore-family methods", () => {
+    const api = createChapterHistoryApi(client(), visit);
+    expect(api.restore).toBeUndefined();
+    expect(api.undo).toBeUndefined();
+    expect(api.reconcile).toBeUndefined();
+  });
+
+  test("each present channel stays present independently", () => {
+    const restore = mock(async () => ({ ok: true as const, data: saved }));
+    const api = createChapterHistoryApi(client(restore), visit);
+    expect(api.restore).toBeDefined();
+    expect(api.undo).toBeUndefined();
+    expect(api.reconcile).toBeUndefined();
+  });
+
+  test("restore forwards only the scope plus the selected reference and saved source", async () => {
+    const restore = mock(async () => ({ ok: true as const, data: saved }));
+    const api = createChapterHistoryApi(client(restore), visit);
+    if (!api.restore) throw new Error("Expected the adapter to expose restore");
+    const selected = { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) };
+    const source = { status: "saved" as const, version: 8, hash: "b".repeat(64) };
+    const result = await api.restore(target, { bookId: target.bookId, chapterId: target.chapterId, selected, source });
+    expect(restore).toHaveBeenCalledWith({ bookId: target.bookId, chapterId: target.chapterId, selected, source });
+    expect(result).toBe(saved);
+  });
+
+  test("undo forwards only the scope plus the intent reference and saved source", async () => {
+    const undo = mock(async () => ({ ok: true as const, data: saved }));
+    const api = createChapterHistoryApi(client(undefined, undo), visit);
+    if (!api.undo) throw new Error("Expected the adapter to expose undo");
+    const reference = { fileName: intent.fileName, id: intent.meta.id, hash: intent.hash };
+    const source = { status: "saved" as const, version: 9, hash: "e".repeat(64) };
+    const result = await api.undo(target, { bookId: target.bookId, chapterId: target.chapterId, intent: reference, source });
+    expect(undo).toHaveBeenCalledWith({ bookId: target.bookId, chapterId: target.chapterId, intent: reference, source });
+    expect(result).toBe(saved);
+  });
+
+  test("reconcile forwards only the scope plus the intent file name", async () => {
+    const reconcile = mock(async () => ({ ok: true as const, data: recovered }));
+    const api = createChapterHistoryApi(client(undefined, undefined, reconcile), visit);
+    if (!api.reconcile) throw new Error("Expected the adapter to expose reconcile");
+    const result = await api.reconcile(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: intent.fileName });
+    expect(reconcile).toHaveBeenCalledWith({ bookId: target.bookId, chapterId: target.chapterId, fileName: intent.fileName });
+    expect(result).toBe(recovered);
+  });
+
+  test("an ok:false refusal throws with its host code preserved on every restore-family method", async () => {
+    const refusal = { ok: false as const, error: { code: "saved-source-required", message: "Save this chapter before restoring history. Unsaved text or a failed save is still held." } };
+    const restore = mock(async () => refusal);
+    const undo = mock(async () => refusal);
+    const reconcile = mock(async () => refusal);
+    const api = createChapterHistoryApi(client(restore, undo, reconcile), visit);
+    if (!api.restore || !api.undo || !api.reconcile) throw new Error("Expected the adapter to expose the restore family");
+    const reference = { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) };
+    const source = { status: "saved" as const, version: 8, hash: "b".repeat(64) };
+    for (const call of [
+      () => api.restore!(target, { bookId: target.bookId, chapterId: target.chapterId, selected: reference, source }),
+      () => api.undo!(target, { bookId: target.bookId, chapterId: target.chapterId, intent: reference, source }),
+      () => api.reconcile!(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: "intent.md" })
+    ]) {
+      const error = await call().then(() => { throw new Error("Expected the refusal to throw."); }, (thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe(refusal.error.message);
+      expect((error as { code?: unknown }).code).toBe("saved-source-required");
+    }
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(reconcile).toHaveBeenCalledTimes(1);
+  });
+
+  test("a rejected client promise propagates code-less on every restore-family method", async () => {
+    const failure = new Error("The host did not answer.");
+    const restore = mock(async () => { throw failure; });
+    const undo = mock(async () => { throw failure; });
+    const reconcile = mock(async () => { throw failure; });
+    const api = createChapterHistoryApi(client(restore, undo, reconcile), visit);
+    if (!api.restore || !api.undo || !api.reconcile) throw new Error("Expected the adapter to expose the restore family");
+    const reference = { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) };
+    const source = { status: "saved" as const, version: 8, hash: "b".repeat(64) };
+    for (const call of [
+      () => api.restore!(target, { bookId: target.bookId, chapterId: target.chapterId, selected: reference, source }),
+      () => api.undo!(target, { bookId: target.bookId, chapterId: target.chapterId, intent: reference, source }),
+      () => api.reconcile!(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: "intent.md" })
+    ]) {
+      const error = await call().then(() => { throw new Error("Expected the rejection to propagate."); }, (thrown: unknown) => thrown);
+      expect(error).toBe(failure);
+      expect("code" in (error as object)).toBe(false);
+    }
+  });
+
+  test("a stale visit never dispatches the restore family", async () => {
+    const restore = mock(async () => ({ ok: true as const, data: saved }));
+    const undo = mock(async () => ({ ok: true as const, data: saved }));
+    const reconcile = mock(async () => ({ ok: true as const, data: recovered }));
+    const api = createChapterHistoryApi(client(restore, undo, reconcile), visit);
+    if (!api.restore || !api.undo || !api.reconcile) throw new Error("Expected the adapter to expose the restore family");
+    const stale = { ...target, viewId: "another-visit" };
+    const reference = { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) };
+    const source = { status: "saved" as const, version: 8, hash: "b".repeat(64) };
+    await expect(api.restore(stale, { bookId: target.bookId, chapterId: target.chapterId, selected: reference, source })).rejects.toThrow("another visit");
+    await expect(api.undo(stale, { bookId: target.bookId, chapterId: target.chapterId, intent: reference, source })).rejects.toThrow("another visit");
+    await expect(api.reconcile(stale, { bookId: target.bookId, chapterId: target.chapterId, fileName: "intent.md" })).rejects.toThrow("another visit");
+    expect(restore).not.toHaveBeenCalled();
+    expect(undo).not.toHaveBeenCalled();
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+});
+
 function setupApi(): ChapterHistoryDialogProps["api"] {
   return {
     list: mock(async () => listing(record(), record("second"))),
@@ -634,3 +779,601 @@ function required<T>(value: T | null | undefined): T {
   if (value == null) throw new Error("Expected synthetic test element.");
   return value;
 }
+
+const RESTORED_CONTENT = record().content;
+
+function restoredChapter(version: number, hash: string, content = RESTORED_CONTENT): Chapter {
+  return {
+    ...chapterMetaSchema.parse({
+      id: target.chapterId, title: "Synthetic chapter", order: 1,
+      createdAt: "2026-11-07T10:00:00.000Z", updatedAt: "2026-11-07T11:00:00.000Z"
+    }),
+    version, content, path: "0001-synthetic-chapter.md", wordCount: 2, hash
+  };
+}
+
+function safetyRecord(): StoredHistoryRecord {
+  const safety = record("safety", "Current saved body.\n");
+  safety.meta = { ...safety.meta, kind: "safety", label: "Before restoration" };
+  return safety;
+}
+
+function intentRecord(name = "intent", state: "prepared" | "applied" | "undone" = "applied"): StoredHistoryRecord {
+  const intent = record(name, "");
+  intent.meta = {
+    ...intent.meta, kind: "intent", state,
+    selected: { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) },
+    safety: { fileName: "safety.md", id: "hist_safety000", hash: "c".repeat(64) },
+    intendedBodyHash: "d".repeat(64),
+    ...(state === "applied" ? { result: { version: 9, hash: "e".repeat(64) } } : {}),
+    ...(state === "undone" ? { result: { version: 9, hash: "e".repeat(64) }, undoResult: { version: 10, hash: "f".repeat(64) } } : {})
+  };
+  return intent;
+}
+
+function savedMutation(chapter: Chapter, finalized: boolean): HistoryMutationResult {
+  return { status: "saved", chapter, intent: intentRecord(), safety: safetyRecord(), finalized };
+}
+
+function conflictMutation(savedAs: string): HistoryMutationResult {
+  return {
+    status: "conflict",
+    conflict: {
+      bookId: target.bookId, chapterId: target.chapterId, chapterTitle: "Synthetic chapter",
+      savedAs, reason: "newer-version", diskVersion: 10, localVersion: 9
+    }
+  };
+}
+
+function canceledMutation(): HistoryMutationResult {
+  return { status: "canceled" };
+}
+
+function failedMutation(message: string): HistoryMutationResult {
+  return { status: "failed", stage: "safety", code: "io", message };
+}
+
+function uncertainMutation(message: string, withIntent = true): HistoryMutationResult {
+  return {
+    status: "uncertain", stage: "chapter", code: "io", message,
+    ...(withIntent ? { intent: intentRecord(), safety: safetyRecord() } : {})
+  };
+}
+
+function recoveryFor(status: HistoryRecovery["status"], undoAvailable: boolean, current?: Chapter): HistoryRecovery {
+  return { status, undoAvailable, intent: intentRecord(), ...(current ? { current } : {}) };
+}
+
+function comparisonAs(snapshot: StoredHistoryRecord, version: number, hash: string, content: string): HistoryComparison {
+  return {
+    basis: "saved",
+    snapshot,
+    current: { bookId: target.bookId, chapterId: target.chapterId, version, hash, content },
+    equal: snapshot.content === content
+  };
+}
+
+function codedError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+async function compareFirst(host: ReturnType<typeof setup>): Promise<void> {
+  host.click("Compare saved text");
+  await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Restore this snapshot" })).toBeDefined());
+}
+
+async function confirmRestore(host: ReturnType<typeof setup>): Promise<void> {
+  host.click("Restore this snapshot");
+  await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Restore snapshot" })).toBeDefined());
+  await testing.waitFor(() => expect(document.activeElement?.textContent).toBe("Confirm restore"));
+}
+
+describe("chapter history restore dialog happy path", () => {
+  test("confirmation binds the compare identity and dispatches the exact restore input", async () => {
+    const chapter = restoredChapter(9, "e".repeat(64));
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async () => savedMutation(chapter, true));
+    const onRestored = mock(() => {});
+    const host = setup({ api: { ...setupApi(), list, restore }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    // The confirmation names the snapshot label, its capture time, the saved version, and the
+    // safety copy the current saved text becomes.
+    const section = required(host.view.getByRole("button", { name: "Restore snapshot" }).closest("section"));
+    const confirmation = testing.within(section);
+    expect(confirmation.getByText(/“first” kept/)).toBeDefined();
+    expect(confirmation.getByText("2026-11-07T10:00:00.000Z")).toBeDefined();
+    expect(confirmation.getByText(/will replace the current saved text \(version 8\)/)).toBeDefined();
+    expect(confirmation.getByText(/kept as a “Before restoration” snapshot/)).toBeDefined();
+
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText(/Restored “first”/)).toBeDefined());
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledWith(target, {
+      bookId: target.bookId,
+      chapterId: target.chapterId,
+      source: { status: "saved", version: 8, hash: "b".repeat(64) },
+      selected: { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) }
+    });
+    expect(host.view.getByText("Restored “first”. Your previous saved text is kept as “Before restoration”.")).toBeDefined();
+    await testing.waitFor(() => expect(document.activeElement?.textContent).toBe("Undo restore"));
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(onRestored).toHaveBeenCalledWith(chapter);
+    // The terminal refresh ran, and the restore status survived it.
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(host.view.getByText(/Restored “first”/)).toBeDefined();
+    expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined();
+  });
+
+  test("an unfinalized save reconciles once automatically and offers Undo only when available", async () => {
+    for (const undoAvailable of [true, false]) {
+      const chapter = restoredChapter(9, "e".repeat(64));
+      const list = mock(async () => listing(record(), record("second")));
+      const restore = mock(async () => savedMutation(chapter, false));
+      const reconcile = mock(async () => recoveryFor("restore-matches", undoAvailable, chapter));
+      const onRestored = mock(() => {});
+      const host = setup({ api: { ...setupApi(), list, restore, reconcile }, onRestored });
+      await host.loaded();
+      await compareFirst(host);
+      await confirmRestore(host);
+      host.click("Restore snapshot");
+      await testing.waitFor(() => expect(host.view.getByText(/Restored “first”/)).toBeDefined());
+      await testing.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
+      expect(reconcile).toHaveBeenCalledWith(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: "intent.md" });
+      // The automatic reconcile never resyncs the editor again: the saved result already did.
+      expect(onRestored).toHaveBeenCalledTimes(1);
+      expect(onRestored).toHaveBeenCalledWith(chapter);
+      await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      if (undoAvailable) {
+        expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined();
+      } else {
+        expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+      }
+      testing.cleanup();
+    }
+  });
+
+  test("a finalized undo shows the undo copy and never re-offers Undo restore", async () => {
+    const restored = restoredChapter(9, "e".repeat(64));
+    const undone = restoredChapter(10, "f".repeat(64), "Current saved body.\n");
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async () => savedMutation(restored, true));
+    const undo = mock(async () => savedMutation(undone, true));
+    const onRestored = mock(() => {});
+    const host = setup({ api: { ...setupApi(), list, restore, undo }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined());
+    host.click("Undo restore");
+    await testing.waitFor(() => expect(host.view.getByText(/^Undone\./)).toBeDefined());
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(undo).toHaveBeenCalledWith(target, {
+      bookId: target.bookId,
+      chapterId: target.chapterId,
+      intent: { fileName: "intent.md", id: "hist_intent000", hash: "c".repeat(64) },
+      source: { status: "saved", version: 9, hash: "e".repeat(64) }
+    });
+    expect(host.view.getByText("Undone. The chapter is back to the text from before the restoration.")).toBeDefined();
+    expect(host.view.queryByText(/Restored “first”/)).toBeNull();
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    expect(onRestored).toHaveBeenCalledTimes(2);
+    expect(onRestored).toHaveBeenNthCalledWith(1, restored);
+    expect(onRestored).toHaveBeenNthCalledWith(2, undone);
+    // The undo's own terminal refresh ran, and the spent intent stays spent.
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    await testing.waitFor(() => expect(document.activeElement?.textContent).toBe("Undo result"));
+  });
+
+  test("an unfinalized undo follows the same reconcile rule for Undo restore", async () => {
+    for (const undoAvailable of [true, false]) {
+      const restored = restoredChapter(9, "e".repeat(64));
+      const undone = restoredChapter(10, "f".repeat(64), "Current saved body.\n");
+      const list = mock(async () => listing(record(), record("second")));
+      const restore = mock(async () => savedMutation(restored, true));
+      const undo = mock(async () => savedMutation(undone, false));
+      const reconcile = mock(async () => recoveryFor("restore-matches", undoAvailable, undone));
+      const onRestored = mock(() => {});
+      const host = setup({ api: { ...setupApi(), list, restore, undo, reconcile }, onRestored });
+      await host.loaded();
+      await compareFirst(host);
+      await confirmRestore(host);
+      host.click("Restore snapshot");
+      await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined());
+      expect(reconcile).not.toHaveBeenCalled();
+      host.click("Undo restore");
+      await testing.waitFor(() => expect(host.view.getByText(/^Undone\./)).toBeDefined());
+      await testing.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
+      expect(reconcile).toHaveBeenCalledWith(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: "intent.md" });
+      expect(onRestored).toHaveBeenCalledTimes(2);
+      await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      if (undoAvailable) {
+        expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined();
+      } else {
+        expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+      }
+      testing.cleanup();
+    }
+  });
+
+  test("a source change clears the compare and withdraws the restore offer", async () => {
+    const restore = mock(async () => savedMutation(restoredChapter(9, "e".repeat(64)), true));
+    const host = setup({ api: { ...setupApi(), restore } });
+    await host.loaded();
+    await compareFirst(host);
+    host.update({ state: { ...clean(), dirty: true } });
+    await testing.waitFor(() => expect(host.view.getByText(/Compare again to review the current saved text/)).toBeDefined());
+    expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
+
+    // An open confirmation closes instead of dispatching against a moved source.
+    host.update({ state: { ...clean(), revision: 2 } });
+    host.click("Compare saved text");
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Restore this snapshot" })).toBeDefined());
+    await confirmRestore(host);
+    host.update({ state: { ...clean(), revision: 3, dirty: true } });
+    await testing.waitFor(() => expect(host.view.queryByRole("button", { name: "Restore snapshot" })).toBeNull());
+    expect(restore).not.toHaveBeenCalled();
+  });
+});
+
+describe("chapter history restore dialog result states", () => {
+  test("a stale restore names the kept conflict copy and offers no further action", async () => {
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async () => conflictMutation("conflicts/first.md"));
+    const host = setup({ api: { ...setupApi(), list, restore } });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText(/nothing was overwritten/)).toBeDefined());
+    expect(host.view.getByText("The chapter changed while restoring, so nothing was overwritten. The snapshot text was kept as a conflict copy at conflicts/first.md.")).toBeDefined();
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    expect(host.view.queryByRole("button", { name: "Review recovery" })).toBeNull();
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  test("a stale undo uses the undo wording for its kept conflict copy", async () => {
+    const restored = restoredChapter(9, "e".repeat(64));
+    const restore = mock(async () => savedMutation(restored, true));
+    const undo = mock(async () => conflictMutation("conflicts/first.md"));
+    const onRestored = mock(() => {});
+    const host = setup({ api: { ...setupApi(), restore, undo }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined());
+    host.click("Undo restore");
+    await testing.waitFor(() => expect(host.view.getByText(/the undo was not applied/)).toBeDefined());
+    expect(host.view.getByText("The chapter changed since the restoration, so the undo was not applied. The text from before the restoration was kept as a conflict copy at conflicts/first.md.")).toBeDefined();
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    expect(onRestored).toHaveBeenCalledTimes(1);
+  });
+
+  test("cancel before dispatch calls nothing and returns to compare", async () => {
+    const restore = mock(async () => savedMutation(restoredChapter(9, "e".repeat(64)), true));
+    const host = setup({ api: { ...setupApi(), restore } });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Cancel");
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Restore this snapshot" })).toBeDefined());
+    expect(restore).not.toHaveBeenCalled();
+    expect(host.view.getByText("Saved-text comparison · first")).toBeDefined();
+    expect(host.view.queryByText("Restore result")).toBeNull();
+  });
+
+  test("a canceled result reports without changing anything", async () => {
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async () => canceledMutation());
+    const host = setup({ api: { ...setupApi(), list, restore } });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText("Restore canceled. The chapter was not changed.")).toBeDefined());
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  test("a canceled undo reports in the undo words", async () => {
+    const restored = restoredChapter(9, "e".repeat(64));
+    const restore = mock(async () => savedMutation(restored, true));
+    const undo = mock(async () => canceledMutation());
+    const host = setup({ api: { ...setupApi(), restore, undo } });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined());
+    host.click("Undo restore");
+    await testing.waitFor(() => expect(host.view.getByText("Undo canceled. The chapter was not changed.")).toBeDefined());
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+  });
+
+  test("a failed result shows the core message", async () => {
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async () => failedMutation("The safety snapshot could not be written. The chapter was not changed."));
+    const host = setup({ api: { ...setupApi(), list, restore } });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText(/The safety snapshot could not be written/)).toBeDefined());
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  test("uncertain offers Review recovery and renders each reconcile status distinctly", async () => {
+    const copies: Array<[HistoryRecovery["status"], string]> = [
+      ["base-matches", "The chapter still holds the earlier text."],
+      ["restore-matches", "The restoration reached the chapter."],
+      ["undo-matches", "The undo was already applied."],
+      ["changed", "The chapter changed since the restoration."],
+      ["uncertain", "The restoration could not be confirmed."],
+      ["unavailable", "The restore record is unavailable."]
+    ];
+    for (const [status, copy] of copies) {
+      const chapter = restoredChapter(9, "e".repeat(64));
+      const restore = mock(async () => uncertainMutation("The chapter write could not be confirmed. Review recovery before any further action."));
+      const reconcile = mock(async () => recoveryFor(status, status === "restore-matches", status === "unavailable" ? undefined : chapter));
+      const onRestored = mock(() => {});
+      const host = setup({ api: { ...setupApi(), restore, reconcile }, onRestored });
+      await host.loaded();
+      await compareFirst(host);
+      await confirmRestore(host);
+      host.click("Restore snapshot");
+      await testing.waitFor(() => expect(host.view.getByText(/could not be confirmed/)).toBeDefined());
+      expect(host.view.getAllByRole("button", { name: "Review recovery" })).toHaveLength(1);
+      host.click("Review recovery");
+      await testing.waitFor(() => expect(host.view.getByText(copy)).toBeDefined());
+      expect(reconcile).toHaveBeenCalledWith(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: "intent.md" });
+      if (status === "restore-matches" || status === "undo-matches") {
+        expect(onRestored).toHaveBeenCalledWith(chapter);
+      } else {
+        expect(onRestored).not.toHaveBeenCalled();
+      }
+      if (status === "restore-matches") {
+        expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined();
+      } else {
+        expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+      }
+      expect(host.view.queryByText(/canceled/i)).toBeNull();
+      testing.cleanup();
+    }
+  });
+
+  test("a reconcile throw lands in the error region and changes nothing", async () => {
+    let lists = 0;
+    const list = mock(async () => {
+      lists += 1;
+      return listing(record(), record("second"));
+    });
+    const restore = mock(async () => uncertainMutation("The chapter write could not be confirmed. Review recovery before any further action."));
+    const reconcile = mock(async () => { throw new Error("The intent could not be read."); });
+    const onRestored = mock(() => {});
+    const host = setup({ api: { ...setupApi(), list, restore, reconcile }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText(/could not be confirmed/)).toBeDefined());
+    await testing.waitFor(() => expect(lists).toBe(2));
+    host.click("Review recovery");
+    await testing.waitFor(() => expect(host.view.getByText("The intent could not be read.")).toBeDefined());
+    expect(lists).toBe(2);
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+  });
+
+  test("a saved-source-required throw takes the gate path without re-listing", async () => {
+    const message = "Save this chapter before restoring history. Unsaved text or a failed save is still held.";
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async () => { throw codedError("saved-source-required", message); });
+    const host = setup({ api: { ...setupApi(), list, restore } });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText(message)).toBeDefined());
+    expect(list).toHaveBeenCalledTimes(1);
+    // The compare the author confirmed is untouched: no refresh ran.
+    expect(host.view.getByRole("button", { name: "Restore this snapshot" })).toBeDefined();
+    expect(host.view.getByText("Saved-text comparison · first")).toBeDefined();
+  });
+
+  test("a code-less throw takes the uncertain path and binds the single new intent", async () => {
+    const fresh = intentRecord("recovered");
+    const list = mock(async () => listing(record(), record("second"), fresh));
+    list.mockImplementationOnce(async () => listing(record(), record("second")));
+    const restore = mock(async () => { throw new Error("The host did not answer."); });
+    const reconcile = mock(async () => recoveryFor("restore-matches", false, restoredChapter(9, "e".repeat(64))));
+    const host = setup({ api: { ...setupApi(), list, restore, reconcile } });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText("The host did not answer.")).toBeDefined());
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    // Bound automatically: the outcome offers Review recovery for the one new intent, and the
+    // intent row offers its own. The last one in the page is the outcome's.
+    await testing.waitFor(() => expect(host.view.getAllByRole("button", { name: "Review recovery" })).toHaveLength(2));
+    const reviews = host.view.getAllByRole("button", { name: "Review recovery" });
+    testing.fireEvent.click(required(reviews.at(-1)));
+    await testing.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
+    expect(reconcile).toHaveBeenCalledWith(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: fresh.fileName });
+    expect(host.view.queryByText(/canceled/i)).toBeNull();
+  });
+
+  test("zero or several new intents direct the author to the intent record in the list", async () => {
+    // Zero new intents: the same listing comes back.
+    {
+      const list = mock(async () => listing(record(), record("second")));
+      const restore = mock(async () => { throw new Error("The host did not answer."); });
+      const host = setup({ api: { ...setupApi(), list, restore, reconcile: mock(async () => recoveryFor("changed", false)) } });
+      await host.loaded();
+      await compareFirst(host);
+      await confirmRestore(host);
+      host.click("Restore snapshot");
+      await testing.waitFor(() => expect(host.view.getByText(/Find the restore intent in the history list/)).toBeDefined());
+      expect(host.view.queryByRole("button", { name: "Review recovery" })).toBeNull();
+      testing.cleanup();
+    }
+    // Several new intents: no automatic binding either, and the per-record controls are the way back in.
+    {
+      const first = intentRecord("recovered-a");
+      const second = intentRecord("recovered-b");
+      const list = mock(async () => listing(record(), first, second));
+      list.mockImplementationOnce(async () => listing(record(), record("second")));
+      const restore = mock(async () => { throw new Error("The host did not answer."); });
+      const reconcile = mock(async () => recoveryFor("changed", false));
+      const host = setup({ api: { ...setupApi(), list, restore, reconcile } });
+      await host.loaded();
+      await compareFirst(host);
+      await confirmRestore(host);
+      host.click("Restore snapshot");
+      await testing.waitFor(() => expect(host.view.getByText(/Find the restore intent in the history list/)).toBeDefined());
+      expect(host.view.getAllByRole("button", { name: "Review recovery" })).toHaveLength(2);
+      testing.cleanup();
+    }
+  });
+
+  test("the post-terminal re-list and re-compare run automatically and gate Restore until settled", async () => {
+    const chapter = restoredChapter(9, "e".repeat(64));
+    const listGate = deferred<HistoryListing>();
+    let lists = 0;
+    const list = mock(async () => {
+      lists += 1;
+      return lists === 1 ? listing(record(), record("second")) : listGate.promise;
+    });
+    const compareGate = deferred<HistoryComparison>();
+    let compares = 0;
+    const compare = mock(async (_target, input) => {
+      compares += 1;
+      const snapshot = record(input.fileName.replace(".md", ""));
+      return compares === 1 ? comparison(snapshot) : compareGate.promise;
+    });
+    const restore = mock(async () => savedMutation(chapter, true));
+    const onRestored = mock(() => {});
+    const host = setup({ api: { ...setupApi(), list, compare, restore }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText(/Restored “first”/)).toBeDefined());
+    // The re-list runs without author input; Restore is gone with the cleared detail until the
+    // re-compare settles.
+    await testing.waitFor(() => expect(lists).toBe(2));
+    expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
+    await settle(() => listGate.resolve(listing(record(), record("second"))));
+    await testing.waitFor(() => expect(compares).toBe(2));
+    expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
+    expect(host.view.getByText("Comparing saved text…")).toBeDefined();
+    // The parent propagates the restored saved token; the expected rebind survives it.
+    host.update({ state: { ...clean(), revision: 2, saved: { version: 9, hash: "e".repeat(64) } } });
+    await settle(() => compareGate.resolve(comparisonAs(record(), 9, "e".repeat(64), record().content)));
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Restore this snapshot" })).toBeDefined());
+    // Focus never left the outcome: the automatic rebind does not steal it.
+    await testing.waitFor(() => expect(document.activeElement?.textContent).toBe("Undo restore"));
+    expect(host.view.getByText(/Restored “first”/)).toBeDefined();
+    expect(onRestored).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("chapter history restore dialog availability", () => {
+  test("no restore control without the restore-family api", async () => {
+    const list = mock(async () => listing(record(), intentRecord()));
+    const host = setup({ api: { ...setupApi(), list } });
+    await host.loaded();
+    host.click("Compare saved text");
+    await testing.waitFor(() => expect(host.view.getByText("Saved-text comparison · first")).toBeDefined());
+    expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
+    expect(host.view.queryByRole("button", { name: "Review recovery" })).toBeNull();
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+  });
+
+  for (const [flag, reason] of [
+    ["dirty", "Save or discard the unsaved draft in the editor before restoring a snapshot."],
+    ["pending", "Wait for the pending save to finish before restoring a snapshot."],
+    ["conflict", "Resolve the chapter conflict in the editor before restoring a snapshot."],
+    ["failed", "Resolve the failed save in the editor before restoring a snapshot."]
+  ] as const) {
+    test(`restore is disabled with its own reason while ${flag}`, async () => {
+      const restore = mock(async () => savedMutation(restoredChapter(9, "e".repeat(64)), true));
+      const host = setup({ state: { ...clean(), [flag]: true }, api: { ...setupApi(), restore } });
+      await host.loaded();
+      host.click("Compare saved text");
+      await testing.waitFor(() => expect(host.view.getByText("Saved-text comparison · first")).toBeDefined());
+      const button = host.view.getByRole("button", { name: "Restore this snapshot" }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(host.view.getByText(reason)).toBeDefined();
+      expect(restore).not.toHaveBeenCalled();
+    });
+  }
+});
+
+describe("chapter history restore dialog late results", () => {
+  test("a restore resolving after close changes nothing and never calls onRestored", async () => {
+    const pending = deferred<HistoryMutationResult>();
+    const restore = mock(() => pending.promise);
+    const onRestored = mock(() => {});
+    const onClose = mock(() => {});
+    const host = setup({ api: { ...setupApi(), restore }, onRestored, onClose });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(restore).toHaveBeenCalledTimes(1));
+    host.click("Close");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await settle(() => pending.resolve(savedMutation(restoredChapter(9, "e".repeat(64)), true)));
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(host.view.queryByRole("dialog")).toBeNull();
+  });
+
+  test("a restore resolving after the visit retired changes nothing", async () => {
+    const pending = deferred<HistoryMutationResult>();
+    const restore = mock(() => pending.promise);
+    const onRestored = mock(() => {});
+    const list = mock(async () => listing(record(), record("second")));
+    const host = setup({ api: { ...setupApi(), list, restore }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(restore).toHaveBeenCalledTimes(1));
+    // A navigation ABA retires the visit: the session remounts and lists afresh.
+    host.update({ target: { ...target, viewId: "visit-2" } });
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await settle(() => pending.resolve(savedMutation(restoredChapter(9, "e".repeat(64)), true)));
+    expect(onRestored).not.toHaveBeenCalled();
+    expect(host.view.queryByText("Restore result")).toBeNull();
+    expect(host.view.queryByText(/Restored “first”/)).toBeNull();
+  });
+
+  test("an undo resolving after close never calls onRestored", async () => {
+    const pending = deferred<HistoryMutationResult>();
+    const restore = mock(async () => savedMutation(restoredChapter(9, "e".repeat(64)), true));
+    const undo = mock(() => pending.promise);
+    const onRestored = mock(() => {});
+    const onClose = mock(() => {});
+    const host = setup({ api: { ...setupApi(), restore, undo }, onRestored, onClose });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined());
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    host.click("Undo restore");
+    await testing.waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
+    host.click("Close");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await settle(() => pending.resolve(savedMutation(restoredChapter(10, "f".repeat(64), "Current saved body.\n"), true)));
+    expect(onRestored).toHaveBeenCalledTimes(1);
+  });
+});

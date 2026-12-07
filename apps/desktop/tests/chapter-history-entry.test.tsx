@@ -1,12 +1,14 @@
 /// <reference types="bun" />
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, test, type Mock } from "bun:test";
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import { bookSchema, chapterMetaSchema } from "@ai-book-studio/core/schema";
 import type { Chapter, SaveChapterResult } from "@ai-book-studio/core/schema";
-import type { Result } from "@ai-book-studio/core/ipc";
-import type { HistoryComparison, HistoryListing, StoredHistoryRecord } from "@ai-book-studio/core/library/history";
+import type { Result, SaveChapterInput } from "@ai-book-studio/core/ipc";
+import type { HistoryComparison, HistoryListing, HistoryReadInput, HistoryRestoreInput, HistoryUndoInput, StoredHistoryRecord } from "@ai-book-studio/core/library/history";
+import type { HistoryMutationResult, HistoryRecovery } from "@ai-book-studio/core/library/history-restore";
 import type { BoundChapterHistoryApi } from "../../../packages/app/src/lib/chapter-history-host";
+import { clearEditorHistory, historyFor } from "../../../packages/app/src/lib/editor-history";
 
 let testing!: typeof import("@testing-library/react/pure");
 let WorkspaceView!: typeof import("@ai-book-studio/app/views/WorkspaceView").WorkspaceView;
@@ -64,23 +66,80 @@ const RECORD: StoredHistoryRecord = {
   }
 };
 
-function historyClient() {
+function historyClient(overrides: {
+  current?: { version: number; hash: string; content: string };
+  restore?: (input: HistoryRestoreInput) => Promise<Result<HistoryMutationResult>>;
+  undo?: (input: HistoryUndoInput) => Promise<Result<HistoryMutationResult>>;
+  reconcile?: (input: HistoryReadInput) => Promise<Result<HistoryRecovery>>;
+} = {}) {
   const listing: HistoryListing = { records: [{ fileName: RECORD.fileName, hash: RECORD.hash, meta: RECORD.meta, size: 24 }], issues: [] };
   const comparison: HistoryComparison = {
     basis: "saved",
     snapshot: RECORD,
-    current: { bookId: BOOK, chapterId: FIRST.id, version: 1, hash: "a".repeat(64), content: FIRST.content },
+    current: { bookId: BOOK, chapterId: FIRST.id, version: 1, hash: "a".repeat(64), content: FIRST.content, ...overrides.current },
     equal: false
   };
   return {
     list: mock(async () => ({ ok: true as const, data: listing })),
     read: mock(async () => ({ ok: true as const, data: RECORD })),
     compare: mock(async () => ({ ok: true as const, data: comparison })),
-    capture: mock(async () => ({ ok: true as const, data: RECORD }))
+    capture: mock(async () => ({ ok: true as const, data: RECORD })),
+    ...(overrides.restore ? { restore: mock(overrides.restore) } : {}),
+    ...(overrides.undo ? { undo: mock(overrides.undo) } : {}),
+    ...(overrides.reconcile ? { reconcile: mock(overrides.reconcile) } : {})
   };
 }
 
-function studio(history: ReturnType<typeof historyClient> | undefined, save = mock(async (): Promise<Result<SaveChapterResult>> => saved(FIRST.content, 1))) {
+const RESTORED_SAFETY: StoredHistoryRecord = {
+  fileName: "safety.md",
+  hash: "5".repeat(64),
+  content: "Current saved body.\n",
+  meta: {
+    schemaVersion: 1,
+    id: "hist_safety001",
+    kind: "safety",
+    bookId: BOOK,
+    chapterId: FIRST.id,
+    label: "Before restoration",
+    sourceVersion: 2,
+    sourceHash: "d".repeat(64),
+    bodyHash: "6".repeat(64),
+    capturedAt: NOW
+  }
+};
+
+const RESTORED_INTENT: StoredHistoryRecord = {
+  fileName: "intent.md",
+  hash: "7".repeat(64),
+  content: "",
+  meta: {
+    schemaVersion: 1,
+    id: "hist_intent001",
+    kind: "intent",
+    bookId: BOOK,
+    chapterId: FIRST.id,
+    label: "Restore snapshot",
+    sourceVersion: 2,
+    sourceHash: "d".repeat(64),
+    bodyHash: "0".repeat(64),
+    capturedAt: NOW,
+    selected: { fileName: RECORD.fileName, id: RECORD.meta.id, hash: RECORD.hash },
+    safety: { fileName: RESTORED_SAFETY.fileName, id: RESTORED_SAFETY.meta.id, hash: RESTORED_SAFETY.hash },
+    intendedBodyHash: "e".repeat(64),
+    state: "applied",
+    result: { version: 3, hash: "e".repeat(64) }
+  }
+};
+
+function restoredChapter(version: number, hash: string, content: string): Chapter {
+  return { ...FIRST, content, version, hash, updatedAt: NOW };
+}
+
+function savedRestoration(chapter: Chapter): HistoryMutationResult {
+  return { status: "saved", chapter, intent: RESTORED_INTENT, safety: RESTORED_SAFETY, finalized: true };
+}
+
+function studio(history: ReturnType<typeof historyClient> | undefined, save: Mock<(input: SaveChapterInput) => Promise<Result<SaveChapterResult>>> = mock(async () => saved(FIRST.content, 1))) {
   const book = bookSchema.parse({ id: BOOK, title: "The Salt Road", outline: "Two sisters.", createdAt: NOW, updatedAt: NOW });
   (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
     platform: "darwin",
@@ -477,5 +536,118 @@ describe("desktop chapter history entry", () => {
     expect(revisionOf()).toBeGreaterThan(errorRevision);
     expect(saveError.mock.calls.length).toBeGreaterThan(errorSaves);
     expect(dialogTitles()).toContain("Chapter history");
+  });
+
+  test("a saved restore on a clean editor remounts on the restored text with an empty undo stack", async () => {
+    clearEditorHistory(FIRST.id);
+    clearEditorHistory(SECOND.id);
+    const restored = restoredChapter(3, "e".repeat(64), RECORD.content);
+    const history = historyClient({
+      current: { version: 2, hash: "d".repeat(64), content: "Intermediate line.\n" },
+      restore: async () => ({ ok: true, data: savedRestoration(restored) }),
+      undo: async () => ({ ok: true, data: savedRestoration(restored) }),
+      reconcile: async () => ({ ok: true, data: { status: "restore-matches", undoAvailable: true, intent: RESTORED_INTENT, current: restored } })
+    });
+    const save = mock(async (input: SaveChapterInput): Promise<Result<SaveChapterResult>> => ({
+      ok: true,
+      data: { status: "saved", chapter: { ...FIRST, content: input.content, version: 2, hash: "d".repeat(64), updatedAt: NOW } }
+    }));
+    studio(history, save);
+    const view = renderWorkspace();
+    await openBook(view);
+
+    // Build pre-restore editor undo depth, then save so the editor is clean for the restore.
+    testing.fireEvent.change(view.getByTestId("manuscript-text"), { target: { value: "Intermediate line.\n" } });
+    testing.fireEvent.blur(view.getByTestId("manuscript-text"));
+    await testing.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    await testing.waitFor(() => expect(view.getByTestId("save-status").getAttribute("aria-label") ?? "").toMatch(/^Saved /));
+    expect(historyFor(FIRST.id).undo).toEqual(["First line.\n"]);
+
+    const api = openHistory(view);
+    const visit = viewId();
+    await testing.waitFor(() => expect(view.getByRole("button", { name: "Compare saved text" })).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Compare saved text" }));
+    await testing.waitFor(() => expect(view.getByRole("button", { name: "Restore this snapshot" })).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Restore this snapshot" }));
+    await testing.waitFor(() => expect(view.getByRole("button", { name: "Restore snapshot" })).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Restore snapshot" }));
+    await testing.waitFor(() => expect(view.getByText(/Restored “Kept”/)).toBeTruthy());
+
+    // The handoff never flushes: not one save beyond the intermediate one.
+    expect(save.mock.calls).toHaveLength(1);
+    // The editor remounted on the restored chapter with its restored hash.
+    await testing.waitFor(() => expect((view.getByTestId("manuscript-text") as HTMLTextAreaElement).value).toBe(RECORD.content));
+    await testing.waitFor(() => expect(view.getByTestId("save-status").getAttribute("aria-label") ?? "").toMatch(/^Saved /));
+    // The dialog stayed open on the same visit with Undo still offered, and the saved picture
+    // is the post-restore chapter. A stable visit proves reloadKey never moved: the restore
+    // path does not exercise reloadAfterAgent.
+    expect(view.getByRole("dialog", { name: "Chapter history" })).toBeTruthy();
+    expect(viewId()).toBe(visit);
+    expect(workspace().historyApi).toBe(api);
+    expect(view.getByRole("button", { name: "Undo restore" })).toBeTruthy();
+    expect(view.getByText(/Current saved source · version 3 · raw file hash e{64}/)).toBeTruthy();
+    expect(historyFor(FIRST.id).undo).toEqual([]);
+
+    // Typing then undoing reaches a floor at the restored text, never the pre-restore text.
+    testing.fireEvent.change(view.getByTestId("manuscript-text"), { target: { value: `${RECORD.content}After restore.\n` } });
+    const surface = document.querySelector(".cm-content");
+    if (!surface) throw new Error("Missing editor surface");
+    testing.fireEvent.keyDown(surface, { key: "z", ctrlKey: true });
+    await testing.waitFor(() => expect((view.getByTestId("manuscript-text") as HTMLTextAreaElement).value).toBe(RECORD.content));
+    testing.fireEvent.keyDown(surface, { key: "z", ctrlKey: true });
+    await Bun.sleep(20);
+    const floored = (view.getByTestId("manuscript-text") as HTMLTextAreaElement).value;
+    expect(floored).toBe(RECORD.content);
+    expect(floored).not.toContain("Intermediate");
+  });
+
+  test("a racing draft keeps its buffer while detail still updates to the restored chapter", async () => {
+    clearEditorHistory(FIRST.id);
+    clearEditorHistory(SECOND.id);
+    const restored = restoredChapter(2, "e".repeat(64), RECORD.content);
+    let releaseRestore!: (value: Result<HistoryMutationResult>) => void;
+    const history = historyClient({
+      restore: () => new Promise<Result<HistoryMutationResult>>((resolve) => { releaseRestore = resolve; }),
+      undo: async () => ({ ok: true, data: savedRestoration(restored) }),
+      reconcile: async () => ({ ok: true, data: { status: "restore-matches", undoAvailable: true, intent: RESTORED_INTENT, current: restored } })
+    });
+    const save = mock(async (): Promise<Result<SaveChapterResult>> => saved(FIRST.content, 1));
+    studio(history, save);
+    const view = renderWorkspace();
+    await openBook(view);
+    const api = openHistory(view);
+    const visit = viewId();
+    await testing.waitFor(() => expect(view.getByRole("button", { name: "Compare saved text" })).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Compare saved text" }));
+    await testing.waitFor(() => expect(view.getByRole("button", { name: "Restore this snapshot" })).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Restore this snapshot" }));
+    await testing.waitFor(() => expect(view.getByRole("button", { name: "Restore snapshot" })).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Restore snapshot" }));
+    await testing.waitFor(() => expect(history.restore).toHaveBeenCalledTimes(1));
+    // The author keeps typing while the restore is in flight.
+    testing.fireEvent.change(view.getByTestId("manuscript-text"), { target: { value: "Racing words.\n" } });
+    releaseRestore({ ok: true, data: savedRestoration(restored) });
+    await testing.waitFor(() => expect(view.getByText(/Your unsaved text is still in the editor\./)).toBeTruthy());
+
+    // No flush, no remount: the buffer is byte-identical and the pre-restore undo entry survived.
+    expect((view.getByTestId("manuscript-text") as HTMLTextAreaElement).value).toBe("Racing words.\n");
+    expect(save.mock.calls).toHaveLength(0);
+    expect(historyFor(FIRST.id).undo).toEqual(["First line.\n"]);
+    // Detail still updated to the restored chapter in the racing branch.
+    expect(view.getByText(/Current saved source · version 2 · raw file hash e{64}/)).toBeTruthy();
+    expect(view.getByRole("dialog", { name: "Chapter history" })).toBeTruthy();
+    expect(viewId()).toBe(visit);
+    expect(workspace().historyApi).toBe(api);
+    expect(view.getByRole("button", { name: "Undo restore" })).toBeTruthy();
+    // The next save is checked against the pre-restore base, the ordinary conflict path.
+    testing.fireEvent.blur(view.getByTestId("manuscript-text"));
+    await testing.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith({
+      bookId: BOOK,
+      chapterId: FIRST.id,
+      content: "Racing words.\n",
+      baseVersion: 1,
+      baseHash: "a".repeat(64)
+    });
   });
 });

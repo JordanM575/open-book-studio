@@ -507,6 +507,301 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       return "visible opener, exact saved bodies, focused details, and unchanged chapter revision";
     });
 
+    await check("chapter history restores a snapshot, undoes it, and keeps a stale conflict copy", async () => {
+      const label = "Restore journey snapshot";
+      const dialog = `[...document.querySelectorAll('[data-slot="dialog-title"]')]
+        .find((title) => title.textContent?.trim() === "Chapter history")?.closest('[role="dialog"]')`;
+      const row = `[...((${dialog})?.querySelectorAll('[aria-label="History records"] li') ?? [])]
+        .find((item) => [...item.querySelectorAll("p")].map((field) => field.textContent?.trim()).includes(${JSON.stringify(label)}))`;
+      const detail = `(${dialog})?.querySelector('[aria-label="Selected history record"]')`;
+      const outcome = `(${dialog})?.querySelector('[aria-label="Restore outcome"]')`;
+      const rowAction = (name: string) => `[...((${row})?.querySelectorAll("button") ?? [])]
+        .find((button) => button.textContent?.trim() === ${JSON.stringify(name)})`;
+      const detailAction = (name: string) => `[...((${detail})?.querySelectorAll("button") ?? [])]
+        .find((button) => button.textContent?.trim() === ${JSON.stringify(name)})`;
+      const outcomeAction = (name: string) => `[...((${outcome})?.querySelectorAll("button") ?? [])]
+        .find((button) => button.textContent?.trim() === ${JSON.stringify(name)})`;
+      const click = (selector: string) => evaluate<boolean>(win, `(() => {
+        const button = ${selector};
+        if (!button || button.disabled) return false;
+        button.click();
+        return true;
+      })()`);
+      const openDialog = async (): Promise<void> => {
+        const opened = await evaluate<boolean>(win, `(() => {
+          const selected = document.querySelector('[data-testid="chapter-row"][aria-current="page"]');
+          if (selected?.getAttribute("data-chapter-id") !== ${JSON.stringify(historyChapterId)}) return false;
+          const opener = document.querySelector('[data-testid="open-chapter-history"]');
+          if (!opener || opener.disabled) return false;
+          if (!opener.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+          opener.click();
+          return true;
+        })()`);
+        if (!opened) throw new Error("the Chapter history button is unavailable in the desktop toolbar");
+        await waitUntil(() => evaluate<boolean>(win, inPage(dialog)), "the history dialog to open");
+      };
+      const library = studio.requireLibrary();
+
+      const captured = await evaluate<{ fileName: string; content: string } | null>(win, `(async () => {
+        const bookId = ${JSON.stringify(historyBookId)};
+        const chapterId = ${JSON.stringify(historyChapterId)};
+        const book = await window.studio.books.open(bookId);
+        const chapter = book.ok && book.data.chapters.find((item) => item.id === chapterId);
+        if (!chapter) return null;
+        const result = await window.studio.history.capture({
+          bookId, chapterId, label: ${JSON.stringify(label)},
+          source: { status: "saved", version: chapter.version, hash: chapter.hash }
+        });
+        if (!result.ok) return null;
+        return { fileName: result.data.fileName, content: chapter.content };
+      })()`);
+      if (!captured?.fileName) throw new Error("could not capture the restore journey snapshot");
+      const snapshotBody: string = captured.content;
+
+      // Revise through the real editor so the saved revision, the detail and the dialog agree.
+      const marker = `Restore journey revision ${Date.now()}.`;
+      const typed = await evaluate<boolean>(
+        win,
+        `(() => {
+          const el = document.querySelector('[data-testid="manuscript-text"]');
+          if (!el) return false;
+          el.value = el.value + "\\n\\n" + ${JSON.stringify(marker)};
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          return true;
+        })()`
+      );
+      if (!typed) throw new Error("the editor was not found");
+      await waitUntil(
+        () => evaluate<boolean>(win, inPage(`(document.querySelector('[data-testid="save-status"]')?.textContent ?? "").includes("Saved")`)),
+        "the revision to save"
+      );
+      const revised = await library.readChapter(historyBookId, historyChapterId);
+      if (!revised.content.includes(marker) || revised.content === snapshotBody) {
+        throw new Error("the revision did not reach the disk");
+      }
+
+      await openDialog();
+      try {
+        await waitUntil(() => evaluate<boolean>(win, inPage(row)), "the restore journey row to list");
+        if (!await click(rowAction("Compare saved text"))) throw new Error("the restore journey row could not be compared");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`(${detail})?.querySelector("h2")?.textContent === ${JSON.stringify(`Saved-text comparison · ${label}`)}`)),
+          "the restore journey comparison"
+        );
+        // The heading renders while the compare is still resolving; the entry appears only once
+        // the saved source is confirmed, so poll for the entry itself and report refusal plainly.
+        await waitUntil(async () => {
+          const entry = await evaluate<string>(win, `(() => {
+            const offered = ${detailAction("Restore this snapshot")};
+            if (offered) return offered.disabled ? "disabled" : "ready";
+            if ((${detail})?.querySelector('[role="alert"]')) return "refused";
+            return "waiting";
+          })()`);
+          if (entry === "refused") throw new Error("the restore journey comparison was refused");
+          if (entry === "disabled") throw new Error("restore was disabled although the editor is clean");
+          return entry === "ready";
+        }, "the snapshot to be offered for restore");
+        if (!await click(detailAction("Restore this snapshot"))) throw new Error("the snapshot could not be offered for restore");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`document.activeElement?.textContent === "Confirm restore"`)),
+          "focus to land on the confirmation heading"
+        );
+        if (!await click(detailAction("Restore snapshot"))) throw new Error("the restore could not be confirmed");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`(${outcome})?.textContent?.includes("Restored") ?? false`)),
+          "the restore to complete"
+        );
+        const afterRestore = await library.readChapter(historyBookId, historyChapterId);
+        if (afterRestore.content !== snapshotBody) throw new Error("the chapter file does not hold the snapshot body after restore");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`(${dialog})?.textContent?.includes("Before restoration") ?? false`)),
+          "the safety snapshot to list"
+        );
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="manuscript-text"]')?.value === ${JSON.stringify(snapshotBody)}`)),
+          "the editor to resync to the restored text"
+        );
+        const undoFocused = await evaluate<boolean>(win, `document.activeElement?.textContent === "Undo restore"`);
+        if (!undoFocused) throw new Error("focus did not move to Undo restore after the restoration");
+
+        if (!await click(outcomeAction("Undo restore"))) throw new Error("Undo restore was not offered");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`(${outcome})?.textContent?.includes("Undone") ?? false`)),
+          "the undo to complete"
+        );
+        const afterUndo = await library.readChapter(historyBookId, historyChapterId);
+        if (afterUndo.content !== revised.content) throw new Error("Undo restore did not return the exact pre-restore bytes");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="manuscript-text"]')?.value === ${JSON.stringify(revised.content)}`)),
+          "the editor to resync to the undone text"
+        );
+
+        // A stale source restores nothing: an external edit lands between compare and confirm.
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`${detailAction("Restore this snapshot")} != null`)),
+          "the rebound compare to offer restore again"
+        );
+        const conflictsBefore = new Set((await library.listConflicts(historyBookId)).map((conflict) => conflict.savedAs));
+        // A true outside edit bypasses the app's own writer (which would stay quiet): the raw
+        // file grows, the front-matter version stands, and the watcher announces it.
+        const undone = await library.readChapter(historyBookId, historyChapterId);
+        const chapterPath = join(library.root, "books", historyBookId, "chapters", undone.path);
+        const externalRaw = `${await readFile(chapterPath, "utf8")}\nExternal edit while confirming.\n`;
+        await writeFile(chapterPath, externalRaw, "utf8");
+        const external = (await library.readChapter(historyBookId, historyChapterId)).content;
+        if (external === revised.content) throw new Error("the external edit did not land");
+        if (!await click(detailAction("Restore this snapshot"))) throw new Error("the stale snapshot could not be offered for restore");
+        if (!await click(detailAction("Restore snapshot"))) throw new Error("the stale restore could not be confirmed");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`(${outcome})?.textContent?.includes("conflict copy at") ?? false`)),
+          "the stale restore to report its conflict copy"
+        );
+        const afterStale = await library.readChapter(historyBookId, historyChapterId);
+        if (afterStale.content !== external) throw new Error("the stale restore changed the chapter bytes");
+        const conflictsAfter = await library.listConflicts(historyBookId);
+        const addedConflicts = conflictsAfter.filter((conflict) => !conflictsBefore.has(conflict.savedAs));
+        if (addedConflicts.length !== 1) throw new Error("the stale restore kept no conflict copy");
+        // The copy served its assertion; later checks assume a conflicts dir without leftovers.
+        for (const conflict of addedConflicts) await rm(join(library.root, conflict.savedAs), { force: true });
+        if ((await library.listConflicts(historyBookId)).length !== conflictsBefore.size) {
+          throw new Error("the stale conflict copy could not be cleaned up");
+        }
+
+        // The external edit left the renderer behind the disk; refresh through the banner so the
+        // checks after this one save against a fresh base instead of conflicting.
+        await evaluate(win, `(${dialog})?.querySelector('button[aria-label="Close"]')?.click()`);
+        await waitUntil(() => evaluate<boolean>(win, inPage(`!(${dialog})`)), "chapter history to close");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="external-change"]')`)),
+          "the external-change banner"
+        );
+        const refreshed = await evaluate<boolean>(
+          win,
+          `(() => {
+            const banner = document.querySelector('[data-testid="external-change"]');
+            const button = [...(banner?.querySelectorAll("button") ?? [])].find((item) => item.textContent?.trim() === "Refresh");
+            if (!button) return false;
+            button.click();
+            return true;
+          })()`
+        );
+        if (!refreshed) throw new Error("the external-change banner had no Refresh button");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`(document.querySelector('[data-testid="manuscript-text"]')?.value ?? "").includes("External edit while confirming.")`)),
+          "the refreshed manuscript"
+        );
+      } finally {
+        // A failed journey must not wedge the dialog open for the checks after it.
+        await evaluate(win, `(${dialog})?.querySelector('button[aria-label="Close"]')?.click()`);
+        await waitUntil(() => evaluate<boolean>(win, inPage(`!(${dialog})`)), "chapter history to close").catch(() => undefined);
+      }
+      return "snapshot bytes restored and undone exactly, safety listed, stale source kept as a conflict copy";
+    });
+
+    await check("chapter history keyboard pass at 1024 by 672", async () => {
+      const minimum = win.getMinimumSize();
+      const content = win.getContentSize();
+      win.setMinimumSize(320, 480);
+      win.setContentSize(1024, 672);
+      const dialog = `[...document.querySelectorAll('[data-slot="dialog-title"]')]
+        .find((title) => title.textContent?.trim() === "Chapter history")?.closest('[role="dialog"]')`;
+      try {
+        const viewport = await evaluate<{ w: number; h: number }>(win, `({ w: window.innerWidth, h: window.innerHeight })`);
+        if (viewport.w !== 1024 || viewport.h !== 672) {
+          throw new Error(`expected a 1024x672 viewport, got ${viewport.w}x${viewport.h}`);
+        }
+        // The trigger starts focused so the pass can prove focus returns to the History control.
+        const opened = await evaluate<boolean>(win, `(() => {
+          const opener = document.querySelector('[data-testid="open-chapter-history"]');
+          if (!(opener instanceof HTMLElement)) return false;
+          if (!opener.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+          opener.focus();
+          opener.click();
+          return document.activeElement === opener;
+        })()`);
+        if (!opened) throw new Error("the Chapter history button is unavailable at 1024 by 672");
+        await waitUntil(() => evaluate<boolean>(win, inPage(dialog)), "the history dialog to open");
+        const overflowOpen = await evaluate<boolean>(win, `document.documentElement.scrollWidth > window.innerWidth`);
+        if (overflowOpen) throw new Error("the page overflows horizontally at 1024 wide with history open");
+
+        const compared = await evaluate<boolean>(win, `(() => {
+          const dialogEl = (${dialog});
+          const compare = [...(dialogEl?.querySelectorAll("button") ?? [])]
+            .find((button) => button.textContent?.trim() === "Compare saved text");
+          if (!compare || compare.disabled) return false;
+          compare.click();
+          return true;
+        })()`);
+        if (!compared) throw new Error("no history row could be compared");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`[...((${dialog})?.querySelectorAll("button") ?? [])].some((button) => button.textContent?.trim() === "Restore this snapshot")`)),
+          "the restore entry to appear"
+        );
+        // The entry is reached with visible focus: focused, visible, and fully inside the viewport.
+        const entry = await evaluate<boolean>(win, `(() => {
+          const dialogEl = (${dialog});
+          const target = [...(dialogEl?.querySelectorAll("button") ?? [])]
+            .find((button) => button.textContent?.trim() === "Restore this snapshot");
+          if (!target || target.disabled) return false;
+          target.focus();
+          const rect = target.getBoundingClientRect();
+          return document.activeElement === target &&
+            target.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+            rect.left >= 0 && rect.right <= window.innerWidth &&
+            rect.top >= 0 && rect.bottom <= window.innerHeight;
+        })()`);
+        if (!entry) throw new Error("the restore entry is not focusable and fully visible");
+        const confirmed = await evaluate<boolean>(win, `(() => {
+          const dialogEl = (${dialog});
+          const target = [...(dialogEl?.querySelectorAll("button") ?? [])]
+            .find((button) => button.textContent?.trim() === "Restore this snapshot");
+          if (!target) return false;
+          target.click();
+          return true;
+        })()`);
+        if (!confirmed) throw new Error("the confirmation could not be opened");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`document.activeElement?.textContent === "Confirm restore"`)),
+          "focus to land on the confirmation heading"
+        );
+        // Synthetic Tab cannot leave the trap: the scope wraps it back inside the dialog.
+        const trapped = await evaluate<boolean>(win, `(() => {
+          const dialogEl = (${dialog});
+          if (!dialogEl) return false;
+          const controls = [...dialogEl.querySelectorAll("button, textarea")]
+            .filter((element) => !element.disabled);
+          const last = controls[controls.length - 1];
+          if (!(last instanceof HTMLElement)) return false;
+          last.focus();
+          last.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+          return dialogEl.contains(document.activeElement);
+        })()`);
+        if (!trapped) throw new Error("Tab left the history dialog");
+        const cancelled = await evaluate<boolean>(win, `(() => {
+          const dialogEl = (${dialog});
+          const cancel = [...(dialogEl?.querySelectorAll("button") ?? [])]
+            .find((button) => button.textContent?.trim() === "Cancel");
+          if (!cancel) return false;
+          cancel.click();
+          return true;
+        })()`);
+        if (!cancelled) throw new Error("the confirmation could not be cancelled");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`![...((${dialog})?.querySelectorAll("button") ?? [])].some((button) => button.textContent?.trim() === "Restore snapshot")`)),
+          "the confirmation to close"
+        );
+        await evaluate(win, `((document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))`);
+        await waitUntil(() => evaluate<boolean>(win, inPage(`!(${dialog})`)), "history to close on Escape");
+        const returned = await evaluate<boolean>(win, `document.activeElement?.getAttribute("data-testid") === "open-chapter-history"`);
+        if (!returned) throw new Error("focus did not return to the History control");
+        return "1024x672, focused restore entry, trapped Tab, Escape close with focus return, no overflow";
+      } finally {
+        await evaluate(win, `(${dialog})?.querySelector('button[aria-label="Close"]')?.click()`).catch(() => undefined);
+        win.setContentSize(content[0] ?? 1440, content[1] ?? 900);
+        win.setMinimumSize(minimum[0] ?? 1024, minimum[1] ?? 700);
+      }
+    });
+
     await check("the continuation check-in panel reads nothing until asked", async () => {
       const panel = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="continuation-checkin-panel"]')`));
       if (!panel) throw new Error("the continuation check-in panel is missing");

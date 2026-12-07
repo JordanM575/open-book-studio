@@ -211,6 +211,9 @@ export function WorkspaceView({
   const [pendingDelete, setPendingDelete] = useState<Chapter | null>(null);
   const [busy, setBusy] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  // Restore-scoped editor remounts only. Unlike reloadKey this is never part of the history
+  // visit key, so a restore resyncs the editor while its dialog stays open on the same visit.
+  const [editorReloadKey, setEditorReloadKey] = useState(0);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelMode, setModelMode] = useState<"book" | "turn">("book");
   const [turnModel, setTurnModel] = useState<{ connectionId: string; modelId: string } | null>(null);
@@ -324,6 +327,14 @@ export function WorkspaceView({
     };
   }
   const historyApi = historyAdapter.current?.api ?? null;
+  // Fresh handles for the history restore handoff, which the dialog calls from an async
+  // continuation that may outlive its render's closure.
+  const historyOpenLive = useRef(historyOpen);
+  historyOpenLive.current = historyOpen;
+  const restoredSelectedId = useRef(selectedId);
+  restoredSelectedId.current = selectedId;
+  const restoredDetail = useRef(detail);
+  restoredDetail.current = detail;
   const committedVisit = useRef({ identity, chapterId: selected?.id ?? null, reloadKey });
   const approvedEvidenceSwitch = useRef<{ identity: string; reloadKey: number; selection: EditorSelection & { chapterId: string } } | null>(null);
   const readerApprovedSwitch = useRef<{ identity: string; reloadKey: number; selection: EditorSelection & { chapterId: string } } | null>(null);
@@ -1410,6 +1421,30 @@ export function WorkspaceView({
     setStatus(next);
   }, [noteHistoryTransition]);
 
+  /**
+   * Restore-scoped editor handoff (032 T010). Unlike reloadAfterAgent this never flushes, never
+   * holds, and never touches reloadKey — the history visit survives, so the dialog stays open on
+   * its status and Undo control. The restored chapter always lands in detail first, in both
+   * branches; only a clean editor still based on the pre-restore chapter is remounted onto it.
+   * A racing draft keeps its buffer and its undo stack, and its next autosave takes the
+   * ordinary conflict path against its pre-restore base.
+   */
+  const handleHistoryRestored = useCallback((chapter: Chapter) => {
+    if (!historyOpenLive.current) return;
+    if (chapter.id !== restoredSelectedId.current) return;
+    if (historyAdapter.current?.viewId !== historyLive.current.viewId) return;
+    const preHash = restoredDetail.current?.chapters.find((entry) => entry.id === chapter.id)?.hash;
+    noteHistoryTransition();
+    setDetail((current) =>
+      current ? { ...current, chapters: current.chapters.map((entry) => (entry.id === chapter.id ? chapter : entry)) } : current
+    );
+    const editor = editorRef.current;
+    if (editor && editor.getStatus().kind === "saved" && editor.getBaseHash() === preHash) {
+      clearEditorHistory(chapter.id);
+      setEditorReloadKey((key) => key + 1);
+    }
+  }, [noteHistoryTransition]);
+
   const displayedReportLifetime = reportLifetime.current;
   const wordTotal = detail?.chapters.reduce((total, chapter) => total + chapter.wordCount, 0) ?? 0;
   const conflict = status.kind === "conflict" ? status.conflict : null;
@@ -1805,7 +1840,7 @@ export function WorkspaceView({
             </div>
           ) : selected ? (
             <ManuscriptEditor
-              key={JSON.stringify([libraryRoot, bookId, selected.id, reloadKey])}
+              key={JSON.stringify([libraryRoot, bookId, selected.id, reloadKey, editorReloadKey])}
               ref={editorRef}
               bookId={bookId}
               libraryId={libraryRoot}
@@ -2163,6 +2198,7 @@ export function WorkspaceView({
           state={chapterHistoryState(selected, status, historyRevision.current.value)}
           api={historyApi}
           onClose={() => setHistoryOpen(false)}
+          onRestored={handleHistoryRestored}
         />
       ) : null}
 

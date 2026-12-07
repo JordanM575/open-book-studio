@@ -18,10 +18,13 @@ import { ambientStatus } from "@ai-book-studio/core/agent/ambient";
 import { createPlanningApi, planningHandler } from "@ai-book-studio/core/library/planning-api";
 import { createReviewRecordApi, reviewRecordHandler } from "@ai-book-studio/core/library/review-record-api";
 import {
+  HISTORY_RESTORE_GATE_MESSAGE,
   HistoryError,
   historyCaptureSchema,
   historyReadSchema,
-  historyScopeSchema
+  historyRestoreSchema,
+  historyScopeSchema,
+  historyUndoSchema
 } from "@ai-book-studio/core/library/history";
 import { unsupportedReaderReviewApi } from "@ai-book-studio/core/review/reader-api";
 
@@ -249,10 +252,11 @@ export function createBrowserStudioApi(libraries: BrowserLibraries): StudioApi {
         )
     },
 
-    // Saved-only chapter history over the same checked LibraryService the desktop uses. The
+    // Saved chapter history over the same checked LibraryService the desktop uses. The
     // renderer supplies no path: every record is addressed by a validated id + file name, and
-    // capture is refused at this boundary while this chapter has unsaved text or an unresolved
-    // flush. A failure on one chapter never blocks a saved chapter elsewhere in the book.
+    // capture, restore and undo are refused at this boundary while this chapter has unsaved
+    // text or an unresolved flush. Reconcile is read-only and never gated. A failure on one
+    // chapter never blocks a saved chapter elsewhere in the book.
     history: {
       capture: (input) => {
         const parsed = historyCaptureSchema.safeParse(input);
@@ -284,6 +288,33 @@ export function createBrowserStudioApi(libraries: BrowserLibraries): StudioApi {
         const parsed = historyReadSchema.safeParse(input);
         if (!parsed.success) return Promise.resolve(failure("invalid", "The history record address is invalid."));
         return safe(() => libraries.require().compareChapterHistory(parsed.data));
+      },
+      restore: (input) => {
+        const parsed = historyRestoreSchema.safeParse(input);
+        if (!parsed.success) return Promise.resolve(failure("invalid", "The history restore request is invalid."));
+        if (
+          drafts.get(parsed.data) ||
+          drafts.chapterNeedsAttention(parsed.data.bookId, parsed.data.chapterId)
+        ) {
+          return Promise.resolve(failure("saved-source-required", HISTORY_RESTORE_GATE_MESSAGE));
+        }
+        return safe(() => libraries.require().restoreChapterHistory(parsed.data));
+      },
+      undo: (input) => {
+        const parsed = historyUndoSchema.safeParse(input);
+        if (!parsed.success) return Promise.resolve(failure("invalid", "The history undo request is invalid."));
+        if (
+          drafts.get(parsed.data) ||
+          drafts.chapterNeedsAttention(parsed.data.bookId, parsed.data.chapterId)
+        ) {
+          return Promise.resolve(failure("saved-source-required", HISTORY_RESTORE_GATE_MESSAGE));
+        }
+        return safe(() => libraries.require().undoChapterHistory(parsed.data));
+      },
+      reconcile: (input) => {
+        const parsed = historyReadSchema.safeParse(input);
+        if (!parsed.success) return Promise.resolve(failure("invalid", "The history record address is invalid."));
+        return safe(() => libraries.require().reconcileChapterHistory(parsed.data));
       }
     },
 
