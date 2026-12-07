@@ -39,14 +39,15 @@ Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is
 - [ ] T024a Preserve the page that referenced a missing or unreadable picture as an explicit no-image page, without dropping the book — blocked on [D-181] [FR-024].
 - [ ] T025 Store an old conversation as a read-only archive in the book folder; never replay it as agent history [FR-025]. **Note:** discovery in `parseLegacyExport` (`packages/core/src/legacy.ts`), archive write with export-conversation fingerprint and pre-T025 fallback recognition plus report lines in `apps/desktop/src/main/legacy-import.ts`, covered in `packages/core/tests/legacy.test.ts`, `apps/desktop/tests/legacy-import.test.ts` and `apps/desktop/tests/legacy-import-archive-fault.test.ts`. Cohort gap: books imported before this change are recognised on re-run via primary or fallback and gain no archive (FR-030's no-rewrite rule takes precedence); an export whose conversation was removed or changed re-imports as a new book.
 
-  The 2026-12-07 unpackaged Linux Electron run used a synthetic backup and a private profile. It
-  tested `f279fe9cd3b902ea52883bbc55f44d3ed2f5e431`, which has the same runtime inputs as the
-  pinned base `c15f0b7a53e1bbb362d40bd04babd80137ef5e5e` because only `CHANGELOG.md` and this
-  task file differ. The normal **Import backup** path wrote the exact parsed conversation in the
-  provenance envelope at `books/<bookId>/legacy/conversation.json`. Keyboard navigation opened
-  Discuss and its History before quit and after restart. Native History was empty on both visits,
-  and the archived fixture text marker was absent from both views. The archive and manuscript bytes
-  survived the restart and recognised re-import, which also preserved `.studio/migrations.json` bytes.
+  The 2026-12-07 unpackaged Linux Electron baseline used a synthetic backup and a private profile.
+  It tested `f279fe9cd3b902ea52883bbc55f44d3ed2f5e431`, which differs from the pinned base
+  `c15f0b7a53e1bbb362d40bd04babd80137ef5e5e` only in `CHANGELOG.md` and this task file. The
+  **Import backup** handler received a scripted picker reply and wrote the exact parsed conversation
+  to the provenance envelope at `books/<bookId>/legacy/conversation.json`. A follow-up on the
+  unchanged runtime inputs captured the Writing agent transcript before opening the **Conversation
+  history** dialog by keyboard, both before quit and after restart. The archive marker was absent
+  from both surfaces on each visit and the dialog listed zero conversations. Recognised re-import
+  preserved the archive, manuscript and `.studio/migrations.json` bytes.
 
   The accessible Library success result omitted the archive warning returned by the import handler.
   T025 stays unchecked until the result shows that warning and is scoped to the initiating destination
@@ -110,7 +111,7 @@ Statuses: **Done** = behaviour and named test on current main; **Partial** = som
 | FR-022 | T022 | Blocked | Anchors need D-181 and chapter id rebinding. |
 | FR-023 | T023 | Blocked | Cover flag and include-in-export need D-181. |
 | FR-024 | T020/T024/T024a | Partial — blocked on D-181 | Flat image records and warnings land; book kept, page preservation open. |
-| FR-025 | T025 | Partial | Source tests cover the archive write, fingerprint fallback and report lines. The synthetic Linux import verified the exact archived payload, empty native History before quit and after restart, and byte preservation on recognised re-import. The accessible result omitted the handler's archive warning. T025 remains open for warning display scoped to the destination library visit. |
+| FR-025 | T025 | Partial | Source tests cover the archive write, fingerprint fallback and report lines. The synthetic Linux run used a scripted picker reply and verified the exact archive, empty Conversation history before quit and after restart, and byte preservation on recognised re-import. The accessible result omitted the handler's archive warning. T025 remains open for warning display scoped to the destination library visit. |
 | FR-026 | T026 | Done | Unsupported categories present in the source named as not imported. `notImported` also carries T025's unmatched-conversation line. |
 | FR-027 | T027 | Done | Old model id reported, never adopted or called. |
 | FR-028 | T006 | Partial | Source is read-only in code; no before/after assertion. |
