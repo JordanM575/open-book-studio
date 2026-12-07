@@ -75,6 +75,18 @@ T001 was reconciled and recorded 2026-11-20.
   not a defect in the commit. No live-provider, built-app, packaged-app or device evidence is
   claimed; those stay with T009. T001, T006, T009 and T010–T019 remain open.
 - [ ] T006 Add explicit multi-book manuscript scope and, only after 030 contracts, optional planning sources.
+  Partial evidence (pure core slice): `packages/core/src/review/selection.ts` now exports
+  `multiBookReaderSelectionRequestSchema` and `captureMultiBookReaderSelection`, which resolve
+  explicitly named saved chapters across 1–4 already-read `BookDetail`s with namespaced
+  `chapter:<bookId>:<chapterId>` sourceIds, whole-request refusals (`duplicate-selected-book`,
+  `missing-selected-book` and `ambiguous-selected-book`, the existing per-chapter codes, and
+  `source-item-limit` on the cross-book merged-segment total, first violation in that order),
+  and unrequested supplied details ignored; the single-book capture and its
+  `chapter:<chapterId>` sourceIds are unchanged. `packages/core/tests/review/
+  multi-book-selection.test.ts` pins same-chapter-id composition, single-book segment parity,
+  envelope admission, every refusal, precedence, the ignore rule and request order. Reader-api,
+  desktop, IPC and UI wiring plus the 030-gated planning sources remain open, so this task
+  stays unchecked.
 - [x] T007 Resolve U-039-03 / D-171 applicability; accepted November 7 as D-199 / ADR 0020, with
   explicit-save/recovery plan below. No storage implementation is claimed by this task.
 - [x] T008 Prove read-only enforcement, injection resistance, overflow, stop, failure and no automatic retries with mocked transports and file hashes.
