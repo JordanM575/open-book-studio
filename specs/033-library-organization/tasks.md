@@ -78,6 +78,15 @@ composition, complete enumeration, API/IPC and workspace exposure still remain.
   path safety and schema refusal. Do not add a database-only source of truth.
   Partial evidence only: collection and annotation services, a library-root collection queue, and
   synthetic tests for unsorted membership no-ops, prose-sized excerpts, and membership without an id-count cap. The box stays open.
+  Temporary-library pins now cover collections round-trip, idempotent no-writes, stale-base
+  conflicts, corrupt/newer-schema refusal and pre-publication write-failure byte preservation;
+  goal progress honesty, the stale-base byte-level delta and corrupt/newer-schema refusal;
+  annotation anchor verify/stale lifecycle, idempotent no-writes, stale-base conflicts and
+  corrupt/newer-schema refusal; and escaping-id path safety
+  (`apps/desktop/tests/organization-templibrary.test.ts`, test-only, no service change). Named
+  follow-ups stay deferred: oversize, recovery-as-active and foreign-owner schema cells plus an
+  annotations write-failure pin (no pin exists anywhere yet); IPC/UI, T005–T008 surfaces and
+  recents are out of scope here. The box stays open.
 
 ## Phase 3 — Author-facing surfaces
 
