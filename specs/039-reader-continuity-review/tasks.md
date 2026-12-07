@@ -87,6 +87,19 @@ T001 was reconciled and recorded 2026-11-20.
   envelope admission, every refusal, precedence, the ignore rule and request order. Reader-api,
   desktop, IPC and UI wiring plus the 030-gated planning sources remain open, so this task
   stays unchecked.
+  Partial evidence (seam slice, no UI): `packages/core/src/review/reader-api.ts` adds the
+  `prepareMultiBook` operation (strict schema reusing the pure multi-book selection shape and the
+  single-book scalar bounds, service/API/handler/client/unsupported entries) on the existing
+  `readerReview:request` channel with no call-site mounted; `apps/desktop/src/main/review/
+  service.ts` prepares one review spanning 1–4 explicitly named books (single shared destination
+  with `no-model`/`invalid-selection` refusals, per-book conjunctive consent with Start only when
+  every book consent-satisfies, shared-fact equality, one provider list/catalogue fetch, the
+  unchanged pending-registration re-check) and re-checks every book at start (destination
+  re-enforcement, re-capture, missing-connection short-circuit, rule-4 host mapping, the unchanged
+  start gate and consume-once transport). `reader-api.test.ts` pins handler/client/unsupported
+  behavior, `review-service-multibook.test.ts` pins the acceptance cases, and the IPC, host,
+  journey and boundary suites gain the sixth operation mechanically. UI wiring plus the 030-gated
+  planning sources remain open, so this task stays unchecked.
 - [x] T007 Resolve U-039-03 / D-171 applicability; accepted November 7 as D-199 / ADR 0020, with
   explicit-save/recovery plan below. No storage implementation is claimed by this task.
 - [x] T008 Prove read-only enforcement, injection resistance, overflow, stop, failure and no automatic retries with mocked transports and file hashes.

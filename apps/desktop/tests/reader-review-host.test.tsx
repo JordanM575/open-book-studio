@@ -82,10 +82,12 @@ function render(options: { value?: ReviewEnvelope; supported?: boolean; startDat
   const start = mock(async () => ({ ok: true as const, data: (options.startData ?? { kind: "blocked" as const, reason: "changed" as const }) }));
   const stop = mock(async () => ({ ok: true as const, data: "not-started" as const }));
   const cancelPrepare = mock(async () => ({ ok: true as const, data: "cancelled" as const }));
+  const prepareMultiBook = mock(async () => ({ ok: false as const, error: { code: "unsupported", message: "No multi-book review in this test" } }));
   const support = mock(async () => ({ ok: true as const, data: { supported: options.supported ?? true, reason: (options.supported ?? true) ? null : "unsupported-host" as const } }));
   const api: ReaderReviewApi = {
     support,
     prepare: prepare as unknown as ReaderReviewApi["prepare"],
+    prepareMultiBook: prepareMultiBook as unknown as ReaderReviewApi["prepareMultiBook"],
     start: start as unknown as ReaderReviewApi["start"],
     stop: stop as unknown as ReaderReviewApi["stop"],
     cancelPrepare: cancelPrepare as unknown as ReaderReviewApi["cancelPrepare"]
