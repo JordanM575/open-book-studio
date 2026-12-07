@@ -4,6 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IPC, type Result, type StudioApi } from "@ai-book-studio/core/ipc";
+import { HISTORY_RESTORE_GATE_MESSAGE } from "@ai-book-studio/core/library/history";
 import type { Chapter } from "@ai-book-studio/core/schema";
 import { DraftBuffer } from "../src/main/drafts";
 import { Library } from "../src/main/library/store";
@@ -15,7 +16,9 @@ import { mockElectron } from "./support/mock-electron";
  * is opened, capture refuses a held draft or a kept failed flush without
  * writing, and list, read, and compare do not change chapter or history bytes.
  * Explicit deletion moves a listed record to this book's recoverable trash.
- * Restore, undo, and reconcile stay off this surface.
+ * Restore and undo take the same draft gate with the shared restore message;
+ * reconcile is read-only and never gated. All five mutation statuses travel
+ * back as typed union data; only a thrown refusal becomes an error envelope.
  */
 
 type Handler = (event: unknown, payload: unknown) => Promise<unknown>;
@@ -174,6 +177,7 @@ describe("chapter history IPC", () => {
     const chapterId = "ch_synthetic1";
     const hash = "a".repeat(64);
     const saved = { status: "saved", version: 1, hash };
+    const selected = { fileName: "record.md", id: "hist_record1", hash };
     const refused: Array<[string, unknown]> = [
       [IPC.history.capture, null],
       [IPC.history.capture, 42],
@@ -199,7 +203,26 @@ describe("chapter history IPC", () => {
       [IPC.history.delete, { bookId, chapterId, fileName: "../outside.md", hash }],
       [IPC.history.delete, { bookId, chapterId, fileName: "record.md", hash: "not-a-hash" }],
       [IPC.history.delete, { bookId, chapterId, fileName: "record.md" }],
-      [IPC.history.delete, { bookId: "../outside", chapterId, fileName: "record.md", hash }]
+      [IPC.history.delete, { bookId: "../outside", chapterId, fileName: "record.md", hash }],
+      [IPC.history.restore, null],
+      [IPC.history.restore, { bookId, chapterId, source: saved }],
+      [IPC.history.restore, { bookId: "../outside", chapterId, selected, source: saved }],
+      [IPC.history.restore, { bookId, chapterId: "not-a-chapter", selected, source: saved }],
+      [IPC.history.restore, { bookId, chapterId, selected: { ...selected, id: "nope" }, source: saved }],
+      [IPC.history.restore, { bookId, chapterId, selected: { ...selected, fileName: "../outside.md" }, source: saved }],
+      [IPC.history.restore, { bookId, chapterId, selected, source: { status: "draft", version: 1, hash } }],
+      [IPC.history.restore, { bookId, chapterId, selected, source: saved, path: "/tmp/outside.md" }],
+      [IPC.history.undo, null],
+      [IPC.history.undo, { bookId, chapterId, source: saved }],
+      [IPC.history.undo, { bookId, chapterId: "../outside", intent: selected, source: saved }],
+      [IPC.history.undo, { bookId, chapterId, intent: { ...selected, hash: "not-a-hash" }, source: saved }],
+      [IPC.history.undo, { bookId, chapterId, intent: selected, source: { status: "saved", version: -1, hash } }],
+      [IPC.history.undo, { bookId, chapterId, intent: selected, source: saved, extra: true }],
+      [IPC.history.reconcile, null],
+      [IPC.history.reconcile, { bookId, chapterId }],
+      [IPC.history.reconcile, { bookId, chapterId, fileName: "../outside.md" }],
+      [IPC.history.reconcile, { bookId, chapterId, fileName: "record.md", hash }],
+      [IPC.history.reconcile, { bookId: "../outside", chapterId, fileName: "record.md" }]
     ];
     for (const [channel, payload] of refused) {
       const handler = handlers.get(channel);
@@ -209,12 +232,12 @@ describe("chapter history IPC", () => {
         .toEqual({ channel, payload: JSON.stringify(payload), ok: false, code: "invalid" });
     }
     expect(accesses()).toBe(0);
-    expect(handlers.has("history:restore")).toBe(false);
-    expect(handlers.has("history:undo")).toBe(false);
-    expect(handlers.has("history:reconcile")).toBe(false);
+    expect(handlers.has("history:restore")).toBe(true);
+    expect(handlers.has("history:undo")).toBe(true);
+    expect(handlers.has("history:reconcile")).toBe(true);
     expect(handlers.has("history:delete")).toBe(true);
-    expect(Object.keys(IPC.history).sort()).toEqual(["capture", "compare", "delete", "list", "read"]);
-    expect(Object.keys(historyApi()).sort()).toEqual(["capture", "compare", "delete", "list", "read"]);
+    expect(Object.keys(IPC.history).sort()).toEqual(["capture", "compare", "delete", "list", "read", "reconcile", "restore", "undo"]);
+    expect(Object.keys(historyApi()).sort()).toEqual(["capture", "compare", "delete", "list", "read", "reconcile", "restore", "undo"]);
   });
 
   test("capture is refused while a draft or a kept failed flush is held, and writes nothing", async () => {
@@ -344,5 +367,144 @@ describe("chapter history IPC", () => {
     const listed = await api.list(scope);
     expect(listed.ok && listed.data.records.length === 0).toBe(true);
     expect(JSON.stringify(deleted)).not.toContain(library.root);
+  });
+
+  test("restore, reconcile and undo travel the bridge as typed union data and keep the safety snapshot", async () => {
+    const { root, library, book, chapter } = await savedBook();
+    const api = historyApi();
+    const restore = api.restore;
+    const undo = api.undo;
+    const reconcile = api.reconcile;
+    if (!restore || !undo || !reconcile) throw new Error("Preload did not expose restore, undo and reconcile");
+    const scope = { bookId: book.id, chapterId: chapter.id };
+    const captured = await api.capture(captureInput(book.id, chapter));
+    expect(captured.ok).toBe(true);
+    if (!captured.ok) return;
+    const revised = await library.saveChapter(book.id, chapter.id, "Revised synthetic source", {
+      baseVersion: chapter.version,
+      baseHash: chapter.hash
+    });
+    expect(revised.status).toBe("saved");
+    if (revised.status !== "saved") return;
+
+    const restored = await restore({
+      ...scope,
+      source: { status: "saved", version: revised.chapter.version, hash: revised.chapter.hash },
+      selected: { fileName: captured.data.fileName, id: captured.data.meta.id, hash: captured.data.hash }
+    });
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.data.status).toBe("saved");
+    if (restored.data.status !== "saved") return;
+    expect(restored.data.finalized).toBe(true);
+    expect(restored.data.chapter.content).toBe(chapter.content);
+    expect(restored.data.safety.meta.label).toBe("Before restoration");
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe(chapter.content);
+
+    const recovered = await reconcile({ ...scope, fileName: restored.data.intent.fileName });
+    expect(recovered.ok).toBe(true);
+    if (!recovered.ok) return;
+    expect(recovered.data.status).toBe("restore-matches");
+    expect(recovered.data.undoAvailable).toBe(true);
+
+    const undone = await undo({
+      ...scope,
+      intent: {
+        fileName: restored.data.intent.fileName,
+        id: restored.data.intent.meta.id,
+        hash: restored.data.intent.hash
+      },
+      source: { status: "saved", version: restored.data.chapter.version, hash: restored.data.chapter.hash }
+    });
+    expect(undone.ok).toBe(true);
+    if (!undone.ok) return;
+    expect(undone.data.status).toBe("saved");
+    if (undone.data.status !== "saved") return;
+    expect(undone.data.finalized).toBe(true);
+    expect(undone.data.chapter.content).toBe("Revised synthetic source\n");
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("Revised synthetic source\n");
+
+    const listed = await api.list(scope);
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.data.records.map((record) => record.meta.kind).sort()).toEqual(["intent", "safety", "snapshot"]);
+    expect(JSON.stringify({ restored: restored.data, undone: undone.data })).not.toContain(library.root);
+    expect(await readdir(join(root, "books", book.id, "history", chapter.id))).toHaveLength(3);
+  });
+
+  test("restore and undo refuse a held draft or kept failed flush before the library, while reconcile stays ungated", async () => {
+    const { root, library, book, chapter, drafts, recovery, accesses } = await savedBook();
+    const api = historyApi();
+    const restore = api.restore;
+    const undo = api.undo;
+    const reconcile = api.reconcile;
+    if (!restore || !undo || !reconcile) throw new Error("Preload did not expose restore, undo and reconcile");
+    const scope = { bookId: book.id, chapterId: chapter.id };
+    const captured = await api.capture(captureInput(book.id, chapter));
+    expect(captured.ok).toBe(true);
+    if (!captured.ok) return;
+    // A clean restore first, so reconcile has a real intent to read while the gate is held.
+    const clean = await restore({
+      ...scope,
+      source: { status: "saved", version: chapter.version, hash: chapter.hash },
+      selected: { fileName: captured.data.fileName, id: captured.data.meta.id, hash: captured.data.hash }
+    });
+    expect(clean.ok).toBe(true);
+    if (!clean.ok || clean.data.status !== "saved") return;
+    const restoreInput = {
+      ...scope,
+      source: { status: "saved" as const, version: chapter.version, hash: chapter.hash },
+      selected: { fileName: captured.data.fileName, id: captured.data.meta.id, hash: captured.data.hash }
+    };
+    const undoInput = {
+      ...scope,
+      intent: { fileName: clean.data.intent.fileName, id: clean.data.intent.meta.id, hash: clean.data.intent.hash },
+      source: { status: "saved" as const, version: clean.data.chapter.version, hash: clean.data.chapter.hash }
+    };
+    const intentAddress = { ...scope, fileName: clean.data.intent.fileName };
+    const file = chapterFile(root, book.id, chapter);
+    const before = await digest(file);
+
+    // The held-draft branch refuses both mutations before any library call.
+    drafts.set({
+      bookId: book.id,
+      chapterId: chapter.id,
+      content: "Still typing",
+      baseVersion: clean.data.chapter.version,
+      baseHash: clean.data.chapter.hash
+    });
+    const opened = accesses();
+    const heldRestore = await restore(restoreInput);
+    expect(heldRestore).toMatchObject({ ok: false, error: { code: "saved-source-required" } });
+    if (heldRestore.ok) return;
+    expect(heldRestore.error.message).toBe(HISTORY_RESTORE_GATE_MESSAGE);
+    expect(heldRestore.error.message).not.toContain(library.root);
+    const heldUndo = await undo(undoInput);
+    expect(heldUndo).toMatchObject({ ok: false, error: { code: "saved-source-required" } });
+    if (heldUndo.ok) return;
+    expect(heldUndo.error.message).toBe(HISTORY_RESTORE_GATE_MESSAGE);
+    expect(accesses()).toBe(opened);
+    expect(await digest(file)).toBe(before);
+    expect(drafts.holds(book.id, chapter.id)).toBe(true);
+    const heldReconcile = await reconcile(intentAddress);
+    expect(heldReconcile.ok).toBe(true);
+    if (!heldReconcile.ok) return;
+    expect(heldReconcile.data.status).toBe("restore-matches");
+
+    // The kept-failed-flush branch is async and refused distinctly, after the draft clears.
+    drafts.clear(book.id, chapter.id);
+    await recovery.keep(
+      { bookId: book.id, chapterId: chapter.id, content: "Could not flush", baseVersion: clean.data.chapter.version, baseHash: clean.data.chapter.hash },
+      "the save failed",
+      library.root
+    );
+    const keptRestore = await restore(restoreInput);
+    expect(keptRestore).toMatchObject({ ok: false, error: { code: "saved-source-required" } });
+    const keptUndo = await undo(undoInput);
+    expect(keptUndo).toMatchObject({ ok: false, error: { code: "saved-source-required" } });
+    expect(accesses()).toBe(opened + 1);
+    expect(await digest(file)).toBe(before);
+    const keptReconcile = await reconcile(intentAddress);
+    expect(keptReconcile.ok).toBe(true);
   });
 });

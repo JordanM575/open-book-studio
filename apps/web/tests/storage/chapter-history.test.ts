@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Result, StudioApi } from "@ai-book-studio/core/ipc";
-import type { HistoryListing } from "@ai-book-studio/core/library/history";
+import { HISTORY_RESTORE_GATE_MESSAGE, type HistoryListing } from "@ai-book-studio/core/library/history";
 import { createBrowserStudioApi } from "../../src/runtime/browser-api";
 import { BrowserLibraries } from "../../src/runtime/browser-libraries";
 import { FakeDirectory } from "./support/fake-directory";
@@ -36,6 +36,19 @@ function refusal(result: Result<unknown>): string {
   if (result.ok) throw new Error("expected a refusal, got success");
   expect(result.error.message.length).toBeGreaterThan(0);
   return result.error.code;
+}
+
+function restoreFamily(history: NonNullable<StudioApi["history"]>) {
+  if (!history.restore || !history.undo || !history.reconcile) {
+    throw new Error("the browser API does not expose restore, undo and reconcile");
+  }
+  return { restore: history.restore, undo: history.undo, reconcile: history.reconcile };
+}
+
+function gateRefusal(result: Result<unknown>): void {
+  expect(refusal(result)).toBe("saved-source-required");
+  if (result.ok) throw new Error("expected a refusal, got success");
+  expect(result.error.message).toBe(HISTORY_RESTORE_GATE_MESSAGE);
 }
 
 async function setup() {
@@ -225,6 +238,154 @@ describe("chapter history over browser storage", () => {
     } finally {
       delete globals.window;
     }
+  });
+
+  test("restore, reconcile and undo return exact bytes over the browser API", async () => {
+    const { studio, history, book, chapter, scope, source } = await setup();
+    const { restore, undo, reconcile } = restoreFamily(history);
+    const captured = value(await history.capture({ ...scope, label: "Before revision", source }));
+    const revised = value(
+      await studio.chapters.save({
+        ...scope,
+        content: "The tide came in at dawn.\n",
+        baseVersion: chapter.version,
+        baseHash: chapter.hash
+      })
+    );
+    if (revised.status !== "saved") throw new Error("the revised save conflicted");
+
+    const restored = value(
+      await restore({
+        ...scope,
+        source: { status: "saved", version: revised.chapter.version, hash: revised.chapter.hash },
+        selected: { fileName: captured.fileName, id: captured.meta.id, hash: captured.hash }
+      })
+    );
+    if (restored.status !== "saved") throw new Error(`expected a saved restore, got ${restored.status}`);
+    expect(restored.finalized).toBe(true);
+    expect(restored.chapter.content).toBe("The tide came in at dusk.\n");
+    expect(restored.safety.meta.label).toBe("Before restoration");
+    expect(await chapterState(studio, book.id, chapter.id)).toMatchObject({
+      content: "The tide came in at dusk.\n",
+      version: restored.chapter.version
+    });
+
+    const recovered = value(await reconcile({ ...scope, fileName: restored.intent.fileName }));
+    expect(recovered.status).toBe("restore-matches");
+    expect(recovered.undoAvailable).toBe(true);
+
+    const undone = value(
+      await undo({
+        ...scope,
+        intent: { fileName: restored.intent.fileName, id: restored.intent.meta.id, hash: restored.intent.hash },
+        source: { status: "saved", version: restored.chapter.version, hash: restored.chapter.hash }
+      })
+    );
+    if (undone.status !== "saved") throw new Error(`expected a saved undo, got ${undone.status}`);
+    expect(undone.chapter.content).toBe("The tide came in at dawn.\n");
+    expect(await chapterState(studio, book.id, chapter.id)).toMatchObject({ content: "The tide came in at dawn.\n" });
+    const listing = value(await history.list(scope));
+    expect(listing.issues).toEqual([]);
+    expect(listing.records.map((record) => record.meta.kind).sort()).toEqual(["intent", "safety", "snapshot"]);
+  });
+
+  test("a held draft refuses restore and undo at the boundary, while reconcile stays ungated", async () => {
+    const { studio, history, book, chapter, scope, source } = await setup();
+    const { restore, undo, reconcile } = restoreFamily(history);
+    const captured = value(await history.capture({ ...scope, label: "Before revision", source }));
+    const selected = { fileName: captured.fileName, id: captured.meta.id, hash: captured.hash };
+    const clean = value(await restore({ ...scope, source, selected }));
+    if (clean.status !== "saved") throw new Error("the clean restore did not save");
+    const before = await chapterState(studio, book.id, chapter.id);
+    const recordsBefore = value(await history.list(scope)).records.length;
+
+    value(await studio.drafts.set({ ...scope, content: "Unsaved words.\n", baseVersion: before.version, baseHash: before.hash }));
+    gateRefusal(await restore({ ...scope, source, selected }));
+    gateRefusal(
+      await undo({
+        ...scope,
+        intent: { fileName: clean.intent.fileName, id: clean.intent.meta.id, hash: clean.intent.hash },
+        source: { status: "saved", version: before.version, hash: before.hash }
+      })
+    );
+    // Nothing reached the library: chapter bytes and the record count are unchanged.
+    expect(await chapterState(studio, book.id, chapter.id)).toEqual(before);
+    expect(value(await history.list(scope)).records.length).toBe(recordsBefore);
+    const held = value(await reconcile({ ...scope, fileName: clean.intent.fileName }));
+    expect(held.status).toBe("restore-matches");
+
+    // Once the draft clears, the same boundary runs the operation.
+    value(await studio.drafts.clear(book.id, chapter.id));
+    const undone = value(
+      await undo({
+        ...scope,
+        intent: { fileName: clean.intent.fileName, id: clean.intent.meta.id, hash: clean.intent.hash },
+        source: { status: "saved", version: before.version, hash: before.hash }
+      })
+    );
+    expect(undone.status).toBe("saved");
+  });
+
+  test("an unresolved flush refuses restore and undo for that chapter only", async () => {
+    // A pagehide listener is registered only when `window` exists at construction time.
+    const listeners: Array<() => void> = [];
+    globals.window = {
+      addEventListener: (_type: string, listener: () => void) => listeners.push(listener),
+      removeEventListener: () => {}
+    };
+    try {
+      const { studio, history, book, chapter, scope, source } = await setup();
+      const { restore, undo, reconcile } = restoreFamily(history);
+      const captured = value(await history.capture({ ...scope, label: "Before revision", source }));
+      const selected = { fileName: captured.fileName, id: captured.meta.id, hash: captured.hash };
+      const clean = value(await restore({ ...scope, source, selected }));
+      if (clean.status !== "saved") throw new Error("the clean restore did not save");
+      const before = await chapterState(studio, book.id, chapter.id);
+
+      // A wrong base hash makes the hidden pagehide flush conflict: the draft leaves the
+      // buffer, so only the unresolved marker can refuse what follows.
+      value(
+        await studio.drafts.set({
+          ...scope,
+          content: "Unsaved words.\n",
+          baseVersion: before.version,
+          baseHash: "0".repeat(64)
+        })
+      );
+      expect(listeners.length).toBeGreaterThan(0);
+      for (const listener of listeners) listener();
+      await Bun.sleep(0);
+
+      gateRefusal(await restore({ ...scope, source, selected }));
+      gateRefusal(
+        await undo({
+          ...scope,
+          intent: { fileName: clean.intent.fileName, id: clean.intent.meta.id, hash: clean.intent.hash },
+          source: { status: "saved", version: before.version, hash: before.hash }
+        })
+      );
+      expect(await chapterState(studio, book.id, chapter.id)).toEqual(before);
+      const held = value(await reconcile({ ...scope, fileName: clean.intent.fileName }));
+      expect(held.status).toBe("restore-matches");
+    } finally {
+      delete globals.window;
+    }
+  });
+
+  test("schema refusal precedes the gate for the restore family", async () => {
+    const { studio, history, chapter, scope, source } = await setup();
+    const { restore, undo, reconcile } = restoreFamily(history);
+    value(await studio.drafts.set({ ...scope, content: "Unsaved words.\n", baseVersion: chapter.version, baseHash: chapter.hash }));
+    const selected = { fileName: "record.md", id: "hist_record1", hash: "a".repeat(64) };
+    // Malformed requests are invalid even while a held draft would refuse a well-formed one.
+    expect(refusal(await restore({ ...scope, selected, source: { ...source, status: "draft" as never } }))).toBe("invalid");
+    expect(refusal(await restore({ ...scope, selected, source, extra: true } as never))).toBe("invalid");
+    expect(refusal(await restore({ ...scope, selected: { ...selected, id: "nope" }, source }))).toBe("invalid");
+    expect(refusal(await undo({ ...scope, intent: selected, source: { ...source, version: -1 } }))).toBe("invalid");
+    expect(refusal(await undo({ ...scope, source } as never))).toBe("invalid");
+    expect(refusal(await reconcile({ ...scope, fileName: "../escape.md" }))).toBe("invalid");
+    expect(refusal(await reconcile({ ...scope, fileName: "record.md", extra: true } as never))).toBe("invalid");
+    expect(value(await history.list(scope)).records).toEqual([]);
   });
 
   test("a corrupt record is reported and left untouched, while the chapter stays readable", async () => {

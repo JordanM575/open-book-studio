@@ -111,7 +111,10 @@ const api: StudioApi = {
     list: (scope) => invoke(IPC.history.list, scope),
     read: (input) => invoke(IPC.history.read, input),
     compare: (input) => invoke(IPC.history.compare, input),
-    delete: (input) => invoke(IPC.history.delete, input)
+    delete: (input) => invoke(IPC.history.delete, input),
+    restore: (input) => invoke(IPC.history.restore, input),
+    undo: (input) => invoke(IPC.history.undo, input),
+    reconcile: (input) => invoke(IPC.history.reconcile, input)
   },
   chapters: {
     create: (bookId, input) => invoke(IPC.chapters.create, { bookId, ...input }),

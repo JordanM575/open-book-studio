@@ -101,11 +101,14 @@ import {
   ContinuationCheckinError, readContinuationCheckin, type CoordinatorIdentity
 } from "./continuation-checkin";
 import {
+  HISTORY_RESTORE_GATE_MESSAGE,
   HistoryError,
   historyCaptureSchema,
   historyDeleteSchema,
   historyReadSchema,
-  historyScopeSchema
+  historyRestoreSchema,
+  historyScopeSchema,
+  historyUndoSchema
 } from "@ai-book-studio/core/library/history";
 import { ReaderReviewService } from "./review/service";
 import { AiSdkReviewTransport } from "./review/transport";
@@ -401,6 +404,35 @@ export function registerIpc(
     // Only a listed record's ids, file name and raw hash cross this boundary.
     const input = historyDeleteSchema.parse(payload);
     return studio.requireLibrary().deleteChapterHistory(input);
+  });
+
+  handle(IPC.history.restore, async (payload) => {
+    // The schemas run before the library is opened, as capture does.
+    const input = historyRestoreSchema.parse(payload);
+    if (
+      studio.drafts.holds(input.bookId, input.chapterId) ||
+      (await studio.recovery.holds(input.bookId, input.chapterId))
+    ) {
+      throw new HistoryError("saved-source-required", HISTORY_RESTORE_GATE_MESSAGE);
+    }
+    return studio.requireLibrary().restoreChapterHistory(input);
+  });
+
+  handle(IPC.history.undo, async (payload) => {
+    const input = historyUndoSchema.parse(payload);
+    if (
+      studio.drafts.holds(input.bookId, input.chapterId) ||
+      (await studio.recovery.holds(input.bookId, input.chapterId))
+    ) {
+      throw new HistoryError("saved-source-required", HISTORY_RESTORE_GATE_MESSAGE);
+    }
+    return studio.requireLibrary().undoChapterHistory(input);
+  });
+
+  handle(IPC.history.reconcile, async (payload) => {
+    // Read-only: no draft gate, like list, read and compare.
+    const input = historyReadSchema.parse(payload);
+    return studio.requireLibrary().reconcileChapterHistory(input);
   });
 
   /* ---------------------------------------------------------------------- app */

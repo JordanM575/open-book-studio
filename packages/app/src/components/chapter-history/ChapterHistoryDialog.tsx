@@ -1,4 +1,15 @@
-import type { HistoryComparison, HistoryListing, HistorySummary, StoredHistoryRecord } from "@ai-book-studio/core/library/history";
+import type {
+  HistoryComparison,
+  HistoryListing,
+  HistoryReference,
+  HistorySummary,
+  StoredHistoryRecord
+} from "@ai-book-studio/core/library/history";
+import {
+  historyReference,
+  type HistoryMutationResult,
+  type HistoryRecovery
+} from "@ai-book-studio/core/library/history-restore";
 import { Button } from "@ai-book-studio/ui/button";
 import { Dialog, DialogContent } from "@ai-book-studio/ui/dialog";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -14,6 +25,43 @@ interface Detail {
   record: StoredHistoryRecord | null;
   comparison: HistoryComparison | null;
   error: string | null;
+}
+
+/** The preflight binding: the confirmed compare identity a restore dispatch must still match. */
+interface RestoreConfirmation {
+  fileName: string;
+  id: string;
+  hash: string;
+  label: string;
+  capturedAt: string;
+  sourceVersion: number;
+  sourceHash: string;
+}
+
+interface RestoreOutcome {
+  operation: "restore" | "undo";
+  status: string | null;
+  error: string | null;
+}
+
+interface UndoOffer {
+  intent: HistoryReference;
+  source: { version: number; hash: string };
+}
+
+interface RecoveryView {
+  fileName: string;
+  label: string;
+  loading: boolean;
+  result: HistoryRecovery | null;
+  error: string | null;
+}
+
+interface MutationContext {
+  label: string;
+  intentIdsBefore: Set<string>;
+  summaryFileName: string | null;
+  current: () => boolean;
 }
 
 function labelError(value: string): string | null {
@@ -34,6 +82,36 @@ function captureGate(state: ChapterHistoryState): string | null {
   if (state.dirty) return "Save or discard the unsaved draft in the editor before keeping a snapshot.";
   if (!savedTokenValid(state)) return "A confirmed saved version and hash are required to keep a snapshot.";
   return null;
+}
+
+/**
+ * The dialog's own concise restore wording. The host's `saved-source-required` message is a
+ * separate, longer sentence shown only if the host gate fires despite this local one.
+ */
+function restoreGate(state: ChapterHistoryState): string | null {
+  if (state.conflict) return "Resolve the chapter conflict in the editor before restoring a snapshot.";
+  if (state.pending) return "Wait for the pending save to finish before restoring a snapshot.";
+  if (state.failed) return "Resolve the failed save in the editor before restoring a snapshot.";
+  if (state.dirty) return "Save or discard the unsaved draft in the editor before restoring a snapshot.";
+  if (!savedTokenValid(state)) return "A confirmed saved version and hash are required to restore a snapshot.";
+  return null;
+}
+
+/** Each reconcile status in its own plain words; an uncertain write is never called canceled. */
+const RECOVERY_COPY: Record<HistoryRecovery["status"], string> = {
+  "base-matches": "The chapter still holds the earlier text.",
+  "restore-matches": "The restoration reached the chapter.",
+  "undo-matches": "The undo was already applied.",
+  "changed": "The chapter changed since the restoration.",
+  "uncertain": "The restoration could not be confirmed.",
+  "unavailable": "The restore record is unavailable."
+};
+
+/** The adapter preserves the host refusal code on the thrown error; transport rejections have none. */
+function throwCode(error: unknown): unknown {
+  return typeof error === "object" && error !== null && "code" in error
+    ? (error as { code?: unknown }).code
+    : undefined;
 }
 
 function draftDisclosure(state: ChapterHistoryState): string {
@@ -63,7 +141,7 @@ export function ChapterHistoryDialog(props: ChapterHistoryDialogProps) {
   return <HistorySession key={JSON.stringify([libraryId, bookId, chapterId, viewId])} {...props} />;
 }
 
-function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onClose }: ChapterHistoryDialogProps) {
+function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onClose, onRestored }: ChapterHistoryDialogProps) {
   const [target] = useState(() => ({ ...suppliedTarget }));
   const [closed, setClosed] = useState(false);
   const [listing, setListing] = useState<HistoryListing | null>(null);
@@ -80,6 +158,13 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const [deletePending, setDeletePending] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteStatus, setDeleteStatus] = useState<string | null>(null);
+  const [confirmRestore, setConfirmRestore] = useState<RestoreConfirmation | null>(null);
+  const [mutationPending, setMutationPending] = useState<"restore" | "undo" | null>(null);
+  const [outcome, setOutcome] = useState<RestoreOutcome | null>(null);
+  const [undoOffer, setUndoOffer] = useState<UndoOffer | null>(null);
+  const [recovery, setRecovery] = useState<RecoveryView | null>(null);
+  const [reconcilePending, setReconcilePending] = useState(false);
+  const [outcomeEpoch, setOutcomeEpoch] = useState(0);
   const live = useRef(false);
   const closing = useRef(false);
   const generation = useRef(0);
@@ -88,17 +173,27 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const detailMode = useRef<Detail["mode"] | null>(null);
   const capturing = useRef(false);
   const deleting = useRef(false);
+  const restoring = useRef(false);
+  const mutationEpoch = useRef(0);
+  const reconcileRequest = useRef(0);
+  const latestListing = useRef<HistoryListing | null>(null);
+  const compareExpected = useRef<{ version: number; hash: string } | null>(null);
+  const suppressDetailFocus = useRef(false);
   const reviewRequired = useRef(false);
   const recoveryEpoch = useRef(0);
   const lastCapturedLabel = useRef<string | null>(null);
   const sourceRevision = useRef(0);
   const latestState = useRef(state);
+  const latestOnRestored = useRef(onRestored);
   const sourceKey = JSON.stringify([state.revision, state.saved?.version, state.saved?.hash, state.dirty, state.pending, state.conflict, state.failed]);
   const previousSource = useRef(sourceKey);
   const labelId = useId();
   const hintId = useId();
   const gateId = useId();
   const detailHeading = useRef<HTMLHeadingElement>(null);
+  const confirmHeading = useRef<HTMLHeadingElement>(null);
+  const restoreHeading = useRef<HTMLHeadingElement>(null);
+  const undoButton = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
     live.current = true;
@@ -110,17 +205,27 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
 
   useLayoutEffect(() => {
     latestState.current = state;
+    latestOnRestored.current = onRestored;
     if (previousSource.current === sourceKey) return;
     previousSource.current = sourceKey;
     sourceRevision.current += 1;
-    if (detailMode.current === "compare") {
+    // The parent's saved token moves to the restored chapter right after a saved result. An
+    // automatic re-compare bound to that exact token survives the propagation; anything else —
+    // a manual compare, or a token that is not the expected one — is invalidated as before.
+    const expected = compareExpected.current;
+    const propagated = expected !== null && state.saved !== null &&
+      state.saved.version === expected.version && state.saved.hash === expected.hash;
+    if (detailMode.current === "compare" && !propagated) {
       detailRequest.current += 1;
+      compareExpected.current = null;
       setDetail((current) => current?.mode === "compare" ? {
         ...current, loading: false, comparison: null,
         error: "The saved source or editor save state changed. Compare again to review the current saved text."
       } : current);
     }
-  }, [sourceKey, state]);
+    // Any save-state transition ends the preflight binding under review.
+    setConfirmRestore(null);
+  }, [sourceKey, state, onRestored]);
 
   const refresh = useCallback(async (reviewed: boolean) => {
     if (!live.current) return;
@@ -130,6 +235,7 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     const current = () => live.current && generation.current === lifetime && listRequest.current === request;
     detailRequest.current += 1;
     detailMode.current = null;
+    compareExpected.current = null;
     setDetail(null);
     setDeleteTarget(null);
     setDeleteError(null);
@@ -143,7 +249,9 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
       const issues = [...result.issues, ...result.records.filter((record) => !matchesScope(record, target)).map((record) => ({
         fileName: record.fileName, code: "identity" as const, message: "This record belongs to another book or chapter and cannot be opened here."
       }))];
-      setListing({ records: [...records].sort((a, b) => compareText(b.meta.capturedAt, a.meta.capturedAt) || compareText(a.fileName, b.fileName)), issues });
+      const next = { records: [...records].sort((a, b) => compareText(b.meta.capturedAt, a.meta.capturedAt) || compareText(a.fileName, b.fileName)), issues };
+      latestListing.current = next;
+      setListing(next);
       if (reviewEpoch !== null && reviewEpoch === recoveryEpoch.current) {
         reviewRequired.current = false;
         setNeedsReview(false);
@@ -158,17 +266,37 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   useEffect(() => { void refresh(false); }, [refresh]);
 
   useEffect(() => {
-    if (detail && !detail.loading) detailHeading.current?.focus();
+    if (detail && !detail.loading) {
+      // An automatic post-result re-compare rebinds silently; focus stays on the restore outcome.
+      if (suppressDetailFocus.current) suppressDetailFocus.current = false;
+      else detailHeading.current?.focus();
+    }
   }, [detail]);
 
-  async function openRecord(summary: HistorySummary, mode: Detail["mode"]) {
+  useEffect(() => {
+    if (confirmRestore) confirmHeading.current?.focus();
+  }, [confirmRestore]);
+
+  // After a terminal outcome, focus the actionable successor (Undo restore) or the outcome
+  // heading. Clearing the offer — a dispatch consumed it — returns focus to the heading.
+  useEffect(() => {
+    if (outcomeEpoch === 0) return;
+    const undo = undoButton.current;
+    if (undoOffer && undo && !undo.disabled) undo.focus();
+    else restoreHeading.current?.focus();
+  }, [outcomeEpoch, undoOffer]);
+
+  async function openRecord(summary: HistorySummary, mode: Detail["mode"], expectedSource?: { version: number; hash: string }, auto = false) {
     if (!live.current) return;
     const request = ++detailRequest.current;
     const lifetime = generation.current;
     const revision = sourceRevision.current;
-    const source = latestState.current.saved;
+    const source = expectedSource ?? latestState.current.saved;
     const current = () => live.current && generation.current === lifetime && detailRequest.current === request;
     detailMode.current = mode;
+    compareExpected.current = mode === "compare" ? expectedSource ?? null : null;
+    suppressDetailFocus.current = auto;
+    setConfirmRestore(null);
     setDetail({ mode, summary, loading: true, record: null, comparison: null, error: null });
     const input = { bookId: target.bookId, chapterId: target.chapterId, fileName: summary.fileName };
     try {
@@ -179,10 +307,19 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
       if (!matchesScope(record, target) || record.fileName !== summary.fileName || record.meta.id !== summary.meta.id || record.hash !== summary.hash) {
         throw new Error("The selected history record changed or has a different identity. Refresh history before opening it again.");
       }
-      if (comparison && (sourceRevision.current !== revision || !source || comparison.basis !== "saved" ||
-        comparison.current.bookId !== target.bookId || comparison.current.chapterId !== target.chapterId ||
-        comparison.current.version !== source.version || comparison.current.hash !== source.hash)) {
-        throw new Error("The saved source changed or could not be confirmed. Refresh the chapter's saved state in the editor, then compare again.");
+      if (comparison) {
+        const saved = latestState.current.saved;
+        const matches = source !== null && comparison.basis === "saved" &&
+          comparison.current.bookId === target.bookId && comparison.current.chapterId === target.chapterId &&
+          comparison.current.version === source.version && comparison.current.hash === source.hash;
+        // An expected rebind confirms against the terminal chapter, not the dispatch revision:
+        // intermediate save-state transitions cannot invalidate identical confirmed bytes.
+        const confirmed = expectedSource !== undefined
+          ? matches && saved?.version === source?.version && saved?.hash === source?.hash
+          : sourceRevision.current === revision && matches;
+        if (!confirmed) {
+          throw new Error("The saved source changed or could not be confirmed. Refresh the chapter's saved state in the editor, then compare again.");
+        }
       }
       setDetail({ mode, summary, loading: false, record, comparison, error: null });
     } catch (error) {
@@ -256,6 +393,265 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     }
   }
 
+  function openRestoreConfirm(): void {
+    const comparison = detail?.mode === "compare" ? detail.comparison : null;
+    const saved = latestState.current.saved;
+    if (!live.current || !comparison || !saved || !api.restore || restoreGate(latestState.current) || mutationPending !== null) return;
+    const snapshot = comparison.snapshot;
+    setConfirmRestore({
+      fileName: snapshot.fileName, id: snapshot.meta.id, hash: snapshot.hash,
+      label: snapshot.meta.label, capturedAt: snapshot.meta.capturedAt,
+      sourceVersion: saved.version, sourceHash: saved.hash
+    });
+  }
+
+  function beginMutation(operation: "restore" | "undo"): MutationContext {
+    const epoch = ++mutationEpoch.current;
+    const lifetime = generation.current;
+    // A newer mutation supersedes every follow-up of an older one: its reconcile, re-list and
+    // re-compare apply nothing. Any in-flight recovery review is retired with the old outcome.
+    reconcileRequest.current += 1;
+    setReconcilePending(false);
+    restoring.current = true;
+    setConfirmRestore(null);
+    setOutcome({ operation, status: null, error: null });
+    setUndoOffer(null);
+    setRecovery(null);
+    setMutationPending(operation);
+    return {
+      label: "",
+      intentIdsBefore: new Set((listing?.records ?? []).filter((record) => record.meta.kind === "intent").map((record) => record.meta.id)),
+      summaryFileName: detail?.summary.fileName ?? null,
+      current: () => live.current && generation.current === lifetime && mutationEpoch.current === epoch
+    };
+  }
+
+  async function dispatchRestore(): Promise<void> {
+    const operation = api.restore;
+    const confirmation = confirmRestore;
+    const comparison = detail?.mode === "compare" ? detail.comparison : null;
+    const saved = latestState.current.saved;
+    if (!live.current || restoring.current || !operation || !confirmation || !comparison || !saved || restoreGate(latestState.current)) return;
+    const snapshot = comparison.snapshot;
+    // The preflight binding is the compare identity: the selected reference plus the saved
+    // source version and hash. A broken binding returns to compare without dispatching.
+    if (snapshot.fileName !== confirmation.fileName || snapshot.meta.id !== confirmation.id ||
+      snapshot.hash !== confirmation.hash ||
+      comparison.current.version !== confirmation.sourceVersion ||
+      comparison.current.hash !== confirmation.sourceHash ||
+      saved.version !== confirmation.sourceVersion || saved.hash !== confirmation.sourceHash) {
+      setConfirmRestore(null);
+      return;
+    }
+    const context = beginMutation("restore");
+    context.label = confirmation.label;
+    try {
+      const result = await operation(target, {
+        bookId: target.bookId, chapterId: target.chapterId,
+        source: { status: "saved", version: confirmation.sourceVersion, hash: confirmation.sourceHash },
+        selected: historyReference(snapshot)
+      });
+      if (!context.current()) return;
+      restoring.current = false;
+      setMutationPending(null);
+      await applyMutationResult("restore", result, context);
+    } catch (error) {
+      if (!context.current()) return;
+      restoring.current = false;
+      setMutationPending(null);
+      await applyMutationThrow("restore", error, context);
+    }
+  }
+
+  async function dispatchUndo(): Promise<void> {
+    const operation = api.undo;
+    const offer = undoOffer;
+    if (!live.current || restoring.current || !operation || !offer || restoreGate(latestState.current)) return;
+    const context = beginMutation("undo");
+    try {
+      const result = await operation(target, {
+        bookId: target.bookId, chapterId: target.chapterId,
+        intent: offer.intent,
+        source: { status: "saved", version: offer.source.version, hash: offer.source.hash }
+      });
+      if (!context.current()) return;
+      restoring.current = false;
+      setMutationPending(null);
+      await applyMutationResult("undo", result, context);
+    } catch (error) {
+      if (!context.current()) return;
+      restoring.current = false;
+      setMutationPending(null);
+      await applyMutationThrow("undo", error, context);
+    }
+  }
+
+  async function applyMutationResult(operation: "restore" | "undo", result: HistoryMutationResult, context: MutationContext): Promise<void> {
+    switch (result.status) {
+      case "saved": {
+        const unsaved = latestState.current.dirty || latestState.current.pending || latestState.current.conflict || latestState.current.failed
+          ? " Your unsaved text is still in the editor." : "";
+        setOutcome({
+          operation,
+          status: operation === "restore"
+            ? `Restored “${context.label}”. Your previous saved text is kept as “Before restoration”.${unsaved}`
+            : `Undone. The chapter is back to the text from before the restoration.${unsaved}`,
+          error: null
+        });
+        setOutcomeEpoch((epoch) => epoch + 1);
+        latestOnRestored.current?.(result.chapter);
+        if (!result.finalized) {
+          await reconcileAfterUnfinalized(result, context);
+          if (!context.current()) return;
+        } else if (operation === "restore") {
+          // A finalized undo spends its intent: Undo restore is never re-offered after it.
+          setUndoOffer({
+            intent: historyReference(result.intent),
+            source: { version: result.chapter.version, hash: result.chapter.hash }
+          });
+        }
+        await refreshAfterTerminal(context, { version: result.chapter.version, hash: result.chapter.hash });
+        return;
+      }
+      case "conflict": {
+        setOutcome({
+          operation,
+          status: operation === "restore"
+            ? `The chapter changed while restoring, so nothing was overwritten. The snapshot text was kept as a conflict copy at ${result.conflict.savedAs}.`
+            : `The chapter changed since the restoration, so the undo was not applied. The text from before the restoration was kept as a conflict copy at ${result.conflict.savedAs}.`,
+          error: null
+        });
+        setOutcomeEpoch((epoch) => epoch + 1);
+        await refreshAfterTerminal(context);
+        return;
+      }
+      case "canceled": {
+        setOutcome({
+          operation,
+          status: operation === "restore"
+            ? "Restore canceled. The chapter was not changed."
+            : "Undo canceled. The chapter was not changed.",
+          error: null
+        });
+        setOutcomeEpoch((epoch) => epoch + 1);
+        await refreshAfterTerminal(context);
+        return;
+      }
+      case "failed": {
+        setOutcome({ operation, status: null, error: result.message });
+        setOutcomeEpoch((epoch) => epoch + 1);
+        await refreshAfterTerminal(context);
+        return;
+      }
+      case "uncertain": {
+        setOutcome({ operation, status: null, error: result.message });
+        if (result.intent) {
+          setRecovery({ fileName: result.intent.fileName, label: result.intent.meta.label, loading: false, result: null, error: null });
+        }
+        setOutcomeEpoch((epoch) => epoch + 1);
+        await refreshAfterTerminal(context);
+        return;
+      }
+    }
+  }
+
+  async function applyMutationThrow(operation: "restore" | "undo", error: unknown, context: MutationContext): Promise<void> {
+    // Throw routing is by code, never by message text. The gate refusal changes nothing and
+    // re-lists nothing; any other throw is an uncertain outcome, never a cancellation.
+    if (throwCode(error) === "saved-source-required") {
+      setOutcome({ operation, status: null, error: errorText(error) });
+      setOutcomeEpoch((epoch) => epoch + 1);
+      return;
+    }
+    setOutcome({ operation, status: null, error: errorText(error) });
+    await refresh(false);
+    if (!context.current()) return;
+    // Intent binding is by set difference, not "newest": exactly one new intent id binds the
+    // offered review; zero or several direct the author to the intent record in the list.
+    const fresh = latestListing.current?.records.filter((record) => record.meta.kind === "intent") ?? [];
+    const added = fresh.filter((record) => !context.intentIdsBefore.has(record.meta.id));
+    if (added.length === 1 && added[0]) {
+      setRecovery({ fileName: added[0].fileName, label: added[0].meta.label, loading: false, result: null, error: null });
+    } else {
+      setOutcome((active) => active ? {
+        ...active,
+        status: "Find the restore intent in the history list and choose Review recovery to check what was kept."
+      } : active);
+    }
+    setOutcomeEpoch((epoch) => epoch + 1);
+  }
+
+  /** An unfinalized save reconciles once, automatically, only to decide the Undo offer. */
+  async function reconcileAfterUnfinalized(
+    result: Extract<HistoryMutationResult, { status: "saved" }>,
+    context: MutationContext
+  ): Promise<void> {
+    const reconcile = api.reconcile;
+    if (!reconcile) return;
+    try {
+      const recovery = await reconcile(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: result.intent.fileName });
+      if (!context.current()) return;
+      // The saved result already resynced the editor: this reconcile never calls onRestored
+      // again and never renders a recovery review. Undo is offered exactly when available.
+      if (recovery.undoAvailable && recovery.current) {
+        setUndoOffer({
+          intent: historyReference(result.intent),
+          source: { version: recovery.current.version, hash: recovery.current.hash }
+        });
+        setOutcomeEpoch((epoch) => epoch + 1);
+      }
+    } catch (error) {
+      if (!context.current()) return;
+      const message = errorText(error);
+      setOutcome((active) => active ? { ...active, error: message } : active);
+      setOutcomeEpoch((epoch) => epoch + 1);
+    }
+  }
+
+  async function refreshAfterTerminal(context: MutationContext, expected?: { version: number; hash: string }): Promise<void> {
+    await refresh(false);
+    if (!context.current()) return;
+    // Rebind the saved source identity for the record whose detail was open, when it is still
+    // listed. Restore stays unavailable until both steps settle: the refresh clears the old
+    // detail, and no control renders again until the re-compare confirms the current source.
+    const summary = context.summaryFileName !== null
+      ? latestListing.current?.records.find((record) => record.fileName === context.summaryFileName) ?? null
+      : null;
+    if (!summary) return;
+    await openRecord(summary, "compare", expected, true);
+  }
+
+  async function dispatchReconcile(fileName: string, label: string): Promise<void> {
+    const operation = api.reconcile;
+    if (!live.current || !operation) return;
+    const request = ++reconcileRequest.current;
+    const lifetime = generation.current;
+    const current = () => live.current && generation.current === lifetime && reconcileRequest.current === request;
+    setReconcilePending(true);
+    setRecovery({ fileName, label, loading: true, result: null, error: null });
+    try {
+      const result = await operation(target, { bookId: target.bookId, chapterId: target.chapterId, fileName });
+      if (!current()) return;
+      setRecovery({ fileName, label, loading: false, result, error: null });
+      // A confirmed write resyncs a clean editor; a matching undo needs no further action.
+      if ((result.status === "restore-matches" || result.status === "undo-matches") && result.current) {
+        latestOnRestored.current?.(result.current);
+      }
+      if (result.undoAvailable && result.current) {
+        setUndoOffer({
+          intent: historyReference(result.intent),
+          source: { version: result.current.version, hash: result.current.hash }
+        });
+      }
+      setOutcomeEpoch((epoch) => epoch + 1);
+    } catch (error) {
+      if (!current()) return;
+      setRecovery({ fileName, label, loading: false, result: null, error: errorText(error) });
+    } finally {
+      if (current()) setReconcilePending(false);
+    }
+  }
+
   function close() {
     if (!live.current || closing.current) return;
     closing.current = true;
@@ -267,7 +663,9 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   }
 
   const gate = captureGate(state);
+  const restoreReason = restoreGate(state);
   const invalidLabel = labelError(label);
+  const confirming = confirmRestore && detail?.mode === "compare" && detail.comparison && confirmRestore.fileName === detail.summary.fileName ? confirmRestore : null;
   return (
     <Dialog open={!closed} onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent title="Chapter history" description={chapterTitle} className="w-[900px]">
@@ -309,6 +707,7 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
                   <div className="mt-2 flex flex-wrap gap-2">
                     <Button variant="secondary" aria-pressed={detail?.summary.fileName === summary.fileName && detail.mode === "open"} onClick={() => { void openRecord(summary, "open"); }}>Open record</Button>
                     {summary.meta.kind !== "intent" ? <Button variant="secondary" disabled={!savedTokenValid(state)} aria-pressed={detail?.summary.fileName === summary.fileName && detail.mode === "compare"} onClick={() => { void openRecord(summary, "compare"); }}>Compare saved text</Button> : null}
+                    {summary.meta.kind === "intent" && api.reconcile ? <Button variant="secondary" disabled={reconcilePending} onClick={() => { void dispatchReconcile(summary.fileName, summary.meta.label); }}>Review recovery</Button> : null}
                     {summary.meta.kind !== "intent" && api.delete ? (deleteTarget?.fileName === summary.fileName ? <>
                       <Button variant="secondary" disabled={deletePending} onClick={() => { setDeleteTarget(null); }}>Cancel delete</Button>
                       <Button variant="primary" disabled={deletePending} onClick={() => { void confirmDelete(summary); }}>Confirm delete</Button>
@@ -325,7 +724,41 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
             {detail.loading ? <p role="status">{detail.mode === "compare" ? "Comparing saved text…" : "Opening record…"}</p> : null}
             {detail.error ? <p role="alert">{detail.error}</p> : null}
             {detail.comparison ? <HistoryComparisonText comparison={detail.comparison} /> : detail.record ? <HistoryRecordText record={detail.record} /> : null}
+            {detail.mode === "compare" && detail.comparison && api.restore && !confirming ? (
+              <div className="space-y-2">
+                {restoreReason ? <p>{restoreReason}</p> : null}
+                <Button variant="primary" disabled={restoreReason !== null || mutationPending !== null} onClick={() => openRestoreConfirm()}>Restore this snapshot</Button>
+              </div>
+            ) : null}
+            {confirming ? (
+              <section aria-label="Confirm restore" className="space-y-2">
+                <h2 ref={confirmHeading} tabIndex={-1} className="font-medium">Confirm restore</h2>
+                <p>“{confirming.label}” kept <time dateTime={confirming.capturedAt}>{confirming.capturedAt}</time> will replace the current saved text (version {confirming.sourceVersion}). The current saved text will be kept as a “Before restoration” snapshot.</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="primary" disabled={mutationPending !== null} onClick={() => { void dispatchRestore(); }}>Restore snapshot</Button>
+                  <Button variant="secondary" disabled={mutationPending !== null} onClick={() => setConfirmRestore(null)}>Cancel</Button>
+                </div>
+              </section>
+            ) : null}
           </section> : null}
+          {outcome || mutationPending || recovery || undoOffer ? (
+            <section aria-label="Restore outcome" className="space-y-2">
+              <h2 ref={restoreHeading} tabIndex={-1} className="font-medium">{outcome ? (outcome.operation === "undo" ? "Undo result" : "Restore result") : "Recovery review"}</h2>
+              {mutationPending ? <p role="status">{mutationPending === "undo" ? "Undoing the restoration…" : "Restoring the snapshot…"}</p> : null}
+              {outcome?.status ? <p role="status">{outcome.status}</p> : null}
+              {outcome?.error ? <p role="alert">{outcome.error}</p> : null}
+              {undoOffer && !mutationPending ? <div><Button ref={undoButton} variant="primary" disabled={restoreGate(state) !== null} onClick={() => { void dispatchUndo(); }}>Undo restore</Button></div> : null}
+              {recovery ? (
+                <div className="space-y-2">
+                  <p>Recovery review · {recovery.label}</p>
+                  {recovery.loading ? <p role="status">Reviewing the restore intent…</p> : null}
+                  {recovery.error ? <p role="alert">{recovery.error}</p> : null}
+                  {recovery.result ? <p role="status">{RECOVERY_COPY[recovery.result.status]}</p> : null}
+                  {!recovery.loading ? <Button variant="secondary" disabled={reconcilePending} onClick={() => { void dispatchReconcile(recovery.fileName, recovery.label); }}>Review recovery</Button> : null}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
         </div>
       </DialogContent>
     </Dialog>

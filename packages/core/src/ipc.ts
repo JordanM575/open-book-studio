@@ -43,9 +43,12 @@ import type {
   HistoryDeleteInput,
   HistoryListing,
   HistoryReadInput,
+  HistoryRestoreInput,
   HistoryScope,
+  HistoryUndoInput,
   StoredHistoryRecord
 } from "./library/history";
+import type { HistoryMutationResult, HistoryRecovery } from "./library/history-restore";
 export { createPlanningApi, planningChannels, planningHandler, planningValue } from "./library/planning-api";
 
 export type { VoicePreferences } from "./providers/voice-preferences";
@@ -261,7 +264,13 @@ export const IPC = {
     /** Compare one snapshot with the current saved chapter. */
     compare: "history:compare",
     /** Move one named history record to this book's recoverable trash. */
-    delete: "history:delete"
+    delete: "history:delete",
+    /** Restore one snapshot body over the confirmed saved chapter. */
+    restore: "history:restore",
+    /** Undo one applied restoration through the checked writer. */
+    undo: "history:undo",
+    /** Reconcile one restore intent without writing. */
+    reconcile: "history:reconcile"
   },
   chapters: {
     create: "chapters:create",
@@ -803,9 +812,11 @@ export interface StudioApi {
   };
   /**
    * Saved chapter history. Absent where the host does not expose it.
-   * Restore, undo and reconcile stay off this surface. Deletion is optional: a host with no
-   * recoverable-trash channel omits it and the interface says so instead of offering a control.
-   * A record is named by the stored history file name, never by a host path.
+   * Restore, undo and reconcile are optional: only a host that rechecks the real draft/save
+   * gate at its boundary exposes them, and the interface offers no restore control elsewhere.
+   * Deletion is optional: a host with no recoverable-trash channel omits it and the interface
+   * says so instead of offering a control. A record is named by the stored history file name,
+   * never by a host path.
    */
   history?: {
     /** Capture the confirmed saved chapter. The host refuses while unsaved text or a failed save is held. */
@@ -818,6 +829,12 @@ export interface StudioApi {
     compare(input: HistoryReadInput): Promise<Result<HistoryComparison>>;
     /** Move a listed record to recoverable trash; intents and their dependencies are kept. */
     delete?(input: HistoryDeleteInput): Promise<Result<{ trashedAt: string }>>;
+    /** Restore a snapshot body. The host refuses while unsaved text or a failed save is held. */
+    restore?(input: HistoryRestoreInput): Promise<Result<HistoryMutationResult>>;
+    /** Undo an applied restoration. The host refuses while unsaved text or a failed save is held. */
+    undo?(input: HistoryUndoInput): Promise<Result<HistoryMutationResult>>;
+    /** Reconcile a restore intent without writing. Read-only; never gated. */
+    reconcile?(input: HistoryReadInput): Promise<Result<HistoryRecovery>>;
   };
   chapters: {
     create(bookId: string, input: { title?: string }): Promise<Result<Chapter>>;
