@@ -1151,6 +1151,21 @@ plain explanation before parsing, and the file read never materializes more than
 streaming/incremental-parsing clause stays open, is claimed nowhere, and needs its own design. 003
 T005 stays unchecked until that clause is separately addressed.
 
+### D-213 · A test-only seam that names the legacy backup for the hidden import checks
+
+Accepted December 7 under the 2026-11-07 delivery authority, after two consecutive clean Goldfish
+design-review rounds. The reviewed design has SHA-256
+`f90dbbe62f3fc8320887eaaf9cd54b609678ac8d9c3dfe532a052b61301a0d42`.
+
+The hidden smoke run cannot answer the native file picker, so `STUDIO_LEGACY_IMPORT_PATH` names
+the backup the `library:importLegacy` handler opens instead of showing the dialog. It is honored
+only on an unpackaged run with `STUDIO_TEST=1`; a packaged build, or a run without `STUDIO_TEST`,
+opens the dialog and warns once, naming the variable and never the path. An unset or blank value
+is silent. The path comes only from the main-process environment: no renderer input, IPC argument,
+settings entry or library file can set it. The named file goes through the unchanged bounded read
+and importer. Capture runs inherit the shell environment with `STUDIO_TEST=1`, so a set variable
+is honored there too, under the same gate.
+
 ## Resolved browser decisions
 
 ### D-104 · OpenRouter OAuth redirect on desktop and web
