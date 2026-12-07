@@ -1021,9 +1021,33 @@ baseline of retained newer typing or another draft on the same report, that draf
 the author explicitly adopts the inspected saved history. An unconfirmed save first requires a fresh
 inspection, and blocks existing or newly typed drafts on other findings until they adopt that history;
 retaining a draft is not permission to replay its previous note automatically. The T011 pure contract
-(`disposition.ts`, imported only by its own test) names this state `reopen`; the saved format names
-the state `reopened` and keeps `reopen` for the transition action only. That split is a recorded
-T011/T014 vocabulary divergence, not yet reconciled; neither schema changes.
+(`disposition.ts`, imported only by its own test) and the saved format use one state vocabulary
+(D-210): `open`, `ignored`, `author-resolved`, `reopened`. `reopen` stays a transition action verb on
+both sides. Only the names are reconciled. The transition rules stay split, and the two sides must
+never be described as equivalent:
+
+| Step | Pure contract | Saved format |
+| --- | --- | --- |
+| `open` to `reopened` | Refuses `invalid-transition` | Accepts; a first event may target any state |
+| Any step to `open` | Refuses; no row targets `open` | Accepts via action `set` |
+| Same-state repeat | Refuses `invalid-transition` | A no-note repeat is a read, not a write; a with-note repeat appends |
+| Pure-open record (zero events) | The unacted state | Has no encoding; entries need at least one event |
+| Saved history replay | Every event needs the `author` actor | Events carry no actor |
+
+A future bridge must refuse, never translate silently, each row where the sides disagree: the three
+forbidden steps, a pure-open record (refuse rather than synthesize an event to encode it), and any
+saved-to-pure replay (which would fabricate author attestation).
+
+| Aspect | Pure contract | Saved format |
+| --- | --- | --- |
+| Granularity | Per-evidence-span, volatile-only | Per-finding, the sole durable form |
+| Note bound | 500 Unicode scalars | 2,000 Unicode scalars |
+| History bound | 64 events | 200 events per finding, 50 findings per record |
+
+Bounds stay as-is on both sides; a value that fits one side but not the other must refuse at the
+bridge, never clip. `relateRerun` stays volatile-only. How N per-span states aggregate to one
+per-finding state is undecided (D-210): until a decision records the function, no bridge may
+aggregate at all, including the all-agree case.
 Disposition is independent of freshness: a rerun never resolves or relabels an earlier finding.
 The writer checks that the finding exists in the saved report and that the report hash has not
 changed. The connected checked command supplies the inspected report raw JSON/hash and an absent

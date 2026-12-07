@@ -57,6 +57,7 @@ each entry still needs its own recorded outcome before dependent implementation.
 | D-206 | No request-size estimator or total cost; catalogue context and unit prices only, with request fit always unknown | `DECISIONS.md` §D-206 |
 | D-207 | Only a two-step handoff, through the existing one-turn picker, for an author-chosen candidate; no persistence | `DECISIONS.md` §D-207 |
 | D-209 | Saved PDF and EPUB chapter bodies render a limited Markdown heading syntax with a literal escape | `DECISIONS.md` §D-209 |
+| D-210 | Saved disposition state names are canonical; transition rules stay split | `DECISIONS.md` §D-210 |
 
 ## Open decisions
 
@@ -1075,6 +1076,32 @@ The chosen convention preserves line order and lets the author spell both specia
 literally. D-108 still governs renderer choice and determinism. D-170 supplies the canonical
 **Preserve line breaks** setting. This decision covers the chapter-heading slice of T015,
 T017 and T019.
+
+### D-210 · Saved disposition state names are canonical; transition rules stay split
+
+Accepted December 7 under the 2026-11-07 delivery authority, after two consecutive clean design
+reviews. The reviewed design has SHA-256
+`aefa5d88033d3393ee1ccaee5a8cfadc1ed5ea0ed11e44e0af660dff52d5076a`.
+
+The saved `review-dispositions` format is canonical for disposition state names. The T011 pure
+contract renames its fourth state to `reopened`, so both sides use `open`, `ignored`,
+`author-resolved` and `reopened`; `reopen` stays a transition action verb on both sides. No saved
+file changes shape or bytes, and the pure module had no consumer outside its own test. ADR 0020's
+line-52 state enumeration is superseded in spelling by this decision.
+
+Only the names are reconciled. The pure side keeps its strict transition table and the saved side
+keeps its permissive writer and schema checks; the two sides must never be described as equivalent.
+A future bridge must refuse, never translate silently, a direct `open` to `reopened` step, any step
+back to `open`, any same-state repeat, a pure-open record (which has no saved encoding), and any
+saved-to-pure replay (which would fabricate author attestation). Bounds stay as-is on both sides
+and a value that fits one side but not the other must refuse at the bridge, never clip. The
+per-span to per-finding aggregation function is undecided: until a decision records it, no bridge
+may aggregate at all, including the all-agree case. The split, the bounds and the open question are
+normative in [`FORMAT.md`](FORMAT.md); this entry constrains all future bridge and host work.
+
+This decision authorizes no host mounting, no bridge writer and no transition-logic change on either
+side. Adopting one shared transition table needs its own decision. 039 T011 stays unchecked: host
+mounting/export and independent review remain open.
 
 ## Resolved browser decisions
 
