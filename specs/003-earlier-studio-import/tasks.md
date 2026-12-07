@@ -10,7 +10,7 @@ Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is
 - [ ] T002 Validate the application marker and schema version on wrapped exports before any library call, without rejecting the marker-less bare library state and single-book object shapes T001 accepts [FR-001, FR-002]. Current code checks them only when the fields are present; a foreign or malformed marker on a wrapped export is not refused and a damaged book aborts the whole parse. Refusal text names the reason per [FR-002]. Keep the "accepts a bare library state and rejects another app" case as the regression guard.
 - [ ] T003 Add a pure preflight that returns books, chapters, words, characters, memories, images and unsupported categories, computed from the parsed export with no library write. Show it before confirmation [FR-003, SC-007].
 - [ ] T004 Return a per-book list from preflight and let the author choose a subset; a single-book export skips the choice [FR-004].
-- [ ] T005 Refuse an export above a configured byte limit with a plain explanation before parsing. Do not claim streaming until an incremental parser exists [FR-035].
+- [ ] T005 Refuse an export above a configured byte limit with a plain explanation before parsing. Do not claim streaming until an incremental parser exists [FR-035]. **Note:** the refusal half landed (256 MiB `LEGACY_EXPORT_MAX_BYTES`, bounded IPC read, pre-parse refusal; D-212) with acceptance tests in `apps/desktop/tests/legacy-import.test.ts` and `apps/desktop/tests/ipc-handlers.test.ts`; T005 stays unchecked until FR-035's streaming clause is separately addressed, and streaming is claimed nowhere.
 - [ ] T006 Prove the selected file is never modified, moved or deleted: compare path, bytes, size and mtime before and after success, failure and cancellation [FR-028].
 
 ## Phase 2 — Map books and chapters
@@ -106,7 +106,7 @@ Statuses: **Done** = behaviour and named test on current main; **Partial** = som
 | FR-032 | T031 | Open | No cancellation path. |
 | FR-033 | T032 | Open | No report persisted in the library. |
 | FR-034 | T033 | Open | No migration-specific removal action. |
-| FR-035 | T005 | Open | No size refusal or bounded incremental parser. |
+| FR-035 | T005 | Partial | Oversized-export refusal has landed; bounded incremental/streaming parsing remains open, T005 unchecked pending that clause. |
 | FR-036 | T034 | Partial | Book-level catch reports errors; no disk-full staging contract. |
 | FR-037 | T035 | Partial | Counts come from source arrays, not written files. |
 | FR-038 | T036 | Partial | Unstructured warning strings; no item/kind/reason list. |

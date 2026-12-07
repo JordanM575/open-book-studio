@@ -11,6 +11,14 @@ import { z } from "zod";
 export const LEGACY_APP_ID = "moms-ai-book-studio";
 export const LEGACY_SCHEMA_VERSION = 1;
 
+/**
+ * Largest legacy backup accepted for import, in bytes. A backup is a
+ * whole-library JSON with base64-embedded pictures, so it needs a larger
+ * ceiling than a single manuscript file; 256 MiB bounds the worst-case memory
+ * (text plus parsed object) well below typical desktop RAM.
+ */
+export const LEGACY_EXPORT_MAX_BYTES = 256 * 1024 * 1024;
+
 export class LegacyImportError extends Error {
   constructor(message: string) {
     super(message);
