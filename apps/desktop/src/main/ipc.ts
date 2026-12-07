@@ -35,6 +35,7 @@ import {
 import { pickImportSource, readImportSource, type ImportFilePicker } from "./import";
 import { buildMetadata } from "@ai-book-studio/core/build";
 import { createLicenseReader } from "./licenses";
+import { LEGACY_IMPORT_PATH_FLAG, legacyImportForcedPath, legacyImportPathSet } from "./launch-mode";
 import { LibraryError } from "./library/store";
 import { safeJoin } from "./library/paths";
 import { recoveryIdSchema, restoreKept } from "./recovery";
@@ -474,16 +475,31 @@ export function registerIpc(
   });
 
   handle(IPC.library.importLegacy, async () => {
-    const window = getWindow();
-    const options = {
-      title: "Import an old backup",
-      buttonLabel: "Import backup",
-      filters: [{ name: "Backup", extensions: ["json"] }],
-      properties: ["openFile"] as Array<"openFile">
-    };
-    const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
-    const file = picked.filePaths[0];
-    if (picked.canceled || !file) return null;
+    // The hidden run's test seam (D-213): the gate is evaluated first, and only the honored
+    // branch ever reads the named file. A packaged build, or a run without STUDIO_TEST, warns
+    // once naming the variable only, then opens the dialog exactly as it would without the flag.
+    const forced = legacyImportForcedPath(process.env);
+    let file: string;
+    if (forced !== undefined && !app.isPackaged) {
+      file = forced;
+    } else {
+      if (legacyImportPathSet(process.env)) {
+        console.warn(
+          `[ipc] Ignored ${LEGACY_IMPORT_PATH_FLAG}: the legacy import test seam is only for an unpackaged run with STUDIO_TEST=1.`
+        );
+      }
+      const window = getWindow();
+      const options = {
+        title: "Import an old backup",
+        buttonLabel: "Import backup",
+        filters: [{ name: "Backup", extensions: ["json"] }],
+        properties: ["openFile"] as Array<"openFile">
+      };
+      const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+      const chosen = picked.filePaths[0];
+      if (picked.canceled || !chosen) return null;
+      file = chosen;
+    }
     let bytes: Uint8Array;
     try {
       ({ bytes } = await readBoundedSnapshot(file, LEGACY_EXPORT_MAX_BYTES));

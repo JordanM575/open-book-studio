@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { IPC, type ManuscriptExportCancelResult, type ManuscriptExportReceipt, type Result, type StudioApi } from "@ai-book-studio/core/ipc";
 import { MATTER_LIMITS, matterHash, newMatterSection, readMatter } from "@ai-book-studio/core/matter";
 import { agentMessageSchema } from "@ai-book-studio/core/agent/messages";
@@ -17,7 +17,7 @@ import { Library } from "../src/main/library/store";
 import { MetricsStore } from "../src/main/metrics";
 import { RecoveryStore } from "../src/main/recovery";
 import { UsageStore } from "../src/main/usage";
-import { mockElectron } from "./support/mock-electron";
+import { mockElectron, type ElectronHooks } from "./support/mock-electron";
 
 /*
  * The main process's IPC surface, driven through `registerIpc` with a real library in a temporary
@@ -42,8 +42,13 @@ let exposedStudio: StudioApi | undefined;
 let heldMessage: ((options: unknown) => Promise<{ response: number }>) | undefined;
 const invoked: Array<[string, ...unknown[]]> = [];
 
-beforeAll(async () => {
-  mockElectron(tmpdir(), {
+/**
+ * The hook set the file runs with. A test that re-registers the shared mock (packaged
+ * simulation) spreads this and restores it afterwards, so the dialogs, the handler map and the
+ * default unpackaged build are exactly as `beforeAll` left them.
+ */
+function electronHooks(): ElectronHooks {
+  return {
     handle: (channel, handler) => {
       handlers.set(channel, handler);
     },
@@ -73,7 +78,11 @@ beforeAll(async () => {
       if (heldMessage) return heldMessage(options);
       return answers.message.shift() ?? { response: 1 };
     }
-  });
+  };
+}
+
+beforeAll(async () => {
+  mockElectron(tmpdir(), electronHooks());
   ({ registerIpc } = await import("../src/main/ipc"));
 });
 
@@ -82,7 +91,7 @@ afterAll(() => {
   mockElectron(tmpdir());
 });
 
-const ENV = ["STUDIO_EXPORT_PATH", "STUDIO_IMPORT_PATH"] as const;
+const ENV = ["STUDIO_EXPORT_PATH", "STUDIO_IMPORT_PATH", "STUDIO_LEGACY_IMPORT_PATH", "STUDIO_TEST"] as const;
 const savedEnv = new Map(ENV.map((key) => [key, process.env[key]]));
 const platform = Object.getOwnPropertyDescriptor(process, "platform");
 const cleanups: string[] = [];
@@ -1622,6 +1631,190 @@ describe("library folders and archives", () => {
     expect(report.imported).toBe(1);
     expect(report.books).toEqual([expect.objectContaining({ title: "The Salt Road", chapters: 2 })]);
     expect((await library.listBooks()).map((book) => book.title)).toEqual(["The Salt Road"]);
+  });
+
+  /*
+   * The hidden run's test seam (D-213): STUDIO_LEGACY_IMPORT_PATH names the backup to open
+   * without a dialog, honored only on an unpackaged run with STUDIO_TEST=1. The named file goes
+   * through the unchanged bounded read and importer; a set-but-ignored value warns once, naming
+   * the variable and never the path, and the dialog opens as without the flag.
+   */
+  test("a forced backup over the limit is refused like the dialog path, with no dialog and no writes", async () => {
+    const { root, library } = await setup();
+    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
+    await writeFile(file, "");
+    await truncate(file, LEGACY_EXPORT_MAX_BYTES + 1);
+    const snapshot = async () =>
+      Promise.all((await filesUnder(root)).sort().map(async (path) => [path, await readFile(path, "utf8")]));
+    const before = await snapshot();
+
+    process.env.STUDIO_TEST = "1";
+    process.env.STUDIO_LEGACY_IMPORT_PATH = file;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await call(IPC.library.importLegacy);
+      expect(result.ok).toBe(false);
+      expect(result.ok ? null : result.error.code).toBe("invalid");
+      expect(result.ok ? "" : result.error.message).toBe(
+        "This backup is larger than the 256 MiB import limit, so nothing was imported. Export a smaller backup from the old app (for example one book at a time), then choose the new file."
+      );
+      expect(asked.open).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(await snapshot()).toEqual(before);
+    expect(await library.listBooks()).toEqual([]);
+  });
+
+  test("a forced small backup reports exactly what the dialog path reports for the same file", async () => {
+    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
+    await writeFile(file, `${JSON.stringify(legacyBackup, null, 2)}\n`);
+
+    process.env.STUDIO_TEST = "1";
+    process.env.STUDIO_LEGACY_IMPORT_PATH = file;
+    const first = await setup();
+    const forcedReport = await data(IPC.library.importLegacy);
+    expect(asked.open).toHaveLength(0);
+    expect((await first.library.listBooks()).map((book) => book.title)).toEqual(["The Salt Road"]);
+
+    // A second import into the same library would be a recognised report, so the dialog leg
+    // runs against a second fresh library.
+    delete process.env.STUDIO_LEGACY_IMPORT_PATH;
+    await setup();
+    answers.open.push({ canceled: false, filePaths: [file] });
+    const dialogReport = await data(IPC.library.importLegacy);
+    expect(asked.open).toHaveLength(1);
+    expect(forcedReport).toEqual(dialogReport);
+  });
+
+  test("a forced backup that vanished is reported as not found without a dialog and without writing", async () => {
+    const { root, library } = await setup();
+    const missing = join(await temp("studio-ipc-legacy-"), "gone.json");
+    expect(isAbsolute(missing)).toBe(true);
+    const snapshot = async () =>
+      Promise.all((await filesUnder(root)).sort().map(async (path) => [path, await readFile(path, "utf8")]));
+    const before = await snapshot();
+
+    process.env.STUDIO_TEST = "1";
+    process.env.STUDIO_LEGACY_IMPORT_PATH = missing;
+    const { result } = await logged(IPC.library.importLegacy);
+    expect(result.ok ? null : result.error.code).toBe("not-found");
+    expect(asked.open).toHaveLength(0);
+    expect(await snapshot()).toEqual(before);
+    expect(await library.listBooks()).toEqual([]);
+  });
+
+  test("a forced legacy-import directory is refused without a dialog and without writing", async () => {
+    const { root, library } = await setup();
+    const folder = await temp("studio-ipc-legacy-dir-");
+    expect(isAbsolute(folder)).toBe(true);
+    const snapshot = async () =>
+      Promise.all((await filesUnder(root)).sort().map(async (path) => [path, await readFile(path, "utf8")]));
+    const before = await snapshot();
+
+    process.env.STUDIO_TEST = "1";
+    process.env.STUDIO_LEGACY_IMPORT_PATH = folder;
+    const { result } = await logged(IPC.library.importLegacy);
+    if (result.ok) throw new Error("a forced directory import succeeded");
+    // Where the platform surfaces EISDIR through fail(); where open or read surfaces
+    // EPERM/EACCES it is io. Unreachable from the dialog, which only picks files.
+    expect(["internal", "io"]).toContain(result.error.code);
+    expect(asked.open).toHaveLength(0);
+    expect(await snapshot()).toEqual(before);
+    expect(await library.listBooks()).toEqual([]);
+  });
+
+  test("a packaged build ignores the forced file, warns once and imports through the dialog", async () => {
+    const { library } = await setup();
+    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
+    await writeFile(file, `${JSON.stringify(legacyBackup, null, 2)}\n`);
+    const missing = join(await temp("studio-ipc-legacy-"), "gone.json");
+    expect(isAbsolute(missing)).toBe(true);
+
+    process.env.STUDIO_TEST = "1";
+    process.env.STUDIO_LEGACY_IMPORT_PATH = missing;
+    answers.open.push({ canceled: false, filePaths: [file] });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    mockElectron(tmpdir(), { ...electronHooks(), isPackaged: true });
+    try {
+      // The handlers map persists across the re-registration; only the build answers packaged.
+      const report = await data<{ imported: number }>(IPC.library.importLegacy);
+      expect(report.imported).toBe(1);
+      expect(asked.open[0]).toEqual(expect.objectContaining({ title: "Import an old backup", buttonLabel: "Import backup" }));
+      expect(warn).toHaveBeenCalledTimes(1);
+      const args = warn.mock.calls[0] ?? [];
+      expect(args).toHaveLength(1);
+      const line = String(args[0]);
+      expect(line).toContain("STUDIO_LEGACY_IMPORT_PATH");
+      expect(line).not.toContain("gone.json");
+      expect(line).not.toContain("\n");
+    } finally {
+      mockElectron(tmpdir(), electronHooks());
+      warn.mockRestore();
+    }
+    expect((await library.listBooks()).map((book) => book.title)).toEqual(["The Salt Road"]);
+  });
+
+  test("without STUDIO_TEST a set seam warns once and the dialog imports instead", async () => {
+    const { library } = await setup();
+    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
+    await writeFile(file, `${JSON.stringify(legacyBackup, null, 2)}\n`);
+
+    delete process.env.STUDIO_TEST;
+    process.env.STUDIO_LEGACY_IMPORT_PATH = join(await temp("studio-ipc-legacy-"), "gone.json");
+    answers.open.push({ canceled: false, filePaths: [file] });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const report = await data<{ imported: number }>(IPC.library.importLegacy);
+      expect(report.imported).toBe(1);
+      expect(asked.open).toHaveLength(1);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = String(warn.mock.calls[0]?.[0]);
+      expect(line).toContain("STUDIO_LEGACY_IMPORT_PATH");
+      expect(line).not.toContain("gone.json");
+      expect(line).not.toContain("\n");
+    } finally {
+      warn.mockRestore();
+    }
+    expect((await library.listBooks()).map((book) => book.title)).toEqual(["The Salt Road"]);
+  });
+
+  test("an unset or blank seam opens the dialog and stays silent on every gate combination", async () => {
+    await setup();
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const dialoged = async (): Promise<void> => {
+        const count = asked.open.length;
+        answers.open.push({ canceled: true, filePaths: [] });
+        expect(await data(IPC.library.importLegacy)).toBeNull();
+        expect(asked.open.length).toBe(count + 1);
+      };
+      process.env.STUDIO_TEST = "1";
+      delete process.env.STUDIO_LEGACY_IMPORT_PATH;
+      await dialoged();
+      process.env.STUDIO_LEGACY_IMPORT_PATH = "   ";
+      await dialoged();
+      delete process.env.STUDIO_TEST;
+      delete process.env.STUDIO_LEGACY_IMPORT_PATH;
+      await dialoged();
+      mockElectron(tmpdir(), { ...electronHooks(), isPackaged: true });
+      try {
+        process.env.STUDIO_TEST = "1";
+        delete process.env.STUDIO_LEGACY_IMPORT_PATH;
+        await dialoged();
+        process.env.STUDIO_LEGACY_IMPORT_PATH = "  ";
+        await dialoged();
+        delete process.env.STUDIO_TEST;
+        delete process.env.STUDIO_LEGACY_IMPORT_PATH;
+        await dialoged();
+      } finally {
+        mockElectron(tmpdir(), electronHooks());
+      }
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
