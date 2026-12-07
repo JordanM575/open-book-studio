@@ -114,10 +114,11 @@ malformed or of an unsupported scheme denies rather than deferring to the other 
 An unset or empty development server URL follows the real `loadFile` fallback to `file://`; a
 present but unparseable or non-`http(s)` URL denies.
 
-`VoicePermissionDecision.captureAllowed` is a **capture gate only**, not hands-free authority. The
-future adapter must still require the exact active grant (`activeAudioGrant`/`permits` with the
-expected token) immediately before PCM intake; the permission callback cannot distinguish
-push-to-talk from hands-free `getUserMedia`.
+`VoicePermissionDecision.captureAllowed` is a trusted-frame gate for audio capture plus one
+non-capture allowance (`clipboard-sanitized-write`, reason `clipboard-write`), not hands-free
+authority. The future adapter must still require the exact active grant
+(`activeAudioGrant`/`permits` with the expected token) immediately before PCM intake; the
+permission callback cannot distinguish push-to-talk from hands-free `getUserMedia`.
 4. Call `mayCapture` before PCM intake; `maySend` immediately before **every** external request or
    checked intent dispatch and after every await; `mayPlay` before decoded audio playback;
    `mayDeliverAnswer` immediately before the authoritative 037 checked-answer operation. Recheck the

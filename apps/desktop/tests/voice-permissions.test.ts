@@ -385,3 +385,130 @@ test("an observed expiry cannot be revived by a clock that moves backwards", () 
   expect(owner.replaceHandsFreeGrant(grant({ expiresAt: 5_000 }))).toBe(true);
   expect(registry.active()?.grantId).toBe(value.grantId);
 });
+
+/*
+ * Clipboard-write pins (D-211). Real clipboard callbacks carry no media fields, so these
+ * fixtures are media-absent by construction: the check shape has no `securityOrigin` or
+ * `mediaType` (the origin arrives via the `requestingOrigin` argument) and the request shape
+ * has no `mediaTypes`. A clipboard branch that still demanded audio-only media facts would
+ * fail these pins while passing naive swapped-permission ones.
+ */
+function clipboardCheckFacts(overrides: Record<string, unknown> = {}) {
+  return {
+    isMainFrame: true,
+    ...overrides
+  };
+}
+
+function clipboardRequestFacts(overrides: Record<string, unknown> = {}) {
+  return {
+    isMainFrame: true,
+    requestingUrl: `${TRUSTED_ORIGIN}/`,
+    ...overrides
+  };
+}
+
+test("the trusted studio main frame may write to the clipboard and creates no grant", () => {
+  const h = harness();
+  const contents = h.studioWindow?.webContents as PermissionSender;
+
+  expect(h.owner.check(contents, "clipboard-sanitized-write", TRUSTED_ORIGIN, clipboardCheckFacts())).toBe(true);
+  expect(h.owner.request(contents, "clipboard-sanitized-write", clipboardRequestFacts())).toBe(true);
+  expect(h.owner.decide({
+    senderContentsId: contents.id,
+    senderWindowId: String(STUDIO_WINDOW_ID),
+    frameId: String(STUDIO_FRAME_ID),
+    topLevel: true,
+    origin: TRUSTED_ORIGIN,
+    permission: "clipboard-sanitized-write",
+    mediaTypes: []
+  })).toEqual({ captureAllowed: true, handsFree: false, reason: "clipboard-write" });
+
+  // A clipboard write is not capture: nothing was registered.
+  expect(h.registry.current()).toBeNull();
+  expect(h.owner.activeHandsFreeGrant()).toBeNull();
+});
+
+test("a clipboard write leaves a live hands-free grant untouched", () => {
+  const h = harness();
+  const contents = h.studioWindow?.webContents as PermissionSender;
+  expect(h.owner.registerHandsFreeGrant(grant())).toBe(true);
+  const before = JSON.parse(JSON.stringify(h.registry.current())) as AudioGrant;
+
+  expect(h.owner.check(contents, "clipboard-sanitized-write", TRUSTED_ORIGIN, clipboardCheckFacts())).toBe(true);
+  expect(h.owner.request(contents, "clipboard-sanitized-write", clipboardRequestFacts())).toBe(true);
+  expect(h.owner.decide({
+    senderContentsId: contents.id,
+    senderWindowId: String(STUDIO_WINDOW_ID),
+    frameId: String(STUDIO_FRAME_ID),
+    topLevel: true,
+    origin: TRUSTED_ORIGIN,
+    permission: "clipboard-sanitized-write",
+    mediaTypes: []
+  })).toEqual({ captureAllowed: true, handsFree: false, reason: "clipboard-write" });
+
+  // Snapshot by value: an in-place mutation cannot hide behind reference aliasing.
+  expect(h.registry.current()).toEqual(before);
+  expect(h.owner.activeHandsFreeGrant()).toEqual(before);
+});
+
+test.each([
+  "clipboard-read",
+  "deprecated-sync-clipboard-read",
+  "unknown"
+])("clipboard %s stays denied on the trusted frame", (permission) => {
+  const h = harness();
+  const contents = h.studioWindow?.webContents as PermissionSender;
+  expect(h.owner.check(contents, permission, TRUSTED_ORIGIN, clipboardCheckFacts())).toBe(false);
+  expect(h.owner.request(contents, permission, clipboardRequestFacts())).toBe(false);
+  expect(h.owner.decide({
+    senderContentsId: contents.id,
+    senderWindowId: String(STUDIO_WINDOW_ID),
+    frameId: String(STUDIO_FRAME_ID),
+    topLevel: true,
+    origin: TRUSTED_ORIGIN,
+    permission,
+    mediaTypes: []
+  })).toEqual({ captureAllowed: false, handsFree: false, reason: "not-media" });
+});
+
+test("clipboard-write from a foreign window, a subframe and a wrong origin is denied", () => {
+  const h = harness();
+  const lookalike: PermissionSender = { id: FOREIGN_CONTENTS_ID, mainFrame: { routingId: STUDIO_FRAME_ID } };
+  const contents = h.studioWindow?.webContents as PermissionSender;
+
+  expect(h.owner.check(lookalike, "clipboard-sanitized-write", TRUSTED_ORIGIN, clipboardCheckFacts())).toBe(false);
+  expect(h.owner.request(lookalike, "clipboard-sanitized-write", clipboardRequestFacts())).toBe(false);
+  expect(h.owner.check(contents, "clipboard-sanitized-write", TRUSTED_ORIGIN, clipboardCheckFacts({ isMainFrame: false }))).toBe(false);
+  expect(h.owner.request(contents, "clipboard-sanitized-write", clipboardRequestFacts({ isMainFrame: false }))).toBe(false);
+  expect(h.owner.check(contents, "clipboard-sanitized-write", "https://foreign.invalid", clipboardCheckFacts())).toBe(false);
+  expect(h.owner.request(contents, "clipboard-sanitized-write", clipboardRequestFacts({ requestingUrl: "https://foreign.invalid/" }))).toBe(false);
+
+  // The same shapes keep their existing untrusted reasons at the decision level.
+  const trusted = {
+    senderContentsId: contents.id,
+    senderWindowId: String(STUDIO_WINDOW_ID),
+    frameId: String(STUDIO_FRAME_ID),
+    topLevel: true,
+    origin: TRUSTED_ORIGIN,
+    permission: "clipboard-sanitized-write",
+    mediaTypes: [] as string[]
+  };
+  expect(h.owner.decide({ ...trusted, senderContentsId: FOREIGN_CONTENTS_ID, senderWindowId: String(FOREIGN_WINDOW_ID) }))
+    .toEqual({ captureAllowed: false, handsFree: false, reason: "untrusted-sender" });
+  expect(h.owner.decide({ ...trusted, senderWindowId: String(FOREIGN_WINDOW_ID) }))
+    .toEqual({ captureAllowed: false, handsFree: false, reason: "untrusted-window" });
+  expect(h.owner.decide({ ...trusted, topLevel: false, frameId: null }))
+    .toEqual({ captureAllowed: false, handsFree: false, reason: "untrusted-frame" });
+  expect(h.owner.decide({ ...trusted, origin: "https://foreign.invalid" }))
+    .toEqual({ captureAllowed: false, handsFree: false, reason: "untrusted-origin" });
+});
+
+test("a packaged file renderer may write to the clipboard from its file origin", () => {
+  const h = harness({ trustedOrigin: "file://" });
+  const contents = h.studioWindow?.webContents as PermissionSender;
+  expect(h.owner.check(contents, "clipboard-sanitized-write", "file://", clipboardCheckFacts())).toBe(true);
+  expect(h.owner.request(contents, "clipboard-sanitized-write", clipboardRequestFacts({
+    requestingUrl: "file:///app/out/renderer/index.html"
+  }))).toBe(true);
+});
