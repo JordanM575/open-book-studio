@@ -59,6 +59,7 @@ each entry still needs its own recorded outcome before dependent implementation.
 | D-209 | Saved PDF and EPUB chapter bodies render a limited Markdown heading syntax with a literal escape | `DECISIONS.md` §D-209 |
 | D-210 | Saved disposition state names are canonical; transition rules stay split | `DECISIONS.md` §D-210 |
 | D-211 | Trusted studio frame may write plain text to the clipboard; reads stay denied | `DECISIONS.md` §D-211 |
+| D-212 | FR-035's configured size is a named 256 MiB constant, not a user setting | `DECISIONS.md` §D-212 |
 
 ## Open decisions
 
@@ -1129,6 +1130,26 @@ frame. At base there are no `innerHTML`/`srcDoc`/`dangerouslySetInnerHTML` sinks
 renderer must revisit this entry before inheriting clipboard-write. Built-app confirmation (the
 Copy Markdown retest on the repaired build) is campaign evidence recorded in PRODUCT-QA.md, not
 claimed by this entry.
+
+### D-212 · FR-035's configured size is a named 256 MiB constant, not a user setting
+
+Accepted December 7 under the 2026-11-07 delivery authority, after two consecutive clean Goldfish
+design-review rounds. The reviewed design has SHA-256
+`99d5f5022ec66e53fb85a6f8fdd4d0360501d46dc4807e072f18c9066456e355`.
+
+FR-035 asks the importer to refuse an export above a configured size. "Configured" is the one named
+constant `LEGACY_EXPORT_MAX_BYTES` (256 MiB) in `packages/core/src/legacy.ts`, shared by the
+desktop IPC read and the pre-parse check, plus an injectable override that exists only so tests can
+exercise the boundary without allocating 256 MiB. There is no user setting and no settings-file
+change: a legacy backup is a whole-library JSON with base64-embedded pictures (~33% overhead), so
+the single-file 5 MiB manuscript ceiling would refuse legitimate libraries, while 256 MiB accepts
+large real backups and bounds worst-case memory (text plus parsed object) well below typical
+desktop RAM.
+
+Only the refusal half of FR-035 lands under this decision: oversized backups are refused with a
+plain explanation before parsing, and the file read never materializes more than the limit. The
+streaming/incremental-parsing clause stays open, is claimed nowhere, and needs its own design. 003
+T005 stays unchecked until that clause is separately addressed.
 
 ## Resolved browser decisions
 

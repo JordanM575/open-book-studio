@@ -1,6 +1,6 @@
 import { app, dialog, ipcMain, nativeImage, shell } from "electron";
 import type { BrowserWindow } from "electron";
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import {
@@ -27,7 +27,7 @@ import { imageIdSchema } from "@ai-book-studio/core/images/schema";
 import { ProviderError, connectionIdSchema, providerIdSchema } from "@ai-book-studio/core/providers/types";
 import { redact } from "@ai-book-studio/core/providers/redact";
 import { LibraryPortError } from "@ai-book-studio/core/library/errors";
-import { LegacyImportError } from "@ai-book-studio/core/legacy";
+import { LEGACY_EXPORT_MAX_BYTES, LegacyImportError } from "@ai-book-studio/core/legacy";
 import {
   importManuscriptInputSchema,
   type ImportSourcePick
@@ -50,7 +50,12 @@ import {
 } from "./export";
 import { ExportAttemptRegistry, type ExportTarget } from "./export-attempts";
 import { renderPdfInHiddenWindow } from "./pdf";
-import { importLegacyBackup } from "./legacy-import";
+import {
+  importLegacyBackup,
+  oversizedLegacyBackupMessage,
+  UNREADABLE_LEGACY_BACKUP_MESSAGE
+} from "./legacy-import";
+import { readBoundedSnapshot } from "./library/bounded-read";
 import { importLibraryArchiveToFolder, writeLibraryArchive } from "./library/archive";
 import { ArchiveError } from "@ai-book-studio/core/archive/errors";
 import { UsageStore } from "./usage";
@@ -447,8 +452,21 @@ export function registerIpc(
     const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
     const file = picked.filePaths[0];
     if (picked.canceled || !file) return null;
-    const raw = await readFile(file, "utf8");
-    return importLegacyBackup(studio.requireLibrary(), raw);
+    let bytes: Uint8Array;
+    try {
+      ({ bytes } = await readBoundedSnapshot(file, LEGACY_EXPORT_MAX_BYTES));
+    } catch (error) {
+      if (error instanceof LibraryPortError && error.code === "too-large") {
+        throw new LegacyImportError(oversizedLegacyBackupMessage(LEGACY_EXPORT_MAX_BYTES));
+      }
+      if (error instanceof LibraryPortError && error.code === "unsupported") {
+        // The helper's copy speaks of files inside a library; an externally
+        // picked backup gets the same plain refusal the pick produces today.
+        throw new LegacyImportError(UNREADABLE_LEGACY_BACKUP_MESSAGE);
+      }
+      throw error;
+    }
+    return importLegacyBackup(studio.requireLibrary(), Buffer.from(bytes).toString("utf8"));
   });
 
   handle(IPC.library.exportArchive, async () => {

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { IPC, type ManuscriptExportCancelResult, type ManuscriptExportReceipt, type Result, type StudioApi } from "@ai-book-studio/core/ipc";
@@ -8,6 +8,7 @@ import { agentMessageSchema } from "@ai-book-studio/core/agent/messages";
 import { PROVIDER_LIST } from "@ai-book-studio/core/providers/registry";
 import { DEFAULT_VOICE_PREFERENCES, type VoicePreferences } from "@ai-book-studio/core/providers/voice-preferences";
 import { ProviderError } from "@ai-book-studio/core/providers/types";
+import { LEGACY_EXPORT_MAX_BYTES } from "@ai-book-studio/core/legacy";
 import type { Chapter } from "@ai-book-studio/core/schema";
 import { DraftBuffer } from "../src/main/drafts";
 import { VoiceCancelRegistry } from "../src/main/voice-cancel-registry";
@@ -1586,6 +1587,41 @@ describe("library folders and archives", () => {
     expect(message).not.toMatch(/SyntaxError|JSON|Unexpected|token/);
     expect(await snapshot()).toEqual(before);
     expect(await library.listBooks()).toEqual([]);
+  });
+
+  test("an oversized backup file is refused by size before parsing and the library is untouched", async () => {
+    const { library } = await setup();
+    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
+    // A sparse file one byte over the limit: zero-filled, almost no disk use.
+    // The bounded reader's stat refuses before reading any content.
+    await writeFile(file, "");
+    await truncate(file, LEGACY_EXPORT_MAX_BYTES + 1);
+    expect((await stat(file)).size).toBe(LEGACY_EXPORT_MAX_BYTES + 1);
+
+    answers.open.push({ canceled: false, filePaths: [file] });
+    const result = await call(IPC.library.importLegacy);
+    expect(result.ok).toBe(false);
+    const message = result.ok ? "" : result.error.message;
+    expect(result.ok ? null : result.error.code).toBe("invalid");
+    // The size copy, not the parse copy the zero content would produce if read and parsed.
+    expect(message).toBe(
+      "This backup is larger than the 256 MiB import limit, so nothing was imported. Export a smaller backup from the old app (for example one book at a time), then choose the new file."
+    );
+    expect(await library.listBooks()).toEqual([]);
+  });
+
+  test("a small valid backup still imports through the bounded read", async () => {
+    const { library } = await setup();
+    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
+    await writeFile(file, `${JSON.stringify(legacyBackup, null, 2)}\n`);
+
+    answers.open.push({ canceled: false, filePaths: [file] });
+    const report = await data<{ imported: number; books: Array<{ title: string; chapters: number }> }>(
+      IPC.library.importLegacy
+    );
+    expect(report.imported).toBe(1);
+    expect(report.books).toEqual([expect.objectContaining({ title: "The Salt Road", chapters: 2 })]);
+    expect((await library.listBooks()).map((book) => book.title)).toEqual(["The Salt Road"]);
   });
 });
 

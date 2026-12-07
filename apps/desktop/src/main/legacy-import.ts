@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
+  LEGACY_EXPORT_MAX_BYTES,
   LegacyImportError,
   legacyImageSchema,
   parseLegacyExport,
@@ -292,6 +293,23 @@ export function mapLegacyManuscriptSettings(value: unknown, bookTitle: string): 
   return { settings, warnings };
 }
 
+/** Plain refusal for text that is not a readable backup, shared with the IPC handler. */
+export const UNREADABLE_LEGACY_BACKUP_MESSAGE =
+  "This file could not be read as a backup, so nothing was imported. It may be damaged or incomplete; export it again from the old app, then choose the new file.";
+
+/** The codebase's size rule: MiB at or above one mebibyte, bytes below it. */
+function sizeText(limit: number): string {
+  return limit >= 1024 * 1024 ? `${Math.round(limit / (1024 * 1024))} MiB` : `${limit} bytes`;
+}
+
+/**
+ * Plain refusal for a backup over the size limit, used by both the bounded
+ * file read and the pre-parse check so the author reads one message.
+ */
+export function oversizedLegacyBackupMessage(maxBytes: number): string {
+  return `This backup is larger than the ${sizeText(maxBytes)} import limit, so nothing was imported. Export a smaller backup from the old app (for example one book at a time), then choose the new file.`;
+}
+
 /**
  * The export as the old app wrote it. The import dialog hands over the file's text; a caller that
  * already holds the parsed export passes it as it is. Text that does not parse is refused in plain
@@ -302,13 +320,30 @@ function exportFrom(raw: unknown): unknown {
   try {
     return JSON.parse(raw);
   } catch {
-    throw new LegacyImportError(
-      "This file could not be read as a backup, so nothing was imported. It may be damaged or incomplete; export it again from the old app, then choose the new file."
-    );
+    throw new LegacyImportError(UNREADABLE_LEGACY_BACKUP_MESSAGE);
   }
 }
 
-export async function importLegacyBackup(library: Library, raw: unknown): Promise<LegacyImportReport> {
+export interface ImportLegacyBackupOptions {
+  /**
+   * Test seam for the size limit. Production callers use the default; tests
+   * inject a small limit to exercise the boundary without allocating 256 MiB.
+   */
+  maxBytes?: number;
+}
+
+export async function importLegacyBackup(
+  library: Library,
+  raw: unknown,
+  options?: ImportLegacyBackupOptions
+): Promise<LegacyImportReport> {
+  const limit = options?.maxBytes ?? LEGACY_EXPORT_MAX_BYTES;
+  if (!Number.isSafeInteger(limit) || limit < 0) {
+    throw new TypeError("Expected maxBytes to be a non-negative safe integer.");
+  }
+  if (typeof raw === "string" && Buffer.byteLength(raw, "utf8") > limit) {
+    throw new LegacyImportError(oversizedLegacyBackupMessage(limit));
+  }
   const exported = exportFrom(raw);
   const parsed = parseLegacyExport(exported);
   const unsupported = unsupportedLegacyData(exported);

@@ -3,8 +3,13 @@ import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseChapterFile } from "@ai-book-studio/core/markdown";
+import { LEGACY_EXPORT_MAX_BYTES, LegacyImportError } from "@ai-book-studio/core/legacy";
 import { Library } from "../src/main/library/store";
-import { importLegacyBackup, mapLegacyManuscriptSettings } from "../src/main/legacy-import";
+import {
+  importLegacyBackup,
+  mapLegacyManuscriptSettings,
+  oversizedLegacyBackupMessage
+} from "../src/main/legacy-import";
 
 const cleanups: string[] = [];
 
@@ -107,6 +112,34 @@ function chapterBodyBytes(raw: string): string {
     throw new Error("chapter file has no single front-matter closing fence");
   }
   return raw.slice(first + separator.length);
+}
+
+/**
+ * A minimal valid backup serialized to exactly totalBytes UTF-8 bytes, by
+ * padding one description field. The pad character must encode to one byte
+ * per character for the arithmetic to hold; multibyte cases build their own
+ * padding and assert both lengths explicitly.
+ */
+function sizedBackupString(totalBytes: number, padChar = "a"): string {
+  const prefix = '{"app":"moms-ai-book-studio","version":1,"books":[{"title":"Sized Book","description":"';
+  const suffix = '","manuscript":"A new shore."}]}';
+  const padLength = totalBytes - prefix.length - suffix.length;
+  if (padLength < 0) throw new Error("sized backup is smaller than its envelope");
+  return `${prefix}${padChar.repeat(padLength)}${suffix}`;
+}
+
+/** Every file under a root as [relative path, bytes], for unchanged-inventory assertions. */
+async function inventory(root: string): Promise<Array<[string, string]>> {
+  const entries: Array<[string, string]> = [];
+  async function walk(dir: string): Promise<void> {
+    for (const entry of (await readdir(dir)).sort()) {
+      const full = join(dir, entry);
+      if ((await stat(full)).isDirectory()) await walk(full);
+      else entries.push([full.slice(root.length + 1), await readFile(full, "utf8")]);
+    }
+  }
+  await walk(root);
+  return entries;
 }
 
 describe("legacy import", () => {
@@ -862,5 +895,141 @@ describe("legacy import", () => {
       const raw = await chapterFileBytes(library, summaries[0]!.id, chapter.path);
       expect(raw).not.toContain("\uFFFD");
     }
+  });
+
+  describe("oversized backup refusal", () => {
+    test("an oversized string backup is refused before parsing with the size copy", async () => {
+      const library = await fixture();
+      // Otherwise valid JSON that imports normally: the refusal is by size alone.
+      const raw = JSON.stringify(backup());
+      const limit = 64;
+      expect(Buffer.byteLength(raw, "utf8")).toBeGreaterThan(limit);
+      const before = await inventory(library.root);
+
+      const failure = await importLegacyBackup(library, raw, { maxBytes: limit }).then(
+        () => null,
+        (error: unknown) => error
+      );
+      expect(failure).toBeInstanceOf(LegacyImportError);
+      expect((failure as LegacyImportError).message).toBe(oversizedLegacyBackupMessage(limit));
+
+      expect(await library.listBooks()).toEqual([]);
+      expect(await inventory(library.root)).toEqual(before);
+    });
+
+    test("exactly at the limit imports; one byte over refuses", async () => {
+      const library = await fixture();
+      const limit = 512;
+      const exact = sizedBackupString(limit);
+      expect(Buffer.byteLength(exact, "utf8")).toBe(limit);
+
+      const report = await importLegacyBackup(library, exact, { maxBytes: limit });
+      expect(report.imported).toBe(1);
+      expect(report.books).toEqual([
+        expect.objectContaining({ title: "Sized Book", chapters: 1 })
+      ]);
+
+      const over = sizedBackupString(limit + 1);
+      expect(Buffer.byteLength(over, "utf8")).toBe(limit + 1);
+      const failure = await importLegacyBackup(library, over, { maxBytes: limit }).then(
+        () => null,
+        (error: unknown) => error
+      );
+      expect(failure).toBeInstanceOf(LegacyImportError);
+      expect((failure as LegacyImportError).message).toBe(oversizedLegacyBackupMessage(limit));
+    });
+
+    test("the limit counts UTF-8 bytes, not UTF-16 length", async () => {
+      const library = await fixture();
+      const limit = 300;
+      const prefix = '{"app":"moms-ai-book-studio","version":1,"books":[{"title":"Sized Book","description":"';
+      const suffix = '","manuscript":"A new shore."}]}';
+      // é is one UTF-16 unit and two UTF-8 bytes: the multibyte string stays
+      // under the limit in length while its bytes run over it.
+      const padChars = limit - prefix.length - suffix.length - 10;
+      const multibyte = `${prefix}${"é".repeat(padChars)}${suffix}`;
+      expect(multibyte.length).toBeLessThan(limit);
+      expect(Buffer.byteLength(multibyte, "utf8")).toBeGreaterThan(limit);
+
+      const failure = await importLegacyBackup(library, multibyte, { maxBytes: limit }).then(
+        () => null,
+        (error: unknown) => error
+      );
+      expect(failure).toBeInstanceOf(LegacyImportError);
+      expect((failure as LegacyImportError).message).toBe(oversizedLegacyBackupMessage(limit));
+
+      // The same length in ASCII is the same number of bytes and sits under
+      // the limit: it imports.
+      const ascii = sizedBackupString(multibyte.length);
+      expect(ascii.length).toBe(multibyte.length);
+      const report = await importLegacyBackup(library, ascii, { maxBytes: limit });
+      expect(report.imported).toBe(1);
+    });
+
+    test("the default limit is 256 MiB and applies when no override is passed", async () => {
+      expect(LEGACY_EXPORT_MAX_BYTES).toBe(256 * 1024 * 1024);
+      const library = await fixture();
+      const raw = JSON.stringify(backup());
+      expect(Buffer.byteLength(raw, "utf8")).toBeGreaterThan(100);
+      expect(Buffer.byteLength(raw, "utf8")).toBeLessThan(LEGACY_EXPORT_MAX_BYTES);
+
+      const refused = await importLegacyBackup(library, raw, { maxBytes: 100 }).then(
+        () => null,
+        (error: unknown) => error
+      );
+      expect(refused).toBeInstanceOf(LegacyImportError);
+
+      const report = await importLegacyBackup(library, raw);
+      expect(report.imported).toBe(1);
+    });
+
+    test("an already-parsed backup is not size-checked", async () => {
+      const library = await fixture();
+      // The bytes are already in memory by the caller's choice; there is no
+      // faithful byte count to check, so even a one-byte limit does not apply.
+      const report = await importLegacyBackup(library, backup(), { maxBytes: 1 });
+      expect(report.imported).toBe(1);
+    });
+
+    test("a small damaged backup keeps the parse refusal; oversized and damaged gets the size copy", async () => {
+      const library = await fixture();
+      const damaged = JSON.stringify(backup()).slice(0, 120);
+      const small = await importLegacyBackup(library, damaged).then(
+        () => null,
+        (error: unknown) => error
+      );
+      expect(small).toBeInstanceOf(LegacyImportError);
+      expect((small as LegacyImportError).message).toBe(
+        "This file could not be read as a backup, so nothing was imported. It may be damaged or incomplete; export it again from the old app, then choose the new file."
+      );
+
+      // Oversized and malformed: the size check runs before parsing, so the
+      // author reads the size copy, never the parser's refusal.
+      const limit = 64;
+      const both = `${damaged}${"!".repeat(limit)}`;
+      expect(Buffer.byteLength(both, "utf8")).toBeGreaterThan(limit);
+      const failure = await importLegacyBackup(library, both, { maxBytes: limit }).then(
+        () => null,
+        (error: unknown) => error
+      );
+      expect(failure).toBeInstanceOf(LegacyImportError);
+      expect((failure as LegacyImportError).message).toBe(oversizedLegacyBackupMessage(limit));
+      expect(await library.listBooks()).toEqual([]);
+    });
+
+    test("an invalid size override throws TypeError before any library call", async () => {
+      for (const maxBytes of [Number.NaN, -1, 1.5]) {
+        const untouched = new Proxy({} as Library, {
+          get() {
+            throw new Error("the library must not be touched before the override is validated");
+          }
+        });
+        const failure = await importLegacyBackup(untouched, "{}", { maxBytes }).then(
+          () => null,
+          (error: unknown) => error
+        );
+        expect(failure).toBeInstanceOf(TypeError);
+      }
+    });
   });
 });
