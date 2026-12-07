@@ -1032,4 +1032,68 @@ describe("legacy import", () => {
       }
     });
   });
+
+  test("imports the valid book past a damaged second book and warns first", async () => {
+    const library = await fixture();
+    const firstExport = backup({ manuscriptSettings: { bodyFont: "Georgia", unknownKnob: true } });
+    const input = {
+      ...firstExport,
+      books: [...firstExport.books, { title: "The Sunken Bell", genres: "not an array" }]
+    };
+    const report = await importLegacyBackup(library, input);
+
+    expect(report.imported).toBe(1);
+    expect(report.books[0]?.title).toBe("The Salt Road");
+    expect(report.warnings).toEqual([
+      "“The Sunken Bell” was damaged and was not imported.",
+      "“The Salt Road” had extra manuscript settings (unknownKnob) that were not carried across."
+    ]);
+
+    const summaries = await library.listBooks();
+    expect(summaries.map((summary) => summary.title)).toEqual(["The Salt Road"]);
+    const detail = await library.readBook(summaries[0]!.id);
+    expect(detail.chapters.map((chapter) => chapter.title)).toEqual(["The Door", "The Gate"]);
+  });
+
+  test("imports only the valid chapters past a damaged scene and names it", async () => {
+    const library = await fixture();
+    const report = await importLegacyBackup(
+      library,
+      backup({
+        scenes: [
+          { title: "The Door", draftContent: "The hall was cold." },
+          { title: "The Storm", draftContent: 42 },
+          { title: "The Gate", draftContent: "Morning came slowly." }
+        ]
+      })
+    );
+
+    expect(report.imported).toBe(1);
+    expect(report.books[0]?.chapters).toBe(2);
+    expect(report.warnings).toEqual([
+      "“The Storm” in “The Salt Road” was damaged and was not imported."
+    ]);
+
+    const summaries = await library.listBooks();
+    const detail = await library.readBook(summaries[0]!.id);
+    expect(detail.chapters.map((chapter) => chapter.title)).toEqual(["The Door", "The Gate"]);
+    expect(detail.chapters).toHaveLength(report.books[0]!.chapters);
+  });
+
+  test("refuses an all-damaged backup with nothing written", async () => {
+    const library = await fixture();
+    const failure = await importLegacyBackup(library, {
+      app: "moms-ai-book-studio",
+      version: 1,
+      books: [{ title: "" }, { title: "The Sunken Bell", genres: 7 }]
+    }).then(
+      () => null,
+      (error: unknown) => error
+    );
+    expect(failure).toBeInstanceOf(LegacyImportError);
+    expect((failure as LegacyImportError).message).toBe(
+      "Every book in this backup is damaged, so nothing was imported."
+    );
+    expect(await library.listBooks()).toEqual([]);
+  });
 });

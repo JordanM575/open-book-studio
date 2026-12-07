@@ -107,8 +107,27 @@ export type LegacyImage = z.infer<typeof legacyImageSchema>;
 export type LegacyImagePage = z.infer<typeof legacyImagePageSchema>;
 export type LegacyManuscriptSettings = z.infer<typeof manuscriptSettingsSchema>;
 
+/**
+ * One book or chapter the parser passed over because it was damaged. Indices
+ * are zero-based positions in the source arrays; `title` is carried only when
+ * the raw candidate is a plain record with a non-empty string title, so the
+ * author can recognise the skip. `field` names schema path segments only,
+ * never source values.
+ */
+export type LegacySkippedItem =
+  | { kind: "book"; index: number; title?: string; field: string }
+  | {
+      kind: "scene";
+      bookIndex: number;
+      bookTitle: string;
+      sceneIndex: number;
+      title?: string;
+      field: string;
+    };
+
 export interface LegacyExport {
   books: LegacyBook[];
+  skipped: LegacySkippedItem[];
   imageMap?: Record<string, unknown>;
   exportedAt?: string;
 }
@@ -146,9 +165,27 @@ function assertExportIdentity(payload: Record<string, unknown>): void {
   }
 }
 
+/** A source title the author can recognise, read only from a plain record. */
+function sourceTitle(value: unknown): string | undefined {
+  const record = asRecord(value);
+  const title = record?.title;
+  return typeof title === "string" && title.length > 0 ? title : undefined;
+}
+
+/** The first Zod issue path of a failed parse, joined — never a field value. */
+function issueField(error: z.ZodError): string {
+  return error.issues[0]?.path.join(".") || "unknown field";
+}
+
 /**
  * Accept the shapes the old app exported: a wrapped library, a bare library
  * state, or a single book object.
+ *
+ * A damaged book or chapter is passed over and recorded in `skipped` while the
+ * valid remainder still parses (FR-031). When the damage is not scene-local —
+ * the candidate still fails with `scenes` removed — the whole book is skipped;
+ * a book skip's field then comes from the scenes-removed parse, which names
+ * the decisive field rather than the first scene issue of the full parse.
  */
 export function parseLegacyExport(raw: unknown): LegacyExport {
   if (typeof raw !== "object" || raw === null) {
@@ -163,22 +200,79 @@ export function parseLegacyExport(raw: unknown): LegacyExport {
   }
 
   const books: LegacyBook[] = [];
+  const skipped: LegacySkippedItem[] = [];
   candidates.forEach((candidate, index) => {
     const parsed = bookSchema.safeParse(candidate);
-    if (!parsed.success) {
-      const detail = parsed.error.issues[0];
-      throw new LegacyImportError(
-        `Book ${index + 1} is damaged: ${detail?.path.join(".") || "unknown field"} ${detail?.message ?? "is invalid"}.`
-      );
+    if (parsed.success) {
+      books.push(parsed.data);
+      return;
     }
-    books.push(parsed.data);
+    const record = asRecord(candidate);
+    if (!record) {
+      skipped.push({ kind: "book", index, field: issueField(parsed.error) });
+      return;
+    }
+    // The scenes-removed copy is a fresh object; the input is never mutated.
+    const withoutScenes: Record<string, unknown> = { ...record };
+    delete withoutScenes.scenes;
+    const scenesRemoved = bookSchema.safeParse(withoutScenes);
+    if (!scenesRemoved.success) {
+      const title = sourceTitle(candidate);
+      skipped.push({
+        kind: "book",
+        index,
+        ...(title !== undefined ? { title } : {}),
+        field: issueField(scenesRemoved.error)
+      });
+      return;
+    }
+    const sourceScenes = record.scenes;
+    if (sourceScenes === null) {
+      // Null marks emptiness, not damage: the book imports with no scenes.
+      books.push(scenesRemoved.data);
+      return;
+    }
+    if (!Array.isArray(sourceScenes)) {
+      const title = sourceTitle(candidate);
+      skipped.push({
+        kind: "book",
+        index,
+        ...(title !== undefined ? { title } : {}),
+        field: issueField(parsed.error)
+      });
+      return;
+    }
+    const scenes: LegacyScene[] = [];
+    sourceScenes.forEach((scene, sceneIndex) => {
+      const sceneParsed = sceneSchema.safeParse(scene);
+      if (sceneParsed.success) {
+        scenes.push(sceneParsed.data);
+        return;
+      }
+      const title = sourceTitle(scene);
+      skipped.push({
+        kind: "scene",
+        bookIndex: index,
+        bookTitle: scenesRemoved.data.title,
+        sceneIndex,
+        ...(title !== undefined ? { title } : {}),
+        field: issueField(sceneParsed.error)
+      });
+    });
+    books.push({ ...scenesRemoved.data, scenes });
   });
 
-  if (books.length === 0) throw new LegacyImportError("This backup does not contain any books.");
+  if (books.length === 0) {
+    if (skipped.length > 0) {
+      throw new LegacyImportError("Every book in this backup is damaged, so nothing was imported.");
+    }
+    throw new LegacyImportError("This backup does not contain any books.");
+  }
 
   const imageMap = payload.imageMap;
   return {
     books,
+    skipped,
     ...(typeof payload.exportedAt === "string" ? { exportedAt: payload.exportedAt } : {}),
     ...(typeof imageMap === "object" && imageMap !== null && !Array.isArray(imageMap)
       ? { imageMap: imageMap as Record<string, unknown> }

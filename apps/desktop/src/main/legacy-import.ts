@@ -18,7 +18,8 @@ import {
   unsupportedLegacyData,
   type LegacyBook,
   type LegacyImagePage,
-  type LegacyImportReport
+  type LegacyImportReport,
+  type LegacySkippedItem
 } from "@ai-book-studio/core/legacy";
 import { inspectImage } from "@ai-book-studio/core/images";
 import { migrationsPath } from "@ai-book-studio/core/library/paths";
@@ -332,6 +333,18 @@ export interface ImportLegacyBackupOptions {
   maxBytes?: number;
 }
 
+/** One skipped book or chapter in the author's own words (FR-031). */
+function skipWarning(skip: LegacySkippedItem): string {
+  if (skip.kind === "book") {
+    return skip.title !== undefined
+      ? `“${skip.title}” was damaged and was not imported.`
+      : `Book ${skip.index + 1} was damaged and was not imported.`;
+  }
+  return skip.title !== undefined
+    ? `“${skip.title}” in “${skip.bookTitle}” was damaged and was not imported.`
+    : `A chapter in “${skip.bookTitle}” was damaged and was not imported.`;
+}
+
 export async function importLegacyBackup(
   library: Library,
   raw: unknown,
@@ -350,6 +363,9 @@ export async function importLegacyBackup(
   const books: LegacyImportReport["books"] = [];
   const recognised: LegacyImportReport["recognised"] = [];
   const warnings: string[] = [];
+  for (const skip of parsed.skipped) {
+    warnings.push(skipWarning(skip));
+  }
 
   const record = await readMigrationRecord(library);
   if (record.unreadable) {
