@@ -20,7 +20,7 @@ and words a close or quit could not save until the author restores or discards t
       conflicts/               versions kept when two writers disagreed
       threads/                 agent conversations, one JSON file per thread
       checkpoints/             reserved for draft checkpoints
-      legacy/                  legacy import archives (conversation.json)
+      legacy/                  legacy import archives (conversation.json, earlier-manuscript.md)
       .studio/
         checkpoints/           undo points, one JSON file per agent turn
   .studio/
@@ -1819,16 +1819,24 @@ same-byte attempt. Journal notes remain best effort: a failed intent/post-write 
 and failed reconciliation can leave the recovery intent. No author-file retry, cross-process CAS or
 cross-file transaction is implied.
 
-## Legacy conversation archive
+## Legacy import archives
 
-`books/<bookId>/legacy/` is the legacy importer's archive area inside a book folder. Today it holds
-one file, `conversation.json`: the earlier studio's conversation for that book, written once by the
+`books/<bookId>/legacy/` is the legacy importer's archive area inside a book folder. It holds
+`conversation.json`: the earlier studio's conversation for that book, written once by the
 importer in a provenance envelope (`schemaVersion`, `kind: "legacy-conversation-archive"`,
 `archivedAt`, `source`, `bookTitle`, `conversation`) and never edited afterwards. The archive is a
 record, never agent history: no studio code replays it into a thread, and `threads/` is never its
 home. It travels with the book folder through copies, archives, trash and restore like any other
-book file. The `legacy/` directory itself stays reserved for future importer archives; other slices
-choose their own file names there.
+book file.
+
+It also holds `earlier-manuscript.md`: the earlier whole-book text from a backup that also carried
+scenes, written once verbatim by the importer — the exact backup string, with no envelope — and
+never edited afterwards. It is never a chapter: chapters live only under `chapters/`, and no reader
+scans `legacy/` for chapters. When the archive write fails, the text falls back to an "Earlier
+manuscript" chapter so the prose still lands inside the library. Books imported before the archive
+existed keep their extra chapter on re-run and gain no archive; a book whose archive write failed
+keeps its fallback chapter and the archive is not retried. The `legacy/` directory itself stays
+reserved for future importer archives; other slices choose their own file names there.
 
 ## Migration record
 

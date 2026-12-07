@@ -22,7 +22,11 @@ import {
   type LegacySkippedItem
 } from "@ai-book-studio/core/legacy";
 import { inspectImage } from "@ai-book-studio/core/images";
-import { legacyConversationArchivePath, migrationsPath } from "@ai-book-studio/core/library/paths";
+import {
+  legacyConversationArchivePath,
+  legacyManuscriptArchivePath,
+  migrationsPath
+} from "@ai-book-studio/core/library/paths";
 import type { Library } from "./library/store";
 import { writeFileAtomic } from "./library/atomic";
 import { newId } from "./library/paths";
@@ -494,9 +498,27 @@ export async function importLegacyBackup(
         await library.createChapter(created.id, { title: "Manuscript", content: manuscript });
         chapterCount = 1;
       } else if (chapterCount > 0 && manuscript) {
-        await library.createChapter(created.id, { title: "Earlier manuscript", content: manuscript });
-        chapterCount += 1;
-        warnings.push(`“${legacy.title}” kept an earlier whole-book manuscript as an extra chapter.`);
+        // The earlier text is prose, so the archive keeps it verbatim — the
+        // exact backup string, untrimmed — beside the service in the fresh book
+        // folder, then noted as this device's own write so a baselined library
+        // stays drift-clean. A local failure falls back to the extra chapter so
+        // the prose still lands inside the library; it never fails the book.
+        try {
+          const archiveSegments = legacyManuscriptArchivePath(created.id);
+          const archiveFsPath = join(library.root, ...archiveSegments);
+          await mkdir(dirname(archiveFsPath), { recursive: true });
+          await writeFileAtomic(archiveFsPath, text(legacy.manuscript));
+          await noteOwn(library, { written: [archiveSegments.join("/")] });
+          warnings.push(
+            `“${legacy.title}” kept its earlier whole-book manuscript as a read-only archive in the book folder.`
+          );
+        } catch (error) {
+          await library.createChapter(created.id, { title: "Earlier manuscript", content: manuscript });
+          chapterCount += 1;
+          warnings.push(
+            `“${legacy.title}” kept an earlier whole-book manuscript as an extra chapter because its archive could not be written: ${error instanceof Error ? error.message : "unknown error"}`
+          );
+        }
       }
 
       if (chapterCount === 0) {

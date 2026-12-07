@@ -51,6 +51,9 @@ export const checkpointsPath = (bookId: string): LibraryPath =>
 /** Read-only archive of the earlier studio's conversation for an imported book, written once by the importer. */
 export const legacyConversationArchivePath = (bookId: string): LibraryPath =>
   toLibraryPath([LIBRARY_DIRS.books, bookId, LIBRARY_DIRS.legacy, "conversation.json"]);
+/** Read-only archive of the earlier studio's whole-book manuscript for an imported book, written once by the importer. */
+export const legacyManuscriptArchivePath = (bookId: string): LibraryPath =>
+  toLibraryPath([LIBRARY_DIRS.books, bookId, LIBRARY_DIRS.legacy, "earlier-manuscript.md"]);
 /** Device-local sync baselines; never exported in the portable archive. */
 /**
  * Unpublished import staging. A staged book becomes visible only when the whole

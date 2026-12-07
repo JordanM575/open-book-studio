@@ -175,6 +175,17 @@ async function readArchive(library: Library, bookId: string): Promise<Record<str
   return JSON.parse(raw) as Record<string, unknown>;
 }
 
+/**
+ * An earlier whole-book manuscript with leading/trailing whitespace and CRLF,
+ * so a byte-identical archive read-back proves the write was verbatim.
+ */
+const EARLIER_MANUSCRIPT = "  An older draft of the crossing.\r\nMara waited by the gate.  \r\n";
+
+/** The exact bytes of the manuscript archive for a book, failing when the file is absent. */
+async function readManuscriptArchive(library: Library, bookId: string): Promise<string> {
+  return readFile(join(library.root, "books", bookId, "legacy", "earlier-manuscript.md"), "utf8");
+}
+
 /** The thread names for a book, tolerating the folder never having been created. */
 async function threadNames(library: Library, bookId: string): Promise<string[]> {
   try {
@@ -419,15 +430,18 @@ describe("legacy import", () => {
     expect(detail.chapters[0]?.content.trim()).toBe("One long draft.");
   });
 
-  test("keeps an earlier manuscript when scenes exist", async () => {
+  test("archives an earlier manuscript in the book folder when scenes exist", async () => {
     const library = await fixture();
-    const report = await importLegacyBackup(library, backup({ manuscript: "An older draft." }));
+    const report = await importLegacyBackup(library, backup({ manuscript: EARLIER_MANUSCRIPT }));
 
-    expect(report.books[0]?.chapters).toBe(3);
-    expect(report.warnings.join(" ")).toContain("earlier whole-book manuscript");
+    expect(report.books[0]?.chapters).toBe(2);
+    expect(report.warnings).toEqual([
+      "“The Salt Road” kept its earlier whole-book manuscript as a read-only archive in the book folder."
+    ]);
     const summary = (await library.listBooks())[0];
     const detail = await library.readBook(summary!.id);
-    expect(detail.chapters.at(-1)?.title).toBe("Earlier manuscript");
+    expect(detail.chapters.map((chapter) => chapter.title)).toEqual(["The Door", "The Gate"]);
+    expect(await readManuscriptArchive(library, summary!.id)).toBe(EARLIER_MANUSCRIPT);
   });
 
   test("accepts a bare library state and rejects another app", async () => {
@@ -1353,6 +1367,126 @@ describe("legacy import", () => {
       expect(report.warnings).toEqual([]);
       const bookId = (await library.listBooks())[0]!.id;
       expect(await readdir(join(library.root, "books", bookId))).not.toContain("legacy");
+    });
+  });
+
+  describe("manuscript archive", () => {
+    test("the manuscript archive is not a chapter and not agent data", async () => {
+      const library = await fixture();
+      const report = await importLegacyBackup(library, backup({ manuscript: EARLIER_MANUSCRIPT }));
+      expect(report.books[0]?.chapters).toBe(2);
+
+      const summary = (await library.listBooks())[0];
+      expect(summary?.chapterCount).toBe(2);
+      expect(summary?.wordCount).toBe(7);
+      const detail = await library.readBook(summary!.id);
+      expect(detail.chapters.map((chapter) => chapter.title)).toEqual(["The Door", "The Gate"]);
+      expect(detail.chapters.map((chapter) => chapter.wordCount)).toEqual([4, 3]);
+      expect(await threadNames(library, summary!.id)).toEqual([]);
+    });
+
+    test("a manuscript-only backup writes no manuscript archive", async () => {
+      const library = await fixture();
+      const report = await importLegacyBackup(library, {
+        app: "moms-ai-book-studio",
+        version: 1,
+        books: [{ title: "Notes", manuscript: "One long draft." }]
+      });
+
+      expect(report.books[0]?.chapters).toBe(1);
+      const summary = (await library.listBooks())[0];
+      const detail = await library.readBook(summary!.id);
+      expect(detail.chapters.map((chapter) => chapter.title)).toEqual(["Manuscript"]);
+      expect(await readdir(join(library.root, "books", summary!.id))).not.toContain("legacy");
+    });
+
+    test("a book whose scenes were all damaged keeps its manuscript as one chapter", async () => {
+      const library = await fixture();
+      const report = await importLegacyBackup(
+        library,
+        backup({
+          manuscript: "The surviving draft.",
+          scenes: [{ title: "The Storm", draftContent: 42 }]
+        })
+      );
+
+      expect(report.imported).toBe(1);
+      expect(report.books[0]?.chapters).toBe(1);
+      expect(report.warnings).toEqual([
+        "“The Storm” in “The Salt Road” was damaged and was not imported."
+      ]);
+      const summary = (await library.listBooks())[0];
+      const detail = await library.readBook(summary!.id);
+      expect(detail.chapters.map((chapter) => chapter.title)).toEqual(["Manuscript"]);
+      expect(await readdir(join(library.root, "books", summary!.id))).not.toContain("legacy");
+    });
+
+    test("a whitespace-only manuscript with scenes archives nothing", async () => {
+      const library = await fixture();
+      const report = await importLegacyBackup(library, backup({ manuscript: "  \t \r\n  " }));
+
+      expect(report.books[0]?.chapters).toBe(2);
+      expect(report.warnings).toEqual([]);
+      const summary = (await library.listBooks())[0];
+      const detail = await library.readBook(summary!.id);
+      expect(detail.chapters.map((chapter) => chapter.title)).toEqual(["The Door", "The Gate"]);
+      expect(await readdir(join(library.root, "books", summary!.id))).not.toContain("legacy");
+    });
+
+    test("re-importing a manuscript backup recognises the book and changes no bytes", async () => {
+      const library = await fixture();
+      const exported = backup({ manuscript: EARLIER_MANUSCRIPT });
+      const first = await importLegacyBackup(library, exported);
+      expect(first.imported).toBe(1);
+      expect(first.warnings).toHaveLength(1);
+
+      const before = await inventory(library.root);
+      const second = await importLegacyBackup(library, exported);
+      expect(second.imported).toBe(0);
+      expect(second.recognised.map((entry) => entry.title)).toEqual(["The Salt Road"]);
+      expect(second.warnings).toEqual([]);
+      expect(await inventory(library.root)).toEqual(before);
+    });
+
+    test("a manuscript import into a baselined library leaves the drift review clean", async () => {
+      const library = await fixture();
+      expect(await library.establishBaseline()).toBe(true);
+
+      const report = await importLegacyBackup(library, backup({ manuscript: EARLIER_MANUSCRIPT }));
+      expect(report.imported).toBe(1);
+      const bookId = (await library.listBooks())[0]!.id;
+      expect(await readdir(join(library.root, "books", bookId, "legacy"))).toEqual(["earlier-manuscript.md"]);
+
+      const clean = await library.checkDrift();
+      expect(listed(clean)).toEqual([]);
+      expect(clean.clean).toBe(true);
+
+      await writeFile(join(library.root, "books", bookId, "stray.txt"), "words from elsewhere\n");
+      const flagged = await library.checkDrift();
+      expect(listed(flagged)).toEqual([["new-remote", `books/${bookId}/stray.txt`]]);
+    });
+
+    test("scenes, a manuscript and a conversation produce both archives side by side", async () => {
+      const library = await fixture();
+      const conversation = { messages: ["Earlier words."] };
+      const report = await importLegacyBackup(
+        library,
+        backup({ manuscript: EARLIER_MANUSCRIPT, chatState: conversation })
+      );
+
+      expect(report.imported).toBe(1);
+      expect(report.warnings).toEqual([
+        "“The Salt Road” kept its earlier whole-book manuscript as a read-only archive in the book folder.",
+        "“The Salt Road” kept its old conversation as a read-only archive in the book folder. It was not added to agent history."
+      ]);
+
+      const bookId = (await library.listBooks())[0]!.id;
+      expect((await readdir(join(library.root, "books", bookId, "legacy"))).sort()).toEqual([
+        "conversation.json",
+        "earlier-manuscript.md"
+      ]);
+      expect(await readManuscriptArchive(library, bookId)).toBe(EARLIER_MANUSCRIPT);
+      expect((await readArchive(library, bookId)).conversation).toEqual(conversation);
     });
   });
 });
