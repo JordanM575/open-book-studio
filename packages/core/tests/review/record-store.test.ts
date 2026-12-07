@@ -8,8 +8,8 @@ import { ReviewRecordError } from "../../src/review/record-error";
 import { decodeReviewRecord, encodeReviewRecord, type CampaignDraft } from "../../src/review/record-format";
 import { REVIEW_RECORD_BYTES } from "../../src/review/record-json";
 import {
-  ReviewRecordStore, campaignPath, dispositionPath, profilePath, reportPath, reviewTrashGroupPath,
-  reviewTrashPath
+  ReviewRecordStore, campaignPath, campaignsPath, dispositionPath, profilePath, profilesPath, reportPath,
+  reviewTrashGroupPath, reviewTrashPath
 } from "../../src/review/record-store";
 import { builtinReaderProfile, editReaderProfile } from "../../src/review/profiles";
 import {
@@ -27,6 +27,54 @@ function storeSource(): string {
 
 function reviewSource(name: string): string {
   return readFileSync(new URL(`../../src/review/${name}`, import.meta.url), "utf8");
+}
+
+/** The same synthetic campaign shape the checked-revision test saves, bound to a saved report. */
+async function campaignDraftFor(bookId: string, reportHash: string): Promise<CampaignDraft> {
+  const alpha = await builtinReaderProfile("alpha");
+  const planned = [{ start: citationFor(bookId).start, end: citationFor(bookId).end }];
+  return {
+    status: "incomplete",
+    profile: { id: alpha.id, version: alpha.version, digest: alpha.digest },
+    sources: [
+      {
+        sourceId: "source-1",
+        bookId,
+        chapterId: "ch_123456",
+        title: "Synthetic chapter",
+        position: 1,
+        version: 3,
+        hash: "a".repeat(64),
+        planned
+      }
+    ],
+    stages: [
+      {
+        stageId: "stage-1",
+        kind: "range",
+        sourceIds: ["source-1"],
+        planned,
+        status: "completed",
+        report: { runId, hash: reportHash },
+        at: afterRun
+      }
+    ],
+    synthesis: [],
+    plannedAt: stamp,
+    sourceBytes: 40
+  };
+}
+
+async function rejectsWithCode(promise: Promise<unknown>, code: ReviewRecordError["code"]): Promise<void> {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(ReviewRecordError);
+    if (!(error instanceof ReviewRecordError)) throw error;
+    expect(error.code).toBe(code);
+    return;
+  }
+  throw new Error(`Expected a ${code} refusal`);
 }
 
 describe("checked review record store", () => {
@@ -557,6 +605,230 @@ describe("checked review record store", () => {
     await library.reviewRecords.createReport(book.id, run);
     expect(decoder.decode((await port.readFile(bookFilePath(book.id)))?.bytes)).toBe(before);
     expect((await port.listDirectory(reviewTrashPath(book.id))).length).toBe(0);
+  });
+
+  test("profile trash restores byte-identical with the pre-trash hash and archive path (039 T015 P1)", async () => {
+    const { library, book, port } = await makeBook();
+    const profile = await authorProfile();
+    const saved = await library.reviewRecords.saveProfile(book.id, profile, { kind: "absent" });
+    expect(saved.status).toBe("saved");
+    const before = await port.readFile(profilePath(book.id, profile.id));
+    if (!before) throw new Error("Expected the saved profile");
+    const beforeHash = createHash("sha256").update(before.bytes).digest("hex");
+    expect(before.sha256).toBe(beforeHash);
+    const trashed = await library.reviewRecords.trashProfile(book.id, profile.id);
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected profile trash");
+    expect(await port.readFile(profilePath(book.id, profile.id))).toBeNull();
+    const trashSlot = toLibraryFilePath([...trashed.trashedAt.split("/"), "profiles", `${profile.id}.json`]);
+    expect((await port.readFile(trashSlot))?.bytes).toEqual(before.bytes);
+    const restored = await library.reviewRecords.restoreProfile(book.id, profile.id, trashed.trashedAt);
+    expect(restored.hash).toBe(before.sha256);
+    expect(restored.hash).toBe(beforeHash);
+    expect(restored.files).toEqual([profilePath(book.id, profile.id).join("/")]);
+    expect((await port.readFile(profilePath(book.id, profile.id)))?.bytes).toEqual(before.bytes);
+    expect((await library.reviewRecords.readProfile(book.id, profile.id))?.hash).toBe(beforeHash);
+    expect(await port.readFile(trashSlot)).toBeNull();
+  });
+
+  test("campaign trash restores byte-identical with the pre-trash hash and archive path (039 T015 P2)", async () => {
+    const { library, book, port } = await makeBook();
+    const created = await library.reviewRecords.createReport(book.id, await readerRun(book.id));
+    const saved = await library.reviewRecords.saveCampaign(
+      book.id,
+      "campaign-1",
+      await campaignDraftFor(book.id, created.report.hash),
+      { kind: "absent" }
+    );
+    expect(saved.status).toBe("saved");
+    const before = await port.readFile(campaignPath(book.id, "campaign-1"));
+    if (!before) throw new Error("Expected the saved campaign");
+    const beforeHash = createHash("sha256").update(before.bytes).digest("hex");
+    expect(before.sha256).toBe(beforeHash);
+    const trashed = await library.reviewRecords.trashCampaign(book.id, "campaign-1");
+    expect(trashed.status).toBe("trashed");
+    if (trashed.status !== "trashed") throw new Error("Expected campaign trash");
+    expect(await port.readFile(campaignPath(book.id, "campaign-1"))).toBeNull();
+    const trashSlot = toLibraryFilePath([...trashed.trashedAt.split("/"), "campaigns", "campaign-1.json"]);
+    expect((await port.readFile(trashSlot))?.bytes).toEqual(before.bytes);
+    const restored = await library.reviewRecords.restoreCampaign(book.id, "campaign-1", trashed.trashedAt);
+    expect(restored.hash).toBe(before.sha256);
+    expect(restored.hash).toBe(beforeHash);
+    expect(restored.files).toEqual([campaignPath(book.id, "campaign-1").join("/")]);
+    expect((await port.readFile(campaignPath(book.id, "campaign-1")))?.bytes).toEqual(before.bytes);
+    expect((await library.reviewRecords.readCampaign(book.id, "campaign-1"))?.hash).toBe(beforeHash);
+    expect(await port.readFile(trashSlot)).toBeNull();
+  });
+
+  test("profile and campaign restore into an occupied destination refuses exists and moves nothing (039 T015 N1)", async () => {
+    const { library, book, port } = await makeBook();
+    const profile = await authorProfile();
+    await library.reviewRecords.saveProfile(book.id, profile, { kind: "absent" });
+    const created = await library.reviewRecords.createReport(book.id, await readerRun(book.id));
+    await library.reviewRecords.saveCampaign(
+      book.id,
+      "campaign-1",
+      await campaignDraftFor(book.id, created.report.hash),
+      { kind: "absent" }
+    );
+    const trashedProfile = await library.reviewRecords.trashProfile(book.id, profile.id);
+    const trashedCampaign = await library.reviewRecords.trashCampaign(book.id, "campaign-1");
+    if (trashedProfile.status !== "trashed" || trashedCampaign.status !== "trashed") {
+      throw new Error("Expected profile and campaign trash");
+    }
+    const profileSlot = toLibraryFilePath([...trashedProfile.trashedAt.split("/"), "profiles", `${profile.id}.json`]);
+    const campaignSlot = toLibraryFilePath([...trashedCampaign.trashedAt.split("/"), "campaigns", "campaign-1.json"]);
+    const profileTrash = await port.readFile(profileSlot);
+    const campaignTrash = await port.readFile(campaignSlot);
+    if (!profileTrash || !campaignTrash) throw new Error("Expected the trashed copies");
+    const profileOccupant = encoder.encode("intruder-profile");
+    const campaignOccupant = encoder.encode("intruder-campaign");
+    await port.commitFile(profilePath(book.id, profile.id), profileOccupant, { kind: "absent" });
+    await port.commitFile(campaignPath(book.id, "campaign-1"), campaignOccupant, { kind: "absent" });
+    await rejectsWithCode(
+      library.reviewRecords.restoreProfile(book.id, profile.id, trashedProfile.trashedAt),
+      "exists"
+    );
+    await rejectsWithCode(
+      library.reviewRecords.restoreCampaign(book.id, "campaign-1", trashedCampaign.trashedAt),
+      "exists"
+    );
+    expect((await port.readFile(profileSlot))?.bytes).toEqual(profileTrash.bytes);
+    expect((await port.readFile(campaignSlot))?.bytes).toEqual(campaignTrash.bytes);
+    expect((await port.readFile(profilePath(book.id, profile.id)))?.bytes).toEqual(profileOccupant);
+    expect((await port.readFile(campaignPath(book.id, "campaign-1")))?.bytes).toEqual(campaignOccupant);
+  });
+
+  test("profile restore from an empty well-formed trash stamp refuses not-found and creates nothing (039 T015 N2)", async () => {
+    const { library, book, port } = await makeBook();
+    const profile = await authorProfile();
+    await library.reviewRecords.saveProfile(book.id, profile, { kind: "absent" });
+    const trashed = await library.reviewRecords.trashProfile(book.id, profile.id);
+    if (trashed.status !== "trashed") throw new Error("Expected profile trash");
+    const slot = toLibraryFilePath([...trashed.trashedAt.split("/"), "profiles", `${profile.id}.json`]);
+    const kept = await port.readFile(slot);
+    if (!kept) throw new Error("Expected the trashed profile");
+    const emptyStamp = reviewTrashGroupPath(book.id, "2099-01-01T00-00-00-000Z").join("/");
+    await rejectsWithCode(library.reviewRecords.restoreProfile(book.id, profile.id, emptyStamp), "not-found");
+    expect(await port.readFile(profilePath(book.id, profile.id))).toBeNull();
+    expect((await port.readFile(slot))?.bytes).toEqual(kept.bytes);
+    expect((await port.readFile(slot))?.sha256).toBe(kept.sha256);
+  });
+
+  test("profile restore from a foreign or malformed trash location refuses invalid and keeps the trash (039 T015 N3)", async () => {
+    const { library, book, port } = await makeBook();
+    const other = await library.createBook({ title: "Other synthetic review book" });
+    const profile = await authorProfile();
+    await library.reviewRecords.saveProfile(book.id, profile, { kind: "absent" });
+    const trashed = await library.reviewRecords.trashProfile(book.id, profile.id);
+    if (trashed.status !== "trashed") throw new Error("Expected profile trash");
+    const slot = toLibraryFilePath([...trashed.trashedAt.split("/"), "profiles", `${profile.id}.json`]);
+    const kept = await port.readFile(slot);
+    if (!kept) throw new Error("Expected the trashed profile");
+    const foreign = reviewTrashGroupPath(other.id, "2099-01-01T00-00-00-000Z").join("/");
+    await rejectsWithCode(library.reviewRecords.restoreProfile(book.id, profile.id, foreign), "invalid");
+    await rejectsWithCode(library.reviewRecords.restoreProfile(book.id, profile.id, "../escape"), "invalid");
+    expect(await port.readFile(profilePath(book.id, profile.id))).toBeNull();
+    expect((await port.readFile(slot))?.bytes).toEqual(kept.bytes);
+    expect((await port.readFile(slot))?.sha256).toBe(kept.sha256);
+  });
+
+  test("trash of an absent profile or campaign reports missing and creates no trash group (039 T015 N4)", async () => {
+    const { library, book, port } = await makeBook();
+    expect(await library.reviewRecords.trashProfile(book.id, "author-lens-absent")).toEqual({ status: "missing" });
+    expect(await library.reviewRecords.trashCampaign(book.id, "campaign-absent")).toEqual({ status: "missing" });
+    expect(await port.listDirectory(reviewTrashPath(book.id))).toHaveLength(0);
+  });
+
+  test("an unsafe record id refuses invalid on profile and campaign trash and restore without moving anything (039 T015 N5)", async () => {
+    const { library, book, port } = await makeBook();
+    const profile = await authorProfile();
+    await library.reviewRecords.saveProfile(book.id, profile, { kind: "absent" });
+    const created = await library.reviewRecords.createReport(book.id, await readerRun(book.id));
+    await library.reviewRecords.saveCampaign(
+      book.id,
+      "campaign-1",
+      await campaignDraftFor(book.id, created.report.hash),
+      { kind: "absent" }
+    );
+    const trashedProfile = await library.reviewRecords.trashProfile(book.id, profile.id);
+    const trashedCampaign = await library.reviewRecords.trashCampaign(book.id, "campaign-1");
+    if (trashedProfile.status !== "trashed" || trashedCampaign.status !== "trashed") {
+      throw new Error("Expected profile and campaign trash");
+    }
+    const profileSlot = toLibraryFilePath([...trashedProfile.trashedAt.split("/"), "profiles", `${profile.id}.json`]);
+    const campaignSlot = toLibraryFilePath([...trashedCampaign.trashedAt.split("/"), "campaigns", "campaign-1.json"]);
+    const profileTrash = await port.readFile(profileSlot);
+    const campaignTrash = await port.readFile(campaignSlot);
+    if (!profileTrash || !campaignTrash) throw new Error("Expected the trashed copies");
+    const trashBefore = await port.listDirectory(reviewTrashPath(book.id));
+    const profilesBefore = await port.listDirectory(profilesPath(book.id));
+    const campaignsBefore = await port.listDirectory(campaignsPath(book.id));
+    const badId = "../escape";
+    await rejectsWithCode(library.reviewRecords.trashProfile(book.id, badId), "invalid");
+    await rejectsWithCode(library.reviewRecords.trashCampaign(book.id, badId), "invalid");
+    await rejectsWithCode(
+      library.reviewRecords.restoreProfile(book.id, badId, trashedProfile.trashedAt),
+      "invalid"
+    );
+    await rejectsWithCode(
+      library.reviewRecords.restoreCampaign(book.id, badId, trashedCampaign.trashedAt),
+      "invalid"
+    );
+    expect(await port.readFile(profilePath(book.id, profile.id))).toBeNull();
+    expect(await port.readFile(campaignPath(book.id, "campaign-1"))).toBeNull();
+    expect((await port.readFile(profileSlot))?.bytes).toEqual(profileTrash.bytes);
+    expect((await port.readFile(campaignSlot))?.bytes).toEqual(campaignTrash.bytes);
+    expect(await port.listDirectory(reviewTrashPath(book.id))).toEqual(trashBefore);
+    expect(await port.listDirectory(profilesPath(book.id))).toEqual(profilesBefore);
+    expect(await port.listDirectory(campaignsPath(book.id))).toEqual(campaignsBefore);
+  });
+
+  test("restore refuses corrupt when the trashed slot holds another same-kind record and moves nothing (039 T015 N6)", async () => {
+    const { library, book, port } = await makeBook();
+    const first = await authorProfile("author-lens-1");
+    const second = await authorProfile("author-lens-2");
+    await library.reviewRecords.saveProfile(book.id, first, { kind: "absent" });
+    await library.reviewRecords.saveProfile(book.id, second, { kind: "absent" });
+    const created = await library.reviewRecords.createReport(book.id, await readerRun(book.id));
+    await library.reviewRecords.saveCampaign(
+      book.id,
+      "campaign-1",
+      await campaignDraftFor(book.id, created.report.hash),
+      { kind: "absent" }
+    );
+    await library.reviewRecords.saveCampaign(
+      book.id,
+      "campaign-2",
+      await campaignDraftFor(book.id, created.report.hash),
+      { kind: "absent" }
+    );
+    const trashedProfile = await library.reviewRecords.trashProfile(book.id, first.id);
+    const trashedCampaign = await library.reviewRecords.trashCampaign(book.id, "campaign-1");
+    if (trashedProfile.status !== "trashed" || trashedCampaign.status !== "trashed") {
+      throw new Error("Expected profile and campaign trash");
+    }
+    const profileSlot = toLibraryFilePath([...trashedProfile.trashedAt.split("/"), "profiles", `${first.id}.json`]);
+    const campaignSlot = toLibraryFilePath([...trashedCampaign.trashedAt.split("/"), "campaigns", "campaign-1.json"]);
+    const otherProfile = await port.readFile(profilePath(book.id, second.id));
+    const otherCampaign = await port.readFile(campaignPath(book.id, "campaign-2"));
+    if (!otherProfile || !otherCampaign) throw new Error("Expected the other records");
+    await port.commitFile(profileSlot, otherProfile.bytes, { kind: "any" });
+    await port.commitFile(campaignSlot, otherCampaign.bytes, { kind: "any" });
+    await rejectsWithCode(
+      library.reviewRecords.restoreProfile(book.id, first.id, trashedProfile.trashedAt),
+      "corrupt"
+    );
+    await rejectsWithCode(
+      library.reviewRecords.restoreCampaign(book.id, "campaign-1", trashedCampaign.trashedAt),
+      "corrupt"
+    );
+    expect(await port.readFile(profilePath(book.id, first.id))).toBeNull();
+    expect(await port.readFile(campaignPath(book.id, "campaign-1"))).toBeNull();
+    expect((await port.readFile(profileSlot))?.bytes).toEqual(otherProfile.bytes);
+    expect((await port.readFile(campaignSlot))?.bytes).toEqual(otherCampaign.bytes);
+    expect((await port.readFile(profilePath(book.id, second.id)))?.bytes).toEqual(otherProfile.bytes);
+    expect((await port.readFile(campaignPath(book.id, "campaign-2")))?.bytes).toEqual(otherCampaign.bytes);
   });
 });
 

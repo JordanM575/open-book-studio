@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Profile and campaign trash restore pins
+- Pin the profile and campaign trash→restore round-trips in `packages/core/tests/review/record-store.test.ts` (Spec 039 T015, test-only, no source or behavior change): trash→restore returns the pre-trash sha256 with byte-identical active bytes, the destination archive path in `files`, and the trash source gone (P1 profile, P2 campaign); an occupied destination refuses `exists` (N1), an empty well-formed stamp refuses `not-found` (N2), foreign and malformed trash locations refuse `invalid` (N3), absent ids report `missing` with no trash group (N4), unsafe ids refuse `invalid` on trash and restore (N5), and a trashed slot holding another same-kind record refuses `corrupt` (N6), with every negative case asserting byte-level unchanged state. T015 stays unchecked.
 ### Saved-review Markdown export refusal pins
 - Pin the saved-review Markdown export boundary and refusals in `packages/core/tests/review/report-markdown.test.ts` (Spec 039 T015, test-only, no source or behavior change): an export of exactly 2,000,000 UTF-8 bytes succeeds (P1, calibrated through caller-supplied `freshness.changes` with byte-length arithmetic), one byte over refuses `invalid` with the safe-size-limit copy and nothing exported (N1), and a non-hash report identity refuses `invalid` with the not-a-file-hash copy (N2). The unreachable capture-verification refusal is not tested. T015 stays unchecked.
 ### Disposition state vocabulary reconciliation
