@@ -20,6 +20,7 @@ and words a close or quit could not save until the author restores or discards t
       conflicts/               versions kept when two writers disagreed
       threads/                 agent conversations, one JSON file per thread
       checkpoints/             reserved for draft checkpoints
+      legacy/                  legacy import archives (conversation.json)
       .studio/
         checkpoints/           undo points, one JSON file per agent turn
   .studio/
@@ -1818,12 +1819,30 @@ same-byte attempt. Journal notes remain best effort: a failed intent/post-write 
 and failed reconciliation can leave the recovery intent. No author-file retry, cross-process CAS or
 cross-file transaction is implied.
 
+## Legacy conversation archive
+
+`books/<bookId>/legacy/` is the legacy importer's archive area inside a book folder. Today it holds
+one file, `conversation.json`: the earlier studio's conversation for that book, written once by the
+importer in a provenance envelope (`schemaVersion`, `kind: "legacy-conversation-archive"`,
+`archivedAt`, `source`, `bookTitle`, `conversation`) and never edited afterwards. The archive is a
+record, never agent history: no studio code replays it into a thread, and `threads/` is never its
+home. It travels with the book folder through copies, archives, trash and restore like any other
+book file. The `legacy/` directory itself stays reserved for future importer archives; other slices
+choose their own file names there.
+
 ## Migration record
 
 `.studio/migrations.json` maps each imported legacy book's content fingerprint to the book it
 created: `{ version: 1, books: { "<sha256>": { bookId, title, importedAt } } }`. The fingerprint is
 the SHA-256 of the canonical legacy book payload, so a second run over the same export recognises
 every book whose target still exists, imports nothing, and names each recognised book in the report.
+The fingerprint covers the archived export-level conversation under the canonical key
+`conversation`, so a book whose archived conversation changed fingerprints differently; book-level
+conversations already sit inside the loose book payload. Recognition tries the with-conversation key
+first, then the pre-T025 key computed without it, so books imported before the archive existed are
+still recognised on re-run: they gain no archive (FR-030's no-rewrite rule takes precedence over
+backfill), while an export whose conversation was removed or changed since a T025-era import
+fingerprints as a new book and imports again.
 
 It contains no prose, only ids, titles, timestamps and hashes. Like sync journals it is excluded
 from portable archives: restoring an archive and re-importing the same export imports the books

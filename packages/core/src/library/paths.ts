@@ -10,6 +10,7 @@ export const LIBRARY_DIRS = {
   images: "images",
   threads: "threads",
   checkpoints: "checkpoints",
+  legacy: "legacy",
   sync: "sync"
 } as const;
 
@@ -47,6 +48,9 @@ export const threadsTrashPath = (bookId: string): LibraryPath =>
   toLibraryFilePath([...trashPath(bookId), LIBRARY_DIRS.threads]);
 export const checkpointsPath = (bookId: string): LibraryPath =>
   toLibraryPath([LIBRARY_DIRS.books, bookId, LIBRARY_DIRS.checkpoints]);
+/** Read-only archive of the earlier studio's conversation for an imported book, written once by the importer. */
+export const legacyConversationArchivePath = (bookId: string): LibraryPath =>
+  toLibraryPath([LIBRARY_DIRS.books, bookId, LIBRARY_DIRS.legacy, "conversation.json"]);
 /** Device-local sync baselines; never exported in the portable archive. */
 /**
  * Unpublished import staging. A staged book becomes visible only when the whole

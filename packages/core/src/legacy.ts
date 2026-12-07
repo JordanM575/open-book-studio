@@ -125,9 +125,25 @@ export type LegacySkippedItem =
       field: string;
     };
 
+/**
+ * One old conversation the parser attributed to a parsed book. `bookIndex`
+ * indexes the parsed `books` array; `value` is the discovered value verbatim —
+ * for an id-keyed export record, the matched entry's value, not the record —
+ * and `source` names which scan found it. Each parsed book archives at most one
+ * value; anything further addressed to it is reported as displaced.
+ */
+export interface LegacyConversationAttribution {
+  bookIndex: number;
+  value: unknown;
+  source: "book" | "export";
+}
+
 export interface LegacyExport {
   books: LegacyBook[];
   skipped: LegacySkippedItem[];
+  conversations: LegacyConversationAttribution[];
+  unmatchedConversation: boolean;
+  displacedBookIndices: number[];
   imageMap?: Record<string, unknown>;
   exportedAt?: string;
 }
@@ -198,13 +214,19 @@ export function parseLegacyExport(raw: unknown): LegacyExport {
   if (!candidates) {
     throw new LegacyImportError("This file does not contain any books this importer recognises.");
   }
+  const attributed = attributeConversations(payload, candidates, !Array.isArray(payload.books));
 
   const books: LegacyBook[] = [];
   const skipped: LegacySkippedItem[] = [];
+  const candidateParsedIndex = new Map<number, number>();
+  const keepBook = (candidateIndex: number, book: LegacyBook): void => {
+    candidateParsedIndex.set(candidateIndex, books.length);
+    books.push(book);
+  };
   candidates.forEach((candidate, index) => {
     const parsed = bookSchema.safeParse(candidate);
     if (parsed.success) {
-      books.push(parsed.data);
+      keepBook(index, parsed.data);
       return;
     }
     const record = asRecord(candidate);
@@ -229,7 +251,7 @@ export function parseLegacyExport(raw: unknown): LegacyExport {
     const sourceScenes = record.scenes;
     if (sourceScenes === null) {
       // Null marks emptiness, not damage: the book imports with no scenes.
-      books.push(scenesRemoved.data);
+      keepBook(index, scenesRemoved.data);
       return;
     }
     if (!Array.isArray(sourceScenes)) {
@@ -259,7 +281,7 @@ export function parseLegacyExport(raw: unknown): LegacyExport {
         field: issueField(sceneParsed.error)
       });
     });
-    books.push({ ...scenesRemoved.data, scenes });
+    keepBook(index, { ...scenesRemoved.data, scenes });
   });
 
   if (books.length === 0) {
@@ -269,10 +291,40 @@ export function parseLegacyExport(raw: unknown): LegacyExport {
     throw new LegacyImportError("This backup does not contain any books.");
   }
 
+  // Each parsed book archives exactly one value: its first present book-level
+  // key when it has one, else its first export-level attribution in gather
+  // order. A further present value addressed to the same book marks it
+  // displaced, once. Whatever addressed a skipped candidate drops with it.
+  const conversations: LegacyConversationAttribution[] = [];
+  const displacedBookIndices: number[] = [];
+  const displacedSeen = new Set<number>();
+  const markDisplaced = (parsedIndex: number): void => {
+    if (!displacedSeen.has(parsedIndex)) {
+      displacedSeen.add(parsedIndex);
+      displacedBookIndices.push(parsedIndex);
+    }
+  };
+  candidates.forEach((_candidate, index) => {
+    const parsedIndex = candidateParsedIndex.get(index);
+    if (parsedIndex === undefined) return;
+    const book = attributed.bookValues[index] ?? [];
+    const exported = attributed.exportValues[index] ?? [];
+    if (book.length > 0) {
+      conversations.push({ bookIndex: parsedIndex, value: book[0], source: "book" });
+      if (book.length > 1 || exported.length > 0) markDisplaced(parsedIndex);
+    } else if (exported.length > 0) {
+      conversations.push({ bookIndex: parsedIndex, value: exported[0], source: "export" });
+      if (exported.length > 1) markDisplaced(parsedIndex);
+    }
+  });
+
   const imageMap = payload.imageMap;
   return {
     books,
     skipped,
+    conversations,
+    unmatchedConversation: attributed.unmatched,
+    displacedBookIndices,
     ...(typeof payload.exportedAt === "string" ? { exportedAt: payload.exportedAt } : {}),
     ...(typeof imageMap === "object" && imageMap !== null && !Array.isArray(imageMap)
       ? { imageMap: imageMap as Record<string, unknown> }
@@ -306,19 +358,48 @@ const CATEGORY_KEYS: Record<LegacyNotImportedCategory, readonly string[]> = {
 
 const MODEL_ID_KEYS = ["modelId", "defaultModelId"] as const;
 
+/**
+ * Keys that may hold an old conversation, in the order they win. `chatState` is
+ * the documented export-level key (ADR 0008); the rest are defensive
+ * alternative spellings in the `CATEGORY_KEYS` tradition.
+ */
+const CONVERSATION_KEYS: readonly string[] = ["chatState", "conversation", "conversations", "chatHistory", "chat"];
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 }
 
-/** Containers where the old app kept data: the blob root, its settings and every book. */
-function containersOf(payload: Record<string, unknown>): Record<string, unknown>[] {
+/**
+ * Whether a legacy value is present enough to keep or name. Absent is exactly
+ * `undefined`, `null`, `false`, `""`, an empty array, or an object with no own
+ * keys; everything else — including `0` and `true` — is present.
+ */
+function hasPresentValue(value: unknown): boolean {
+  if (value === undefined || value === null || value === false || value === "") return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value as object).length > 0;
+  return true;
+}
+
+/**
+ * Containers where the old app kept export-level data: the blob root first,
+ * then its nested settings in a fixed order. Record-filtered; a non-record
+ * nested value contributes no container.
+ */
+function nonBookContainersOf(payload: Record<string, unknown>): Record<string, unknown>[] {
   const containers: Record<string, unknown>[] = [payload];
   for (const key of ["settings", "agent", "state", "studio"]) {
     const nested = asRecord(payload[key]);
     if (nested) containers.push(nested);
   }
+  return containers;
+}
+
+/** Containers where the old app kept data: the blob root, its settings and every book. */
+function containersOf(payload: Record<string, unknown>): Record<string, unknown>[] {
+  const containers = nonBookContainersOf(payload);
   for (const book of Array.isArray(payload.books) ? payload.books : []) {
     const record = asRecord(book);
     if (record) containers.push(record);
@@ -328,13 +409,7 @@ function containersOf(payload: Record<string, unknown>): Record<string, unknown>
 
 function hasCategory(payload: Record<string, unknown>, category: LegacyNotImportedCategory): boolean {
   return containersOf(payload).some((container) =>
-    CATEGORY_KEYS[category].some((key) => {
-      const value = container[key];
-      if (value === undefined || value === null || value === false || value === "") return false;
-      if (Array.isArray(value)) return value.length > 0;
-      if (typeof value === "object") return Object.keys(value as object).length > 0;
-      return true;
-    })
+    CATEGORY_KEYS[category].some((key) => hasPresentValue(container[key]))
   );
 }
 
@@ -346,6 +421,107 @@ function findModelId(payload: Record<string, unknown>): string | null {
     }
   }
   return null;
+}
+
+interface AttributedConversations {
+  /** Per raw candidate: present book-level values in key order. */
+  bookValues: unknown[][];
+  /** Per raw candidate: export-level attributions in gather order. */
+  exportValues: unknown[][];
+  /** True when an export-level value or record key matched no candidate. */
+  unmatched: boolean;
+}
+
+/**
+ * Attribute old conversations to raw candidates (spec 003 T025 / FR-025).
+ *
+ * Book-level, each raw candidate record contributes its present conversation
+ * keys in key order. Export-level, present values are gathered from the
+ * non-book containers in container then key order, de-duplicated by
+ * SameValueZero, and records with no present own entry are discarded before
+ * attribution. A gathered record attributes per own key when any candidate
+ * carries a legacy book id — archive the matched entry's value, flag present
+ * keys that name no candidate, and never fall through to the lone-book rule —
+ * while any other value attributes only to a lone candidate with a lone
+ * gathered value. Anything else is unmatched: never guessed by title or
+ * position. Attribution is computed from the raw candidates; the caller drops
+ * whatever addressed a candidate that salvage skipped.
+ */
+function attributeConversations(
+  payload: Record<string, unknown>,
+  candidates: unknown[],
+  singleBookRoot: boolean
+): AttributedConversations {
+  const bookValues: unknown[][] = candidates.map(() => []);
+  const exportValues: unknown[][] = candidates.map(() => []);
+  candidates.forEach((candidate, index) => {
+    const record = asRecord(candidate);
+    if (!record) return;
+    for (const key of CONVERSATION_KEYS) {
+      const value = record[key];
+      if (hasPresentValue(value)) bookValues[index]?.push(value);
+    }
+  });
+
+  // In single-book shape the payload root *is* the candidate, so its keys are
+  // the book-level scan's; only the nested containers are gathered here.
+  const containers = nonBookContainersOf(payload);
+  const exportContainers = singleBookRoot ? containers.slice(1) : containers;
+  const gathered: unknown[] = [];
+  const seen = new Set<unknown>();
+  for (const container of exportContainers) {
+    for (const key of CONVERSATION_KEYS) {
+      const value = container[key];
+      if (hasPresentValue(value) && !seen.has(value)) {
+        seen.add(value);
+        gathered.push(value);
+      }
+    }
+  }
+  const live = gathered.filter((value) => {
+    const record = asRecord(value);
+    return !record || Object.values(record).some((entry) => hasPresentValue(entry));
+  });
+
+  const candidateIds = candidates.map((candidate) => {
+    const id = asRecord(candidate)?.id;
+    return typeof id === "string" && id.length > 0 ? id : null;
+  });
+  // Any non-empty raw id makes a record keyed — `__proto__` included, so a lone
+  // `__proto__`-id candidate cannot inherit a keyed record through the rule below.
+  const carriesIds = candidateIds.some((id) => id !== null);
+
+  let unmatched = false;
+  for (const value of live) {
+    const record = asRecord(value);
+    if (record && carriesIds) {
+      for (const key of Object.keys(record)) {
+        const entry = record[key];
+        if (!hasPresentValue(entry)) continue;
+        // `__proto__` is excluded from matching in both directions: a candidate
+        // id of `__proto__` never matches, and an own `__proto__` entry — which
+        // JSON.parse creates as a genuine data property — never attributes. The
+        // key still names no book, so it flags the remainder as unmatched.
+        if (key === "__proto__") {
+          unmatched = true;
+          continue;
+        }
+        const target = candidateIds.indexOf(key);
+        if (target < 0) {
+          unmatched = true;
+        } else {
+          exportValues[target]?.push(entry);
+        }
+      }
+      continue;
+    }
+    if (candidates.length === 1 && live.length === 1) {
+      exportValues[0]?.push(value);
+    } else {
+      unmatched = true;
+    }
+  }
+  return { bookValues, exportValues, unmatched };
 }
 
 export interface LegacyUnsupportedData {

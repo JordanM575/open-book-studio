@@ -327,3 +327,339 @@ describe("legacy damaged-book salvage", () => {
     expect(input).toEqual(before);
   });
 });
+
+describe("legacy conversation discovery", () => {
+  test("attributes top-level chatState to a lone book and leaves it unmatched between two", () => {
+    const solo = parseLegacyExport(
+      marked({ books: [{ title: "Solo", manuscript: "Text." }], chatState: { messages: ["Earlier."] } })
+    );
+    expect(solo.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Earlier."] }, source: "export" }]);
+    expect(solo.unmatchedConversation).toBe(false);
+    expect(solo.displacedBookIndices).toEqual([]);
+
+    const pair = parseLegacyExport(
+      marked({
+        books: [
+          { title: "Alpha", manuscript: "First." },
+          { title: "Beta", manuscript: "Second." }
+        ],
+        chatState: { messages: ["Earlier."] }
+      })
+    );
+    expect(pair.conversations).toEqual([]);
+    expect(pair.unmatchedConversation).toBe(true);
+    expect(pair.displacedBookIndices).toEqual([]);
+  });
+
+  test("finds a book-level conversation under each spelling", () => {
+    for (const key of ["chatState", "conversation", "conversations", "chatHistory", "chat"]) {
+      const parsed = parseLegacyExport(
+        marked({ books: [{ title: "Solo", manuscript: "Text.", [key]: { kept: true } }] })
+      );
+      expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { kept: true }, source: "book" }]);
+      expect(parsed.unmatchedConversation).toBe(false);
+      expect(parsed.displacedBookIndices).toEqual([]);
+    }
+  });
+
+  test("treats empty conversation values as absent and keeps 0 and true verbatim", () => {
+    for (const empty of [[], {}, null, "", false]) {
+      const parsed = parseLegacyExport(
+        marked({ books: [{ title: "Solo", manuscript: "Text.", chatState: empty }] })
+      );
+      expect(parsed.conversations).toEqual([]);
+      expect(parsed.unmatchedConversation).toBe(false);
+      expect(parsed.displacedBookIndices).toEqual([]);
+    }
+    for (const kept of [0, true]) {
+      const parsed = parseLegacyExport(
+        marked({ books: [{ title: "Solo", manuscript: "Text.", chatState: kept }] })
+      );
+      expect(parsed.conversations).toEqual([{ bookIndex: 0, value: kept, source: "book" }]);
+      expect(parsed.unmatchedConversation).toBe(false);
+    }
+  });
+
+  test("archives the first present book-level key and marks a second as displaced", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ title: "Solo", manuscript: "Text.", chat: { second: true }, chatState: { first: true } }]
+      })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { first: true }, source: "book" }]);
+    expect(parsed.displacedBookIndices).toEqual([0]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("leaves two present unkeyed export values unmatched rather than first-wins", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ title: "Solo", manuscript: "Text." }],
+        chatState: { first: true },
+        chat: { second: true }
+      })
+    );
+    expect(parsed.conversations).toEqual([]);
+    expect(parsed.unmatchedConversation).toBe(true);
+    expect(parsed.displacedBookIndices).toEqual([]);
+  });
+
+  test("discards an all-absent export record before attribution", () => {
+    const dropped = parseLegacyExport(
+      marked({ books: [{ title: "Solo", manuscript: "Text." }], chatState: { foo: {} } })
+    );
+    expect(dropped.conversations).toEqual([]);
+    expect(dropped.unmatchedConversation).toBe(false);
+
+    const kept = parseLegacyExport(
+      marked({
+        books: [{ title: "Solo", manuscript: "Text." }],
+        chatState: { foo: {} },
+        agent: { chat: { messages: ["Earlier."] } }
+      })
+    );
+    expect(kept.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Earlier."] }, source: "export" }]);
+    expect(kept.unmatchedConversation).toBe(false);
+  });
+
+  test("attributes id-keyed export entries to the book each names", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [
+          { id: "alpha", title: "Alpha", manuscript: "First." },
+          { id: "beta", title: "Beta", manuscript: "Second." }
+        ],
+        chatState: { alpha: { messages: ["Alpha words."] }, beta: { messages: ["Beta words."] } }
+      })
+    );
+    expect(parsed.conversations).toEqual([
+      { bookIndex: 0, value: { messages: ["Alpha words."] }, source: "export" },
+      { bookIndex: 1, value: { messages: ["Beta words."] }, source: "export" }
+    ]);
+    expect(parsed.unmatchedConversation).toBe(false);
+    expect(parsed.displacedBookIndices).toEqual([]);
+  });
+
+  test("never attributes through a __proto__ book id", () => {
+    const raw = JSON.parse(
+      `{"app":"${LEGACY_APP_ID}","version":1,"books":[{"id":"__proto__","title":"Proto","manuscript":"Text."}],"chatState":{"__proto__":{"messages":["Earlier."]}}}`
+    );
+    // The pin is genuine only when the entry is an own data property, which
+    // JSON.parse creates; the assignment form would set no own property at all.
+    expect(Object.hasOwn(raw.chatState, "__proto__")).toBe(true);
+    const parsed = parseLegacyExport(raw);
+    expect(parsed.conversations).toEqual([]);
+    // Excluded from matching, but the key still names no book.
+    expect(parsed.unmatchedConversation).toBe(true);
+  });
+
+  test("attributes a shared id to the first book only", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [
+          { id: "dup", title: "Alpha", manuscript: "First." },
+          { id: "dup", title: "Beta", manuscript: "Second." }
+        ],
+        chatState: { dup: { messages: ["Shared words."] } }
+      })
+    );
+    expect(parsed.conversations).toEqual([
+      { bookIndex: 0, value: { messages: ["Shared words."] }, source: "export" }
+    ]);
+    expect(parsed.displacedBookIndices).toEqual([]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("an empty id-keyed entry archives and flags nothing", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ id: "mine", title: "Solo", manuscript: "Text." }],
+        chatState: { mine: {} }
+      })
+    );
+    expect(parsed.conversations).toEqual([]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("a mixed id-keyed record archives its match and flags its stranger", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ id: "mine", title: "Solo", manuscript: "Text." }],
+        chatState: { mine: { messages: ["Mine."] }, stranger: { messages: ["Whose?"] } }
+      })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Mine."] }, source: "export" }]);
+    expect(parsed.unmatchedConversation).toBe(true);
+  });
+
+  test("a keyed record naming no book stays unmatched even for a lone id-carrying book", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ id: "mine", title: "Solo", manuscript: "Text." }],
+        chatState: { stranger: { messages: ["Whose?"] } }
+      })
+    );
+    expect(parsed.conversations).toEqual([]);
+    expect(parsed.unmatchedConversation).toBe(true);
+  });
+
+  test("a non-record export value still reaches a lone id-carrying book", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ id: "mine", title: "Solo", manuscript: "Text." }],
+        chatState: ["Earlier words."]
+      })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: ["Earlier words."], source: "export" }]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("equal primitives under two keys gather as one value", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ title: "Solo", manuscript: "Text." }],
+        chatState: true,
+        chat: true
+      })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: true, source: "export" }]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("an id-keyed entry for a damaged book drops with the book", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [
+          { id: "kept", title: "Kept", manuscript: "Kept words." },
+          { id: "lost", description: "No title, so damaged." }
+        ],
+        chatState: { lost: { messages: ["Lost words."] } }
+      })
+    );
+    expect(parsed.books.map((book) => book.title)).toEqual(["Kept"]);
+    expect(parsed.conversations).toEqual([]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("a second id-keyed entry for a served book displaces", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ id: "mine", title: "Solo", manuscript: "Text." }],
+        chatState: { mine: { messages: ["First."] } },
+        settings: { chat: { mine: { messages: ["Second."] } } }
+      })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { messages: ["First."] }, source: "export" }]);
+    expect(parsed.displacedBookIndices).toEqual([0]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("a book-level conversation beats export attributions and dedups displacement", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [{ id: "mine", title: "Solo", manuscript: "Text.", chatState: { messages: ["Book words."] } }],
+        chatState: { mine: { messages: ["First aside."] } },
+        settings: { chat: { mine: { messages: ["Second aside."] } } }
+      })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Book words."] }, source: "book" }]);
+    expect(parsed.displacedBookIndices).toEqual([0]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("aligns conversations to parsed books past a damaged first book", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [
+          { description: "No title, so damaged." },
+          { title: "Kept", manuscript: "Kept words.", chatState: { messages: ["Kept."] } }
+        ]
+      })
+    );
+    expect(parsed.books.map((book) => book.title)).toEqual(["Kept"]);
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Kept."] }, source: "book" }]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("drops a damaged book's conversation with the book", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        books: [
+          { title: "Kept", manuscript: "Kept words." },
+          { manuscript: "No title, so damaged.", chatState: { messages: ["Lost."] } }
+        ]
+      })
+    );
+    expect(parsed.books.map((book) => book.title)).toEqual(["Kept"]);
+    expect(parsed.conversations).toEqual([]);
+    expect(parsed.unmatchedConversation).toBe(false);
+    expect(parsed.skipped).toEqual([{ kind: "book", index: 1, field: "title" }]);
+  });
+
+  test("counts raw candidates for export attribution through damage", () => {
+    const unmatched = parseLegacyExport(
+      marked({
+        books: [{ title: "Kept", manuscript: "Kept words." }, { manuscript: "No title, so damaged." }],
+        chatState: { messages: ["Whose?"] }
+      })
+    );
+    expect(unmatched.books.map((book) => book.title)).toEqual(["Kept"]);
+    expect(unmatched.conversations).toEqual([]);
+    expect(unmatched.unmatchedConversation).toBe(true);
+
+    refuses(
+      marked({ books: [{ manuscript: "No title, so damaged." }], chatState: { messages: ["Lost."] } }),
+      /^Every book in this backup is damaged, so nothing was imported\.$/
+    );
+  });
+
+  test("reads a single-book root conversation as book-level", () => {
+    const parsed = parseLegacyExport(
+      marked({ title: "Solo", manuscript: "Text.", chatState: { messages: ["Solo."] } })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Solo."] }, source: "book" }]);
+    expect(parsed.unmatchedConversation).toBe(false);
+    expect(parsed.displacedBookIndices).toEqual([]);
+  });
+
+  test("attributes a single-book nested conversation through the lone-book rule", () => {
+    const parsed = parseLegacyExport(
+      marked({ title: "Solo", manuscript: "Text.", agent: { chatState: { messages: ["Nested."] } } })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Nested."] }, source: "export" }]);
+    expect(parsed.unmatchedConversation).toBe(false);
+    expect(parsed.displacedBookIndices).toEqual([]);
+  });
+
+  test("a single-book root conversation beats its one nested value", () => {
+    const parsed = parseLegacyExport(
+      marked({
+        title: "Solo",
+        manuscript: "Text.",
+        chatState: { messages: ["Root."] },
+        agent: { chatState: { messages: ["Nested."] } }
+      })
+    );
+    expect(parsed.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Root."] }, source: "book" }]);
+    expect(parsed.displacedBookIndices).toEqual([0]);
+    expect(parsed.unmatchedConversation).toBe(false);
+  });
+
+  test("a bare library state attributes like the wrapped shape", () => {
+    const bare = parseLegacyExport(
+      marked({
+        books: [{ title: "Bare", scenes: [{ title: "One", draftContent: "Text." }] }],
+        chatState: { messages: ["Earlier."] }
+      })
+    );
+    const wrapped = parseLegacyExport(
+      marked({
+        kind: "library",
+        books: [{ title: "Bare", scenes: [{ title: "One", draftContent: "Text." }] }],
+        chatState: { messages: ["Earlier."] }
+      })
+    );
+    expect(bare.conversations).toEqual(wrapped.conversations);
+    expect(bare.conversations).toEqual([{ bookIndex: 0, value: { messages: ["Earlier."] }, source: "export" }]);
+  });
+});

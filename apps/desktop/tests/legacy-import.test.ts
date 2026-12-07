@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseChapterFile } from "@ai-book-studio/core/markdown";
-import { LEGACY_EXPORT_MAX_BYTES, LegacyImportError } from "@ai-book-studio/core/legacy";
+import { LEGACY_EXPORT_MAX_BYTES, LegacyImportError, unsupportedLegacyData } from "@ai-book-studio/core/legacy";
+import type { DriftReport } from "@ai-book-studio/core/sync/types";
 import { Library } from "../src/main/library/store";
 import {
   importLegacyBackup,
@@ -140,6 +141,48 @@ async function inventory(root: string): Promise<Array<[string, string]>> {
   }
   await walk(root);
   return entries;
+}
+
+/**
+ * The migration-record key for the conversation-free backup below, captured at
+ * the implementation base (7a60f6c7) and corroborated against the canonical
+ * string by hand: a conversation-free book's fingerprint must never move.
+ */
+const CONVERSATION_FREE_MIGRATION_KEY = "1f0fed6d82666a56da87f8dd96b3e2278603e0bcfb0e6751df87c28460875b2a";
+
+function conversationFreeBackup(): Record<string, unknown> {
+  return {
+    app: "moms-ai-book-studio",
+    version: 1,
+    books: [{ title: "The Salt Road", manuscript: "Mara crosses the salt road." }]
+  };
+}
+
+/** The migration-record fingerprints for a library, in record order. */
+async function migrationKeys(library: Library): Promise<string[]> {
+  const raw = await readFile(join(library.root, ".studio", "migrations.json"), "utf8");
+  return Object.keys((JSON.parse(raw) as { books: Record<string, unknown> }).books);
+}
+
+/** Every entry the drift review would list, as kind and path. */
+function listed(report: DriftReport): Array<[string, string]> {
+  return report.entries.map((entry) => [entry.kind, entry.path]);
+}
+
+/** The parsed conversation archive for a book, failing when the file is absent. */
+async function readArchive(library: Library, bookId: string): Promise<Record<string, unknown>> {
+  const raw = await readFile(join(library.root, "books", bookId, "legacy", "conversation.json"), "utf8");
+  return JSON.parse(raw) as Record<string, unknown>;
+}
+
+/** The thread names for a book, tolerating the folder never having been created. */
+async function threadNames(library: Library, bookId: string): Promise<string[]> {
+  try {
+    return await readdir(join(library.root, "books", bookId, "threads"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw error;
+  }
 }
 
 describe("legacy import", () => {
@@ -1095,5 +1138,221 @@ describe("legacy import", () => {
       "Every book in this backup is damaged, so nothing was imported."
     );
     expect(await library.listBooks()).toEqual([]);
+  });
+
+  describe("conversation archive", () => {
+    test("archives a book-level conversation beside the imported book", async () => {
+      const library = await fixture();
+      const conversation = { messages: ["Earlier words.", "Kept aside."] };
+      const report = await importLegacyBackup(library, backup({ chatState: conversation }));
+
+      expect(report.imported).toBe(1);
+      expect(report.warnings).toEqual([
+        "“The Salt Road” kept its old conversation as a read-only archive in the book folder. It was not added to agent history."
+      ]);
+
+      const bookId = (await library.listBooks())[0]!.id;
+      const archive = await readArchive(library, bookId);
+      expect(archive.schemaVersion).toBe(1);
+      expect(archive.kind).toBe("legacy-conversation-archive");
+      expect(archive.source).toBe("Earlier studio backup");
+      expect(archive.bookTitle).toBe("The Salt Road");
+      expect(archive.conversation).toEqual(conversation);
+      expect(Number.isNaN(Date.parse(archive.archivedAt as string))).toBe(false);
+      expect(await threadNames(library, bookId)).toEqual([]);
+    });
+
+    test("archives a lone export-level conversation the same way", async () => {
+      const library = await fixture();
+      const conversation = { messages: ["Export words."] };
+      const report = await importLegacyBackup(library, { ...backup(), chatState: conversation });
+
+      expect(report.imported).toBe(1);
+      expect(report.warnings).toEqual([
+        "“The Salt Road” kept its old conversation as a read-only archive in the book folder. It was not added to agent history."
+      ]);
+
+      const bookId = (await library.listBooks())[0]!.id;
+      const archive = await readArchive(library, bookId);
+      expect(archive.kind).toBe("legacy-conversation-archive");
+      expect(archive.bookTitle).toBe("The Salt Road");
+      expect(archive.conversation).toEqual(conversation);
+      expect(await threadNames(library, bookId)).toEqual([]);
+    });
+
+    test("re-importing a conversation backup recognises the book and changes no bytes", async () => {
+      const library = await fixture();
+      const exported = backup({ chatState: { messages: ["Earlier words."] } });
+      const first = await importLegacyBackup(library, exported);
+      expect(first.imported).toBe(1);
+      expect(first.warnings).toHaveLength(1);
+
+      const before = await inventory(library.root);
+      const second = await importLegacyBackup(library, exported);
+      expect(second.imported).toBe(0);
+      expect(second.recognised.map((entry) => entry.title)).toEqual(["The Salt Road"]);
+      expect(second.warnings).toEqual([]);
+      expect(await inventory(library.root)).toEqual(before);
+    });
+
+    test("the fingerprint follows the archived conversation and nothing else", async () => {
+      const bare = await fixture();
+      await importLegacyBackup(bare, conversationFreeBackup());
+      expect(await migrationKeys(bare)).toEqual([CONVERSATION_FREE_MIGRATION_KEY]);
+
+      const bookLevel = await fixture();
+      await importLegacyBackup(bookLevel, {
+        ...conversationFreeBackup(),
+        books: [
+          {
+            title: "The Salt Road",
+            manuscript: "Mara crosses the salt road.",
+            chatState: { messages: ["Book words."] }
+          }
+        ]
+      });
+      const bookLevelKeys = await migrationKeys(bookLevel);
+      expect(bookLevelKeys).not.toEqual([CONVERSATION_FREE_MIGRATION_KEY]);
+
+      const exportLevel = await fixture();
+      await importLegacyBackup(exportLevel, {
+        ...conversationFreeBackup(),
+        chatState: { messages: ["Export words."] }
+      });
+      expect(await migrationKeys(exportLevel)).not.toEqual([CONVERSATION_FREE_MIGRATION_KEY]);
+
+      // A displaced export-source value never enters any fingerprint: the
+      // book-level value wins the archive, so the key matches the book-level
+      // import above whatever the aside value says.
+      const displaced = (aside: unknown) => ({
+        ...conversationFreeBackup(),
+        books: [
+          {
+            title: "The Salt Road",
+            manuscript: "Mara crosses the salt road.",
+            chatState: { messages: ["Book words."] }
+          }
+        ],
+        chatState: aside
+      });
+      const displacedBefore = await fixture();
+      const displacedReport = await importLegacyBackup(displacedBefore, displaced({ messages: ["Aside one."] }));
+      expect(displacedReport.warnings.join("\n")).toContain("was not archived separately");
+      expect(await migrationKeys(displacedBefore)).toEqual(bookLevelKeys);
+      const displacedAfter = await fixture();
+      await importLegacyBackup(displacedAfter, displaced({ messages: ["Aside two."] }));
+      expect(await migrationKeys(displacedAfter)).toEqual(bookLevelKeys);
+
+      // Unmatched export-source values never enter any fingerprint either.
+      const unmatched = (second: unknown) => ({ ...conversationFreeBackup(), chatState: { first: true }, chat: second });
+      const unmatchedBefore = await fixture();
+      const unmatchedReport = await importLegacyBackup(unmatchedBefore, unmatched({ second: true }));
+      expect(unmatchedReport.notImported.join("\n")).toContain("could not be matched to a book");
+      expect(await migrationKeys(unmatchedBefore)).toEqual([CONVERSATION_FREE_MIGRATION_KEY]);
+      const unmatchedAfter = await fixture();
+      await importLegacyBackup(unmatchedAfter, unmatched({ changed: true }));
+      expect(await migrationKeys(unmatchedAfter)).toEqual([CONVERSATION_FREE_MIGRATION_KEY]);
+    });
+
+    test("a pre-T025 import is recognised on re-run and gains no archive", async () => {
+      const library = await fixture();
+      // The conversation-free import records exactly the key a pre-T025 import
+      // of the full export recorded, when export-level conversations were ignored.
+      const first = await importLegacyBackup(library, conversationFreeBackup());
+      expect(first.imported).toBe(1);
+      const bookId = (await library.listBooks())[0]!.id;
+      const chaptersBefore = (await library.readBook(bookId)).chapters.length;
+      expect(await migrationKeys(library)).toEqual([CONVERSATION_FREE_MIGRATION_KEY]);
+
+      const second = await importLegacyBackup(library, {
+        ...conversationFreeBackup(),
+        chatState: { messages: ["Words from before the archive existed."] }
+      });
+      expect(second.imported).toBe(0);
+      expect(second.recognised).toEqual([{ title: "The Salt Road", bookId }]);
+      expect(await library.listBooks()).toHaveLength(1);
+      expect((await library.readBook(bookId)).chapters.length).toBe(chaptersBefore);
+      expect(await readdir(join(library.root, "books", bookId))).not.toContain("legacy");
+      expect(await migrationKeys(library)).toEqual([CONVERSATION_FREE_MIGRATION_KEY]);
+    });
+
+    test("a conversation matching no book is named as not carried across", async () => {
+      const library = await fixture();
+      const exported = {
+        app: "moms-ai-book-studio",
+        version: 1,
+        books: [
+          { title: "Alpha", manuscript: "First words." },
+          { title: "Beta", manuscript: "Second words." }
+        ],
+        chatState: { messages: ["Whose words?"] }
+      };
+      const report = await importLegacyBackup(library, exported);
+      expect(report.imported).toBe(2);
+
+      const unmatchedLine = "A conversation in the backup could not be matched to a book, so it was not carried across.";
+      expect(report.notImported.filter((line) => line === unmatchedLine)).toHaveLength(1);
+      expect(report.notImported.filter((line) => line !== unmatchedLine)).toEqual(
+        unsupportedLegacyData(exported).notImported
+      );
+
+      for (const summary of await library.listBooks()) {
+        expect(await readdir(join(library.root, "books", summary.id))).not.toContain("legacy");
+      }
+    });
+
+    test("a second conversation for one book warns with that book's title and stays silent on re-run", async () => {
+      const library = await fixture();
+      const exported = {
+        app: "moms-ai-book-studio",
+        version: 1,
+        books: [
+          { id: "alpha", title: "Alpha", manuscript: "First words.", chatState: { messages: ["Kept words."] } },
+          { id: "beta", title: "Beta", manuscript: "Second words." }
+        ],
+        chatState: { alpha: { messages: ["Aside words."] } }
+      };
+      const report = await importLegacyBackup(library, exported);
+      expect(report.imported).toBe(2);
+      expect(report.warnings).toEqual([
+        "“Alpha” kept its old conversation as a read-only archive in the book folder. It was not added to agent history.",
+        "A second conversation for “Alpha” in the backup was not archived separately; the first one found was kept as the archive."
+      ]);
+
+      const alpha = (await library.listBooks()).find((summary) => summary.title === "Alpha")!;
+      expect((await readArchive(library, alpha.id)).conversation).toEqual({ messages: ["Kept words."] });
+
+      const rerun = await importLegacyBackup(library, exported);
+      expect(rerun.imported).toBe(0);
+      expect(rerun.recognised).toHaveLength(2);
+      expect(rerun.warnings).toEqual([]);
+    });
+
+    test("a conversation import into a baselined library leaves the drift review clean", async () => {
+      const library = await fixture();
+      expect(await library.establishBaseline()).toBe(true);
+
+      const report = await importLegacyBackup(library, backup({ chatState: { messages: ["Earlier words."] } }));
+      expect(report.imported).toBe(1);
+      const bookId = (await library.listBooks())[0]!.id;
+      expect(await readdir(join(library.root, "books", bookId, "legacy"))).toEqual(["conversation.json"]);
+
+      const clean = await library.checkDrift();
+      expect(listed(clean)).toEqual([]);
+      expect(clean.clean).toBe(true);
+
+      await writeFile(join(library.root, "books", bookId, "stray.txt"), "words from elsewhere\n");
+      const flagged = await library.checkDrift();
+      expect(listed(flagged)).toEqual([["new-remote", `books/${bookId}/stray.txt`]]);
+    });
+
+    test("an import with no conversation writes no legacy directory", async () => {
+      const library = await fixture();
+      const report = await importLegacyBackup(library, backup());
+      expect(report.imported).toBe(1);
+      expect(report.warnings).toEqual([]);
+      const bookId = (await library.listBooks())[0]!.id;
+      expect(await readdir(join(library.root, "books", bookId))).not.toContain("legacy");
+    });
   });
 });

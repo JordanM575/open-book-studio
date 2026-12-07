@@ -113,7 +113,9 @@ about it, instead of discovering a gap months later.
 old application lost authors' trust.
 
 **Independent Test**: Migrate a book containing checkpoints and a conversation; confirm the report
-names them as not imported, the book opens normally, and the archived conversation file exists.
+names the checkpoints as not imported, the archived conversation file exists in the book folder and is
+not replayed as agent history, the book opens normally, and a conversation that cannot be matched to
+a book is named as not carried across.
 
 **Acceptance Scenarios**:
 
