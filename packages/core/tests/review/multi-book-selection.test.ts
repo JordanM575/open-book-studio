@@ -29,6 +29,9 @@ const bookA = () => detail("book_aaaaaa", "First synthetic book", [
 const bookB = () => detail("book_bbbbbb", "Second synthetic book", [
   chapter("ch_123456", "BETA_BEFORE\nBeta selected.\nBETA_AFTER", { version: 7, hash: hashB, order: 2, title: "Beta chapter" })
 ]);
+const bookById = (bookId: string) => detail(bookId, `Synthetic ${bookId}`, [
+  chapter("ch_123456", "BODY_BEFORE\nSelected.\nBODY_AFTER")
+]);
 
 function select(selection: unknown, books: readonly BookDetail[]) {
   return captureMultiBookReaderSelection({ selection, books, capturedAt: stamp });
@@ -136,9 +139,9 @@ describe("explicit multi-book saved-chapter selection", () => {
     expect(() => select({
       books: [{ bookId: "book_aaaaaa", chapters, path: "/tmp/other" }]
     }, [bookA()])).toThrow();
-    const five = ["book_aaaaaa", "book_bbbbbb", "book_cccccc", "book_dddddd", "book_eeeeee"]
-      .map((bookId) => ({ bookId, chapters }));
-    expect(() => select({ books: five }, [bookA(), bookB()])).toThrow();
+    const fiveIds = ["book_aaaaaa", "book_bbbbbb", "book_cccccc", "book_dddddd", "book_eeeeee"];
+    const five = fiveIds.map((bookId) => ({ bookId, chapters }));
+    expect(() => select({ books: five }, fiveIds.map(bookById))).toThrow("Too big");
   });
 
   test("duplicate requested books, absent books and duplicate supplied details refuse", () => {
