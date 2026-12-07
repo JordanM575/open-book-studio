@@ -400,6 +400,92 @@ describe("organization services on a temporary library", () => {
     expect(await conflictCopyNames(join(annotationsNewer.root, "books", annotationsNewer.book.id, "conflicts"))).toEqual([]);
   });
 
+  test("oversize sidecars refuse without writing", async () => {
+    const seedJson = async (path: string, value: unknown): Promise<void> => {
+      await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+    };
+    // Otherwise-valid documents padded past the 2,500,000-byte cap, so size is the only refusal reason.
+    const padding = "x".repeat(2_500_001);
+
+    const collections = await fixture();
+    const collectionsPath = join(collections.root, "collections.json");
+    await seedJson(collectionsPath, { schemaVersion: 1, revision: 1, collections: [], padding });
+    await expectRefusedUnchanged(collections.root, () => collections.library.collections.read(), "invalid");
+    await expectRefusedUnchanged(collections.root, () => collections.library.collections.save({
+      ...absent(), draft: { kind: "create", name: "Replacement" }
+    }), "invalid");
+    expect(await conflictCopyNames(join(collections.root, "conflicts"))).toEqual([]);
+
+    const goals = await fixture();
+    const goalsPath = join(goals.root, "books", goals.book.id, "goals.json");
+    await seedJson(goalsPath, { schemaVersion: 1, bookId: goals.book.id, revision: 1, targetWords: null, padding });
+    await expectRefusedUnchanged(goals.root, () => goals.library.goals.read(goals.book.id), "invalid");
+    expect(await conflictCopyNames(join(goals.root, "books", goals.book.id, "conflicts"))).toEqual([]);
+
+    const annotations = await fixture();
+    const annotationsPath = join(annotations.root, "books", annotations.book.id, "annotations.json");
+    await seedJson(annotationsPath, { schemaVersion: 1, bookId: annotations.book.id, revision: 1, annotations: [], padding });
+    await expectRefusedUnchanged(annotations.root, () => annotations.library.annotations.read(annotations.book.id), "invalid");
+    expect(await conflictCopyNames(join(annotations.root, "books", annotations.book.id, "conflicts"))).toEqual([]);
+  });
+
+  test("recovery copies refuse as active sidecars", async () => {
+    const seedJson = async (path: string, value: unknown): Promise<void> => {
+      await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+    };
+    const conflictMetadata = { reason: "external-edit" };
+
+    const collections = await fixture();
+    const collectionsPath = join(collections.root, "collections.json");
+    await seedJson(collectionsPath, { schemaVersion: 1, revision: 1, collections: [], conflictMetadata });
+    await expectRefusedUnchanged(collections.root, () => collections.library.collections.read(), "invalid");
+    await expectRefusedUnchanged(collections.root, () => collections.library.collections.save({
+      ...absent(), draft: { kind: "create", name: "Replacement" }
+    }), "invalid");
+    expect(await conflictCopyNames(join(collections.root, "conflicts"))).toEqual([]);
+
+    const goals = await fixture();
+    const goalsPath = join(goals.root, "books", goals.book.id, "goals.json");
+    await seedJson(goalsPath, { schemaVersion: 1, bookId: goals.book.id, revision: 1, targetWords: null, conflictMetadata });
+    await expectRefusedUnchanged(goals.root, () => goals.library.goals.read(goals.book.id), "invalid");
+    expect(await conflictCopyNames(join(goals.root, "books", goals.book.id, "conflicts"))).toEqual([]);
+
+    const annotations = await fixture();
+    const annotationsPath = join(annotations.root, "books", annotations.book.id, "annotations.json");
+    await seedJson(annotationsPath, { schemaVersion: 1, bookId: annotations.book.id, revision: 1, annotations: [], conflictMetadata });
+    await expectRefusedUnchanged(annotations.root, () => annotations.library.annotations.read(annotations.book.id), "invalid");
+    expect(await conflictCopyNames(join(annotations.root, "books", annotations.book.id, "conflicts"))).toEqual([]);
+  });
+
+  test("foreign-owner sidecars refuse without writing", async () => {
+    const seedJson = async (path: string, value: unknown): Promise<void> => {
+      await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+    };
+
+    const collections = await fixture();
+    const collectionsPath = join(collections.root, "collections.json");
+    await seedJson(collectionsPath, { schemaVersion: 1, bookId: collections.book.id, revision: 1, targetWords: null });
+    await expectRefusedUnchanged(collections.root, () => collections.library.collections.read(), "invalid");
+    await expectRefusedUnchanged(collections.root, () => collections.library.collections.save({
+      ...absent(), draft: { kind: "create", name: "Replacement" }
+    }), "invalid");
+    expect(await conflictCopyNames(join(collections.root, "conflicts"))).toEqual([]);
+
+    const goals = await fixture();
+    const goalsTwin = await goals.library.createBook({ title: "Foreign owner" });
+    const goalsPath = join(goals.root, "books", goals.book.id, "goals.json");
+    await seedJson(goalsPath, { schemaVersion: 1, bookId: goalsTwin.id, revision: 1, targetWords: null });
+    await expectRefusedUnchanged(goals.root, () => goals.library.goals.read(goals.book.id), "invalid");
+    expect(await conflictCopyNames(join(goals.root, "books", goals.book.id, "conflicts"))).toEqual([]);
+
+    const annotations = await fixture();
+    const annotationsTwin = await annotations.library.createBook({ title: "Foreign owner" });
+    const annotationsPath = join(annotations.root, "books", annotations.book.id, "annotations.json");
+    await seedJson(annotationsPath, { schemaVersion: 1, bookId: annotationsTwin.id, revision: 1, annotations: [] });
+    await expectRefusedUnchanged(annotations.root, () => annotations.library.annotations.read(annotations.book.id), "invalid");
+    expect(await conflictCopyNames(join(annotations.root, "books", annotations.book.id, "conflicts"))).toEqual([]);
+  });
+
   test("a collections write failure keeps the old bytes", async () => {
     const { root, env, library } = await fixture();
     const created = savedCollection(await library.collections.save({ ...absent(), draft: { kind: "create", name: "Shelf" } }));
@@ -430,6 +516,44 @@ describe("organization services on a temporary library", () => {
       env.storage.commitFile = commit;
     }
     expect((await library.collections.read()).data).toEqual(created.data);
+    expect(sha256Hex(await readFile(activePath))).toBe(beforeHash);
+  });
+
+  test("an annotations write failure keeps the old bytes", async () => {
+    const { root, env, library, book, chapter } = await fixture();
+    const body = (await library.readChapter(book.id, chapter.id)).content;
+    const noteBase = await library.annotations.read(book.id);
+    const noteSaved = savedSidecar(await library.annotations.save({
+      bookId: book.id, source: noteBase.source, baselineJson: noteBase.baselineJson,
+      draft: { kind: "create-note", note: "Margin", anchor: { chapterId: chapter.id, ...span(body, "two") } }
+    }));
+    const noteId = noteSaved.data?.annotations[0]?.id;
+    if (!noteId) throw new Error("Expected a note id");
+    const activePath = join(root, "books", book.id, "annotations.json");
+    const beforeHash = sha256Hex(await readFile(activePath));
+    const beforeTree = await byteMap(root);
+    const commit = env.storage.commitFile.bind(env.storage);
+    let activeAttempts = 0;
+    env.storage.commitFile = async (path, bytes, expected) => {
+      if (path.at(-1) === "annotations.json") {
+        activeAttempts += 1;
+        throw new Error("Synthetic refusal before publication");
+      }
+      return commit(path, bytes, expected);
+    };
+    try {
+      const error = await library.annotations.save({
+        bookId: book.id, source: noteSaved.source, baselineJson: noteSaved.baselineJson,
+        draft: { kind: "edit-note", id: noteId, note: "Edited" }
+      }).then(() => null, (cause: unknown) => cause);
+      expect(error).toBeInstanceOf(SidecarWriteError);
+      expect(error).toMatchObject({ outcome: "uncertain", phase: "active" });
+      expect(activeAttempts).toBe(1);
+      expect(await byteMap(root)).toEqual(beforeTree);
+    } finally {
+      env.storage.commitFile = commit;
+    }
+    expect((await library.annotations.read(book.id)).data).toEqual(noteSaved.data);
     expect(sha256Hex(await readFile(activePath))).toBe(beforeHash);
   });
 
