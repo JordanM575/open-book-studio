@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Legacy import chapter-text survival pins
+- Pin the 003 T014 byte-survival cases in `apps/desktop/tests/legacy-import.test.ts` (test-only, no source or behavior change): verse blank runs preserved inside with edges trimmed, significant leading spaces kept, CRLF/CR normalised to LF with every other byte exact, a `---` line surviving as body text with the file still parsing to the chapter front-matter schema, and a combined scene, each with a hand-written literal expectation checked against the chapter file read back from disk (FR-014, SC-001). T014 stays unchecked.
 ### Saved-review archive transport pins
 - Pin the saved-review archive acceptance in `packages/core/tests/review/record-archive.test.ts` (Spec 039 T015/FR-008, test-only, no source or behavior change): a report saved with its disposition, author lens and campaign exports and re-imports with every `reviews/**` entry byte-identical and list/read resolving identically (D1); the same holds with the book trashed before export, where both sides refuse the unavailable owner identically (D2); and a seeded corrupt `reviews/**` file imports byte-identically and surfaces as a list issue rather than breaking the import or vanishing (D3). T015 stays unchecked.
 ### Chapter history restore safety pins
