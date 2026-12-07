@@ -58,6 +58,7 @@ each entry still needs its own recorded outcome before dependent implementation.
 | D-207 | Only a two-step handoff, through the existing one-turn picker, for an author-chosen candidate; no persistence | `DECISIONS.md` §D-207 |
 | D-209 | Saved PDF and EPUB chapter bodies render a limited Markdown heading syntax with a literal escape | `DECISIONS.md` §D-209 |
 | D-210 | Saved disposition state names are canonical; transition rules stay split | `DECISIONS.md` §D-210 |
+| D-211 | Trusted studio frame may write plain text to the clipboard; reads stay denied | `DECISIONS.md` §D-211 |
 
 ## Open decisions
 
@@ -1102,6 +1103,32 @@ normative in [`FORMAT.md`](FORMAT.md); this entry constrains all future bridge a
 This decision authorizes no host mounting, no bridge writer and no transition-logic change on either
 side. Adopting one shared transition table needs its own decision. 039 T011 stays unchecked: host
 mounting/export and independent review remain open.
+
+### D-211 · Trusted-frame clipboard write for Copy Markdown
+
+Accepted December 7 under the 2026-11-07 delivery authority, after two consecutive clean Goldfish
+design-review rounds. The reviewed design has SHA-256
+`a092901a686142fd9a708f625b17ae6cc9fd5882872b46f6886acb70473d43ac`. The built-app defect: on
+built Linux Electron at base `52d1d02`, Saved reviews → Copy Markdown failed because the
+permission owner denied every non-media permission, so `navigator.clipboard.writeText` rejected
+with `NotAllowedError`.
+
+`VoicePermissionOwner.decide()` now allows exactly `clipboard-sanitized-write` — the handler
+permission string Electron 45.0.0 presents for `navigator.clipboard.writeText` — from the trusted
+studio top-level frame only, after the same sender/window/frame/origin pre-checks as media and
+before the media gate. The decision is `{ captureAllowed: true, handsFree: false, reason:
+"clipboard-write" }`, without consulting or mutating the audio grant registry; `captureAllowed:
+true` on this branch is a clipboard write only, not audio capture. Media behavior is unchanged.
+`clipboard-write` is not a member of Electron 45's handler permission union, so it is never
+allowlisted. `'unknown'` is never allowed; `clipboard-read` and `deprecated-sync-clipboard-read`
+stay denied, as does every other permission.
+
+Recorded assumption: the allow branch covers any JavaScript running in the trusted top-level
+frame. At base there are no `innerHTML`/`srcDoc`/`dangerouslySetInnerHTML` sinks in
+`packages/app/src` or `packages/ui/src`, so only first-party code runs there. A future raw-HTML
+renderer must revisit this entry before inheriting clipboard-write. Built-app confirmation (the
+Copy Markdown retest on the repaired build) is campaign evidence recorded in PRODUCT-QA.md, not
+claimed by this entry.
 
 ## Resolved browser decisions
 

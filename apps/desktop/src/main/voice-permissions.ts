@@ -25,8 +25,14 @@ import {
  *   `permitsAudio`/`activeAudioGrant` predicates. The future host adapter owns that grant; this
  *   slice only keeps it in memory and exposes no IPC or preload surface.
  *
- * Camera, display capture, geolocation, notifications, subframes, foreign windows/frames/origins
- * and mixed media all deny. The PDF export session keeps its separate deny-all handlers.
+ * One non-capture allowance shares the same trusted-frame pre-checks: the trusted top-level frame
+ * may write plain text to the clipboard (`clipboard-sanitized-write`, reason "clipboard-write").
+ * That branch never consults or mutates the audio grant registry, and `captureAllowed: true` on
+ * it is a clipboard write only, not audio capture.
+ *
+ * Camera, display capture, geolocation, notifications, clipboard reads, subframes, foreign
+ * windows/frames/origins and mixed media all deny. The PDF export session keeps its separate
+ * deny-all handlers.
  */
 
 /** The parts of Electron's WebContents this owner reads. A test supplies synthetic stand-ins. */
@@ -80,12 +86,15 @@ export type VoicePermissionDenial =
   | "not-media"
   | "not-audio-only";
 
-export type VoicePermissionReason = VoicePermissionDenial | "push-to-talk" | "hands-free";
+export type VoicePermissionReason = VoicePermissionDenial | "push-to-talk" | "hands-free" | "clipboard-write";
 
 export interface VoicePermissionDecision {
   /**
-   * This is a trusted-frame **capture** gate, not hands-free authority. A future adapter must still
-   * call `activeAudioGrant`/`permits` with the expected token before any PCM intake.
+   * This is a trusted-frame gate for audio capture plus one non-capture allowance
+   * (`clipboard-sanitized-write`, reason "clipboard-write"), not hands-free authority.
+   * `captureAllowed: true` on the clipboard branch is a clipboard write only, not audio
+   * capture. A future adapter must still call `activeAudioGrant`/`permits` with the expected
+   * token before any PCM intake.
    */
   readonly captureAllowed: boolean;
   readonly handsFree: boolean;
@@ -341,6 +350,13 @@ export class VoicePermissionOwner {
     if (!facts.topLevel || facts.frameId === null || facts.frameId !== trusted.frameId) return deny("untrusted-frame");
     if (facts.origin === null) return deny("missing-origin");
     if (facts.origin !== trusted.origin) return deny("untrusted-origin");
+    // Trusted-frame clipboard write (Electron 45.0.0): allow exactly
+    // "clipboard-sanitized-write". "clipboard-write" is not a member of the handler permission
+    // union, so it is never allowlisted. This branch is a clipboard write only — not audio
+    // capture — and never consults or mutates the audio grant registry.
+    if (facts.permission === "clipboard-sanitized-write") {
+      return { captureAllowed: true, handsFree: false, reason: "clipboard-write" };
+    }
     if (facts.permission !== "media") return deny("not-media");
     if (facts.mediaTypes.length !== 1 || facts.mediaTypes[0] !== "audio") return deny("not-audio-only");
 
