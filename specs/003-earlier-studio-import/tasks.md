@@ -106,7 +106,7 @@ Statuses: **Done** = behaviour and named test on current main; **Partial** = som
 | FR-032 | T031 | Open | No cancellation path. |
 | FR-033 | T032 | Open | No report persisted in the library. |
 | FR-034 | T033 | Open | No migration-specific removal action. |
-| FR-035 | T005 | Open | No size refusal or bounded incremental parser. |
+| FR-035 | T005 | Partial | Oversized-export refusal has landed; bounded incremental/streaming parsing remains open, T005 unchecked pending that clause. |
 | FR-036 | T034 | Partial | Book-level catch reports errors; no disk-full staging contract. |
 | FR-037 | T035 | Partial | Counts come from source arrays, not written files. |
 | FR-038 | T036 | Partial | Unstructured warning strings; no item/kind/reason list. |
