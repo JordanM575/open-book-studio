@@ -88,6 +88,10 @@ A task blocked on an open decision must not start until it is accepted.
   Count save and draft-clear calls through settlement.
   Record the exact candidate and independent evidence before closing acceptance. Packaged and
   provider checks remain open.
+  Wave 125 note (branch t3/016-t014-createchapter-surrogate): createChapter refuses
+  lone-surrogate content with the saveChapter `invalid` copy before any mutation, pinned with
+  a valid-create test in packages/core/tests/conflict-integrity.test.ts. Recovery
+  instruction/draft UX for create callers and the built-host tail stay open.
 
 ## Dependencies
 

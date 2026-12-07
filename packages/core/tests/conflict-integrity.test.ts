@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { LibraryError } from "../src/library/errors";
 import { LibraryService } from "../src/library/service";
-import { bookFilePath, chapterPath, conflictsPath, syncJournalPath } from "../src/library/paths";
+import { bookFilePath, chapterPath, chaptersPath, conflictsPath, libraryIndexPath, syncJournalPath } from "../src/library/paths";
 import { matterHash, NO_MATTER } from "../src/matter";
 import { SCHEMA_VERSION } from "../src/schema";
 import type { LibraryPath } from "../src/library/path";
@@ -127,6 +127,60 @@ describe("checked chapter body Unicode", () => {
     })).rejects.toMatchObject({ code: "newer-schema" });
     for (const mutation of mutations) expect(mutation).not.toHaveBeenCalled();
     expect(await chapterFootprint(port, book.id, chapter.path)).toEqual(before);
+  });
+});
+
+describe("checked chapter create Unicode", () => {
+  test("create refuses lone surrogates without storage mutations", async () => {
+    const { port, service, book } = await setup();
+    const first = await service.createChapter(book.id, { title: "Door", content: "Original." });
+    await service.establishBaseline();
+    const { id } = await port.deviceInfo();
+    const before = {
+      count: (await service.readChapters(book.id)).length,
+      listing: await port.listDirectory(chaptersPath(book.id)),
+      book: (await port.readFile(bookFilePath(book.id)))?.bytes ?? null,
+      catalog: (await port.readFile(libraryIndexPath()))?.bytes ?? null,
+      journal: (await port.readFile(syncJournalPath(id)))?.bytes ?? null,
+      copies: await port.listDirectory(conflictsPath(book.id))
+    };
+    expect(before.count).toBe(1);
+    expect(before.book).not.toBeNull();
+    expect(before.catalog).not.toBeNull();
+    expect(before.journal).not.toBeNull();
+    const mutations = watchMutations(port);
+    for (const content of ["Intent \uD800 here", "Intent ends \uDBFF", "Intent \uDC00 here", "Intent \uD800\n\uDC00 here"]) {
+      const refusal: unknown = await service.createChapter(book.id, { title: "Intent", content }).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(LibraryError);
+      expect(refusal).toMatchObject({
+        code: "invalid",
+        message: "The chapter contains an incomplete character. Replace it or undo the edit to save your changes."
+      });
+    }
+    for (const mutation of mutations) expect(mutation).not.toHaveBeenCalled();
+    expect((await service.readChapters(book.id)).map((chapter) => chapter.id)).toEqual([first.id]);
+    expect(await port.listDirectory(chaptersPath(book.id))).toEqual(before.listing);
+    expect((await port.readFile(bookFilePath(book.id)))?.bytes ?? null).toEqual(before.book);
+    expect((await port.readFile(libraryIndexPath()))?.bytes ?? null).toEqual(before.catalog);
+    expect((await port.readFile(syncJournalPath(id)))?.bytes ?? null).toEqual(before.journal);
+    expect(await port.listDirectory(conflictsPath(book.id))).toEqual(before.copies);
+  });
+
+  test("valid create keeps supplementary characters and CRLF normalisation", async () => {
+    const { port, service, book } = await setup();
+    const created = await service.createChapter(book.id, {
+      title: "Wave",
+      content: "Created \u{1F30A}\r\nLiteral \uFFFD\r\n"
+    });
+    const canonical = "Created \u{1F30A}\nLiteral \uFFFD\n";
+    expect(created.version).toBe(1);
+    expect(created.content).toBe(canonical);
+    const raw = await port.readFile(chapterPath(book.id, created.path));
+    if (!raw) throw new Error("The created chapter was absent");
+    expect(readBody(raw.bytes)).toBe(canonical);
+    expect(await port.sha256(raw.bytes)).toBe(created.hash);
+    const empty = await service.createChapter(book.id, { title: "Blank" });
+    expect(empty.content).toBe("");
   });
 });
 
