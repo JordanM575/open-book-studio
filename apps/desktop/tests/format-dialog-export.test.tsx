@@ -534,4 +534,66 @@ describe("format dialog export", () => {
     choose(view, "Markdown folder");
     expect(view.queryByTestId("format-export-cancel")).toBeNull();
   });
+
+  // Spec 035 FR-020: every confirmed single-file publication explains the frozen saved-source
+  // bundle with the same verbatim sentence the Markdown folder receipt carries.
+  const FROZEN_SOURCE =
+    "Saved data collected for this export. Changes made while collecting can mix observations, and edits after collection are not included.";
+
+  for (const [target, name, channel, file] of [
+    ["DOCX", "Word document", "exportDocx", "frozen.docx"],
+    ["PDF", "PDF", "exportPdf", "frozen.pdf"]
+  ] as const) {
+    test(`Format ${target} saved note shows target, path and the frozen-source sentence`, async () => {
+      const path = `/synthetic/${file}`;
+      mockWorkspace({ answers: { [channel]: async () => ({ ok: true, data: { path, warnings: [] } }) } });
+      const view = await openFormat();
+      choose(view, target);
+      testing.fireEvent.click(view.getByTestId("format-export"));
+      await testing.waitFor(() => {
+        expect(view.getByTestId("format-export-note").textContent).toBe(`Saved ${file}`);
+      });
+      const details = view.getByTestId("format-export-details");
+      expect(details.textContent).toContain(name);
+      expect(details.textContent).toContain(path);
+      expect(testing.within(details).getByText(FROZEN_SOURCE)).toBeTruthy();
+    });
+  }
+
+  test("the header export note shows the frozen-source sentence for the matching book only", async () => {
+    const path = "/synthetic/frozen-header.docx";
+    const setup = mockWorkspace({ answers: { exportDocx: async () => ({ ok: true, data: { path, warnings: [] } }) } });
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
+    testing.fireEvent.click(view.getByTestId("export-docx"));
+    await testing.waitFor(() => expect(view.getByTestId("workspace-export-details")).toBeTruthy());
+    const details = view.getByTestId("workspace-export-details");
+    expect(details.textContent).toContain("Word document");
+    expect(details.textContent).toContain(path);
+    expect(testing.within(details).getByText(FROZEN_SOURCE)).toBeTruthy();
+    setup.mounted.rerender(setup.component(OTHER_BOOK));
+    await testing.waitFor(() => expect(view.getByTestId("workspace-view").querySelector("header h1")?.textContent).toBe("Other export book"));
+    expect(view.queryByTestId("workspace-export-details")).toBeNull();
+  });
+
+  test("an export error shows the error without the frozen-source sentence", async () => {
+    const refusal = "Synthetic refusal: that folder cannot take the export.";
+    mockWorkspace({
+      answers: { exportPdf: () => Promise.resolve({ ok: false, error: { code: "invalid", message: refusal } }) }
+    });
+    const view = await openFormat();
+    choose(view, "PDF");
+    testing.fireEvent.click(view.getByTestId("format-export"));
+    await testing.waitFor(() => {
+      expect(view.getByTestId("format-export-error").textContent).toBe(refusal);
+    });
+    expect(view.getByTestId("format-export-note").textContent).toBe("");
+    expect(view.queryByTestId("format-export-details")).toBeNull();
+    expect(view.queryByText(FROZEN_SOURCE)).toBeNull();
+    // The footer status column carries only the error: no saved-file claim anywhere in it.
+    // (Scoped because unrelated chrome elsewhere mentions saved reviews.)
+    const footer = view.getByTestId("format-export-error").parentElement;
+    expect(footer).toBeTruthy();
+    expect(testing.within(footer as HTMLElement).queryByText(/^Saved /)).toBeNull();
+  });
 });
