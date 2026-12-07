@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseChapterFile } from "@ai-book-studio/core/markdown";
@@ -745,6 +745,88 @@ describe("legacy import", () => {
 
     const raw = await chapterFileBytes(library, summary!.id, chapter!.path);
     expect(chapterBodyBytes(raw)).toBe(expected);
+  });
+
+  test("creates an empty chapter with its planning fields when draftContent is missing", async () => {
+    const library = await fixture();
+    const report = await importLegacyBackup(
+      library,
+      backup({
+        title: "Planning Book",
+        scenes: [
+          {
+            title: "An Outlined Scene",
+            arc: "middle",
+            purpose: "Raise the stakes",
+            synopsis: "Mara learns the tide turns.",
+            notes: "Draft later."
+            // No draftContent key at all: the scene was planned but never written.
+          },
+          { title: "A Written Scene", draftContent: "Mara waited by the gate." }
+        ]
+      })
+    );
+
+    expect(report.imported).toBe(1);
+    expect(report.books[0]?.chapters).toBe(2);
+    expect(report.warnings).toEqual([]);
+
+    const summary = (await library.listBooks())[0];
+    const detail = await library.readBook(summary!.id);
+    expect(detail.chapters.map((chapter) => chapter.title)).toEqual([
+      "An Outlined Scene",
+      "A Written Scene"
+    ]);
+
+    const planned = detail.chapters[0];
+    expect(planned?.content).toBe("");
+    expect(planned?.arc).toBe("middle");
+    expect(planned?.purpose).toBe("Raise the stakes");
+    expect(planned?.synopsis).toBe("Mara learns the tide turns.");
+    expect(planned?.notes).toBe("Draft later.");
+
+    const raw = await chapterFileBytes(library, summary!.id, planned!.path);
+    expect(chapterBodyBytes(raw)).toBe("");
+
+    const written = detail.chapters[1];
+    expect(written?.content).toBe("Mara waited by the gate.\n");
+  });
+
+  test("keeps hostile titles as titles while writing safe unique chapter file names", async () => {
+    const library = await fixture();
+    const titles = ["../../escape", "/etc/manifest", "!!! ??? ...", "../../escape"];
+    const report = await importLegacyBackup(
+      library,
+      backup({
+        title: "Hostile Book",
+        scenes: titles.map((title, index) => ({ title, draftContent: `Scene ${index + 1} stands.` }))
+      })
+    );
+
+    expect(report.imported).toBe(1);
+    expect(report.books[0]?.chapters).toBe(4);
+    expect(report.warnings).toEqual([]);
+
+    const summary = (await library.listBooks())[0];
+    const detail = await library.readBook(summary!.id);
+    // File-name safety must not rewrite the authored titles.
+    expect(detail.chapters.map((chapter) => chapter.title)).toEqual(titles);
+
+    const chaptersDir = join(library.root, "books", summary!.id, "chapters");
+    const entries = (await readdir(chaptersDir)).sort();
+    expect(entries).toHaveLength(titles.length);
+    for (const entry of entries) {
+      expect(entry).toMatch(/^\d{4}-[a-z0-9-]+\.md$/);
+    }
+    expect(new Set(entries).size).toBe(entries.length);
+    expect(detail.chapters.map((chapter) => chapter.path).sort()).toEqual(entries);
+
+    // Traversal negative control: nothing escaped the chapters directory.
+    // chaptersDir is <root>/books/<id>/chapters, so a naive "../../escape"
+    // join lands at <root>/books/escape.
+    await expect(stat(join(library.root, "books", "escape"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(join(library.root, "books", "escape.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(join(library.root, "escape.md"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("a lone surrogate in an imported scene refuses the book with the checked-create copy and writes no U+FFFD", async () => {

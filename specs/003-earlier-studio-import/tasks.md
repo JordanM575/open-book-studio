@@ -25,8 +25,8 @@ Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is
 - [ ] T014 Prove chapter text survives exactly after the documented newline normalisation, with verse blanks, leading spaces, CRLF and a `---` line [FR-014, SC-001]. **Byte pins:** the verse, leading-spaces, CRLF/CR, `---`-line and combined tests in `apps/desktop/tests/legacy-import.test.ts` run the real importer over synthetic scenes and compare hand-written literal expectations against the chapter files read back from disk (test-only). T014 stays unchecked pending review.
 - [x] T015 Turn a manuscript-only backup into one "Manuscript" chapter with a warning [FR-015]. **Evidence:** test "keeps a manuscript-only backup as one chapter".
 - [ ] T016 When scenes and a manuscript string coexist, archive the string in the book folder instead of adding an "Earlier manuscript" chapter, and say so in the report [FR-016]. The current extra-chapter behaviour is partial.
-- [ ] T017 Create an empty chapter with its planning fields when `draftContent` is missing [FR-017].
-- [ ] T018 Make chapter file names unique and safe for hostile titles, with a path-traversal negative control [FR-018].
+- [ ] T017 Create an empty chapter with its planning fields when `draftContent` is missing [FR-017]. **Pin:** the "creates an empty chapter with its planning fields when draftContent is missing" test in `apps/desktop/tests/legacy-import.test.ts` runs the real importer over a synthetic scene with no `draftContent` key and asserts an exactly empty on-disk body with arc, purpose, synopsis and notes carried, plus an unaffected neighbouring scene (test-only). T017 stays unchecked pending review.
+- [ ] T018 Make chapter file names unique and safe for hostile titles, with a path-traversal negative control [FR-018]. **Pin:** the "keeps hostile titles as titles while writing safe unique chapter file names" test in `apps/desktop/tests/legacy-import.test.ts` imports synthetic scenes titled `../../escape`, `/etc/manifest`, `!!! ??? ...` and a duplicate hostile title, and asserts the exact chapters-directory listing is safe, unique and pattern-matched, nothing exists at the traversal targets outside it, and read-back titles stay authored (test-only). T018 stays unchecked pending review.
 - [ ] T019 Record a per-chapter old identifier in derived data so a re-run can recognise what it wrote [FR-019].
 
 ## Phase 3 — Images and unsupported data
@@ -88,8 +88,8 @@ Statuses: **Done** = behaviour and named test on current main; **Partial** = som
 | FR-014 | T014 | Partial | Text written; exact-byte fixture absent. |
 | FR-015 | T015 | Done | Manuscript-only backup becomes one chapter. |
 | FR-016 | T016 | Partial | Manuscript with scenes becomes an extra chapter, not an archive. |
-| FR-017 | T017 | Partial | Missing `draftContent` becomes empty text; metadata case untested. |
-| FR-018 | T018 | Partial | Safe names come from the common writer; hostile-title test absent. |
+| FR-017 | T017 | Partial | Missing `draftContent` becomes empty text; metadata pin is test-only, T017 unchecked pending review. |
+| FR-018 | T018 | Partial | Safe names come from the common writer; hostile-title pin is test-only, T018 unchecked pending review. |
 | FR-019 | T019 | Open | No per-chapter old id. |
 | FR-020 | T020 | Done | Byte-identical images with metadata. |
 | FR-021 | T021 | Blocked | Version/current needs D-181. |
