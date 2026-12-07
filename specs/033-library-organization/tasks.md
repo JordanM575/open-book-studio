@@ -76,8 +76,8 @@ composition, complete enumeration, API/IPC and workspace exposure still remain.
   atomic write path; refuse corrupt, unsupported-future or stale-base writes without replacing old
   bytes. Add in-memory and temporary-library tests for round-trip, idempotence, conflict, failure,
   path safety and schema refusal. Do not add a database-only source of truth.
-  Partial evidence only: collection and annotation services, a library-root collection queue, and
-  synthetic tests for unsorted membership no-ops, prose-sized excerpts, and membership without an id-count cap. The box stays open.
+  Earlier partial evidence: collection and annotation services, a library-root collection queue, and
+  synthetic tests for unsorted membership no-ops, prose-sized excerpts, and membership without an id-count cap.
   Temporary-library pins now cover collections round-trip, idempotent no-writes, stale-base
   conflicts, corrupt/newer-schema refusal and pre-publication write-failure byte preservation;
   goal progress honesty, the stale-base byte-level delta and corrupt/newer-schema refusal;
