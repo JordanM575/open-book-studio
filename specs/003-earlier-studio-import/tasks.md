@@ -88,8 +88,8 @@ Statuses: **Done** = behaviour and named test on current main; **Partial** = som
 | FR-014 | T014 | Partial | Text written; exact-byte fixture absent. |
 | FR-015 | T015 | Done | Manuscript-only backup becomes one chapter. |
 | FR-016 | T016 | Partial | Manuscript with scenes becomes an extra chapter, not an archive. |
-| FR-017 | T017 | Partial | Missing `draftContent` becomes empty text; metadata case untested. |
-| FR-018 | T018 | Partial | Safe names come from the common writer; hostile-title test absent. |
+| FR-017 | T017 | Partial | Missing `draftContent` becomes empty text; metadata pin is test-only, T017 unchecked pending review. |
+| FR-018 | T018 | Partial | Safe names come from the common writer; hostile-title pin is test-only, T018 unchecked pending review. |
 | FR-019 | T019 | Open | No per-chapter old id. |
 | FR-020 | T020 | Done | Byte-identical images with metadata. |
 | FR-021 | T021 | Blocked | Version/current needs D-181. |

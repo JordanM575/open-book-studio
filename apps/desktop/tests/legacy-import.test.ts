@@ -822,8 +822,11 @@ describe("legacy import", () => {
     expect(detail.chapters.map((chapter) => chapter.path).sort()).toEqual(entries);
 
     // Traversal negative control: nothing escaped the chapters directory.
-    await expect(stat(join(library.root, "escape"))).rejects.toThrow();
-    await expect(stat(join(chaptersDir, "..", "escape"))).rejects.toThrow();
+    // chaptersDir is <root>/books/<id>/chapters, so a naive "../../escape"
+    // join lands at <root>/books/escape.
+    await expect(stat(join(library.root, "books", "escape"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(join(library.root, "books", "escape.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(join(library.root, "escape.md"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   test("a lone surrogate in an imported scene refuses the book with the checked-create copy and writes no U+FFFD", async () => {
