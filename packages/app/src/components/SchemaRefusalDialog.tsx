@@ -18,8 +18,7 @@ interface Props {
  */
 export function SchemaRefusalDialog({ detectedSchema, onBack }: Props) {
   const [build, setBuild] = useState<BuildMetadata | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [copyFailed, setCopyFailed] = useState(false);
+  const [copyResult, setCopyResult] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -42,10 +41,9 @@ export function SchemaRefusalDialog({ detectedSchema, onBack }: Props) {
     if (!summary) return;
     try {
       await navigator.clipboard.writeText(summary);
-      setCopied(true);
-      setCopyFailed(false);
+      setCopyResult("Copied.");
     } catch {
-      setCopyFailed(true);
+      setCopyResult("Copy failed. Select the summary text manually.");
     }
   };
 
@@ -91,9 +89,10 @@ export function SchemaRefusalDialog({ detectedSchema, onBack }: Props) {
           ) : (
             <p className="text-muted-foreground">Loading summary…</p>
           )}
-          {copied ? <p>Copied.</p> : null}
-          {copyFailed ? <p>Copy failed. Select the summary text manually.</p> : null}
         </div>
+        <p role="status" aria-live="polite" aria-atomic="true" className={copyResult ? "mt-3" : undefined}>
+          {copyResult}
+        </p>
       </DialogContent>
     </Dialog>
   );
