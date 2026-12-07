@@ -163,6 +163,20 @@ A hidden run now logs those notifications instead of posting them
 (`apps/desktop/src/main/launch-mode.ts`). The check still turns desktop notifications off inside the
 app before the first turn, and stops if it cannot.
 
+### A forced legacy-import file for the hidden checks
+
+The `smoke` run answers the legacy-import picker with `STUDIO_LEGACY_IMPORT_PATH` (D-213):
+`scripts/smoke.mjs` writes a sparse oversized backup and a small valid one beside the throwaway
+profile and points the child environment at the oversized file first; the hidden run refuses it
+through the real Import control with the library tree unchanged, then reassigns to the small one
+mid-run and imports it. The seam is test-only and unpackaged-only: an unpackaged run with
+`STUDIO_TEST=1` opens the named file through the unchanged bounded read and importer with no
+dialog, while a packaged build or a run without `STUDIO_TEST` opens the dialog and warns once,
+naming the variable and never the path. Capture runs (`scripts/capture.mjs`) inherit the shell
+environment with `STUDIO_TEST=1` on an unpackaged build, and `STUDIO_VISIBLE=1` manual test runs
+do the same, so a set variable is honored there under the same gate; profiles there are throwaway
+and the bounded read still applies.
+
 ### Why these are separate from the unit tests
 
 They all need something a unit test cannot have: a real Electron window, a real Chromium at

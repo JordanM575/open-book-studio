@@ -10,7 +10,7 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, truncate, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { deflateSync } from "node:zlib";
 import { createRequire } from "node:module";
@@ -280,6 +280,33 @@ const wordDocument = new docx.Document({
 });
 await writeFile(join(temp, "manuscript.docx"), await docx.Packer.toBuffer(wordDocument));
 env.STUDIO_IMPORT_DOCX_PATH = join(temp, "manuscript.docx");
+
+/*
+ * Legacy-import seam fixtures (D-213), beside the profile like the manuscript above: a sparse
+ * file one byte over the import limit, and a small valid backup. The hidden run answers the
+ * native picker with the oversized file first, then reassigns to the small one mid-run. This
+ * file cannot import the TypeScript constant, so the literal below must stay
+ * LEGACY_EXPORT_MAX_BYTES + 1; the hidden run asserts the size it sees against the constant.
+ * The small book's title avoids the names later checks match.
+ */
+const legacyOversizedBytes = 268_435_457;
+await writeFile(join(temp, "legacy-oversized-backup.json"), "");
+await truncate(join(temp, "legacy-oversized-backup.json"), legacyOversizedBytes);
+const legacySmall = {
+  app: "moms-ai-book-studio",
+  version: 1,
+  exportedAt: now,
+  books: [
+    {
+      title: "Smoke Legacy Import",
+      description: "A fixture the hidden smoke run imports.",
+      stage: "drafting",
+      scenes: [{ title: "The Crossing", draftContent: "The ferry left before dawn.\n" }]
+    }
+  ]
+};
+await writeFile(join(temp, "legacy-small-backup.json"), `${JSON.stringify(legacySmall, null, 2)}\n`);
+env.STUDIO_LEGACY_IMPORT_PATH = join(temp, "legacy-oversized-backup.json");
 
 console.log(`[smoke] ${packaged ? "packaged" : "hidden"} run · profile ${profile}`);
 // stdout is piped so the runner can see the machine-readable result even when Electron's

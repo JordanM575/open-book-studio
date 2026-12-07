@@ -1,11 +1,13 @@
 import type { Chapter } from "@ai-book-studio/core/schema";
+import { LEGACY_EXPORT_MAX_BYTES } from "@ai-book-studio/core/legacy";
 import type { BrowserWindow } from "electron";
 import { app } from "electron";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { renderPdfInHiddenWindow } from "./pdf";
 import type { Studio } from "./studio";
 
@@ -170,6 +172,18 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
     const detail = `manuscript import is offered on macOS only (this is ${process.platform})`;
     checks.push({ name, ok: true, skipped: true, detail });
     console.log(`[smoke] skip  ${name} — ${detail}`);
+  };
+
+  // The legacy-import seam is test-only and unpackaged-only (D-213): in a packaged run both
+  // checks below are reported as skipped and the Import control is never touched.
+  const checkLegacyImport = async (name: string, run: () => Promise<string | void>): Promise<void> => {
+    if (app.isPackaged) {
+      const detail = "the legacy import test seam is disabled in packaged builds";
+      checks.push({ name, ok: true, skipped: true, detail });
+      console.log(`[smoke] skip  ${name} — ${detail}`);
+      return;
+    }
+    return check(name, run);
   };
 
   const rendererErrors: string[] = [];
@@ -2765,6 +2779,120 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       return "renamed, then moved to the trash";
     });
 
+    // Hoisted above the legacy-import checks so the refusal leg reuses the same tree walk.
+    const snapshotTree = async (root: string): Promise<Map<string, string>> => {
+      const files = new Map<string, string>();
+      const walk = async (dir: string, prefix: string): Promise<void> => {
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+          const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) await walk(join(dir, entry.name), rel);
+          else files.set(rel, createHash("sha256").update(await readFile(join(dir, entry.name))).digest("hex"));
+        }
+      };
+      await walk(root, "");
+      return files;
+    };
+
+    // The legacy-import journey through the real Import control (spec 003 FR-035/T005
+    // prerequisite, D-213). The hidden run answers the native picker with
+    // STUDIO_LEGACY_IMPORT_PATH: the oversized fixture first, then the small one after a
+    // mid-run reassignment. Both legs end on the library view, where the next check starts.
+    const legacySeamPath = (): string => process.env.STUDIO_LEGACY_IMPORT_PATH ?? "";
+    // The oversized fixture is 256 MiB of sparse zeros; stream it so the hash never holds it.
+    const hashFileStreaming = async (path: string): Promise<string> => {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+      return hash.digest("hex");
+    };
+    const legacyFixtureDetail = async (path: string): Promise<string> => {
+      const size = (await stat(path)).size;
+      return `${basename(path)}, ${size} bytes, sha256 ${await hashFileStreaming(path)}`;
+    };
+    const clickImportBackup = async (): Promise<void> => {
+      const clicked = await evaluate<boolean>(
+        win,
+        `(() => {
+          const button = document.querySelector('[data-testid="import-backup"]');
+          if (!button) return false;
+          button.click();
+          return true;
+        })()`
+      );
+      if (!clicked) throw new Error("the Import backup control was not found");
+    };
+
+    await checkLegacyImport("an oversized legacy backup is refused before any write", async () => {
+      const forced = legacySeamPath();
+      if (!forced) throw new Error("STUDIO_LEGACY_IMPORT_PATH is not set for the hidden run");
+      const library = studio.library;
+      if (!library) throw new Error("no library is open for the legacy import journey");
+      const fixture = await legacyFixtureDetail(forced);
+      if ((await stat(forced)).size !== LEGACY_EXPORT_MAX_BYTES + 1) {
+        throw new Error(`the oversized fixture is not LEGACY_EXPORT_MAX_BYTES + 1 byte: ${fixture}`);
+      }
+      const before = await snapshotTree(library.root);
+      const cardsBefore = await evaluate<number>(win, `document.querySelectorAll('[data-testid="book-card"]').length`);
+      await clickImportBackup();
+      const refusalAlert = `[...document.querySelectorAll('[role="alert"]')].find((entry) => (entry.innerText ?? "").includes("larger than the 256 MiB import limit"))`;
+      await waitUntil(() => evaluate<boolean>(win, inPage(refusalAlert)), "the oversized refusal notice");
+      const copy = await evaluate<string>(win, `${refusalAlert}?.innerText ?? ""`);
+      if (!copy.includes("nothing was imported")) {
+        throw new Error(`refusal read: ${JSON.stringify(copy.slice(0, 160))}`);
+      }
+      // Best-effort dismissal so the notice cannot linger over the next leg; it auto-dismisses anyway.
+      await evaluate(win, `${refusalAlert}?.querySelector('[aria-label="Dismiss"]')?.click()`);
+      const after = await snapshotTree(library.root);
+      const added = [...after.keys()].filter((path) => !before.has(path));
+      const removed = [...before.keys()].filter((path) => !after.has(path));
+      const touched = [...after.keys()].filter((path) => before.has(path) && before.get(path) !== after.get(path));
+      if (added.length > 0) throw new Error(`unexpected new files: ${added.slice(0, 3).join(", ")}`);
+      if (removed.length > 0) throw new Error(`files disappeared: ${removed.slice(0, 3).join(", ")}`);
+      if (touched.length > 0) throw new Error(`existing files changed: ${touched.slice(0, 3).join(", ")}`);
+      const cardsAfter = await evaluate<number>(win, `document.querySelectorAll('[data-testid="book-card"]').length`);
+      if (cardsAfter !== cardsBefore) throw new Error(`the book cards changed from ${cardsBefore} to ${cardsAfter}`);
+      return `${fixture}; the notice refused it and the library tree is unchanged`;
+    });
+
+    await checkLegacyImport("a small legacy backup imports through the real Import control", async () => {
+      const forced = legacySeamPath();
+      if (!forced) throw new Error("STUDIO_LEGACY_IMPORT_PATH is not set for the hidden run");
+      const library = studio.library;
+      if (!library) throw new Error("no library is open for the legacy import journey");
+      const small = join(dirname(forced), "legacy-small-backup.json");
+      process.env.STUDIO_LEGACY_IMPORT_PATH = small;
+      const fixture = await legacyFixtureDetail(small);
+      const cardsBefore = await evaluate<number>(win, `document.querySelectorAll('[data-testid="book-card"]').length`);
+      await clickImportBackup();
+      await waitUntil(
+        () =>
+          evaluate<boolean>(
+            win,
+            inPage(`document.querySelectorAll('[data-testid="book-card"]').length === ${cardsBefore + 1}`)
+          ),
+        "the imported book card"
+      );
+      const readback = await evaluate<{ ok: boolean; error?: string }>(
+        win,
+        `(async () => {
+          try {
+            const books = await window.studio.books.list();
+            if (!books.ok) return { ok: false, error: books.error.message };
+            const book = books.data.find((entry) => entry.title === "Smoke Legacy Import");
+            if (!book) return { ok: false, error: "the imported book is not listed" };
+            const opened = await window.studio.books.open(book.id);
+            if (!opened.ok) return { ok: false, error: opened.error.message };
+            const body = opened.data.chapters.map((chapter) => chapter.content).join("\\n");
+            if (!body.includes("The ferry left before dawn.")) return { ok: false, error: "the imported chapter text is missing" };
+            return { ok: true };
+          } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
+        })()`
+      );
+      if (!readback.ok) throw new Error(readback.error ?? "the imported book could not be read back");
+      return `${fixture}; one new card and its chapter text reads back`;
+    });
+
     await check("an empty book reports insufficient evidence", async () => {
       const creating = await evaluate<boolean>(
         win,
@@ -2953,18 +3081,6 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
     // run answers the native picker with STUDIO_IMPORT_PATH, then drives the real
     // preview, split, confirm and result UI. The book appears only after publication.
     const fixturePath = process.env.STUDIO_IMPORT_PATH ?? "";
-    const snapshotTree = async (root: string): Promise<Map<string, string>> => {
-      const files = new Map<string, string>();
-      const walk = async (dir: string, prefix: string): Promise<void> => {
-        for (const entry of await readdir(dir, { withFileTypes: true })) {
-          const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-          if (entry.isDirectory()) await walk(join(dir, entry.name), rel);
-          else files.set(rel, createHash("sha256").update(await readFile(join(dir, entry.name))).digest("hex"));
-        }
-      };
-      await walk(root, "");
-      return files;
-    };
     let libraryBefore: Map<string, string> | null = null;
     let fixtureBefore = "";
     let cardsBefore = 0;
