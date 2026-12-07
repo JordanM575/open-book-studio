@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Legacy import chapter text fidelity (003 T014, closed on evidence)
+- Close Spec 003 T014 on evidence with no source or behavior change: chapter text survives the documented newline normalisation exactly across verse blanks, leading spaces, CRLF/CR, a `---` line and a combined case, pinned in `apps/desktop/tests/legacy-import.test.ts` against hand-written literals read back from the chapter files on disk, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Trailing spaces and tabs stay unpinned outside the letter.
 ### Legacy import missing-draft chapter (003 T017, closed on evidence)
 - Close Spec 003 T017 on evidence with no source or behavior change: a scene whose `draftContent` key is missing imports as an exactly empty chapter carrying its title and planning fields, pinned in `apps/desktop/tests/legacy-import.test.ts` ("creates an empty chapter with its planning fields when draftContent is missing"), and two consecutive independent evidence reviews at 01ed57bd confirmed the closure. Explicit `null` or wrong-typed `draftContent` stays damaged-scene salvage under FR-031.
 ### Legacy import manuscript archive
