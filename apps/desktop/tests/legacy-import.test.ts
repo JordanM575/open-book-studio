@@ -559,4 +559,39 @@ describe("legacy import", () => {
     const raw = await chapterFileBytes(library, summary!.id, chapter!.path);
     expect(chapterBodyBytes(raw)).toBe(expected);
   });
+
+  test("a lone surrogate in an imported scene refuses the book with the checked-create copy and writes no U+FFFD", async () => {
+    const library = await fixture();
+    const report = await importLegacyBackup(
+      library,
+      backup({
+        title: "Surrogate Book",
+        scenes: [
+          { title: "Clean Scene", draftContent: "Mara waited by the gate." },
+          { title: "Broken Scene", draftContent: "The bell rang \uD800 and fell silent." }
+        ]
+      })
+    );
+
+    // The refusal surfaces as a per-book warning carrying the exact
+    // checked-create copy; the import resolves with nothing recorded.
+    expect(report.imported).toBe(0);
+    expect(report.books).toEqual([]);
+    expect(report.warnings).toEqual([
+      "“Surrogate Book” could not be imported: The chapter contains an incomplete character. Replace it or undo the edit to save your changes."
+    ]);
+
+    // Partial state, pinned as-is: the book and the earlier well-formed chapter
+    // were already written when the refusal fired; the offending chapter was not.
+    const summaries = await library.listBooks();
+    expect(summaries.map((book) => book.title)).toEqual(["Surrogate Book"]);
+    const detail = await library.readBook(summaries[0]!.id);
+    expect(detail.chapters.map((chapter) => chapter.title)).toEqual(["Clean Scene"]);
+
+    // No chapter file on disk carries a replacement character for the refused scene.
+    for (const chapter of detail.chapters) {
+      const raw = await chapterFileBytes(library, summaries[0]!.id, chapter.path);
+      expect(raw).not.toContain("\uFFFD");
+    }
+  });
 });
