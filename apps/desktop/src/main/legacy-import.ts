@@ -2,6 +2,7 @@ import {
   DEFAULT_MANUSCRIPT_SETTINGS,
   manuscriptSettingsSchema,
   type Character,
+  type ManuscriptSettings,
   type Memory,
   type StoryArc
 } from "@ai-book-studio/core/schema";
@@ -221,6 +222,76 @@ async function writeMigrationRecord(library: Library, entries: MigrationEntries)
   await writeFileAtomic(path, `${JSON.stringify({ version: 1, books: entries }, null, 2)}\n`);
 }
 
+const MANUSCRIPT_SETTING_FIELDS = [
+  "bodyFont",
+  "bodyFontSize",
+  "firstLineIndent",
+  "lineSpacing",
+  "chapterTitleAlignment",
+  "includeTableOfContents",
+  "preserveLineBreaks"
+] as const;
+
+type ManuscriptSettingField = (typeof MANUSCRIPT_SETTING_FIELDS)[number];
+
+/** Author words for each setting, matching the Format dialog labels where they fit a sentence. */
+const MANUSCRIPT_SETTING_LABELS: Record<ManuscriptSettingField, string> = {
+  bodyFont: "font",
+  bodyFontSize: "font size",
+  firstLineIndent: "first-line indent",
+  lineSpacing: "line spacing",
+  chapterTitleAlignment: "chapter title alignment",
+  includeTableOfContents: "table of contents setting",
+  preserveLineBreaks: "line break setting"
+};
+
+export interface ManuscriptSettingsMapping {
+  settings: ManuscriptSettings;
+  warnings: string[];
+}
+
+/**
+ * Map old manuscript settings field by field against the studio's own schema (FR-009).
+ * Each known field is validated on its own: absent stays the default silently, valid is
+ * kept exactly, and unknown falls back to that field's default with a warning naming the
+ * book and the field. Extra keys are reported, never adopted, and a value that is not an
+ * object at all keeps every default with one warning. Warnings never repeat raw values.
+ */
+export function mapLegacyManuscriptSettings(value: unknown, bookTitle: string): ManuscriptSettingsMapping {
+  if (value === undefined) {
+    return { settings: { ...DEFAULT_MANUSCRIPT_SETTINGS }, warnings: [] };
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return {
+      settings: { ...DEFAULT_MANUSCRIPT_SETTINGS },
+      warnings: [
+        `“${bookTitle}” had manuscript settings in a form the studio could not read, so the usual settings were used.`
+      ]
+    };
+  }
+  const record = value as Record<string, unknown>;
+  const settings: ManuscriptSettings = { ...DEFAULT_MANUSCRIPT_SETTINGS };
+  const warnings: string[] = [];
+  for (const field of MANUSCRIPT_SETTING_FIELDS) {
+    const candidate = record[field];
+    if (candidate === undefined) continue;
+    const parsed = manuscriptSettingsSchema.safeParse({ [field]: candidate });
+    if (parsed.success) {
+      (settings as Record<string, unknown>)[field] = parsed.data[field];
+    } else {
+      const label = MANUSCRIPT_SETTING_LABELS[field];
+      warnings.push(`“${bookTitle}” had an unknown ${label}, so the usual ${label} was kept.`);
+    }
+  }
+  const extras = Object.keys(record)
+    .filter((key) => !(MANUSCRIPT_SETTING_FIELDS as readonly string[]).includes(key))
+    .sort();
+  if (extras.length > 0) {
+    warnings.push(`“${bookTitle}” had extra manuscript settings (${extras.join(", ")}) that were not carried across.`);
+  }
+  return { settings, warnings };
+}
+
 /**
  * The export as the old app wrote it. The import dialog hands over the file's text; a caller that
  * already holds the parsed export passes it as it is. Text that does not parse is refused in plain
@@ -267,7 +338,8 @@ export async function importLegacyBackup(library: Library, raw: unknown): Promis
       });
       const characters = charactersOf(legacy);
       const memories = memoriesOf(legacy);
-      const settings = manuscriptSettingsSchema.safeParse(legacy.manuscriptSettings);
+      const mappedSettings = mapLegacyManuscriptSettings(legacy.manuscriptSettings, legacy.title);
+      warnings.push(...mappedSettings.warnings);
 
       await library.updateBook(created.id, {
         title: legacy.title,
@@ -282,7 +354,7 @@ export async function importLegacyBackup(library: Library, raw: unknown): Promis
         memories,
         stage: legacy.stage === "drafting" ? "drafting" : "onboarding",
         settings: {
-          manuscript: settings.success ? settings.data : DEFAULT_MANUSCRIPT_SETTINGS,
+          manuscript: mappedSettings.settings,
           agent: DEFAULT_AGENT_SETTINGS,
           cache: DEFAULT_CACHE_SETTINGS
         },
