@@ -23,6 +23,7 @@ const { operation: _prepareOperation, ...prepareInput } = prepareRequest;
 const fakeService: ReaderReviewService = {
   support: async () => { calls.push("support"); return { supported: true, reason: null }; },
   prepare: async () => { calls.push("prepare"); return { kind: "blocked", reason: "permission" }; },
+  prepareMultiBook: async () => { calls.push("prepareMultiBook"); return { kind: "blocked", reason: "permission" }; },
   start: async () => { calls.push("start"); return { kind: "blocked", reason: "changed" }; },
   stop: async () => { calls.push("stop"); return "not-started"; },
   cancelPrepare: async () => { calls.push("cancelPrepare"); return "cancelled"; }
@@ -70,11 +71,11 @@ describe("registered readerReview:request channel and actual preload", () => {
     expect([...handlers.keys()].filter((channel) => /readerreview/i.test(channel))).toEqual(["readerReview:request"]);
   });
 
-  test("the exposed readerReview API is exactly the five bounded operations", () => {
+  test("the exposed readerReview API is exactly the six bounded operations", () => {
     if (!exposed?.readerReview) throw new Error("Preload did not expose the reader-review API");
     const exposedAny = exposed as unknown as Record<string, unknown>;
     const api = exposedAny.readerReview as Record<string, unknown>;
-    expect(Object.keys(api).sort()).toEqual(["cancelPrepare", "prepare", "start", "stop", "support"]);
+    expect(Object.keys(api).sort()).toEqual(["cancelPrepare", "prepare", "prepareMultiBook", "start", "stop", "support"]);
     for (const value of Object.values(api)) expect(typeof value).toBe("function");
     expect(Object.keys(exposedAny)).not.toContain("ipcRenderer");
     expect(Object.keys(exposedAny).filter((key) => /^reader/i.test(key))).toEqual(["readerReview"]);
@@ -156,6 +157,7 @@ describe("registered readerReview:request channel and actual preload", () => {
     const leaking: ReaderReviewService = {
       support: async () => { throw new Error(`support failed: ${secret}`); },
       prepare: async () => { throw new Error(`prepare failed: ${secret}`); },
+      prepareMultiBook: async () => { throw new Error(`prepareMultiBook failed: ${secret}`); },
       start: async () => { throw new Error(`start failed: ${secret}`); },
       stop: async () => { throw new Error(`stop failed: ${secret}`); },
       cancelPrepare: async () => { throw new Error(`cancelPrepare failed: ${secret}`); }
@@ -168,6 +170,9 @@ describe("registered readerReview:request channel and actual preload", () => {
     const payloads: Array<[string, unknown]> = [
       ["support", { operation: "support" }],
       ["prepare", { ...prepareRequest }],
+      ["prepareMultiBook", { operation: "prepareMultiBook", prepareId: "prepare-1", profileId: "reader-alpha",
+        books: [{ bookId: "book_123456", chapters: [{ chapterId: "ch_123456", ranges: [{ start: 0, end: 4 }] }] }],
+        prompt: "Synthetic request." }],
       ["start", { operation: "start", requestId: "request-1", scopeDigest: "a".repeat(64) }],
       ["stop", { operation: "stop", requestId: "request-1" }],
       ["cancelPrepare", { operation: "cancelPrepare", prepareId: "prepare-1" }]
@@ -186,6 +191,9 @@ describe("registered readerReview:request channel and actual preload", () => {
     const browser = unsupportedReaderReviewApi();
     expect(await browser.support()).toEqual({ ok: true, data: { supported: false, reason: "unsupported-host" } });
     expect(await browser.prepare(prepareInput)).toMatchObject({ ok: false, error: { code: "unsupported" } });
+    expect(await browser.prepareMultiBook({ prepareId: "prepare-1", profileId: "reader-alpha",
+      books: [{ bookId: "book_123456", chapters: [{ chapterId: "ch_123456", ranges: [{ start: 0, end: 4 }] }] }],
+      prompt: "Synthetic request." })).toMatchObject({ ok: false, error: { code: "unsupported" } });
     expect(await browser.start({ requestId: "request-1", scopeDigest: "a".repeat(64) })).toMatchObject({ ok: false, error: { code: "unsupported" } });
     expect(await browser.stop({ requestId: "request-1" })).toMatchObject({ ok: false, error: { code: "unsupported" } });
     expect(await browser.cancelPrepare({ prepareId: "prepare-1" })).toMatchObject({ ok: false, error: { code: "unsupported" } });

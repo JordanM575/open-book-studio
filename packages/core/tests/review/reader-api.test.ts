@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   createReaderReviewApi, readerReviewChannel, readerReviewHandler, readerReviewRequestSchema, unsupportedReaderReviewApi,
-  UNSUPPORTED_READER_REVIEW_COPY, type ReaderReviewService
+  UNSUPPORTED_READER_REVIEW_COPY, type ReaderReviewPrepareMultiBookRequest, type ReaderReviewService
 } from "../../src/review/reader-api";
 
 function fakeService(overrides: Partial<ReaderReviewService> = {}): ReaderReviewService & { calls: string[] } {
@@ -10,6 +10,7 @@ function fakeService(overrides: Partial<ReaderReviewService> = {}): ReaderReview
     calls,
     support: async () => { calls.push("support"); return { supported: true, reason: null }; },
     prepare: async () => { calls.push("prepare"); return { kind: "blocked", reason: "unavailable" }; },
+    prepareMultiBook: async () => { calls.push("prepareMultiBook"); return { kind: "blocked", reason: "unavailable" }; },
     start: async () => { calls.push("start"); return { kind: "blocked", reason: "changed" }; },
     stop: async () => { calls.push("stop"); return "not-started"; },
     cancelPrepare: async () => { calls.push("cancelPrepare"); return "cancelled"; },
@@ -20,6 +21,14 @@ function fakeService(overrides: Partial<ReaderReviewService> = {}): ReaderReview
 const prepare = {
   operation: "prepare", prepareId: "prepare-1", bookId: "book_123456", profileId: "reader-alpha",
   chapters: [{ chapterId: "ch_123456", ranges: [{ start: 0, end: 4 }] }], prompt: "A synthetic request."
+};
+
+const multiBookEntry = {
+  bookId: "book_123456", chapters: [{ chapterId: "ch_123456", ranges: [{ start: 0, end: 4 }] }]
+};
+const prepareMultiBook: ReaderReviewPrepareMultiBookRequest = {
+  operation: "prepareMultiBook", prepareId: "prepare-1", profileId: "reader-alpha",
+  books: [multiBookEntry, { ...multiBookEntry, bookId: "book_234567" }], prompt: "A synthetic request."
 };
 
 describe("bounded readerReview:request wire surface", () => {
@@ -67,6 +76,30 @@ describe("bounded readerReview:request wire surface", () => {
     expect(result.error.message).not.toContain("PRIVATEKEYMATERIAL");
   });
 
+  test("prepareMultiBook parses through the handler and strict violations refuse before dispatch", async () => {
+    expect(readerReviewRequestSchema.safeParse(prepareMultiBook).success).toBe(true);
+    const service = fakeService();
+    const handle = readerReviewHandler(service);
+    expect(await handle({ ...prepareMultiBook })).toEqual({ ok: true, data: { kind: "blocked", reason: "unavailable" } });
+    expect(service.calls).toEqual(["prepareMultiBook"]);
+    const booksOf = (count: number) => Array.from({ length: count }, (_, index) => ({ ...multiBookEntry, bookId: `book_1000${index}0` }));
+    for (const payload of [
+      { ...prepareMultiBook, path: "/tmp/outside" },
+      { ...prepareMultiBook, profileId: "reader-gamma" },
+      { ...prepareMultiBook, books: [{ ...multiBookEntry, extra: true }, { ...multiBookEntry, bookId: "book_234567" }] },
+      { ...prepareMultiBook, books: [{ ...multiBookEntry, chapters: [{ chapterId: "ch_123456", ranges: [{ start: 0, end: 4, extra: 1 }] }] }] },
+      { ...prepareMultiBook, books: [] },
+      { ...prepareMultiBook, books: booksOf(5) },
+      { ...prepareMultiBook, prompt: "a".repeat(262_145) }
+    ]) {
+      const refused = await handle(payload);
+      expect(refused).toMatchObject({ ok: false, error: { code: "invalid" } });
+      expect(JSON.stringify(refused)).not.toContain("/tmp/outside");
+    }
+    expect(readerReviewRequestSchema.safeParse({ ...prepareMultiBook, books: booksOf(4) }).success).toBe(true);
+    expect(service.calls).toEqual(["prepareMultiBook"]);
+  });
+
   test("the preload client parses its own payload and forwards the exact request", async () => {
     const seen: unknown[] = [];
     const api = createReaderReviewApi(async (payload) => {
@@ -82,10 +115,26 @@ describe("bounded readerReview:request wire surface", () => {
     expect(seen[1]).toEqual({ operation: "stop", requestId: "request-1" });
   });
 
+  test("the preload client forwards prepareMultiBook with its exact payload", async () => {
+    const seen: unknown[] = [];
+    const api = createReaderReviewApi(async (payload) => {
+      seen.push(payload);
+      return { ok: true, data: { kind: "blocked", reason: "unavailable" } };
+    });
+    const { operation: _operation, ...input } = prepareMultiBook;
+    expect(await api.prepareMultiBook(input)).toEqual({ ok: true, data: { kind: "blocked", reason: "unavailable" } });
+    expect(seen).toEqual([{ ...prepareMultiBook }]);
+    const invalid = await api.prepareMultiBook({ ...input, books: [] });
+    expect(invalid).toMatchObject({ ok: false, error: { code: "invalid" } });
+    expect(seen).toHaveLength(1);
+  });
+
   test("the unsupported-host stub refuses support and every operation before any read", async () => {
     const api = unsupportedReaderReviewApi();
     expect(await api.support()).toEqual({ ok: true, data: { supported: false, reason: "unsupported-host" } });
-    for (const result of [await api.prepare(prepare as never), await api.start({ requestId: "request-1", scopeDigest: "a".repeat(64) }),
+    const { operation: _multiOperation, ...multiInput } = prepareMultiBook;
+    for (const result of [await api.prepare(prepare as never), await api.prepareMultiBook(multiInput),
+      await api.start({ requestId: "request-1", scopeDigest: "a".repeat(64) }),
       await api.stop({ requestId: "request-1" }), await api.cancelPrepare({ prepareId: "prepare-1" })]) {
       expect(result).toMatchObject({ ok: false, error: { code: "unsupported", message: UNSUPPORTED_READER_REVIEW_COPY } });
     }

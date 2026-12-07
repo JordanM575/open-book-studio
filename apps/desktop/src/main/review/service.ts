@@ -4,19 +4,23 @@ import type { Catalogue } from "@ai-book-studio/core/providers/models";
 import { normalizeProviderError } from "@ai-book-studio/core/providers/errors";
 import type { ConnectionSummary, ProviderId, StoredCredential } from "@ai-book-studio/core/providers/types";
 import { ProviderError } from "@ai-book-studio/core/providers/types";
-import { ReviewContractError } from "@ai-book-studio/core/review/contract";
+import { canonicalJson, ReviewContractError } from "@ai-book-studio/core/review/contract";
 import {
   buildReviewEnvelope, checkReviewStart, reviewResourceUsage, type CurrentSource, type ReviewEnvelope
 } from "@ai-book-studio/core/review/envelope";
 import { buildReaderRun } from "@ai-book-studio/core/review/findings";
-import { deriveReaderHostFacts, type ReaderReviewConnection, type ReaderReviewPriceFacts, type ReaderReviewTerms } from "@ai-book-studio/core/review/host-facts";
+import { deriveReaderHostFacts, type ReaderHostFacts, type ReaderReviewConnection, type ReaderReviewPriceFacts, type ReaderReviewTerms } from "@ai-book-studio/core/review/host-facts";
 import { builtinReaderProfile } from "@ai-book-studio/core/review/profiles";
 import type {
-  ReaderReviewCancelPrepareRequest, ReaderReviewCancelResult, ReaderReviewFailure, ReaderReviewPrepareRequest,
+  ReaderReviewCancelPrepareRequest, ReaderReviewCancelResult, ReaderReviewFailure, ReaderReviewPrepareMultiBookRequest,
+  ReaderReviewPrepareRequest,
   ReaderReviewPrepareResult, ReaderReviewRefusal, ReaderReviewService as ReaderReviewServiceContract,
   ReaderReviewStartRequest, ReaderReviewStartResult, ReaderReviewStopRequest, ReaderReviewStopResult, ReaderReviewSupport
 } from "@ai-book-studio/core/review/reader-api";
-import { captureReaderSelection, type CapturedReaderSelection, type ReaderSelectionRequest } from "@ai-book-studio/core/review/selection";
+import {
+  captureMultiBookReaderSelection, captureReaderSelection, type CapturedMultiBookReaderSelection,
+  type CapturedReaderSelection, type MultiBookReaderSelectionRequest, type ReaderSelectionRequest
+} from "@ai-book-studio/core/review/selection";
 import { ReviewGenerationRefusedError, type ReviewTransport } from "./transport";
 
 /** The only library capability this slice receives. It has no save, create, delete, thread or report method. */
@@ -31,20 +35,33 @@ export interface ReviewProviders {
   models(connectionId: string): Promise<Catalogue>;
 }
 
-interface PendingReaderReview {
+interface PendingReaderReviewBase {
   readonly prepareId: string;
   readonly requestId: string;
-  readonly bookId: string;
   readonly library: ReviewLibrary;
-  readonly selection: ReaderSelectionRequest;
   readonly prompt: string;
   readonly profileId: "reader-alpha" | "reader-beta";
   readonly envelope: ReviewEnvelope;
-  readonly terms: ReaderReviewTerms;
   readonly connection: ReaderReviewConnection;
   readonly priceFacts: ReaderReviewPriceFacts;
   readonly capturedAt: string;
 }
+
+interface PendingSingleReaderReview extends PendingReaderReviewBase {
+  readonly kind: "single";
+  readonly bookId: string;
+  readonly selection: ReaderSelectionRequest;
+  readonly terms: ReaderReviewTerms;
+}
+
+interface PendingMultiReaderReview extends PendingReaderReviewBase {
+  readonly kind: "multi";
+  readonly bookIds: readonly string[];
+  readonly selection: MultiBookReaderSelectionRequest;
+  readonly terms: readonly ReaderReviewTerms[];
+}
+
+type PendingReaderReview = PendingSingleReaderReview | PendingMultiReaderReview;
 
 interface ActiveReaderReview {
   readonly requestId: string;
@@ -108,8 +125,9 @@ function buildFailure(error: unknown, signal: AbortSignal): ReaderReviewFailure 
 }
 
 /**
- * Volatile, one-book selected-source prepare/start. It holds only the frozen envelope and disclosure
- * facts in memory; there is no writer, store, conversation, report or background reread.
+ * Volatile, selected-source prepare/start over one explicitly named book, or one review spanning
+ * explicitly named books. It holds only the frozen envelope and disclosure facts in memory; there
+ * is no writer, store, conversation, report or background reread.
  */
 export class ReaderReviewService implements ReaderReviewServiceContract {
   private readonly library: () => ReviewLibrary;
@@ -219,6 +237,7 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
     }
 
     const pending: PendingReaderReview = {
+      kind: "single",
       prepareId: request.prepareId,
       requestId,
       bookId: request.bookId,
@@ -259,6 +278,161 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
     };
   }
 
+  async prepareMultiBook(request: ReaderReviewPrepareMultiBookRequest): Promise<ReaderReviewPrepareResult> {
+    if (!this.supported) return { kind: "blocked", reason: "unavailable" };
+    const requestId = `review-${request.prepareId}`;
+    if (this.pendingByPrepare.has(request.prepareId) || this.pendingByRequest.has(requestId)) {
+      return { kind: "blocked", reason: "changed" };
+    }
+    let capturedLibrary: ReviewLibrary;
+    try {
+      capturedLibrary = this.library();
+    } catch {
+      return { kind: "blocked", reason: "unavailable" };
+    }
+    const details: BookDetail[] = [];
+    for (const entry of request.books) {
+      try {
+        details.push(await capturedLibrary.readBook(entry.bookId));
+      } catch {
+        return { kind: "blocked", reason: "unavailable" };
+      }
+    }
+    // One destination for the whole request: every selected book must name the same connection
+    // and model, so no book's text goes to a destination that book never named.
+    const destinations = details.map((detail) => ({
+      connectionId: detail.book.defaultConnectionId, modelId: detail.book.defaultModelId
+    }));
+    if (destinations.some((destination) => !destination.connectionId || !destination.modelId)) {
+      return { kind: "blocked", reason: "no-model" };
+    }
+    const connectionId = destinations[0]?.connectionId;
+    const modelId = destinations[0]?.modelId;
+    if (!connectionId || !modelId ||
+        destinations.some((destination) => destination.connectionId !== connectionId || destination.modelId !== modelId)) {
+      return { kind: "blocked", reason: "invalid-selection" };
+    }
+    const lens = request.profileId === "reader-alpha" ? "alpha" : "beta";
+    const profile = await builtinReaderProfile(lens);
+
+    let captured: CapturedMultiBookReaderSelection;
+    try {
+      captured = captureMultiBookReaderSelection({
+        selection: { books: request.books },
+        books: details,
+        capturedAt: this.now()
+      });
+    } catch (error) {
+      return preparedRefusal(error);
+    }
+
+    let connections: readonly ConnectionSummary[];
+    try {
+      connections = await this.providers.list();
+    } catch {
+      return { kind: "blocked", reason: "unavailable" };
+    }
+    const connection = connections.find((candidate) => candidate.id === connectionId);
+    if (!connection) return { kind: "blocked", reason: "unavailable" };
+    let catalogue: Catalogue;
+    try {
+      catalogue = await this.providers.models(connectionId);
+    } catch {
+      return { kind: "blocked", reason: "unavailable" };
+    }
+    const derived: Array<{ bookId: string; title: string; facts: ReaderHostFacts }> = [];
+    for (const detail of details) {
+      const host = await deriveReaderHostFacts({
+        hostSupported: this.supported,
+        book: { bookId: detail.book.id, title: detail.book.title, allowContributorTraining: detail.book.allowContributorTraining === true },
+        destination: { connectionId, model: modelId },
+        connections,
+        catalogue
+      });
+      if (host.kind === "blocked") return { kind: "blocked", reason: host.reason };
+      derived.push({ bookId: detail.book.id, title: detail.book.title, facts: host.facts });
+    }
+    // The shared facts must agree across books; any disagreement fails closed rather than taking
+    // one book's values. At this base they are book-independent, so this cannot fire.
+    const first = derived[0]?.facts;
+    if (!first || derived.some((entry) =>
+        canonicalJson(entry.facts.destination) !== canonicalJson(first.destination) ||
+        canonicalJson(entry.facts.environment) !== canonicalJson(first.environment) ||
+        canonicalJson(entry.facts.connection) !== canonicalJson(first.connection) ||
+        canonicalJson(entry.facts.priceFacts) !== canonicalJson(first.priceFacts))) {
+      return { kind: "blocked", reason: "unavailable" };
+    }
+
+    let envelope: ReviewEnvelope;
+    try {
+      envelope = await buildReviewEnvelope({
+        contractVersion: 1,
+        kind: "reader-review",
+        requestId,
+        capturedAt: this.now(),
+        destination: first.destination,
+        environment: first.environment,
+        books: derived.map((entry) => ({
+          bookId: entry.bookId,
+          title: entry.title,
+          consentSatisfied: entry.facts.book.consentSatisfied,
+          consentRevision: entry.facts.book.consentRevision,
+          termsRevision: entry.facts.book.termsRevision,
+          enabledTools: []
+        })),
+        prompt: request.prompt,
+        profile,
+        priorFeedback: [],
+        sources: [...captured.sources]
+      });
+    } catch (error) {
+      return preparedRefusal(error);
+    }
+
+    const pending: PendingReaderReview = {
+      kind: "multi",
+      prepareId: request.prepareId,
+      requestId,
+      library: capturedLibrary,
+      bookIds: request.books.map((entry) => entry.bookId),
+      selection: { books: request.books.map((entry) => ({
+        bookId: entry.bookId, chapters: entry.chapters.map((chapter) => ({
+          chapterId: chapter.chapterId, ranges: chapter.ranges.map((range) => ({ start: range.start, end: range.end }))
+        }))
+      })) },
+      prompt: request.prompt,
+      profileId: request.profileId,
+      envelope,
+      terms: derived.map((entry) => entry.facts.terms),
+      connection: first.connection,
+      priceFacts: first.priceFacts,
+      capturedAt: this.now()
+    };
+    let registrationMatches = false;
+    try {
+      registrationMatches = this.library() === capturedLibrary;
+    } catch {
+      registrationMatches = false;
+    }
+    if (!registrationMatches || this.pendingByPrepare.has(request.prepareId) || this.pendingByRequest.has(requestId) ||
+        this.starting.has(requestId) || this.activeRuns.has(requestId)) {
+      return { kind: "blocked", reason: "changed" };
+    }
+    this.pendingByRequest.set(requestId, pending);
+    this.pendingByPrepare.set(request.prepareId, pending);
+    return {
+      kind: "ready",
+      prepareId: request.prepareId,
+      requestId,
+      scopeDigest: envelope.scopeDigest,
+      envelope,
+      terms: derived.map((entry) => entry.facts.terms),
+      connection: first.connection,
+      priceFacts: first.priceFacts,
+      usage: reviewResourceUsage(envelope)
+    };
+  }
+
   async start(request: ReaderReviewStartRequest): Promise<ReaderReviewStartResult> {
     if (!this.supported) return { kind: "blocked", reason: "unavailable" };
     if (this.starting.has(request.requestId)) return { kind: "blocked", reason: "changed" };
@@ -268,6 +442,7 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
         pending.envelope.requestId !== request.requestId) {
       return { kind: "blocked", reason: "changed" };
     }
+    if (pending.kind === "multi") return this.startMulti(request, pending);
     this.starting.add(request.requestId);
     let active: ActiveReaderReview | null = null;
     try {
@@ -397,6 +572,231 @@ export class ReaderReviewService implements ReaderReviewServiceContract {
       }
       if (reasons.length) {
         return { kind: "blocked", reason: startRefusal(reasons, host.facts.environment.connectionAvailable) };
+      }
+
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
+      // Consume the request once before resolving a credential or making the provider call.
+      retirePending();
+      active = { requestId: pending.requestId, controller: new AbortController() };
+      this.activeRuns.set(pending.requestId, active);
+      const stillActive = () => this.activeRuns.get(pending.requestId) === active && !active?.controller.signal.aborted;
+      const activeSettlement = (): ReaderReviewStartResult | null => {
+        if (!stillActive()) return { kind: "stopped" };
+        if (registrationChanged()) return { kind: "blocked", reason: "changed" };
+        return null;
+      };
+
+      let credential: StoredCredential;
+      try {
+        credential = await this.providers.credential(pending.envelope.destination.connectionId);
+      } catch {
+        return activeSettlement() ?? { kind: "blocked", reason: "unavailable" };
+      }
+      {
+        const settlement = activeSettlement();
+        if (settlement) return settlement;
+      }
+      if (!active) return { kind: "stopped" };
+
+      const startedAt = this.now();
+      let output: string;
+      try {
+        output = (await this.transport.run({
+          envelope: pending.envelope,
+          credential,
+          signal: active.controller.signal,
+          guard: () => {
+            const current = active;
+            if (!current) return false;
+            try {
+              return this.activeRuns.get(pending.requestId) === current && !current.controller.signal.aborted &&
+                this.library() === pending.library;
+            } catch {
+              return false;
+            }
+          }
+        })).output;
+      } catch (error) {
+        if (!stillActive() || !active) return { kind: "stopped" };
+        if (error instanceof ReviewGenerationRefusedError) return { kind: "blocked", reason: "changed" };
+        const reason = failure(error, active.controller.signal, credential.provider);
+        return reason ? { kind: "failed", reason } : { kind: "stopped" };
+      }
+      if (!stillActive()) return { kind: "stopped" };
+
+      try {
+        const run = await buildReaderRun({
+          runId: pending.envelope.requestId,
+          startedAt,
+          completedAt: this.now(),
+          envelope: pending.envelope,
+          output
+        });
+        if (!stillActive()) return { kind: "stopped" };
+        return { kind: "completed", run };
+      } catch (error) {
+        if (!stillActive()) return { kind: "stopped" };
+        const reason = buildFailure(error, active.controller.signal);
+        return reason ? { kind: "failed", reason } : { kind: "stopped" };
+      }
+    } finally {
+      this.starting.delete(request.requestId);
+      if (active && this.activeRuns.get(request.requestId) === active) this.activeRuns.delete(request.requestId);
+    }
+  }
+
+  private async startMulti(request: ReaderReviewStartRequest, pending: PendingMultiReaderReview): Promise<ReaderReviewStartResult> {
+    this.starting.add(request.requestId);
+    let active: ActiveReaderReview | null = null;
+    try {
+      const retirePending = () => {
+        if (this.pendingByRequest.get(pending.requestId) === pending) this.pendingByRequest.delete(pending.requestId);
+        if (this.pendingByPrepare.get(pending.prepareId) === pending) this.pendingByPrepare.delete(pending.prepareId);
+      };
+      const pendingGone = () =>
+        this.pendingByRequest.get(pending.requestId) !== pending || this.pendingByPrepare.get(pending.prepareId) !== pending;
+      const registrationChanged = () => {
+        try {
+          return this.library() !== pending.library;
+        } catch {
+          return true;
+        }
+      };
+      const preDispatchSettlement = (): ReaderReviewStartResult | null => {
+        if (pendingGone()) return { kind: "stopped" };
+        if (registrationChanged()) {
+          retirePending();
+          return { kind: "blocked", reason: "changed" };
+        }
+        return null;
+      };
+      const initialSettlement = preDispatchSettlement();
+      if (initialSettlement) return initialSettlement;
+      const details: BookDetail[] = [];
+      try {
+        for (const bookId of pending.bookIds) details.push(await pending.library.readBook(bookId));
+      } catch {
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "unavailable" };
+      }
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
+      // Every book must still name the envelope destination; a defaults change between prepare
+      // and start is refused here, before any provider call.
+      const destination = pending.envelope.destination;
+      if (details.some((detail) => detail.book.defaultConnectionId !== destination.connectionId ||
+          detail.book.defaultModelId !== destination.model)) {
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "changed" };
+      }
+
+      let captured: CapturedMultiBookReaderSelection;
+      try {
+        captured = captureMultiBookReaderSelection({ selection: pending.selection, books: details, capturedAt: this.now() });
+      } catch {
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "changed" };
+      }
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
+
+      let connections: readonly ConnectionSummary[];
+      try {
+        connections = await this.providers.list();
+      } catch {
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "unavailable" };
+      }
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
+      const connection = connections.find((candidate) => candidate.id === pending.envelope.destination.connectionId);
+      if (!connection) return { kind: "blocked", reason: "changed" };
+
+      let catalogue: Catalogue;
+      try {
+        catalogue = await this.providers.models(connection.id);
+      } catch {
+        return preDispatchSettlement() ?? { kind: "blocked", reason: "unavailable" };
+      }
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
+
+      const derived: Array<{ bookId: string; title: string; facts: ReaderHostFacts }> = [];
+      try {
+        for (const detail of details) {
+          const host = await deriveReaderHostFacts({
+            hostSupported: this.supported,
+            book: { bookId: detail.book.id, title: detail.book.title, allowContributorTraining: detail.book.allowContributorTraining === true },
+            destination: { connectionId: pending.envelope.destination.connectionId, model: pending.envelope.destination.model },
+            connections,
+            catalogue
+          });
+          if (host.kind === "blocked") {
+            return { kind: "blocked", reason: host.reason === "permission" ? "permission" : host.reason === "no-model" ? "changed" : "unavailable" };
+          }
+          derived.push({ bookId: detail.book.id, title: detail.book.title, facts: host.facts });
+        }
+      } catch (error) {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+        throw error;
+      }
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
+      const first = derived[0]?.facts;
+      if (!first || derived.some((entry) =>
+          canonicalJson(entry.facts.destination) !== canonicalJson(first.destination) ||
+          canonicalJson(entry.facts.environment) !== canonicalJson(first.environment) ||
+          canonicalJson(entry.facts.connection) !== canonicalJson(first.connection) ||
+          canonicalJson(entry.facts.priceFacts) !== canonicalJson(first.priceFacts))) {
+        return { kind: "blocked", reason: "unavailable" };
+      }
+
+      const currentSources: CurrentSource[] = captured.sources.map((source) => ({
+        sourceId: source.sourceId, status: "available", source
+      }));
+      // Request order is envelope order: prepare stored both from the same book list.
+      const currentFacts = {
+        destination: first.destination,
+        environment: first.environment,
+        books: derived.map((entry) => ({
+          bookId: entry.bookId,
+          title: entry.title,
+          consentSatisfied: entry.facts.book.consentSatisfied,
+          consentRevision: entry.facts.book.consentRevision,
+          termsRevision: entry.facts.book.termsRevision,
+          enabledTools: [] as string[]
+        })),
+        profile: pending.envelope.profile
+      };
+      let reasons: Awaited<ReturnType<typeof checkReviewStart>>;
+      try {
+        reasons = await checkReviewStart(
+          pending.envelope,
+          { kind: "start", requestId: request.requestId, scopeDigest: request.scopeDigest },
+          currentFacts,
+          currentSources
+        );
+      } catch (error) {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+        throw error;
+      }
+      {
+        const settlement = preDispatchSettlement();
+        if (settlement) return settlement;
+      }
+      if (reasons.length) {
+        return { kind: "blocked", reason: startRefusal(reasons, first.environment.connectionAvailable) };
       }
 
       {

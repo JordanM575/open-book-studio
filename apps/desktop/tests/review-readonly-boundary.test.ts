@@ -9,7 +9,7 @@ import { join } from "node:path";
  * Library surface plus a whole-tree fingerprint) and in reader-review-journey.test.tsx. This file
  * pins the static half: the review data-plane modules must not import storage, mutation or host
  * capabilities, and the three host surfaces (preload, browser stub, IPC map) must expose exactly
- * the five bounded reader-review operations and nothing else.
+ * the six bounded reader-review operations and nothing else.
  */
 
 const repoRoot = join(import.meta.dir, "..", "..", "..");
@@ -254,7 +254,9 @@ describe("reader-review read-only boundary: browser stub behaviour", () => {
     expect(await api.support()).toEqual({ ok: true, data: { supported: false, reason: "unsupported-host" } });
     const prepare = await api.prepare({ prepareId: "p-1", bookId: "book_123456", profileId: "reader-alpha",
       chapters: [{ chapterId: "ch_123456", ranges: [{ start: 0, end: 1 }] }], prompt: "Synthetic." });
-    for (const result of [prepare, await api.start({ requestId: "r-1", scopeDigest: "a".repeat(64) }),
+    const prepareMultiBook = await api.prepareMultiBook({ prepareId: "p-1", profileId: "reader-alpha",
+      books: [{ bookId: "book_123456", chapters: [{ chapterId: "ch_123456", ranges: [{ start: 0, end: 1 }] }] }], prompt: "Synthetic." });
+    for (const result of [prepare, prepareMultiBook, await api.start({ requestId: "r-1", scopeDigest: "a".repeat(64) }),
       await api.stop({ requestId: "r-1" }), await api.cancelPrepare({ prepareId: "p-1" })]) {
       expect(result).toMatchObject({ ok: false, error: { code: "unsupported" } });
     }
@@ -271,6 +273,7 @@ describe("reader-review read-only boundary: no network during the boundary path"
       const handler = readerReviewHandler({
         support: async () => ({ supported: false, reason: "unsupported-host" }),
         prepare: async () => ({ kind: "blocked" as const, reason: "unavailable" as const }),
+        prepareMultiBook: async () => ({ kind: "blocked" as const, reason: "unavailable" as const }),
         start: async () => ({ kind: "blocked" as const, reason: "unavailable" as const }),
         stop: async () => "unconfirmed" as const,
         cancelPrepare: async () => "not-found" as const
