@@ -143,17 +143,25 @@ integration, cleanup and end-to-end acceptance remain open.
   replay. Evidence: `chapter-history-ipc` gate suite, adapter suite, dialog undo/recovery
   suites, web storage suite, hidden smoke undo + stale journeys. T009 stays unchecked pending
   integrated acceptance.
-- [ ] T010 Add explicit success, stale, canceled, and failed states to the restore UI. A confirmed
+- [x] T010 Add explicit success, stale, canceled, and failed states to the restore UI. A confirmed
   commit may update a clean editor only as an identified restore result; a racing draft remains
   visible and is not flushed or replaced. The interface must not report a commit as canceled or
   blindly retry an uncertain result.
-  Host-surface delivery (2026-12-07): explicit restored/stale/canceled/failed/uncertain states
-  with per-operation copy; confirmed commits resync a clean editor once via `onRestored` with an
-  empty undo stack while the dialog stays open on its visit; racing drafts keep buffer and stack;
-  no commit is reported as canceled and no uncertain result is retried blindly (Review recovery
-  only). Evidence: isolated dialog suites (acceptance cases 4-7), mounted handoff (case 8),
-  hidden smoke restore/undo/stale journey and 1024x672 keyboard pass (cases 10-11). T010 stays
-  unchecked pending integrated acceptance.
+  Closed on reviewed evidence (2026-12-07). Mounted dialog tests in `chapter-history-ui.test.tsx`
+  cover the distinct success, stale, canceled, failed, and uncertain outcomes from the checked host
+  reply. Cancel before dispatch returns to the comparison with zero restore calls. An uncertain
+  result or missing reply leads to explicit Review recovery, which reads the outcome without
+  replaying the restore. Core library tests in `packages/core/tests/chapter-history-restore.test.ts`
+  cover read-only reconciliation and retention of the safety record.
+  Mounted workspace tests in `chapter-history-entry.test.tsx` show that an identified saved result
+  resyncs the clean editor on the same dialog visit and resets its typing undo history. A racing
+  draft keeps its exact text, original save base, and typing undo history without an extra save.
+  Filesystem tests in `apps/desktop/tests/chapter-history-restore.test.ts` exercise the later
+  checked save that keeps the draft in a conflict copy.
+  The prior built Linux hidden smoke in `apps/desktop/src/main/smoke.ts` verifies the saved snapshot
+  body after restore, the prior saved body after undo, and retention of the external edit and a new
+  conflict copy on stale restore. Its safety text check can match the success notice. The scripted
+  cancel check returns from confirmation, and the browser receipt covers the storage API contract.
 
 ## Phase 4 — Retention, lifecycle, and integration
 
