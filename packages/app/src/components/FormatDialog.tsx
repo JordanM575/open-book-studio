@@ -705,6 +705,7 @@ export function FormatDialog({
               {note?.kind === "saved" ? (
                 <div className="break-words" data-testid="format-export-details">
                   <p>{note.target} · Saved version captured when export began · {note.path}</p>
+                  <p>Saved data collected for this export. Changes made while collecting can mix observations, and edits after collection are not included.</p>
                   {note.warnings.length > 0 ? <ul role="status" aria-label="Export warnings" className="list-disc pl-4">
                     {[...new Set(note.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
                   </ul> : null}

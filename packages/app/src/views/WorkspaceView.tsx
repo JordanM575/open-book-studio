@@ -1551,9 +1551,10 @@ export function WorkspaceView({
               </p>
             ) : null}
             {exportNote?.bookId === bookId ? (
-              <div className="max-w-sm break-words text-(length:--text-caption-size) text-muted-foreground" role="status">
+              <div className="max-w-sm break-words text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="workspace-export-details">
                 <p>{exportNote.message}</p>
                 <p>{exportNote.target} · Saved version captured when export began · {exportNote.path}</p>
+                <p>Saved data collected for this export. Changes made while collecting can mix observations, and edits after collection are not included.</p>
                 {exportNote.warnings.length > 0 ? <ul aria-label="Export warnings" className="list-disc pl-4">
                   {[...new Set(exportNote.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
                 </ul> : null}
