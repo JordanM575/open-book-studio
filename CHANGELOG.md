@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Saved-review archive transport pins
+- Pin the saved-review archive acceptance in `packages/core/tests/review/record-archive.test.ts` (Spec 039 T015/FR-008, test-only, no source or behavior change): a report saved with its disposition, author lens and campaign exports and re-imports with every `reviews/**` entry byte-identical and list/read resolving identically (D1); the same holds with the book trashed before export, where both sides refuse the unavailable owner identically (D2); and a seeded corrupt `reviews/**` file imports byte-identically and surfaces as a list issue rather than breaking the import or vanishing (D3). T015 stays unchecked.
 ### Chapter history restore safety pins
 - Pin the 032 T012 safety/intent preservation journeys in `packages/core/tests/chapter-history-restore.test.ts` (test-only, no production change): C1a identity-preserving (capture, save newer, restore, second chapter, external filename rename, trash/restore) keeps every record byte-identical with a clean same-id listing, reconcile `restore-matches`/`undoAvailable:true`, and undo restoring the pre-restore body; C1b version-bumping (plus title rename and reorder) keeps records byte-identical with list/read resolving, reconcile `changed`/`undoAvailable:false`, and a fresh-source undo refusing `conflict`/`newer-version` while the chapter keeps the restored (renamed) body and intent+safety stay byte-identical (FR-010 retain-material). T012 stays unchecked.
 ### Single-file export frozen-source notice
