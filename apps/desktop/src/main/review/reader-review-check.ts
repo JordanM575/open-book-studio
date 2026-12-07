@@ -285,6 +285,8 @@ export function createReaderReviewCheck(scenario = sample.scenario) {
         if (result.kind === "ready") observePreparation(result.envelope);
         return result;
       },
+      // The fixture never prepares a multi-book review; delegate so the literal stays complete.
+      prepareMultiBook: (request) => service.prepareMultiBook(request),
       async start(request) {
         counts.starts++;
         const result = await service.start(request);

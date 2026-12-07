@@ -3,6 +3,7 @@ import type { Result } from "../ipc";
 import { redact } from "../providers/redact";
 import { bookIdSchema, chapterIdSchema, hashSchema, idSchema, REVIEW_LIMITS, spanSchema, textSchema } from "./contract";
 import type { ReviewEnvelope, ReviewResourceUsage } from "./envelope";
+import { multiBookReaderSelectionRequestSchema } from "./selection";
 import type { ReaderRun } from "./findings";
 import type { ReaderReviewConnection, ReaderReviewPriceFacts, ReaderReviewTerms } from "./host-facts";
 export type { ReaderReviewConnection, ReaderReviewPriceFacts, ReaderReviewTerms } from "./host-facts";
@@ -33,6 +34,13 @@ export const readerReviewPrepareRequestSchema = z.strictObject({
   })).min(1).max(REVIEW_LIMITS.items),
   prompt: textSchema.max(REVIEW_LIMITS.requestBytes)
 });
+export const readerReviewPrepareMultiBookRequestSchema = z.strictObject({
+  operation: z.literal("prepareMultiBook"),
+  prepareId: prepareIdSchema,
+  profileId: readerProfileIdSchema,
+  books: multiBookReaderSelectionRequestSchema.shape.books,
+  prompt: textSchema.max(REVIEW_LIMITS.requestBytes)
+});
 export const readerReviewStartRequestSchema = z.strictObject({
   operation: z.literal("start"), requestId: idSchema.max(200), scopeDigest: hashSchema
 });
@@ -45,11 +53,13 @@ export const readerReviewCancelPrepareRequestSchema = z.strictObject({
 export const readerReviewRequestSchema = z.discriminatedUnion("operation", [
   z.strictObject({ operation: z.literal("support") }),
   readerReviewPrepareRequestSchema,
+  readerReviewPrepareMultiBookRequestSchema,
   readerReviewStartRequestSchema,
   readerReviewStopRequestSchema,
   readerReviewCancelPrepareRequestSchema
 ]);
 export type ReaderReviewPrepareRequest = z.infer<typeof readerReviewPrepareRequestSchema>;
+export type ReaderReviewPrepareMultiBookRequest = z.infer<typeof readerReviewPrepareMultiBookRequestSchema>;
 export type ReaderReviewStartRequest = z.infer<typeof readerReviewStartRequestSchema>;
 export type ReaderReviewStopRequest = z.infer<typeof readerReviewStopRequestSchema>;
 export type ReaderReviewCancelPrepareRequest = z.infer<typeof readerReviewCancelPrepareRequestSchema>;
@@ -78,6 +88,7 @@ export type ReaderReviewStartResult =
 export interface ReaderReviewService {
   support(): Promise<ReaderReviewSupport>;
   prepare(request: ReaderReviewPrepareRequest): Promise<ReaderReviewPrepareResult>;
+  prepareMultiBook(request: ReaderReviewPrepareMultiBookRequest): Promise<ReaderReviewPrepareResult>;
   start(request: ReaderReviewStartRequest): Promise<ReaderReviewStartResult>;
   stop(request: ReaderReviewStopRequest): Promise<ReaderReviewStopResult>;
   cancelPrepare(request: ReaderReviewCancelPrepareRequest): Promise<ReaderReviewCancelResult>;
@@ -90,6 +101,7 @@ export const INVALID_READER_REVIEW_COPY = "The reader review request is invalid.
 export interface ReaderReviewApi {
   support(): Promise<Result<ReaderReviewSupport>>;
   prepare(request: Omit<ReaderReviewPrepareRequest, "operation">): Promise<Result<ReaderReviewPrepareResult>>;
+  prepareMultiBook(request: Omit<ReaderReviewPrepareMultiBookRequest, "operation">): Promise<Result<ReaderReviewPrepareResult>>;
   start(request: Omit<ReaderReviewStartRequest, "operation">): Promise<Result<ReaderReviewStartResult>>;
   stop(request: Omit<ReaderReviewStopRequest, "operation">): Promise<Result<ReaderReviewStopResult>>;
   cancelPrepare(request: Omit<ReaderReviewCancelPrepareRequest, "operation">): Promise<Result<ReaderReviewCancelResult>>;
@@ -111,6 +123,7 @@ export function readerReviewHandler(service: ReaderReviewService) {
     try {
       if (request.operation === "support") return { ok: true, data: await service.support() };
       if (request.operation === "prepare") return { ok: true, data: await service.prepare(request) };
+      if (request.operation === "prepareMultiBook") return { ok: true, data: await service.prepareMultiBook(request) };
       if (request.operation === "start") return { ok: true, data: await service.start(request) };
       if (request.operation === "stop") return { ok: true, data: await service.stop(request) };
       return { ok: true, data: await service.cancelPrepare(request) };
@@ -139,6 +152,7 @@ export function createReaderReviewApi(invoke: (payload: unknown) => Promise<Resu
   return {
     support: () => call({ operation: "support" }),
     prepare: (request) => call({ ...request, operation: "prepare" }),
+    prepareMultiBook: (request) => call({ ...request, operation: "prepareMultiBook" }),
     start: (request) => call({ ...request, operation: "start" }),
     stop: (request) => call({ ...request, operation: "stop" }),
     cancelPrepare: (request) => call({ ...request, operation: "cancelPrepare" })
@@ -153,6 +167,7 @@ export function unsupportedReaderReviewApi(): ReaderReviewApi {
   return {
     support: () => Promise.resolve({ ok: true, data: { supported: false, reason: "unsupported-host" } }),
     prepare: () => refuse(),
+    prepareMultiBook: () => refuse(),
     start: () => refuse(),
     stop: () => refuse(),
     cancelPrepare: () => refuse()

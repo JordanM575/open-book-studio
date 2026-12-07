@@ -119,10 +119,11 @@ async function fixture(options: { model?: Partial<ModelInfo>; allowContributorTr
   const providers = new FakeProviders([selectedConnection], { models: [selectedModel], fetchedAt: stamp });
   const transport = new FakeTransport();
   const service = new ReaderReviewService({ library: () => library, providers, transport, now: () => stamp });
-  const calls = { prepare: 0, start: 0, stop: 0, cancelPrepare: 0, loadBook: 0 };
+  const calls = { prepare: 0, prepareMultiBook: 0, start: 0, stop: 0, cancelPrepare: 0, loadBook: 0 };
   const api: ReaderReviewApi = {
     support: async () => ({ ok: true, data: await service.support() }),
     prepare: async (request) => { calls.prepare++; return { ok: true, data: structuredClone(await service.prepare({ operation: "prepare", ...request })) }; },
+    prepareMultiBook: async (request) => { calls.prepareMultiBook++; return { ok: true, data: structuredClone(await service.prepareMultiBook({ operation: "prepareMultiBook", ...request })) }; },
     start: async (request) => { calls.start++; return { ok: true, data: structuredClone(await service.start({ operation: "start", ...request })) }; },
     stop: async (request) => { calls.stop++; return { ok: true, data: await service.stop({ operation: "stop", ...request }) }; },
     cancelPrepare: async (request) => { calls.cancelPrepare++; return { ok: true, data: await service.cancelPrepare({ operation: "cancelPrepare", ...request }) }; }
