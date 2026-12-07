@@ -141,3 +141,11 @@ an implemented report, a validated scoring rule or a qualified language engine.
 Existing editor/review source and completed independent audit establish gaps, not new UI evidence.
 Semantic usefulness, accessibility, large-manuscript performance and live literary quality have
 separate future acceptance gates. Diagnostic rules must be documented and independently tested.
+
+## Addendum
+
+[D-210](../DECISIONS.md) supersedes the spelling of the line-52 state enumeration ("open, ignored,
+author-resolved, reopen"): the fourth state is now `reopened` in both the T011 pure contract and
+the saved `review-dispositions` format, and `reopen` stays a transition action verb on both sides.
+Only the names are reconciled; the transition rules stay split as recorded in
+[FORMAT](../FORMAT.md). The accepted sections above are otherwise unchanged.

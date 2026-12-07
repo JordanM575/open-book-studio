@@ -250,6 +250,53 @@ describe("saved disposition format 1", () => {
     expect(refusal(() => decodeReviewRecord(bytesOf(raw), { kind: "review-dispositions", bookId })))
       .toBe("corrupt");
   });
+
+  test("refuses a 201st disposition event for one finding", () => {
+    // Alternating states keep every request a write; a no-note repeat would return unchanged.
+    let record = newDispositionsRecord({ bookId, runId, reportHash, completedAt: afterRun, at });
+    const base = Date.parse(at);
+    for (let index = 0; index < 200; index += 1) {
+      const changed = applyDispositionEvent(record, {
+        findingId: "finding-1",
+        state: index % 2 === 0 ? "ignored" : "author-resolved",
+        at: new Date(base + index * 1000).toISOString()
+      });
+      expect(changed.changed).toBe(true);
+      record = changed.record;
+    }
+    expect(record.dispositions[0]?.events).toHaveLength(200);
+    expect(refusal(() => applyDispositionEvent(record, {
+      findingId: "finding-1",
+      state: "ignored",
+      at: new Date(base + 200 * 1000).toISOString()
+    }))).toBe("too-large");
+  });
+
+  test("refuses a 51-entry dispositions record at encode and decode", () => {
+    // The 50-finding bound lives at format encode/decode: the event writer appends entries
+    // freely and store writers gate on report membership, so no writer refuses this record.
+    const base = copy(initial().record);
+    const template = item(base.dispositions as Array<Record<string, unknown>>);
+    const entries = Array.from({ length: 51 }, (_, index) => ({
+      ...template,
+      findingId: `finding-${String(index).padStart(2, "0")}`
+    }));
+    const raw = { ...base, dispositions: entries };
+    expect(refusal(() => encodeReviewRecord("review-dispositions", raw))).toBe("corrupt");
+    expect(refusal(() => decodeReviewRecord(bytesOf(raw), { kind: "review-dispositions", bookId })))
+      .toBe("corrupt");
+  });
+
+  test("refuses a disposition note past the 2,000-scalar bound", () => {
+    const record = initial().record;
+    expect(refusal(() => applyDispositionEvent(record, {
+      findingId: "finding-1", state: "author-resolved", at: later, note: "y".repeat(2001)
+    }))).toBe("invalid");
+    const exact = applyDispositionEvent(record, {
+      findingId: "finding-1", state: "author-resolved", at: later, note: "y".repeat(2000)
+    });
+    expect(exact.changed).toBe(true);
+  });
 });
 
 describe("saved reader lens and campaign formats", () => {

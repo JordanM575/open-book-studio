@@ -134,10 +134,12 @@ T001 was reconciled and recorded 2026-11-20.
     snapshot from raw bytes/text, reuses the accepted envelope/citation/overlap
     contracts and returns a frozen inline layer or a bounded refusal. A further pure slice added
     `packages/core/src/review/disposition.ts`: exact evidence identity and an owning report hash bind
-    an explicitly authored disposition (`open`/`ignored`/`author-resolved`/`reopen`) with event history,
+    an explicitly authored disposition (`open`/`ignored`/`author-resolved`/`reopened`) with event history,
     and `relateRerun` requires the exact prior citation and a new run id while starting the new finding
     `open` with no inherited disposition; same-source variation cannot claim improvement and a changed
-    source cannot relocate a disposition by quote search. The checked FORMAT schemas/writers of T014/T015,
+    source cannot relocate a disposition by quote search. State names are reconciled with the saved
+    `review-dispositions` format (D-210); the transition rules stay split as recorded in FORMAT.
+    The checked FORMAT schemas/writers of T014/T015,
     host mounting/export and independent review remain open, so this task stays unchecked.
     038 T022 remains unchecked.
 - [ ] T012 Implement a minimal CodeMirror plain-text surface/current-source handle with the existing one

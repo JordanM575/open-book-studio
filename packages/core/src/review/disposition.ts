@@ -20,7 +20,7 @@ export const RERUN_RELATION_SCHEMA = "review-rerun-relation-1" as const;
 const MAX_NOTE_SCALARS = 500;
 const MAX_HISTORY = 64;
 
-const dispositionStates = ["open", "ignored", "author-resolved", "reopen"] as const;
+const dispositionStates = ["open", "ignored", "author-resolved", "reopened"] as const;
 export type DispositionState = (typeof dispositionStates)[number];
 const dispositionStateSchema = z.enum(dispositionStates);
 
@@ -117,9 +117,9 @@ export type RerunResult =
 
 const transitions: Record<DispositionState, readonly DispositionState[]> = {
   open: ["ignored", "author-resolved"],
-  ignored: ["reopen", "author-resolved"],
-  "author-resolved": ["reopen", "ignored"],
-  reopen: ["ignored", "author-resolved"]
+  ignored: ["reopened", "author-resolved"],
+  "author-resolved": ["reopened", "ignored"],
+  reopened: ["ignored", "author-resolved"]
 };
 
 /**
