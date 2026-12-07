@@ -159,6 +159,7 @@ T001 was reconciled and recorded 2026-11-20.
   captured revision and caller-supplied export-time freshness; the Saved reviews panel copies it
   through the clipboard without writing a file. No archive acceptance or fresh independent exact-head
   review is claimed, and T015 stays unchecked for the remaining work.
+  Test-only pins: `report-markdown.test.ts` now pins exact-limit acceptance (P1), over-limit refusal (N1) and non-hash identity refusal (N2); T015 stays unchecked.
 - [ ] T016 Add one exact suggestion preview/apply, isolated undo, checked save and truthful receipt;
   composition/dirty/source-change/conflict/duplicate application cannot bypass the writer.
   Source/test-level slice: `packages/core/src/review/suggestion.ts` prepares one exact verified

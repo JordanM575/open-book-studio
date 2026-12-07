@@ -4,7 +4,9 @@ import {
   reviewRecordHandler,
   type ReviewRecordResult
 } from "../../src/library/review-record-api";
+import { ReviewRecordError } from "../../src/review/record-error";
 import {
+  REVIEW_MARKDOWN_LIMIT_BYTES,
   renderSavedReviewMarkdown,
   type ReviewMarkdownFreshness
 } from "../../src/review/report-markdown";
@@ -26,6 +28,15 @@ async function savedFixture() {
   const run = await readerRun(result.book.id);
   const saved = value(await api.save(scope, run)).report;
   return { ...result, api, scope, run, saved };
+}
+
+/**
+ * ASCII pad of exactly `length` bytes. Spaces keep every alphanumeric run to one char: a single
+ * multi-megabyte token hangs the URL-credential scan's backtracking, while this shape renders in
+ * milliseconds and survives redaction and Markdown escaping byte-identical.
+ */
+function spacedPad(length: number): string {
+  return `${"x ".repeat(Math.floor(length / 2))}${length % 2 === 1 ? "x" : ""}`;
 }
 
 describe("safe Markdown export of a saved review report", () => {
@@ -182,5 +193,87 @@ describe("safe Markdown export of a saved review report", () => {
     expect(renderSavedReviewMarkdown(input)).toBe(renderSavedReviewMarkdown(input));
     expect(renderSavedReviewMarkdown({ ...input, freshness: { status: "current" } as ReviewMarkdownFreshness }))
       .toContain("Freshness at export: current at export");
+  });
+
+  test("P1 accepts an export of exactly 2,000,000 UTF-8 bytes", async () => {
+    expect(REVIEW_MARKDOWN_LIMIT_BYTES).toBe(2_000_000);
+    const { saved } = await savedFixture();
+    const encoder = new TextEncoder();
+    const baseInput = {
+      report: saved.record,
+      reportHash: saved.hash,
+      dispositions: null,
+      exportedAt,
+      freshness: { status: "stale", changes: [] } as ReviewMarkdownFreshness
+    };
+    const base = renderSavedReviewMarkdown(baseInput);
+    const baseBytes = encoder.encode(base).byteLength;
+    // The fixture quotation carries an emoji, so bytes and UTF-16 length already differ here:
+    // the calibration below must count bytes, never string length.
+    expect(baseBytes).toBeGreaterThan(base.length);
+    // With one change entry the renderer appends " (" + entry + ")" to the empty-changes line,
+    // 3 ASCII bytes of framing plus the entry itself. The pad is ASCII (1 byte per char).
+    const padLength = REVIEW_MARKDOWN_LIMIT_BYTES - baseBytes - 3;
+    expect(padLength).toBeGreaterThan(0);
+    const pad = spacedPad(padLength);
+    expect(encoder.encode(pad).byteLength).toBe(padLength);
+    const markdown = renderSavedReviewMarkdown({
+      ...baseInput,
+      freshness: { status: "stale", changes: [pad] }
+    });
+    expect(markdown).toContain(pad);
+    expect(encoder.encode(markdown).byteLength).toBe(2_000_000);
+  });
+
+  test("N1 refuses an export one byte over the safe size limit with nothing exported", async () => {
+    const { saved } = await savedFixture();
+    const encoder = new TextEncoder();
+    const empty = renderSavedReviewMarkdown({
+      report: saved.record,
+      reportHash: saved.hash,
+      dispositions: null,
+      exportedAt,
+      freshness: { status: "stale", changes: [] }
+    });
+    // Same calibration as P1, plus exactly one byte: the refusal is over the limit, not at it.
+    const emptyBytes = encoder.encode(empty).byteLength;
+    const pad = spacedPad(REVIEW_MARKDOWN_LIMIT_BYTES - emptyBytes - 3 + 1);
+    expect(emptyBytes + 3 + encoder.encode(pad).byteLength).toBe(2_000_001);
+    let caught: unknown;
+    try {
+      renderSavedReviewMarkdown({
+        report: saved.record,
+        reportHash: saved.hash,
+        dispositions: null,
+        exportedAt,
+        freshness: { status: "stale", changes: [pad] }
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ReviewRecordError);
+    expect((caught as ReviewRecordError).code).toBe("invalid");
+    expect((caught as ReviewRecordError).message).toMatch(/safe size limit/);
+    expect((caught as ReviewRecordError).message).toContain("Nothing was exported");
+  });
+
+  test("N2 refuses a report identity that is not a file hash", async () => {
+    const { saved } = await savedFixture();
+    let caught: unknown;
+    try {
+      renderSavedReviewMarkdown({
+        report: saved.record,
+        reportHash: "not-a-hash",
+        dispositions: null,
+        exportedAt,
+        freshness: unavailable
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ReviewRecordError);
+    expect((caught as ReviewRecordError).code).toBe("invalid");
+    expect((caught as ReviewRecordError).message).toMatch(/not a file hash/);
+    expect((caught as ReviewRecordError).message).toContain("Nothing was exported");
   });
 });
