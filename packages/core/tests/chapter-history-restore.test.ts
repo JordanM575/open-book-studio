@@ -492,3 +492,156 @@ describe("history cancellation, faults and recovery", () => {
     } finally { warning.mockRestore(); emission.mockRestore(); }
   });
 });
+
+describe("restore safety and intent preservation pins (032 T012 C1a/C1b)", () => {
+  test("C1a identity-preserving journey keeps history bytes, listing and undo across external rename and trash/restore", async () => {
+    const f = await fixture();
+    const restored = saved(await f.service.restoreChapterHistory(f.input));
+    expect(restored.chapter.content).toBe(f.selected.content);
+    expect(restored.safety.content).toBe(f.current.content);
+    const selected = f.selected;
+    const safety = restored.safety;
+    const intent = restored.intent;
+    const selectedBytes = (await f.port.readFile(historyFilePath(f.address(selected))))?.bytes;
+    const safetyBytes = (await f.port.readFile(historyFilePath(f.address(safety))))?.bytes;
+    const intentBytes = (await f.port.readFile(historyFilePath(f.address(intent))))?.bytes;
+
+    const second = await f.service.createChapter(f.scope.bookId, { title: "Second", content: "Second" });
+    expect(second.id).not.toBe(f.scope.chapterId);
+
+    await f.port.moveFile(chapterPath(f.scope.bookId, restored.chapter.path), chapterPath(f.scope.bookId, "0099-external-rename.md"));
+    const afterRename = await f.service.readChapter(f.scope.bookId, f.scope.chapterId);
+    expect(afterRename.id).toBe(f.scope.chapterId);
+    expect(afterRename.path).toBe("0099-external-rename.md");
+    expect(afterRename.content).toBe(restored.chapter.content);
+
+    const deleted = await f.service.deleteChapter(f.scope.bookId, f.scope.chapterId);
+
+    await expect(f.service.compareChapterHistory(f.address(selected))).rejects.toMatchObject({ code: "not-found" });
+    await expect(f.service.compareChapterHistory(f.address(safety))).rejects.toMatchObject({ code: "not-found" });
+    await expect(f.service.compareChapterHistory(f.address(intent))).rejects.toMatchObject({ code: "invalid" });
+    expect(await f.service.readChapterHistory(f.address(selected))).toEqual(selected);
+    expect(await f.service.readChapterHistory(f.address(safety))).toEqual(safety);
+    expect(await f.service.readChapterHistory(f.address(intent))).toEqual(intent);
+    const trashedList = await f.service.listChapterHistory(f.scope);
+    expect(trashedList.issues).toEqual([]);
+    expect(trashedList.records).toHaveLength(3);
+    expect(new Set(trashedList.records.map((record) => record.meta.id)))
+      .toEqual(new Set([selected.meta.id, safety.meta.id, intent.meta.id]));
+
+    const revived = await f.service.restoreChapter(f.scope.bookId, f.scope.chapterId, deleted.trashedAt);
+    expect(revived.id).toBe(f.scope.chapterId);
+    expect(revived.content).toBe(restored.chapter.content);
+    expect(revived.version).toBe(restored.chapter.version);
+    expect(revived.hash).toBe(restored.chapter.hash);
+
+    expect((await f.port.readFile(historyFilePath(f.address(selected))))?.bytes).toEqual(selectedBytes);
+    expect((await f.port.readFile(historyFilePath(f.address(safety))))?.bytes).toEqual(safetyBytes);
+    expect((await f.port.readFile(historyFilePath(f.address(intent))))?.bytes).toEqual(intentBytes);
+    expect(await f.service.readChapterHistory(f.address(selected))).toEqual(selected);
+    expect(await f.service.readChapterHistory(f.address(safety))).toEqual(safety);
+    expect(await f.service.readChapterHistory(f.address(intent))).toEqual(intent);
+
+    const list = await f.service.listChapterHistory(f.scope);
+    expect(list.issues).toEqual([]);
+    expect(list.records).toHaveLength(3);
+    expect(new Set(list.records.map((record) => record.meta.id)))
+      .toEqual(new Set([selected.meta.id, safety.meta.id, intent.meta.id]));
+
+    expect(await f.service.reconcileChapterHistory(f.address(intent)))
+      .toMatchObject({ status: "restore-matches", undoAvailable: true });
+
+    const current = await f.service.readChapter(f.scope.bookId, f.scope.chapterId);
+    const undone = saved(await f.service.undoChapterHistory({ ...f.scope,
+      intent: historyReference(intent), source: savedSource(current) }));
+    expect(undone.chapter.content).toBe(f.current.content);
+  });
+
+  test("C1b version-bumping journey retains history bytes but refuses stale undo after rename and reorder", async () => {
+    const f = await fixture();
+    const restored = saved(await f.service.restoreChapterHistory(f.input));
+    expect(restored.chapter.content).toBe(f.selected.content);
+    expect(restored.safety.content).toBe(f.current.content);
+    const selected = f.selected;
+    const safety = restored.safety;
+    const intent = restored.intent;
+    const selectedBytes = (await f.port.readFile(historyFilePath(f.address(selected))))?.bytes;
+    const safetyBytes = (await f.port.readFile(historyFilePath(f.address(safety))))?.bytes;
+    const intentBytes = (await f.port.readFile(historyFilePath(f.address(intent))))?.bytes;
+
+    const second = await f.service.createChapter(f.scope.bookId, { title: "Second", content: "Second" });
+    expect(second.id).not.toBe(f.scope.chapterId);
+
+    const renamed = await f.service.updateChapterMeta(f.scope.bookId, f.scope.chapterId, { title: "Renamed" },
+      { baseVersion: restored.chapter.version, baseHash: restored.chapter.hash });
+    if (renamed.status !== "saved") throw new Error(`Synthetic rename failed: ${JSON.stringify(renamed)}`);
+    expect(renamed.chapter.title).toBe("Renamed");
+    expect(renamed.chapter.content).toBe(restored.chapter.content);
+    expect(renamed.chapter.version).toBe(restored.chapter.version + 1);
+
+    const moved = await f.service.moveChapterTo(f.scope.bookId, f.scope.chapterId, 1);
+    if (moved.status !== "saved") throw new Error(`Synthetic move failed: ${JSON.stringify(moved)}`);
+    expect(moved.chapters).toHaveLength(2);
+    const afterMove = await f.service.readChapter(f.scope.bookId, f.scope.chapterId);
+    expect(afterMove.title).toBe("Renamed");
+    expect(afterMove.content).toBe(restored.chapter.content);
+    expect(afterMove.version).toBe(renamed.chapter.version + 1);
+
+    await f.port.moveFile(chapterPath(f.scope.bookId, afterMove.path), chapterPath(f.scope.bookId, "0099-external-rename.md"));
+    const afterRename = await f.service.readChapter(f.scope.bookId, f.scope.chapterId);
+    expect(afterRename.path).toBe("0099-external-rename.md");
+    expect(afterRename.version).toBe(afterMove.version);
+    expect(afterRename.hash).toBe(afterMove.hash);
+
+    const deleted = await f.service.deleteChapter(f.scope.bookId, f.scope.chapterId);
+
+    await expect(f.service.compareChapterHistory(f.address(selected))).rejects.toMatchObject({ code: "not-found" });
+    await expect(f.service.compareChapterHistory(f.address(safety))).rejects.toMatchObject({ code: "not-found" });
+    await expect(f.service.compareChapterHistory(f.address(intent))).rejects.toMatchObject({ code: "invalid" });
+    expect(await f.service.readChapterHistory(f.address(selected))).toEqual(selected);
+    expect(await f.service.readChapterHistory(f.address(safety))).toEqual(safety);
+    expect(await f.service.readChapterHistory(f.address(intent))).toEqual(intent);
+    const trashedList = await f.service.listChapterHistory(f.scope);
+    expect(trashedList.issues).toEqual([]);
+    expect(trashedList.records).toHaveLength(3);
+
+    const revived = await f.service.restoreChapter(f.scope.bookId, f.scope.chapterId, deleted.trashedAt);
+    expect(revived.id).toBe(f.scope.chapterId);
+    expect(revived.title).toBe("Renamed");
+    expect(revived.content).toBe(restored.chapter.content);
+    expect(revived.version).toBe(afterMove.version);
+    expect(revived.hash).toBe(afterMove.hash);
+
+    expect((await f.port.readFile(historyFilePath(f.address(selected))))?.bytes).toEqual(selectedBytes);
+    expect((await f.port.readFile(historyFilePath(f.address(safety))))?.bytes).toEqual(safetyBytes);
+    expect((await f.port.readFile(historyFilePath(f.address(intent))))?.bytes).toEqual(intentBytes);
+    expect(await f.service.readChapterHistory(f.address(selected))).toEqual(selected);
+    expect(await f.service.readChapterHistory(f.address(safety))).toEqual(safety);
+    expect(await f.service.readChapterHistory(f.address(intent))).toEqual(intent);
+    const list = await f.service.listChapterHistory(f.scope);
+    expect(list.issues).toEqual([]);
+    expect(list.records).toHaveLength(3);
+
+    expect(await f.service.reconcileChapterHistory(f.address(intent)))
+      .toMatchObject({ status: "changed", undoAvailable: false });
+
+    const current = await f.service.readChapter(f.scope.bookId, f.scope.chapterId);
+    const refused = await f.service.undoChapterHistory({ ...f.scope,
+      intent: historyReference(intent), source: savedSource(current) });
+    expect(refused.status).toBe("conflict");
+    if (refused.status !== "conflict") throw new Error(`Expected a refused undo: ${JSON.stringify(refused)}`);
+    expect(refused.conflict.reason).toBe("newer-version");
+
+    const after = await f.service.readChapter(f.scope.bookId, f.scope.chapterId);
+    expect(after.content).toBe(restored.chapter.content);
+    expect(after.title).toBe("Renamed");
+    expect(after.version).toBe(current.version);
+    expect(after.hash).toBe(current.hash);
+
+    expect((await f.port.readFile(historyFilePath(f.address(selected))))?.bytes).toEqual(selectedBytes);
+    expect((await f.port.readFile(historyFilePath(f.address(safety))))?.bytes).toEqual(safetyBytes);
+    expect((await f.port.readFile(historyFilePath(f.address(intent))))?.bytes).toEqual(intentBytes);
+    expect(await f.service.readChapterHistory(f.address(safety))).toEqual(safety);
+    expect(await f.service.readChapterHistory(f.address(intent))).toEqual(intent);
+  });
+});
