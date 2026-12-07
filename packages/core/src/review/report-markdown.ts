@@ -56,29 +56,82 @@ function escapeMarkdown(value: string): string {
     .replace(/\n/g, " ");
 }
 
+/** One scheme character after the leading letter: the old regex's `[A-Za-z0-9+.-]`. */
+const schemeChar = /[A-Za-z0-9+.-]/;
+/** A scheme-leading letter: the old regex's first `[A-Za-z]`. */
+const schemeStart = /[A-Za-z]/;
+/** One URL-body character: the old regex's `[^\s<>()"']`. */
+const forwardChar = /[^\s<>()"']/;
+
 /**
- * Redact the entire userinfo component of each URL in free-form text. The URL parser decides
- * whether credentials are present and consumes an unescaped '@' inside a password, so replacing
- * only up to the first '@' cannot leak the tail (`p@ssword` -> `[redacted]@ssword`).
+ * Redact one regex-shaped URL candidate. This is the old global-regex callback, unchanged: the
+ * URL parser decides whether credentials are present and consumes an unescaped '@' inside a
+ * password, so replacing only up to the first '@' cannot leak the tail
+ * (`p@ssword` -> `[redacted]@ssword`).
  */
-function redactUrlCredentials(value: string): string {
-  return value.replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s<>()"']+/g, (match) => {
-    let parsed: URL;
-    try {
-      parsed = new URL(match);
-    } catch {
-      return match;
+function redactUrlCandidate(match: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(match);
+  } catch {
+    return match;
+  }
+  if (parsed.username === "" && parsed.password === "") return match;
+  const authorityStart = match.indexOf("://") + 3;
+  const authorityEnd = match.slice(authorityStart).search(/[/?#]/);
+  const authority = authorityEnd === -1
+    ? match.slice(authorityStart)
+    : match.slice(authorityStart, authorityStart + authorityEnd);
+  const separator = authority.lastIndexOf("@");
+  if (separator === -1) return match;
+  return `${match.slice(0, authorityStart)}[redacted]@${match.slice(authorityStart + separator + 1)}`;
+}
+
+/**
+ * Redact the entire userinfo component of each URL in free-form text.
+ *
+ * Linear single-pass scan over `indexOf("://")` anchors (Spec 039 T015): the old global regex
+ * backtracked quadratically inside scheme-charset tokens without "://", freezing the renderer on
+ * a long token. Matching is byte-identical to that regex on all inputs — each anchor extends one
+ * maximal backward scheme run, starts at its first letter, extends one maximal forward URL-body
+ * run only after scheme validation, and every candidate consumes through its end — and the
+ * per-candidate redaction above is unchanged, so only it decides what changes.
+ *
+ * Test-facing export: the corpus, differential and perf gates call this unit directly. It is pure
+ * and secret-free, and widens no other API.
+ */
+export function redactUrlCredentials(value: string): string {
+  let from = 0;
+  let out = "";
+  for (;;) {
+    const anchor = value.indexOf("://", from);
+    if (anchor === -1) return out + value.slice(from);
+    let run = anchor;
+    while (run > from && schemeChar.test(value.charAt(run - 1))) run--;
+    let start = -1;
+    for (let i = run; i < anchor; i++) {
+      if (schemeStart.test(value.charAt(i))) {
+        start = i;
+        break;
+      }
     }
-    if (parsed.username === "" && parsed.password === "") return match;
-    const authorityStart = match.indexOf("://") + 3;
-    const authorityEnd = match.slice(authorityStart).search(/[/?#]/);
-    const authority = authorityEnd === -1
-      ? match.slice(authorityStart)
-      : match.slice(authorityStart, authorityStart + authorityEnd);
-    const separator = authority.lastIndexOf("@");
-    if (separator === -1) return match;
-    return `${match.slice(0, authorityStart)}[redacted]@${match.slice(authorityStart + separator + 1)}`;
-  });
+    if (start === -1) {
+      const resume = anchor + 3;
+      out += value.slice(from, resume);
+      from = resume;
+      continue;
+    }
+    let end = anchor + 3;
+    while (end < value.length && forwardChar.test(value.charAt(end))) end++;
+    if (end === anchor + 3) {
+      out += value.slice(from, end);
+      from = end;
+      continue;
+    }
+    out += value.slice(from, start);
+    out += redactUrlCandidate(value.slice(start, end));
+    from = end;
+  }
 }
 
 /** Redact secrets and URL credentials, then neutralize Markdown control characters. */

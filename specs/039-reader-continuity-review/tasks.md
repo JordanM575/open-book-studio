@@ -162,6 +162,7 @@ T001 was reconciled and recorded 2026-11-20.
   Test-only pins: `report-markdown.test.ts` now pins exact-limit acceptance (P1), over-limit refusal (N1) and non-hash identity refusal (N2); T015 stays unchecked.
   Test-only pins: `record-store.test.ts` now pins profile/campaign trash→restore round-trips (P1/P2) and exists/not-found/invalid/missing/invalid/corrupt refusals with byte-level unchanged state (N1–N6); T015 stays unchecked.
   Test-only pins: `record-store.test.ts` now pins identical re-save `unchanged` (C1), digest/built-in/id/version-advance save refusals (C2–C5), non-portable campaign id refusal (C6) and campaign lens-reference refusals (C7–C9) with byte-level unchanged state; the missing-report refusal stays pinned by the combined stale/foreign-reference test. T015 stays unchecked.
+  Source/test-level slice: `review/report-markdown.ts` now redacts URL credentials with a linear single-pass anchor scan that matches byte-identically to the old global regex (whose quadratic backtracking froze the renderer on long scheme-charset tokens); `redactUrlCredentials` is a named test-facing export, and `report-markdown.test.ts` pins a 27-case base-behavior corpus, a seeded differential against the old regex oracle and linear-time perf gates. T015 stays unchecked.
 - [ ] T016 Add one exact suggestion preview/apply, isolated undo, checked save and truthful receipt;
   composition/dirty/source-change/conflict/duplicate application cannot bypass the writer.
   Source/test-level slice: `packages/core/src/review/suggestion.ts` prepares one exact verified
