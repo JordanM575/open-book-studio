@@ -454,6 +454,7 @@ test("a clipboard write leaves a live hands-free grant untouched", () => {
 
 test.each([
   "clipboard-read",
+  "clipboard-write",
   "deprecated-sync-clipboard-read",
   "unknown"
 ])("clipboard %s stays denied on the trusted frame", (permission) => {
