@@ -22,7 +22,7 @@ import {
   type LegacySkippedItem
 } from "@ai-book-studio/core/legacy";
 import { inspectImage } from "@ai-book-studio/core/images";
-import { migrationsPath } from "@ai-book-studio/core/library/paths";
+import { legacyConversationArchivePath, migrationsPath } from "@ai-book-studio/core/library/paths";
 import type { Library } from "./library/store";
 import { writeFileAtomic } from "./library/atomic";
 import { newId } from "./library/paths";
@@ -94,8 +94,24 @@ function memoriesOf(book: { memories?: unknown }): Memory[] {
     }));
 }
 
+interface MigrationEntry {
+  bookId: string;
+  title: string;
+  importedAt: string;
+}
+
 interface MigrationEntries {
-  [fingerprint: string]: { bookId: string; title: string; importedAt: string };
+  [fingerprint: string]: MigrationEntry;
+}
+
+/** A migration-record hit whose book still exists, else undefined. */
+function recognisedEntry(
+  entries: MigrationEntries,
+  fingerprint: string,
+  existingIds: Set<string>
+): MigrationEntry | undefined {
+  const entry = entries[fingerprint];
+  return entry && existingIds.has(entry.bookId) ? entry : undefined;
 }
 
 function migrationFile(library: Library): string {
@@ -117,7 +133,11 @@ function pageVersions(page: LegacyImagePage): string[] {
   return page.versions ?? (page.currentVersion ? [page.currentVersion] : []);
 }
 
-function fingerprintBook(book: LegacyBook, imageMap: Record<string, unknown>): string {
+function fingerprintBook(
+  book: LegacyBook,
+  imageMap: Record<string, unknown>,
+  exportConversation?: unknown
+): string {
   // The referenced picture bytes are part of the fingerprint: the same pages pointing at
   // different bytes are a different book, while an unrelated book's new picture changes nothing.
   const referenced = new Set<string>();
@@ -128,7 +148,10 @@ function fingerprintBook(book: LegacyBook, imageMap: Record<string, unknown>): s
   for (const version of [...referenced].sort()) {
     if (version in imageMap) images[version] = imageMap[version];
   }
-  return createHash("sha256").update(canonicalize({ book, images })).digest("hex");
+  // The archived export-level conversation is part of the fingerprint under the
+  // exact canonical key "conversation". Absent is `undefined`, never `null`, so
+  // canonicalize's undefined filter keeps every other book's input byte-identical.
+  return createHash("sha256").update(canonicalize({ book, images, conversation: exportConversation })).digest("hex");
 }
 
 function pictureLabel(page: LegacyImagePage, version: string): string {
@@ -333,6 +356,25 @@ export interface ImportLegacyBackupOptions {
   maxBytes?: number;
 }
 
+/** Provenance envelope for the read-only legacy conversation archive (docs/FORMAT.md). */
+interface LegacyConversationArchive {
+  schemaVersion: 1;
+  kind: "legacy-conversation-archive";
+  archivedAt: string;
+  source: "Earlier studio backup";
+  bookTitle: string;
+  conversation: unknown;
+}
+
+/** Best-effort, like every baseline note: a failed note leaves a reviewable report, never a failed import. */
+async function noteOwn(library: Library, files: { written?: string[] }): Promise<void> {
+  try {
+    await library.noteOwnFiles(files);
+  } catch {
+    // The next scan lists the archive, and the author can keep it.
+  }
+}
+
 /** One skipped book or chapter in the author's own words (FR-031). */
 function skipWarning(skip: LegacySkippedItem): string {
   if (skip.kind === "book") {
@@ -373,12 +415,24 @@ export async function importLegacyBackup(
   }
   const existingIds = new Set((await library.listBooks()).map((book) => book.id));
   let changed = false;
+  const conversationByIndex = new Map(parsed.conversations.map((entry) => [entry.bookIndex, entry]));
+  const displacedIndices = new Set(parsed.displacedBookIndices);
 
-  for (const legacy of parsed.books) {
+  for (const [parsedIndex, legacy] of parsed.books.entries()) {
     try {
-      const fingerprint = fingerprintBook(legacy, parsed.imageMap ?? {});
-      const prior = record.entries[fingerprint];
-      if (prior && existingIds.has(prior.bookId)) {
+      const archived = conversationByIndex.get(parsedIndex);
+      const exportConversation = archived?.source === "export" ? archived.value : undefined;
+      const fingerprint = fingerprintBook(legacy, parsed.imageMap ?? {}, exportConversation);
+      // A book imported before the conversation fingerprint existed is recognised
+      // by its old key: try the new with-conversation fingerprint first, then the
+      // pre-T025 fingerprint computed exactly as before. Either hit recognises the
+      // book and writes nothing — no duplicate, and no archive backfill.
+      const prior =
+        recognisedEntry(record.entries, fingerprint, existingIds) ??
+        (archived?.source === "export"
+          ? recognisedEntry(record.entries, fingerprintBook(legacy, parsed.imageMap ?? {}), existingIds)
+          : undefined);
+      if (prior) {
         recognised.push({ title: legacy.title, bookId: prior.bookId });
         continue;
       }
@@ -457,6 +511,40 @@ export async function importLegacyBackup(
         warnings
       );
 
+      if (archived) {
+        // The archive is written beside the service into the fresh book folder —
+        // no-clobber rests on createBook minting a new id — then noted as this
+        // device's own write so a baselined library stays drift-clean. A local
+        // failure keeps the imported book and warns; it never fails the book.
+        try {
+          const archiveSegments = legacyConversationArchivePath(created.id);
+          const archiveFsPath = join(library.root, ...archiveSegments);
+          await mkdir(dirname(archiveFsPath), { recursive: true });
+          const envelope: LegacyConversationArchive = {
+            schemaVersion: 1,
+            kind: "legacy-conversation-archive",
+            archivedAt: new Date().toISOString(),
+            source: "Earlier studio backup",
+            bookTitle: legacy.title,
+            conversation: archived.value
+          };
+          await writeFileAtomic(archiveFsPath, `${JSON.stringify(envelope, null, 2)}\n`);
+          await noteOwn(library, { written: [archiveSegments.join("/")] });
+          warnings.push(
+            `“${legacy.title}” kept its old conversation as a read-only archive in the book folder. It was not added to agent history.`
+          );
+          if (displacedIndices.has(parsedIndex)) {
+            warnings.push(
+              `A second conversation for “${legacy.title}” in the backup was not archived separately; the first one found was kept as the archive.`
+            );
+          }
+        } catch (error) {
+          warnings.push(
+            `“${legacy.title}” could not keep its old conversation archive: ${error instanceof Error ? error.message : "unknown error"}`
+          );
+        }
+      }
+
       books.push({
         title: legacy.title,
         chapters: chapterCount,
@@ -486,7 +574,12 @@ export async function importLegacyBackup(
     books,
     recognised,
     warnings,
-    notImported: unsupported.notImported,
+    notImported: parsed.unmatchedConversation
+      ? [
+          ...unsupported.notImported,
+          "A conversation in the backup could not be matched to a book, so it was not carried across."
+        ]
+      : unsupported.notImported,
     oldModelId: unsupported.oldModelId
   };
 }
