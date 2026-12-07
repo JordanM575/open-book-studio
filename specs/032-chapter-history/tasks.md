@@ -141,6 +141,11 @@ integration, cleanup and end-to-end acceptance remain open.
   interrupted response, and stale restore/undo paths at library boundaries. Use only the existing
   checked library writer, synthetic fixtures, the in-memory port, and isolated temporary
   libraries; never use real manuscripts, credentials, live providers, paid services, or devices.
+  T013 desktop note (test-only, stays unchecked): `apps/desktop/tests/chapter-history-restore.test.ts`
+  pins the six filesystem-boundary cases (storage-full `io` at chapter commit, `permission-required`
+  at intent commit, corrupt selected record, already-aborted + post-intent cancellation, stale undo
+  after an outside rewrite, cross-chapter reference) with typed outcomes and byte-identity; IPC/UI
+  restore cells remain open.
 
 ## Phase 5 — Verification and documentation
 
