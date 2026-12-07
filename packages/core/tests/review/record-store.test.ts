@@ -11,7 +11,7 @@ import {
   ReviewRecordStore, campaignPath, campaignsPath, dispositionPath, profilePath, profilesPath, reportPath,
   reviewTrashGroupPath, reviewTrashPath
 } from "../../src/review/record-store";
-import { builtinReaderProfile, editReaderProfile } from "../../src/review/profiles";
+import { builtinReaderProfile, editReaderProfile, validateReaderProfile } from "../../src/review/profiles";
 import {
   afterRun, authorContent, authorProfile, citationFor, clockAt, item, makeBook, readerRun, stamp
 } from "./record-fixtures";
@@ -829,6 +829,162 @@ describe("checked review record store", () => {
     expect((await port.readFile(campaignSlot))?.bytes).toEqual(otherCampaign.bytes);
     expect((await port.readFile(profilePath(book.id, second.id)))?.bytes).toEqual(otherProfile.bytes);
     expect((await port.readFile(campaignPath(book.id, "campaign-2")))?.bytes).toEqual(otherCampaign.bytes);
+  });
+
+  test("an identical author-lens re-save returns unchanged with the existing record and no new file (039 T015 C1)", async () => {
+    const { library, book, port } = await makeBook();
+    const profile = await authorProfile();
+    const saved = await library.reviewRecords.saveProfile(book.id, profile, { kind: "absent" });
+    expect(saved.status).toBe("saved");
+    const before = await port.readFile(profilePath(book.id, profile.id));
+    if (!before) throw new Error("Expected the saved profile");
+    const again = await library.reviewRecords.saveProfile(book.id, profile, { kind: "absent" });
+    expect(again.status).toBe("unchanged");
+    expect(again.record.hash).toBe(saved.record.hash);
+    expect(again.record.record.revision).toBe(1);
+    expect(again.record.record.profile.digest).toBe(profile.digest);
+    const after = await port.readFile(profilePath(book.id, profile.id));
+    expect(after?.bytes).toEqual(before.bytes);
+    expect(after?.sha256).toBe(before.sha256);
+    expect(await port.listDirectory(profilesPath(book.id))).toHaveLength(1);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
+  });
+
+  test("a lens whose digest does not match refuses invalid at validation and writes nothing (039 T015 C2)", async () => {
+    const { library, book, port } = await makeBook();
+    const profile = await authorProfile();
+    const tampered = { ...profile, guidance: "Tampered guidance." };
+    await expect(validateReaderProfile(tampered)).rejects.toThrow();
+    await rejectsWithCode(
+      library.reviewRecords.saveProfile(book.id, tampered, { kind: "absent" }),
+      "invalid"
+    );
+    expect(await port.readFile(profilePath(book.id, profile.id))).toBeNull();
+    expect(await port.listDirectory(profilesPath(book.id))).toHaveLength(0);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
+  });
+
+  test("a built-in lens refuses invalid on save and writes nothing (039 T015 C3)", async () => {
+    const { library, book, port } = await makeBook();
+    const alpha = await builtinReaderProfile("alpha");
+    await expect(validateReaderProfile(alpha)).resolves.toMatchObject({ origin: "builtin" });
+    await rejectsWithCode(
+      library.reviewRecords.saveProfile(book.id, alpha, { kind: "absent" }),
+      "invalid"
+    );
+    expect(await port.listDirectory(profilesPath(book.id))).toHaveLength(0);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
+  });
+
+  test("a valid lens id that is not portable refuses invalid at the file-name check and writes nothing (039 T015 C4)", async () => {
+    const { library, book, port } = await makeBook();
+    const profile = await authorProfile("author:lens:1");
+    await expect(validateReaderProfile(profile)).resolves.toMatchObject({ id: "author:lens:1" });
+    await rejectsWithCode(
+      library.reviewRecords.saveProfile(book.id, profile, { kind: "absent" }),
+      "invalid"
+    );
+    expect(await port.listDirectory(profilesPath(book.id))).toHaveLength(0);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
+  });
+
+  test("a based-on-current edit that skips a version refuses invalid and keeps the active lens (039 T015 C5)", async () => {
+    const { library, book, port } = await makeBook();
+    const first = await authorProfile();
+    const saved = await library.reviewRecords.saveProfile(book.id, first, { kind: "absent" });
+    expect(saved.status).toBe("saved");
+    const second = await editReaderProfile(first, { ...authorContent, guidance: "Changed guidance." });
+    const skipped = { ...second, version: first.version + 2 };
+    await expect(validateReaderProfile(skipped)).resolves.toMatchObject({ version: first.version + 2 });
+    const before = await port.readFile(profilePath(book.id, first.id));
+    if (!before) throw new Error("Expected the saved profile");
+    await rejectsWithCode(
+      library.reviewRecords.saveProfile(book.id, skipped, {
+        kind: "sha256",
+        value: saved.record.hash,
+        revision: 1
+      }),
+      "invalid"
+    );
+    const after = await port.readFile(profilePath(book.id, first.id));
+    expect(after?.bytes).toEqual(before.bytes);
+    expect(after?.sha256).toBe(before.sha256);
+    expect((await library.reviewRecords.readProfile(book.id, first.id))?.record.profile.version).toBe(1);
+    expect(await port.listDirectory(profilesPath(book.id))).toHaveLength(1);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
+  });
+
+  test("a non-portable campaign id refuses invalid before any host work and writes nothing (039 T015 C6)", async () => {
+    const { library, book, port } = await makeBook();
+    // No report is saved: a later check would refuse not-found, so invalid proves the id check runs first.
+    const draft = await campaignDraftFor(book.id, "b".repeat(64));
+    await rejectsWithCode(
+      library.reviewRecords.saveCampaign(book.id, "../escape", draft, { kind: "absent" }),
+      "invalid"
+    );
+    expect(await port.listDirectory(campaignsPath(book.id))).toHaveLength(0);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
+  });
+
+  test("a campaign naming a different built-in lens version refuses invalid and writes nothing (039 T015 C7)", async () => {
+    const { library, book, port } = await makeBook();
+    const alpha = await builtinReaderProfile("alpha");
+    const created = await library.reviewRecords.createReport(book.id, await readerRun(book.id));
+    const draft = await campaignDraftFor(book.id, created.report.hash);
+    const mismatched = {
+      ...draft,
+      profile: { id: alpha.id, version: alpha.version + 1, digest: alpha.digest }
+    };
+    await rejectsWithCode(
+      library.reviewRecords.saveCampaign(book.id, "campaign-1", mismatched, { kind: "absent" }),
+      "invalid"
+    );
+    expect(await port.readFile(campaignPath(book.id, "campaign-1"))).toBeNull();
+    expect(await port.listDirectory(campaignsPath(book.id))).toHaveLength(0);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
+  });
+
+  test("a campaign naming an author lens with no saved record refuses not-found and writes nothing (039 T015 C8)", async () => {
+    const { library, book, port } = await makeBook();
+    const lens = await authorProfile();
+    const created = await library.reviewRecords.createReport(book.id, await readerRun(book.id));
+    const draft = await campaignDraftFor(book.id, created.report.hash);
+    const referencing = {
+      ...draft,
+      profile: { id: lens.id, version: lens.version, digest: lens.digest }
+    };
+    await rejectsWithCode(
+      library.reviewRecords.saveCampaign(book.id, "campaign-1", referencing, { kind: "absent" }),
+      "not-found"
+    );
+    expect(await port.readFile(campaignPath(book.id, "campaign-1"))).toBeNull();
+    expect(await port.listDirectory(campaignsPath(book.id))).toHaveLength(0);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
+  });
+
+  test("a campaign naming another version of its author lens refuses invalid and keeps both records (039 T015 C9)", async () => {
+    const { library, book, port } = await makeBook();
+    const lens = await authorProfile();
+    const saved = await library.reviewRecords.saveProfile(book.id, lens, { kind: "absent" });
+    expect(saved.status).toBe("saved");
+    const created = await library.reviewRecords.createReport(book.id, await readerRun(book.id));
+    const draft = await campaignDraftFor(book.id, created.report.hash);
+    const stale = {
+      ...draft,
+      profile: { id: lens.id, version: lens.version + 1, digest: lens.digest }
+    };
+    const before = await port.readFile(profilePath(book.id, lens.id));
+    if (!before) throw new Error("Expected the saved profile");
+    await rejectsWithCode(
+      library.reviewRecords.saveCampaign(book.id, "campaign-1", stale, { kind: "absent" }),
+      "invalid"
+    );
+    expect(await port.readFile(campaignPath(book.id, "campaign-1"))).toBeNull();
+    expect(await port.listDirectory(campaignsPath(book.id))).toHaveLength(0);
+    const after = await port.readFile(profilePath(book.id, lens.id));
+    expect(after?.bytes).toEqual(before.bytes);
+    expect(after?.sha256).toBe(before.sha256);
+    expect(await port.listDirectory(["books", book.id, "conflicts"])).toHaveLength(0);
   });
 });
 
