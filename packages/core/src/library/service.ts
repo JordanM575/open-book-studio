@@ -839,6 +839,9 @@ export class LibraryService {
     input: { title?: string | undefined; content?: string | undefined } = {}
   ): Promise<Chapter> {
     return this.serializeWrite(bookId, async () => {
+      if (input.content !== undefined && !isWellFormedScalarText(input.content)) {
+        throw new LibraryError("invalid", INCOMPLETE_CHAPTER_CHARACTER);
+      }
       const existing = await this.readChapters(bookId);
       const order = existing.reduce((max, chapter) => Math.max(max, chapter.order), 0) + 1;
       const title = input.title?.trim() || `Chapter ${order}`;
