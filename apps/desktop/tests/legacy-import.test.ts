@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseChapterFile } from "@ai-book-studio/core/markdown";
 import { Library } from "../src/main/library/store";
-import { importLegacyBackup } from "../src/main/legacy-import";
+import { importLegacyBackup, mapLegacyManuscriptSettings } from "../src/main/legacy-import";
 
 const cleanups: string[] = [];
 
@@ -139,6 +139,193 @@ describe("legacy import", () => {
     expect(first?.arc).toBe("beginning");
     expect(first?.synopsis).toBe("Mara arrives.");
     expect(detail.chapters[1]?.title).toBe("The Gate");
+  });
+
+  test("maps all seven manuscript settings exactly with no warnings", async () => {
+    const library = await fixture();
+    const report = await importLegacyBackup(
+      library,
+      backup({
+        manuscriptSettings: {
+          bodyFont: "Garamond",
+          bodyFontSize: 14,
+          firstLineIndent: 0.5,
+          lineSpacing: "1.5",
+          chapterTitleAlignment: "Left",
+          includeTableOfContents: true,
+          preserveLineBreaks: false
+        }
+      })
+    );
+
+    expect(report.imported).toBe(1);
+    expect(report.warnings).toEqual([]);
+    const summary = (await library.listBooks())[0];
+    const detail = await library.readBook(summary!.id);
+    const manuscript = detail.book.settings.manuscript;
+    expect(manuscript.bodyFont).toBe("Garamond");
+    expect(manuscript.bodyFontSize).toBe(14);
+    expect(manuscript.firstLineIndent).toBe(0.5);
+    expect(manuscript.lineSpacing).toBe("1.5");
+    expect(manuscript.chapterTitleAlignment).toBe("Left");
+    expect(manuscript.includeTableOfContents).toBe(true);
+    expect(manuscript.preserveLineBreaks).toBe(false);
+  });
+
+  test("keeps each valid manuscript setting and reports only the unknown one", async () => {
+    // Every invalid value below passes the legacy loose schema (same type, unknown
+    // to the studio) so it reaches the per-field mapper. The two on/off settings have
+    // no same-type unknown value, and a wrong-typed value is refused by the legacy
+    // pre-parse before mapping; those branches are pinned under the mapper instead.
+    const valid = {
+      bodyFont: "Garamond",
+      bodyFontSize: 14,
+      firstLineIndent: 0.5,
+      lineSpacing: "1.5",
+      chapterTitleAlignment: "Left",
+      includeTableOfContents: true,
+      preserveLineBreaks: false
+    };
+    const cases: Array<{ field: string; invalid: unknown; fallback: unknown; warning: string }> = [
+      {
+        field: "bodyFont",
+        invalid: "Comic Sans",
+        fallback: "Times New Roman",
+        warning: "“The Salt Road” had an unknown font, so the usual font was kept."
+      },
+      {
+        field: "bodyFontSize",
+        invalid: 9,
+        fallback: 12,
+        warning: "“The Salt Road” had an unknown font size, so the usual font size was kept."
+      },
+      {
+        field: "firstLineIndent",
+        invalid: 0.4,
+        fallback: 0.2,
+        warning: "“The Salt Road” had an unknown first-line indent, so the usual first-line indent was kept."
+      },
+      {
+        field: "lineSpacing",
+        invalid: "Triple",
+        fallback: "Double",
+        warning: "“The Salt Road” had an unknown line spacing, so the usual line spacing was kept."
+      },
+      {
+        field: "chapterTitleAlignment",
+        invalid: "Right",
+        fallback: "Center",
+        warning:
+          "“The Salt Road” had an unknown chapter title alignment, so the usual chapter title alignment was kept."
+      }
+    ];
+    for (const entry of cases) {
+      const library = await fixture();
+      const report = await importLegacyBackup(
+        library,
+        backup({ manuscriptSettings: { ...valid, [entry.field]: entry.invalid } })
+      );
+      expect(report.imported).toBe(1);
+      expect(report.warnings).toEqual([entry.warning]);
+      const summary = (await library.listBooks())[0];
+      const detail = await library.readBook(summary!.id);
+      const manuscript = detail.book.settings.manuscript;
+      for (const [field, value] of Object.entries(valid)) {
+        const stored = manuscript[field as keyof typeof manuscript];
+        expect(stored).toBe(field === entry.field ? entry.fallback : value);
+      }
+    }
+  });
+
+  test("reports extra manuscript settings without adopting them", async () => {
+    const library = await fixture();
+    const report = await importLegacyBackup(
+      library,
+      backup({
+        manuscriptSettings: {
+          bodyFont: "Garamond",
+          bodyFontSize: 14,
+          firstLineIndent: 0.5,
+          lineSpacing: "1.5",
+          chapterTitleAlignment: "Left",
+          includeTableOfContents: true,
+          preserveLineBreaks: false,
+          letterSpacing: 2,
+          marginNotes: "wide"
+        }
+      })
+    );
+
+    expect(report.imported).toBe(1);
+    expect(report.warnings).toEqual([
+      "“The Salt Road” had extra manuscript settings (letterSpacing, marginNotes) that were not carried across."
+    ]);
+    const summary = (await library.listBooks())[0];
+    const detail = await library.readBook(summary!.id);
+    const manuscript = detail.book.settings.manuscript;
+    expect(manuscript.bodyFont).toBe("Garamond");
+    expect(manuscript.bodyFontSize).toBe(14);
+    expect(manuscript.firstLineIndent).toBe(0.5);
+    expect(manuscript.lineSpacing).toBe("1.5");
+    expect(manuscript.chapterTitleAlignment).toBe("Left");
+    expect(manuscript.includeTableOfContents).toBe(true);
+    expect(manuscript.preserveLineBreaks).toBe(false);
+    expect("letterSpacing" in manuscript).toBe(false);
+    expect("marginNotes" in manuscript).toBe(false);
+  });
+
+  describe("manuscript settings mapping", () => {
+    test("keeps every default with one warning for settings that are not an object", () => {
+      // A non-object never reaches the mapper through an import: the legacy
+      // pre-parse refuses the whole backup first. The mapper still answers the
+      // defensive branch, pinned here with hand-written literals.
+      for (const value of ["Garamond", ["Garamond"], 12]) {
+        const mapped = mapLegacyManuscriptSettings(value, "The Salt Road");
+        expect(mapped.settings).toEqual({
+          bodyFont: "Times New Roman",
+          bodyFontSize: 12,
+          firstLineIndent: 0.2,
+          lineSpacing: "Double",
+          chapterTitleAlignment: "Center",
+          includeTableOfContents: false,
+          preserveLineBreaks: true
+        });
+        expect(mapped.warnings).toEqual([
+          "“The Salt Road” had manuscript settings in a form the studio could not read, so the usual settings were used."
+        ]);
+      }
+    });
+
+    test("defaults a wrong-typed setting and reports it by name", () => {
+      // Wrong-typed values are likewise refused by the legacy pre-parse before
+      // mapping; this pins the mapper's branch, including the two on/off
+      // settings, which have no same-type unknown value.
+      const mapped = mapLegacyManuscriptSettings(
+        { bodyFont: "Garamond", includeTableOfContents: "yes", preserveLineBreaks: 1 },
+        "The Salt Road"
+      );
+      expect(mapped.settings.bodyFont).toBe("Garamond");
+      expect(mapped.settings.includeTableOfContents).toBe(false);
+      expect(mapped.settings.preserveLineBreaks).toBe(true);
+      expect(mapped.warnings).toEqual([
+        "“The Salt Road” had an unknown table of contents setting, so the usual table of contents setting was kept.",
+        "“The Salt Road” had an unknown line break setting, so the usual line break setting was kept."
+      ]);
+    });
+
+    test("keeps every default silently when settings are absent", () => {
+      const mapped = mapLegacyManuscriptSettings(undefined, "The Salt Road");
+      expect(mapped.warnings).toEqual([]);
+      expect(mapped.settings).toEqual({
+        bodyFont: "Times New Roman",
+        bodyFontSize: 12,
+        firstLineIndent: 0.2,
+        lineSpacing: "Double",
+        chapterTitleAlignment: "Center",
+        includeTableOfContents: false,
+        preserveLineBreaks: true
+      });
+    });
   });
 
   test("keeps a manuscript-only backup as one chapter", async () => {
