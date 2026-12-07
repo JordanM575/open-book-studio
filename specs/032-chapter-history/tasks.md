@@ -150,8 +150,10 @@ integration, cleanup and end-to-end acceptance remain open.
   Closed on reviewed evidence (2026-12-07). Mounted dialog tests in `chapter-history-ui.test.tsx`
   cover the distinct success, stale, canceled, failed, and uncertain outcomes from the checked host
   reply. Cancel before dispatch returns to the comparison with zero restore calls. An uncertain
-  result or missing reply leads to explicit Review recovery, which reads the outcome without
-  replaying the restore. Core library tests in `packages/core/tests/chapter-history-restore.test.ts`
+  result with an intent offers Review recovery. After a missing reply, a single new intent offers
+  the same control. With no match or several matches, the dialog directs the author to the history
+  list. These paths leave the restore unreplayed. Core library tests in
+  `packages/core/tests/chapter-history-restore.test.ts`
   cover read-only reconciliation and retention of the safety record.
   Mounted workspace tests in `chapter-history-entry.test.tsx` show that an identified saved result
   resyncs the clean editor on the same dialog visit and resets its typing undo history. A racing
