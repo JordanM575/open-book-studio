@@ -56,7 +56,7 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [archiving, setArchiving] = useState<"export" | "import" | null>(null);
-  const [importNote, setImportNote] = useState<string | null>(null);
+  const [importNote, setImportNote] = useState<{ text: string } | null>(null);
   const [importNoteOverflows, setImportNoteOverflows] = useState(false);
   const importNoteScroll = useRef<HTMLElement>(null);
   const [manuscript, setManuscript] = useState<
@@ -109,7 +109,7 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     const text = pane?.firstElementChild;
     if (!pane || !text) return;
     const measure = () => setImportNoteOverflows(pane.scrollHeight > pane.clientHeight);
-    // A replacement result should start at its first line, even if the previous one was scrolled.
+    // Each new result starts at its first line, even when its text matches the previous one.
     pane.scrollTop = 0;
     measure();
     const observer = new ResizeObserver(measure);
@@ -127,13 +127,13 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
       const chapters = report.books.reduce((sum, book) => sum + book.chapters, 0);
       if (report.imported === 0 && report.recognised.length > 0) {
         const known = report.recognised.length;
-        setImportNote(`Already imported ${known} ${known === 1 ? "book" : "books"}. Nothing was added.`);
+        setImportNote({ text: `Already imported ${known} ${known === 1 ? "book" : "books"}. Nothing was added.` });
       } else {
         const pictures = report.books.reduce((sum, book) => sum + book.images, 0);
         const picturePart = pictures > 0 ? ` with ${pictures} ${pictures === 1 ? "picture" : "pictures"}` : "";
-        setImportNote(
-          `Imported ${report.imported} ${report.imported === 1 ? "book" : "books"} and ${chapters} ${chapters === 1 ? "chapter" : "chapters"}${picturePart}.`
-        );
+        setImportNote({
+          text: `Imported ${report.imported} ${report.imported === 1 ? "book" : "books"} and ${chapters} ${chapters === 1 ? "chapter" : "chapters"}${picturePart}.`
+        });
       }
       await refresh();
     } catch (error) {
@@ -174,7 +174,7 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     preview: ImportPreview
   ): Promise<void> => {
     setManuscript({ stage: "publishing", mapping, preview });
-    setImportNote("Importing…");
+    setImportNote({ text: "Importing…" });
     try {
       const detail = await must(window.studio.books.importManuscript(mapping));
       const report = buildImportReport({
@@ -195,7 +195,7 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
       });
       setManuscript({ stage: "result", report });
       const chapters = report.chapters.length;
-      setImportNote(`Imported ${report.bookTitle} with ${chapters} ${chapters === 1 ? "chapter" : "chapters"}.`);
+      setImportNote({ text: `Imported ${report.bookTitle} with ${chapters} ${chapters === 1 ? "chapter" : "chapters"}.` });
       await refresh();
     } catch (error) {
       setImportNote(null);
@@ -206,7 +206,7 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
 
   const dismissManuscriptPreview = (cancelled: boolean): void => {
     setManuscript({ stage: "idle" });
-    if (cancelled) setImportNote("Import cancelled. Nothing was added.");
+    if (cancelled) setImportNote({ text: "Import cancelled. Nothing was added." });
   };
 
   const exportArchive = async (): Promise<void> => {
@@ -215,9 +215,9 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     try {
       const summary = await must(window.studio.library.exportArchive());
       if (!summary) return;
-      setImportNote(
-        `Exported ${formatCount(summary.entryCount)} ${summary.entryCount === 1 ? "file" : "files"} to ${summary.path.split("/").pop()}.`
-      );
+      setImportNote({
+        text: `Exported ${formatCount(summary.entryCount)} ${summary.entryCount === 1 ? "file" : "files"} to ${summary.path.split("/").pop()}.`
+      });
     } catch (error) {
       onNotice(error);
     } finally {
@@ -231,9 +231,9 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     try {
       const summary = await must(window.studio.library.importArchive());
       if (!summary) return;
-      setImportNote(
-        `Imported ${formatCount(summary.bookCount)} ${summary.bookCount === 1 ? "book" : "books"} into ${summary.library.storage?.tier === "browser" ? "this browser" : summary.library.root}.`
-      );
+      setImportNote({
+        text: `Imported ${formatCount(summary.bookCount)} ${summary.bookCount === 1 ? "book" : "books"} into ${summary.library.storage?.tier === "browser" ? "this browser" : summary.library.root}.`
+      });
       onLibraryImported(summary.library);
     } catch (error) {
       onNotice(error);
@@ -329,7 +329,7 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
             className="thin-scroll mx-auto max-h-[25dvh] w-full max-w-[1080px] overflow-y-auto focus-visible:-outline-offset-2"
           >
             <p className="py-1 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] wrap-anywhere text-muted-foreground">
-              {importNote}
+              {importNote.text}
             </p>
           </section>
         </div>

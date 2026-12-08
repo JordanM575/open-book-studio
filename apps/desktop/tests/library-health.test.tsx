@@ -211,3 +211,44 @@ test("a settled Library result keeps its keyboard visit when it stops scrolling"
   expect(result.getAttribute("tabindex")).toBe("-1");
   expect(mocks.onNotice).not.toHaveBeenCalled();
 });
+
+test("a new identical Library result resets its scroll only when an export completes", async () => {
+  const mocks = stubStudio(() => Promise.resolve({ ok: true, data: READY }));
+  window.studio.platform = "linux";
+  let completeExport!: (reply: Result<ArchiveExportSummary | null>) => void;
+  window.studio.library.exportArchive = () => new Promise(resolve => {
+    completeExport = resolve;
+  });
+  const view = renderLibrary(mocks);
+  const exportButton = view.getByTestId("export-archive");
+  const basename = `${"archive".repeat(30)}.zip`;
+  const message = `Exported 48 files to ${basename}.`;
+  const region = { name: "Library operation result" };
+  const settle = (folder?: string) => testing.act(async () => completeExport({
+    ok: true,
+    data: folder ? { path: `${folder}/${basename}`, entryCount: 48, expandedBytes: 480 } : null
+  }));
+
+  testing.fireEvent.click(exportButton);
+  await settle("/tmp/first");
+  const result = view.getByRole("region", region);
+  expect(result.textContent).toBe(message);
+  result.focus();
+  result.scrollTop = 26;
+
+  testing.fireEvent.click(exportButton);
+  expect(result.scrollTop).toBe(26);
+  await settle();
+  expect(result.textContent).toBe(message);
+  expect(result.scrollTop).toBe(26);
+  expect(document.activeElement).toBe(result);
+
+  testing.fireEvent.click(exportButton);
+  expect(result.scrollTop).toBe(26);
+  await settle("/tmp/second");
+  expect(view.getByRole("region", region)).toBe(result);
+  expect(result.textContent).toBe(message);
+  expect(document.activeElement).toBe(result);
+  expect(result.scrollTop).toBe(0);
+  expect(mocks.onNotice).not.toHaveBeenCalled();
+});
