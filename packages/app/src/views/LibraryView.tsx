@@ -324,7 +324,8 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
           <section
             ref={importNoteScroll}
             aria-label="Library operation result"
-            tabIndex={importNoteOverflows ? 0 : undefined}
+            // Keep the current focus when the result fits, while taking it out of the tab order.
+            tabIndex={importNoteOverflows ? 0 : -1}
             className="thin-scroll mx-auto max-h-[25dvh] w-full max-w-[1080px] overflow-y-auto focus-visible:-outline-offset-2"
           >
             <p className="py-1 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] wrap-anywhere text-muted-foreground">

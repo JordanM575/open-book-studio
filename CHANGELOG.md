@@ -9,6 +9,7 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Library import summary
 - Keep the full import summary, including the picture count, visible below the title bar while the Library is scrolled at widths of 700 px and up. Long results wrap and can be scrolled with the keyboard when space is tight.
+- Keep keyboard focus visible when a focused Library result becomes shorter. Once you move away, Tab and Shift+Tab skip results that fit without scrolling.
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)

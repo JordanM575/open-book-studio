@@ -1,5 +1,6 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import type { ArchiveExportSummary, Result } from "@ai-book-studio/core/ipc";
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 
@@ -155,4 +156,58 @@ describe("library location health line", () => {
       if (!line?.textContent?.includes("Not downloaded")) throw new Error("health line has not refreshed yet");
     });
   });
+});
+
+test("a settled Library result keeps its keyboard visit when it stops scrolling", async () => {
+  const mocks = stubStudio(() => Promise.resolve({ ok: true, data: READY }));
+  window.studio.platform = "linux";
+  const longName = `${"archive".repeat(30)}.zip`;
+  const archive = (path: string): Result<ArchiveExportSummary> => ({
+    ok: true,
+    data: { path, entryCount: 1, expandedBytes: 10 }
+  });
+  let completeExport!: (reply: Result<ArchiveExportSummary>) => void;
+  const exportArchive = mock(() => new Promise<Result<ArchiveExportSummary>>(resolve => {
+    completeExport = resolve;
+  }));
+  window.studio.library.exportArchive = exportArchive;
+  const view = renderLibrary(mocks);
+  const exportButton = view.getByRole("button", { name: "Export archive…" });
+  const newBook = view.getAllByRole("button", { name: "New book" })[0]!;
+  const settle = (name: string) => testing.act(async () => completeExport(archive(name)));
+
+  testing.fireEvent.click(exportButton);
+  await settle("first.zip");
+  const result = view.getByRole("region", { name: "Library operation result" });
+  // Supply only the two sizes happy-dom cannot measure for the rendered result.
+  Object.defineProperties(result, {
+    clientHeight: { value: 80 },
+    scrollHeight: { get: () => result.textContent?.includes(longName) ? 200 : 80 }
+  });
+
+  testing.fireEvent.click(exportButton);
+  await settle(longName);
+  expect(result.tabIndex).toBe(0);
+  result.focus();
+  expect(document.activeElement).toBe(result);
+  result.scrollTop = 120;
+
+  testing.fireEvent.click(exportButton);
+  await settle("short.zip");
+  expect(result.textContent).toBe("Exported 1 file to short.zip.");
+  expect(document.activeElement).toBe(result);
+  expect(result.getAttribute("tabindex")).toBe("-1");
+  expect(result.scrollTop).toBe(0);
+
+  newBook.focus();
+  testing.fireEvent.click(exportButton);
+  await settle(longName);
+  expect(result.tabIndex).toBe(0);
+  expect(document.activeElement).toBe(newBook);
+  testing.fireEvent.click(exportButton);
+  await settle("final.zip");
+  expect(result.textContent).toBe("Exported 1 file to final.zip.");
+  expect(document.activeElement).toBe(newBook);
+  expect(result.getAttribute("tabindex")).toBe("-1");
+  expect(mocks.onNotice).not.toHaveBeenCalled();
 });
