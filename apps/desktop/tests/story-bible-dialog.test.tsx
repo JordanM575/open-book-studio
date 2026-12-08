@@ -97,7 +97,7 @@ describe("StoryBibleDialog", () => {
     testing.fireEvent.change(testing.within(document.body).getByDisplayValue("The lighthouse went dark once.") as HTMLTextAreaElement, {
       target: { value: "The lighthouse went dark twice." }
     });
-    testing.fireEvent.change(testing.within(document.body).getByLabelText("Importance") as HTMLSelectElement, {
+    testing.fireEvent.change(testing.within(document.body).getByRole("combobox", { name: "Importance of memory 1" }), {
       target: { value: "low" }
     });
     testing.fireEvent.click(testing.within(document.body).getByTestId("save-story-bible"));
@@ -155,7 +155,7 @@ describe("StoryBibleDialog", () => {
     expect(testing.within(document.body).getByTestId("save-story-bible")).toBeTruthy();
   });
 
-  test("each memory has a stable unique per-row accessible name", () => {
+  test("each memory's controls have stable names tied to its row number", () => {
     mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
     const book = bibleBook();
     book.memories = [
@@ -164,24 +164,35 @@ describe("StoryBibleDialog", () => {
     ];
     renderDialog(book);
 
-    const first = testing.within(document.body).getByLabelText("Memory 1") as HTMLTextAreaElement;
-    const second = testing.within(document.body).getByLabelText("Memory 2") as HTMLTextAreaElement;
-    expect(first.value).toBe("The lighthouse went dark once.");
-    expect(second.value).toBe("Mara keeps a spare key.");
+    const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Story Bible" }));
+    function expectMemory(number: number, text: string, value: string) {
+      const textbox = dialog.getByRole("textbox", { name: `Memory ${number}` }) as HTMLTextAreaElement;
+      const importance = dialog.getByRole("combobox", { name: `Importance of memory ${number}` }) as HTMLSelectElement;
+      const remove = dialog.getByRole("button", { name: `Remove memory ${number}` });
+      expect(textbox.value).toBe(text);
+      expect(importance.value).toBe(value);
+      return { textbox, importance, remove };
+    }
 
-    testing.fireEvent.change(first, { target: { value: "The lighthouse went dark twice." } });
-    expect((testing.within(document.body).getByLabelText("Memory 1") as HTMLTextAreaElement).value).toBe(
-      "The lighthouse went dark twice."
-    );
-    expect((testing.within(document.body).getByLabelText("Memory 2") as HTMLTextAreaElement).value).toBe("Mara keeps a spare key.");
+    const first = expectMemory(1, "The lighthouse went dark once.", "high");
+    const second = expectMemory(2, "Mara keeps a spare key.", "low");
 
-    testing.fireEvent.click(testing.within(document.body).getByText("Add memory"));
-    const third = testing.within(document.body).getByLabelText("Memory 3") as HTMLTextAreaElement;
-    expect(third.value).toBe("");
-    expect((testing.within(document.body).getByLabelText("Memory 1") as HTMLTextAreaElement).value).toBe(
-      "The lighthouse went dark twice."
-    );
-    expect((testing.within(document.body).getByLabelText("Memory 2") as HTMLTextAreaElement).value).toBe("Mara keeps a spare key.");
+    testing.fireEvent.change(first.textbox, { target: { value: "The lighthouse went dark twice." } });
+    testing.fireEvent.change(second.importance, { target: { value: "medium" } });
+    expectMemory(1, "The lighthouse went dark twice.", "high");
+    expectMemory(2, "Mara keeps a spare key.", "medium");
+
+    testing.fireEvent.click(dialog.getByRole("button", { name: "Add memory" }));
+    expectMemory(1, "The lighthouse went dark twice.", "high");
+    expectMemory(2, "Mara keeps a spare key.", "medium");
+    expectMemory(3, "", "medium");
+
+    testing.fireEvent.click(first.remove);
+    expectMemory(1, "Mara keeps a spare key.", "medium");
+    expectMemory(2, "", "medium");
+    expect(dialog.queryByRole("textbox", { name: "Memory 3" })).toBeNull();
+    expect(dialog.queryByRole("combobox", { name: "Importance of memory 3" })).toBeNull();
+    expect(dialog.queryByRole("button", { name: "Remove memory 3" })).toBeNull();
   });
 });
 
