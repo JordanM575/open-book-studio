@@ -1245,27 +1245,39 @@ describe("chapter history restore dialog result states", () => {
 
   test.each(["Undo restore", "Close"])("keeps the Restore result in place and focus on %s through automatic re-compare", async (focusTarget) => {
     const chapter = restoredChapter(9, "e".repeat(64));
+    const snapshot = record();
+    snapshot.meta.label = "W".repeat(200);
+    const savedListing = listing(snapshot, record("second"));
+    const restoreGate = deferred<HistoryMutationResult>();
     const listGate = deferred<HistoryListing>();
     let lists = 0;
     const list = mock(async () => {
       lists += 1;
-      return lists === 1 ? listing(record(), record("second")) : listGate.promise;
+      return lists === 1 ? savedListing : listGate.promise;
     });
     const compareGate = deferred<HistoryComparison>();
     let compares = 0;
-    const compare = mock(async (_target, input) => {
+    const compare = mock(async () => {
       compares += 1;
-      const snapshot = record(input.fileName.replace(".md", ""));
       return compares === 1 ? comparison(snapshot) : compareGate.promise;
     });
-    const restore = mock(async () => savedMutation(chapter, true));
+    const restore = mock(() => restoreGate.promise);
     const onRestored = mock(() => {});
     const host = setup({ api: { ...setupApi(), list, compare, restore }, onRestored });
     await host.loaded();
     await compareFirst(host);
     await confirmRestore(host);
+    const dialog = host.view.getByRole("dialog", { name: "Chapter history" });
     host.click("Restore snapshot");
     const result = await host.view.findByRole("region", { name: "Restore outcome" });
+    const status = testing.within(result).getByRole("status");
+    expect(host.view.getAllByText("Restoring the snapshot…")).toEqual([status]);
+    expect(host.view.getByRole("dialog", { name: "Chapter history" })).toBe(dialog);
+    expect(host.view.queryAllByRole("region", { name: "Confirm restore" })).toHaveLength(0);
+    expect(testing.within(result).queryAllByRole("button", { name: "Undo restore" })).toHaveLength(0);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(onRestored).not.toHaveBeenCalled();
+    await settle(() => restoreGate.resolve(savedMutation(chapter, true)));
     const undo = await testing.within(result).findByRole("button", { name: "Undo restore" }) as HTMLButtonElement;
     await testing.waitFor(() => expect(document.activeElement).toBe(undo));
     expect(undo.disabled).toBe(false);
@@ -1275,7 +1287,7 @@ describe("chapter history restore dialog result states", () => {
     // re-compare settles.
     await testing.waitFor(() => expect(lists).toBe(2));
     expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
-    await settle(() => listGate.resolve(listing(record(), record("second"))));
+    await settle(() => listGate.resolve(savedListing));
     await testing.waitFor(() => expect(compares).toBe(2));
     expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
     expect(host.view.getByText("Comparing saved text…")).toBeDefined();
@@ -1283,14 +1295,15 @@ describe("chapter history restore dialog result states", () => {
     if (focused !== undo) focused.focus();
     // The parent propagates the restored saved token; the expected rebind survives it.
     host.update({ state: { ...clean(), revision: 2, saved: { version: 9, hash: "e".repeat(64) } } });
-    await settle(() => compareGate.resolve(comparisonAs(record(), 9, "e".repeat(64), record().content)));
+    await settle(() => compareGate.resolve(comparisonAs(snapshot, 9, "e".repeat(64), snapshot.content)));
     await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Restore this snapshot" })).toBeDefined());
     expect(host.view.getByRole("region", { name: "Restore outcome" })).toBe(result);
     expect(testing.within(result).getByRole("button", { name: "Undo restore" })).toBe(undo);
     expect(result.compareDocumentPosition(host.view.getByRole("region", { name: "Selected history record" })))
       .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(document.activeElement).toBe(focused);
-    expect(testing.within(result).getByText(/Restored “first”/)).toBeDefined();
+    expect(testing.within(result).getByRole("status")).toBe(status);
+    expect(status.textContent).toBe(`Restored “${snapshot.meta.label}”. Your previous saved text is kept as “Before restoration”.`);
     expect(onRestored).toHaveBeenCalledTimes(1);
   });
 });
