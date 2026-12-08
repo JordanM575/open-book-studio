@@ -226,12 +226,13 @@ async function openChapter(page) {
 }
 
 async function checkCompactMoreFocus(page) {
+  const { width, height } = page.viewportSize();
   const isMore = (focused) => focused === "mobile-more";
   assert(reachFrom(await focusStops(page, isMore, 40), isMore).reached, "Tab should reach More");
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: "More", exact: true });
   const close = dialog.getByRole("button", { name: "Close", exact: true }).and(page.locator(":focus-visible"));
-  await close.waitFor();
+  await close.click({ trial: true });
 
   await page.keyboard.press("Shift+Tab");
   const landing = await dialog.getByRole("button", { name: "Back to library" }).evaluate((button) => {
@@ -242,24 +243,32 @@ async function checkCompactMoreFocus(page) {
     const clipBottom = Math.min(innerHeight, port.top + scrollport.clientTop + scrollport.clientHeight);
     const clipLeft = Math.max(0, port.left + scrollport.clientLeft);
     const clipRight = Math.min(innerWidth, port.left + scrollport.clientLeft + scrollport.clientWidth);
-    const { outlineWidth, outlineOffset } = getComputedStyle(button);
+    const { outlineWidth, outlineOffset, outlineStyle } = getComputedStyle(button);
     const outset = Math.max(0, Number.parseFloat(outlineWidth) + Number.parseFloat(outlineOffset));
+    const label = [...button.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+    const range = document.createRange();
+    if (label) range.selectNodeContents(label);
+    const lines = [...range.getClientRects()];
     return {
       focused: document.activeElement === button && button.matches(":focus-visible"),
+      outlined: outlineStyle !== "none" && Number.parseFloat(outlineWidth) > 0,
       scrollTop: scrollport.scrollTop,
+      scrollportHeight: scrollport.clientHeight,
       contained: top - outset >= clipTop - 0.5 && bottom + outset <= clipBottom + 0.5 &&
         left - outset >= clipLeft - 0.5 && right + outset <= clipRight + 0.5,
+      labelVisible: lines.length > 0 && lines.every((line) =>
+        line.top >= clipTop - 0.5 && line.bottom <= clipBottom + 0.5 &&
+        line.left >= clipLeft - 0.5 && line.right <= clipRight + 0.5),
       hit: button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))
     };
   });
-  assert(landing.focused && landing.contained && landing.hit && landing.scrollTop > 0,
-    `Reverse wrap should reveal Back to library immediately, got ${JSON.stringify(landing)}`);
+  assert(landing.focused && landing.outlined && landing.contained && landing.labelVisible && landing.hit && landing.scrollTop > 0,
+    `Reverse wrap should reveal Back to library immediately at ${width} × ${height}, got ${JSON.stringify(landing)}`);
 
   await page.keyboard.press("Tab");
   await close.waitFor();
   await page.keyboard.press("Escape");
   await page.locator('[data-testid="mobile-more"]:focus-visible').waitFor();
-  const { width, height } = page.viewportSize();
   console.log(`[a11y] compact More focus wraps in both directions and returns on Escape at ${width} × ${height}`);
 }
 
@@ -300,8 +309,9 @@ async function walkSize(browser, port, size, runDir) {
       for (const compact of [
         { width: 414, height: 516 },
         { width: 393, height: 700 },
-        // CSS viewport at the desktop minimum window and the View menu's maximum zoom.
-        { width: 204, height: 134 }
+        // CSS viewports at maximum View menu zoom with the minimum and a taller desktop window.
+        { width: 204, height: 134 },
+        { width: 204, height: 242 }
       ]) {
         await page.setViewportSize(compact);
         await checkCompactMoreFocus(page);

@@ -2055,19 +2055,18 @@ export function WorkspaceView({
           title="More"
           description="Book tools, settings, and appearance."
           className={[
-            "[&>.thin-scroll]:py-[var(--space-1)]",
-            // Give the action list room when desktop zoom leaves very little viewport height.
-            "[@media(max-height:240px)]:max-h-[calc(100dvh-var(--space-4))]",
-            "[@media(max-height:240px)]:py-[var(--space-2)]",
-            "[@media(max-height:240px)]:[&>.thin-scroll]:mt-[var(--space-2)]",
-            "[@media(max-height:200px)]:[&_[data-slot=dialog-description]]:sr-only",
-            "[@media(max-width:319px)_and_(max-height:240px)]:max-w-[calc(100vw-var(--space-4))]",
-            "[@media(max-width:319px)_and_(max-height:240px)]:px-[var(--space-2)]"
+            // Share the available space between the dialog margins, padding and action list.
+            "[--more-inline-space:clamp(var(--space-2),6vw,var(--space-6))]",
+            "[--more-block-space:clamp(var(--space-1),4dvh,var(--space-6))]",
+            "max-w-[calc(100vw-2*var(--more-inline-space))] px-[var(--more-inline-space)]",
+            "max-h-[calc(100dvh-2*var(--more-block-space))] py-[max(var(--space-2),var(--more-block-space))]",
+            "[&>.thin-scroll]:mt-[min(var(--more-block-space),var(--space-5))] [&>.thin-scroll]:py-[var(--space-1)]",
+            "[&_[data-slot=dialog-description]]:sr-only"
           ].join(" ")}
           onFocus={revealMoreAction}
         >
           {/* These buttons fill the scroll viewport, so keep their focus outlines inside the buttons. */}
-          <div className="grid gap-1 [&>button:focus-visible]:-outline-offset-4 [@media(max-width:319px)_and_(max-height:240px)]:[&>button]:whitespace-normal [@media(max-width:319px)_and_(max-height:240px)]:[&>button]:text-left">
+          <div className="grid grid-cols-1 gap-1 [&>button]:h-auto [&>button]:min-h-[var(--touch-target)] [&>button]:py-[var(--space-1)] [&>button]:text-left [&>button]:whitespace-normal [&>button]:wrap-anywhere [&>button:focus-visible]:-outline-offset-4">
             <Button
               variant="ghost"
               className="justify-start"
