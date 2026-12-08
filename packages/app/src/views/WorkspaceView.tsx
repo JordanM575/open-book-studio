@@ -1498,9 +1498,9 @@ export function WorkspaceView({
           </div>
         </div>
 
-        <div className="titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap">
+        <div className="titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[999px]:contents">
           <span
-            className="flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
+            className="titlebar-no-drag flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"
             aria-label={statusLabel(status)}
             title={status.kind === "error" ? statusLabel(status) : undefined}
@@ -1530,7 +1530,7 @@ export function WorkspaceView({
             ) : null}
           </span>
 
-          <div className="hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex">
+          <div className="titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[999px]:basis-full min-[700px]:max-[759px]:gap-0">
             <Button
               variant="ghost"
               size="icon"
