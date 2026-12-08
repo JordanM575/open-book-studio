@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } from "lucide-react";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
@@ -72,6 +72,27 @@ export function AmbientPanel({
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
   const speech = useSpeech(voiceStatusRevision);
+  const showReadingControl = speech.speaking || speech.paused;
+  const whereButton = useRef<HTMLButtonElement>(null);
+  const actionsToggle = useRef<HTMLButtonElement>(null);
+  const removedWithFocus = useRef<HTMLButtonElement | null>(null);
+  const readingControlRef = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      // Ref cleanup runs before removal, while the browser can still identify the focused button.
+      removedWithFocus.current = button.ownerDocument.activeElement === button ? button : null;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    const removed = removedWithFocus.current;
+    removedWithFocus.current = null;
+    if (showReadingControl || !removed || removed.isConnected) return;
+    const ownerDocument = removed.ownerDocument;
+    if (ownerDocument.activeElement !== ownerDocument.body) return;
+    const where = whereButton.current;
+    const destination = where && !where.disabled ? where : actionsToggle.current;
+    destination?.focus();
+  }, [showReadingControl]);
   const [heard, setHeard] = useState<string | null>(null);
 
   useEffect(() => {
@@ -328,8 +349,9 @@ export function AmbientPanel({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {speech.speaking || speech.paused ? (
+          {showReadingControl ? (
             <Button
+              ref={readingControlRef}
               variant="ghost"
               size="icon"
               onClick={() => {
@@ -357,6 +379,7 @@ export function AmbientPanel({
             </Button>
           ) : null}
           <Button
+            ref={whereButton}
             variant="ghost"
             size="icon"
             onClick={whereAmI}
@@ -368,6 +391,7 @@ export function AmbientPanel({
             <Volume2 size={16} />
           </Button>
           <Button
+            ref={actionsToggle}
             variant="ghost"
             size="icon"
             onClick={() => setExpanded((open) => !open)}
