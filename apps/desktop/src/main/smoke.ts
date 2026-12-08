@@ -2871,6 +2871,16 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           ),
         "the imported book card"
       );
+      const summaryFits = await evaluate<boolean>(
+        win,
+        `(() => {
+          const sentence = "Imported 1 book and 1 chapter with 1 picture.";
+          const summary = [...document.querySelectorAll("p, span")].find((entry) => entry.textContent === sentence);
+          return !!summary && summary.clientWidth > 0 && summary.clientHeight > 0 &&
+            summary.scrollWidth <= summary.clientWidth && summary.scrollHeight <= summary.clientHeight;
+        })()`
+      );
+      if (!summaryFits) throw new Error("the complete legacy import summary did not fit");
       const readback = await evaluate<{ ok: boolean; error?: string }>(
         win,
         `(async () => {

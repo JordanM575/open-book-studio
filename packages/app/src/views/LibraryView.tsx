@@ -246,11 +246,6 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
       <header className={`titlebar-drag flex h-14 shrink-0 items-center justify-between pr-2 pl-3 min-[700px]:h-16 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}>
         <Wordmark subtitle="Library" />
         <div className="titlebar-no-drag flex items-center gap-1.5">
-          {importNote ? (
-            <span className="hidden max-w-[200px] truncate text-(length:--text-caption-size) text-muted-foreground min-[700px]:inline" title={importNote}>
-              {importNote}
-            </span>
-          ) : null}
           {canImportManuscript ? (
             <Button
               variant="ghost"
@@ -376,6 +371,11 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
             </div>
           </div>
 
+          {importNote ? (
+            <p className="mb-4 hidden text-(length:--text-caption-size) leading-[var(--text-caption-leading)] wrap-anywhere text-muted-foreground min-[700px]:block">
+              {importNote}
+            </p>
+          ) : null}
           {books === null ? (
             <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4" aria-hidden>
               {[0, 1, 2].map((n) => (

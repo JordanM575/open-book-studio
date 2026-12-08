@@ -156,7 +156,7 @@ describe("manuscript import journey", () => {
       }
     });
     await testing.waitFor(() => {
-      expect(view.getByTitle("Imported The Long Road with 2 chapters.")).toBeTruthy();
+      expect(view.getByText("Imported The Long Road with 2 chapters.")).toBeTruthy();
     });
     expect(mocks.list.mock.calls.length).toBeGreaterThan(1);
     expect(mocks.onOpenBook).not.toHaveBeenCalled();
@@ -224,7 +224,7 @@ describe("manuscript import journey", () => {
       }
     });
     await testing.waitFor(() => {
-      expect(view.getByTitle("Imported Road with 1 chapter.")).toBeTruthy();
+      expect(view.getByText("Imported Road with 1 chapter.")).toBeTruthy();
     });
     expect(view.getByTestId("import-result-chapter-1").textContent ?? "").toContain("5 words");
   });
@@ -238,7 +238,7 @@ describe("manuscript import journey", () => {
     testing.fireEvent.click(view.getByTestId("import-cancel"));
     expect(mocks.importManuscript).not.toHaveBeenCalled();
     expect(view.queryByTestId("import-preview-dialog")).toBeNull();
-    expect(view.getByTitle("Import cancelled. Nothing was added.")).toBeTruthy();
+    expect(view.getByText("Import cancelled. Nothing was added.")).toBeTruthy();
   });
 
   test("a refused source shows honest copy with only a close action", async () => {
@@ -267,7 +267,7 @@ describe("manuscript import journey", () => {
       expect(view.queryByTestId("import-preview-dialog")).toBeNull();
     });
     expect(mocks.importManuscript).not.toHaveBeenCalled();
-    expect(view.queryByTitle("Import cancelled. Nothing was added.")).toBeNull();
+    expect(view.queryByText("Import cancelled. Nothing was added.")).toBeNull();
   });
 
   test("the publish cannot be cancelled into a lie", async () => {
@@ -287,7 +287,7 @@ describe("manuscript import journey", () => {
       }
     });
     await testing.waitFor(() => {
-      expect(view.getByTitle("Imported Road with 1 chapter.")).toBeTruthy();
+      expect(view.getByText("Imported Road with 1 chapter.")).toBeTruthy();
     });
   });
 
@@ -301,7 +301,7 @@ describe("manuscript import journey", () => {
     await testing.waitFor(() => {
       expect(mocks.onNotice).toHaveBeenCalledTimes(1);
     });
-    expect(view.queryByTitle("Imported Road with 1 chapter.")).toBeNull();
+    expect(view.queryByText("Imported Road with 1 chapter.")).toBeNull();
   });
 
   test("the import action stays off non-macOS platforms", async () => {
