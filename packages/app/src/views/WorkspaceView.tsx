@@ -1708,7 +1708,7 @@ export function WorkspaceView({
         {exporting && exportAttemptActive ? (
           <Button
             ref={exportCancelButton}
-            className="max-[699px]:h-11"
+            className="focus-visible:-outline-offset-2 max-[699px]:h-11"
             data-testid="workspace-export-cancel"
             disabled={exportCancelling}
             onClick={() => void cancelExport()}
