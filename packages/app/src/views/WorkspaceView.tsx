@@ -952,15 +952,20 @@ export function WorkspaceView({
   const cancelExport = async (): Promise<void> => {
     const attemptId = exportAttemptId.current;
     if (!attemptId || exportCancelling) return;
+    const generation = exportGeneration.current;
+    const current = () => exportAttemptId.current === attemptId && exportGeneration.current === generation &&
+      shownBookId.current === bookId;
     setExportCancelling(true);
     try {
       const reply = await must(window.studio.books.exportCancel({ bookId, attemptId }));
+      if (!current()) return;
       if (reply.status === "too-late") {
         setExportStatus(
           "Cancellation arrived after publication began. The export is finishing; it will report whether the file was published."
         );
       }
     } catch (error) {
+      if (!current()) return;
       // A failed cancel request claims nothing; the export reply settles the real outcome.
       setExportStatus(error instanceof Error ? error.message : String(error));
     }

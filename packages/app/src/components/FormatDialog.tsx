@@ -635,9 +635,14 @@ export function FormatDialog({
   const cancelSingleExport = async (): Promise<void> => {
     const attemptId = singleAttemptId.current;
     if (!attemptId || exportCancelling) return;
+    const generation = exportGeneration.current;
+    // Settlement clears the attempt ID, even when the dialog stays on the same visit.
+    const current = () => singleAttemptId.current === attemptId && exportGeneration.current === generation &&
+      isOpen.current && shownBookId.current === bookId;
     setExportCancelling(true);
     try {
       const reply = await must(window.studio.books.exportCancel({ bookId, attemptId }));
+      if (!current()) return;
       if (reply.status === "too-late") {
         setNote({
           kind: "status",
@@ -646,6 +651,7 @@ export function FormatDialog({
         });
       }
     } catch (error) {
+      if (!current()) return;
       // A failed cancel request claims nothing; the export reply settles the real outcome.
       setNote({ kind: "status", message: error instanceof Error ? error.message : String(error) });
     }
