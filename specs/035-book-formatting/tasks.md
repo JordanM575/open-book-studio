@@ -228,10 +228,12 @@ manuscripts, credentials, live providers, paid services or devices.
   and a failed save. Matter order is covered by unit tests (T013). W05 and the November 7 integration
   deliver image-snapshot warnings through all four real IPC handlers to the Format and workspace
   receipt displays. `ipc-handlers.test.ts` covers receipts, cancellation, refusal and source bytes;
-  the extended hidden smoke asserts the visible Markdown omission warning. The new built-app checks
-  and independent review remain pending on the combined candidate. The Format dialog now exposes a
-  single-file Cancel export control and a folder-name field for repeat exports; the folder save-conflict,
-  refusal and preflight-order tests are added. No built-app journey has been run on this head.
+  the extended hidden smoke asserts the visible Markdown omission warning. The Format dialog exposes a
+  single-file Cancel export control and a folder-name field for repeat exports. Folder save-conflict,
+  refusal and preflight-order tests are in place. Separate later synthetic runs on the main build
+  identified below verified optional-illustration warnings in all four formats and prepublication
+  cancellation for PDF and EPUB with scripted picker replies. Full T017 remains open, including
+  mounted save-conflict and failure behavior and broader warning and cancellation acceptance.
 
 ### PDF and EPUB chapter headings (D-209)
 
@@ -239,14 +241,24 @@ manuscripts, credentials, live providers, paid services or devices.
   and EPUB, and keep compatibility for ordinary prose and ordered matter.
 - [x] T017 snapshot controls. Independently exercise clone isolation and a checked save during
   destination selection for both formats. Verify the original output and later source bytes.
-- [ ] T017 mounted read-back. Exercise the fresh-destination Format journey offline and verify
-  the Saved receipt, exact EPUB structure and text (including whitespace-only section text
-  and child tails), published PDF weight and verse spacing, and source inventory through quit.
-  Verify the EPUB check rejects a raw heading injected in a child tail. Mounted warning,
-  save conflict, cancel and failure evidence stays open for the full T017 gate.
+- [x] T017 mounted read-back. Independent evidence review rounds two and three qualified the
+  offline Linux Electron replay from GitHub main `c15f0b7a53e1bbb362d40bd04babd80137ef5e5e`,
+  tree `8ee9cb8c6c67e7c32e3c83589c25841e3bf76c39`. The runtime reported the full 40-character
+  commit through the desktop bridge. Main contains PR #211's merge commit
+  `26bfd6bbb23da2289e929591be4e920d12e1eaf8`.
+  Keyboard input opened Format and activated Export through the registered production handlers
+  for PDF and EPUB. The picker test seam supplied fresh destinations. Both **Saved** receipts
+  showed the exact target and path with the saved-source disclosure. The published PDF showed a
+  bold heading beside regular prose, with verse intervals of 24, 48 and 24 pt. The PDF oracle
+  rejected intervening text. The EPUB oracle checked all 15 ordered chapter children, including
+  the `h3`, exact text and whitespace-only section text and child tails, and rejected a raw
+  heading injected into a child tail. The synthetic library's full file and directory inventory
+  and file bytes matched through normal quit. The earlier candidate's verify, coverage and smoke
+  runs remain tied to `3f2204976c10ad91bfc7606790db82c662bee6a0`.
+  [PR #211](https://github.com/JordanM575/open-book-studio/pull/211)
 - [ ] T019 slice. Bind the D-209 evidence to the base, candidate and integration tree and review
-  it independently. Keep the repeat-export and exact-base landing holds and the publisher,
-  packaged, physical-target, live-provider and author acceptance gates.
+  it independently. Keep the repeat-export and exact-base landing holds and the native-picker,
+  publisher, packaged-build, physical-target, live-provider and author acceptance gates.
 
 ## Phase 5 — Public format and acceptance record
 

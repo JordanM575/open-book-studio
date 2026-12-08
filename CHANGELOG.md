@@ -7,6 +7,13 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### PDF and EPUB mounted read-back (035 T017, D-209)
+- Record the mounted read-back for PDF and EPUB on GitHub main
+  `c15f0b7a53e1bbb362d40bd04babd80137ef5e5e`, tree `8ee9cb8c6c67e7c32e3c83589c25841e3bf76c39`.
+  Two independent reviews qualified the offline Format replay with the full runtime commit,
+  keyboard export to fresh destinations, exact saved receipts, published PDF and EPUB assertions
+  with negative controls, and synthetic library preservation through normal quit. Full T017
+  and T019 remain open. [PR #211](https://github.com/JordanM575/open-book-studio/pull/211)
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)
