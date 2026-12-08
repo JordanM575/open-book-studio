@@ -618,6 +618,7 @@ export function FormatDialog({
       const receipt = exportReceipt(outcome);
       // A cancelled picker or a declined replacement wrote nothing, so there is nothing to say.
       if (receipt) setNote({ kind: "saved", message: `Saved ${receipt.path.split(/[\\/]/).pop() ?? receipt.path}`, ...receipt, target: TARGET_COPY[target].name });
+      else setNote(null);
     } catch (error) {
       if (currentExport()) setNote({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     } finally {

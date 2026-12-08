@@ -590,6 +590,22 @@ describe("format dialog export", () => {
         });
       }
 
+      test("clears a pending cancellation refusal when the picker is dismissed", async () => {
+        const { exportDocx, exportCancel, exportReply, cancelReply } = holdReplies();
+        const view = await open();
+        await start(view);
+        testing.fireEvent.click(view.getByTestId(cancel));
+        expect(exportCancel).toHaveBeenCalledWith({ bookId: BOOK, attemptId: exportDocx.mock.calls[0]![1] });
+        await testing.act(async () => cancelReply.resolve(cancelRefused));
+        expect(view.getByText(cancelRefused.error.message, { exact: true })).toBeTruthy();
+
+        await testing.act(async () => exportReply.resolve({ ok: true, data: null }));
+
+        expect(view.queryAllByText(cancelRefused.error.message, { exact: true })).toHaveLength(0);
+        expect(view.queryAllByTestId(cancel)).toHaveLength(0);
+        expect((view.getByTestId(trigger) as HTMLButtonElement).disabled).toBe(false);
+      });
+
       test("reports too-late while the current export is pending", async () => {
         const { exportDocx, exportReply, cancelReply } = holdReplies();
         const view = await open();
