@@ -22,7 +22,8 @@ import { SettingsDialog } from "../components/SettingsDialog";
 import { formatCount, formatWords, must } from "../lib/utils";
 import type { ThemeChoice } from "../hooks/use-theme";
 
-const newBookContrast = "dark:text-(color:--night-950)";
+const newBookContrast =
+  "hover:brightness-100 not-dark:hover:bg-[color-mix(in_srgb,var(--primary)_92%,var(--neutral-1000))] dark:hover:brightness-105 dark:text-(color:--night-950)";
 
 interface Props {
   library: LibraryInfo;

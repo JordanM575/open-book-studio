@@ -197,6 +197,7 @@ Update the `Unreleased` section before every commit.
 
 ### Library New book contrast
 - Improve dark-mode label contrast on the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
+- Improve light-mode label contrast while hovering over the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
 
 ### Model picker prices
 
