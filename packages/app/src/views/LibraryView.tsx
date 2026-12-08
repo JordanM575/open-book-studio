@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArchiveRestore, Download, FileUp, FolderOpen, FolderSearch, Monitor, Moon, MoreHorizontal, Plus, Settings2, Sun, Upload } from "lucide-react";
 import type { LibraryInfo } from "@ai-book-studio/core/ipc";
 import {
@@ -57,6 +57,8 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
   const [importing, setImporting] = useState(false);
   const [archiving, setArchiving] = useState<"export" | "import" | null>(null);
   const [importNote, setImportNote] = useState<string | null>(null);
+  const [importNoteOverflows, setImportNoteOverflows] = useState(false);
+  const importNoteScroll = useRef<HTMLElement>(null);
   const [manuscript, setManuscript] = useState<
     | { stage: "idle" }
     | { stage: "picking" }
@@ -100,6 +102,21 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     void refresh();
     void refreshHealth();
   }, [library.root, refresh, refreshHealth]);
+
+  useLayoutEffect(() => {
+    if (!importNote) return;
+    const pane = importNoteScroll.current;
+    const text = pane?.firstElementChild;
+    if (!pane || !text) return;
+    const measure = () => setImportNoteOverflows(pane.scrollHeight > pane.clientHeight);
+    // A replacement result should start at its first line, even if the previous one was scrolled.
+    pane.scrollTop = 0;
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    observer.observe(text);
+    return () => observer.disconnect();
+  }, [importNote]);
 
   const importBackup = async (): Promise<void> => {
     if (importing) return;
@@ -302,7 +319,22 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
         </div>
       </header>
 
-      <main className="thin-scroll flex-1 overflow-y-auto px-4 pb-12 min-[700px]:px-6 min-[700px]:pb-14">
+      {importNote ? (
+        <div className="hidden shrink-0 px-6 pb-2 min-[700px]:block">
+          <section
+            ref={importNoteScroll}
+            aria-label="Library operation result"
+            tabIndex={importNoteOverflows ? 0 : undefined}
+            className="thin-scroll mx-auto max-h-[25dvh] w-full max-w-[1080px] overflow-y-auto focus-visible:-outline-offset-2"
+          >
+            <p className="py-1 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] wrap-anywhere text-muted-foreground">
+              {importNote}
+            </p>
+          </section>
+        </div>
+      ) : null}
+
+      <main className="thin-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-12 min-[700px]:px-6 min-[700px]:pb-14">
         <div className="mx-auto w-full max-w-[1080px]">
           <div className="flex flex-wrap items-end justify-between gap-4 pt-5 pb-5 min-[700px]:pt-6 min-[700px]:pb-6">
             <div className="min-w-0">
@@ -371,11 +403,6 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
             </div>
           </div>
 
-          {importNote ? (
-            <p className="mb-4 hidden text-(length:--text-caption-size) leading-[var(--text-caption-leading)] wrap-anywhere text-muted-foreground min-[700px]:block">
-              {importNote}
-            </p>
-          ) : null}
           {books === null ? (
             <div className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4" aria-hidden>
               {[0, 1, 2].map((n) => (
