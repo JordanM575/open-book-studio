@@ -518,19 +518,19 @@ describe("format dialog export", () => {
     launcher.focus();
     testing.fireEvent.click(launcher);
     expect(document.activeElement).toBe(header);
-      await testing.waitFor(() => expect(view.getByTestId("workspace-export-cancel")).toBeTruthy());
-      const progress = view.getByTestId("workspace-export-progress");
-      const liveStatus = progress.closest('[role="status"]');
-      const cancel = view.getByRole("button", { name: /^Cancel export$/ });
-      expect(liveStatus).toBeTruthy();
-      expect(liveStatus?.textContent).toBe("Exporting Word document…");
-      expect(view.getAllByText("Exporting Word document…")).toHaveLength(1);
-      expect(liveStatus?.contains(cancel)).toBe(false);
+    await testing.waitFor(() => expect(view.getByTestId("workspace-export-cancel")).toBeTruthy());
+    const progress = view.getByTestId("workspace-export-progress");
+    const liveStatus = progress.closest('[role="status"]');
+    const cancel = view.getByRole("button", { name: /^Cancel export$/ });
+    expect(liveStatus).toBeTruthy();
+    expect(liveStatus?.textContent).toBe("Exporting Word document…");
+    expect(view.getAllByText("Exporting Word document…")).toHaveLength(1);
+    expect(liveStatus?.contains(cancel)).toBe(false);
     const attemptId = mocks.exportDocx.mock.calls[0]?.[1];
     expect(typeof attemptId).toBe("string");
-  cancel.focus();
+    cancel.focus();
     testing.fireEvent.click(cancel);
-  expect(document.activeElement).toBe(header);
+    expect(document.activeElement).toBe(header);
     await testing.waitFor(() => expect(mocks.exportCancel).toHaveBeenCalledWith({ bookId: BOOK, attemptId }));
     expect(liveStatus?.textContent).toBe("Cancelling…");
     expect(cancel).toHaveProperty("disabled", true);
@@ -542,7 +542,7 @@ describe("format dialog export", () => {
     expect(liveStatus?.textContent).toBe("The export was cancelled before it was published. Nothing was written.");
     expect((view.getByTestId("export-docx") as HTMLButtonElement).disabled).toBe(false);
     expect(view.queryByTestId("workspace-export-cancel")).toBeNull();
-  expect(document.activeElement).toBe(header);
+    expect(document.activeElement).toBe(header);
   });
 
   for (const [reply, feedback] of [

@@ -1498,7 +1498,7 @@ export function WorkspaceView({
           </div>
         </div>
 
-        <div className="titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[999px]:contents">
+        <div className="titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[1000px]:contents">
           <span
             className="titlebar-no-drag flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"
@@ -1530,7 +1530,7 @@ export function WorkspaceView({
             ) : null}
           </span>
 
-          <div className="titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[999px]:basis-full min-[700px]:max-[759px]:gap-0">
+          <div className="titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[1000px]:basis-full">
             <Button
               variant="ghost"
               size="icon"
