@@ -83,23 +83,39 @@ function atStaging(operation: "writeFile" | "sync" | "close", run: (handle: Awai
 
 describe("single-file export safety with real synthetic bytes", () => {
   test.each([
-    { existing: true, message: "The export could not be saved. The existing file was kept. Choose a folder you can write to and try again." },
-    { existing: false, message: "The export could not be saved. Choose a folder you can write to and try again." }
-  ])("staging permission denial gives actionable IO copy (existing: $existing)", async ({ existing, message }) => {
-    const { root, library, detail, source } = await fixture();
-    const before = await source();
-    const path = join(root, "export.md");
-    if (existing) await writeFile(path, "SYNTHETIC_PREVIOUS");
-    const denied = Object.assign(new Error("EACCES: permission denied, open '.export.md.123.synthetic.tmp'"), { code: "EACCES" });
-    const result = publish("markdown", detail, library, dependencies(path, {
-      atomic: { open: async (_file, flags) => { expect(flags).toBe("wx"); throw denied; } }
-    }));
-    await expect(result).rejects.toBeInstanceOf(LibraryError);
-    await expect(result).rejects.toMatchObject({ code: "io", message, cause: denied });
-    expect((await readdir(root)).sort()).toEqual(existing ? ["export.md", "library"] : ["library"]);
-    if (existing) expect(await readFile(path, "utf8")).toBe("SYNTHETIC_PREVIOUS");
-    expect(await source()).toEqual(before);
-  });
+    { destination: "occupied" },
+    { destination: "fresh" },
+    { destination: "removed during staging" }
+  ])(
+    "staging permission denial describes the attempt's effect ($destination)",
+    async ({ destination }) => {
+      const { root, library, detail, source } = await fixture();
+      const before = await source();
+      const path = join(root, "export.md");
+      if (destination !== "fresh") await writeFile(path, "SYNTHETIC_PREVIOUS");
+      const denied = Object.assign(new Error("EACCES: permission denied, open '.export.md.123.synthetic.tmp'"), { code: "EACCES" });
+      let publications = 0;
+      const result = publish("markdown", detail, library, dependencies(path, {
+        onPublishStart: () => { publications += 1; },
+        atomic: { open: async (_file, flags) => {
+          expect(flags).toBe("wx");
+          if (destination === "removed during staging") await unlink(path);
+          throw denied;
+        } }
+      }));
+      await expect(result).rejects.toBeInstanceOf(LibraryError);
+      await expect(result).rejects.toMatchObject({
+        code: "io",
+        message: "The export could not be saved. This attempt did not write to the destination. Choose a folder you can write to and try again.",
+        cause: denied
+      });
+      expect(publications).toBe(0);
+      const remains = destination === "occupied";
+      expect((await readdir(root)).sort()).toEqual(remains ? ["export.md", "library"] : ["library"]);
+      if (remains) expect(await readFile(path, "utf8")).toBe("SYNTHETIC_PREVIOUS");
+      expect(await source()).toEqual(before);
+    }
+  );
 
   for (const kind of ["docx", "markdown", "pdf", "epub"] as const) {
     test(`${kind}: a library opened through an alias still refuses its real source directory`, async () => {

@@ -43,7 +43,7 @@ export async function inspectExportDestination(libraryRoot: string, path: string
 export type ExportAtomicOverrides = Parameters<typeof createAtomicWriter>[0];
 
 /** Reuse the central atomic writer, adding export-specific last-moment validation and diagnostics. */
-export function createExportWriter(beforePublish: () => Promise<void>, destinationExists: boolean, overrides: ExportAtomicOverrides = {}) {
+export function createExportWriter(beforePublish: () => Promise<void>, overrides: ExportAtomicOverrides = {}) {
   return async (path: string, bytes: Uint8Array): Promise<void> => {
     let leftover: string | null = null;
     const write = createAtomicWriter({
@@ -54,8 +54,10 @@ export function createExportWriter(beforePublish: () => Promise<void>, destinati
         } catch (error) {
           if (flags !== "wx" || (error as NodeJS.ErrnoException).code !== "EACCES") throw error;
           // Exclusive staging open failed before the writer owned a temp file or could publish.
-          const prior = destinationExists ? " The existing file was kept." : "";
-          throw Object.assign(new LibraryError("io", `The export could not be saved.${prior} Choose a folder you can write to and try again.`), { cause: error });
+        throw Object.assign(new LibraryError(
+          "io",
+          "The export could not be saved. This attempt did not write to the destination. Choose a folder you can write to and try again."
+        ), { cause: error });
         }
       },
       rename: async (from, to) => {
