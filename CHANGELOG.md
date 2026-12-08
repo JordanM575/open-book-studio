@@ -8,6 +8,7 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Workspace export controls
+- Announce Word and Markdown export progress, cancelling, and the full cancellation outcome through one persistent workspace status.
 - Check that the built tablet workspace keeps the book title and count visible within the header without horizontal overflow.
 - Let workspace controls wrap below the book title, counts and save status at tablet widths and high zoom so they stay clear of export feedback.
 - Keep Word and Markdown export progress, Cancel export, and cancellation feedback visible and keyboard-reachable in compact and wide workspaces (035 FR-019/T017, 002 FR-070).

@@ -243,6 +243,7 @@ export function WorkspaceView({
   const [exportAttemptActive, setExportAttemptActive] = useState(false);
   const [exportCancelling, setExportCancelling] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
   const [exportNote, setExportNote] = useState<(ManuscriptExportReceipt & { bookId: string; message: string; target: string }) | null>(null);
   const exportGeneration = useRef(0);
   const exportPending = useRef(false);
@@ -881,6 +882,23 @@ export function WorkspaceView({
       window.clearTimeout(exportNoteTimer.current);
     };
   }, [bookId]);
+
+  const exportProgress = exporting && exportingTarget
+    ? (exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`)
+    : null;
+  const visibleExportStatus = exportStatus ?? exportProgress;
+  useEffect(() => {
+    setExportAnnouncement(null);
+    if (!visibleExportStatus) return;
+    const generation = exportGeneration.current;
+    // Let the controls and focus settle before updating the persistent live text.
+    const timer = window.setTimeout(() => {
+      if (exportGeneration.current === generation && shownBookId.current === bookId) {
+        setExportAnnouncement(visibleExportStatus);
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [bookId, visibleExportStatus]);
 
   const retainWorkspaceFocus = (control: HTMLButtonElement | null): void => {
     const header = workspaceHeader.current;
@@ -1700,13 +1718,10 @@ export function WorkspaceView({
       ) : null}
 
       <div className={`flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-3 min-[700px]:px-4 ${exporting || exportStatus ? "mb-3" : ""}`}>
-        <div role="status" aria-atomic="true" className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
-          {exporting && exportingTarget && !exportStatus ? (
-            <p data-testid="workspace-export-progress">
-              {exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`}
-            </p>
+        <div aria-hidden="true" className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
+          {visibleExportStatus ? (
+            <p data-testid={exportStatus ? "workspace-export-note" : "workspace-export-progress"}>{visibleExportStatus}</p>
           ) : null}
-          {exportStatus ? <p data-testid="workspace-export-note">{exportStatus}</p> : null}
         </div>
         {exporting && exportAttemptActive ? (
           <Button
@@ -1719,6 +1734,11 @@ export function WorkspaceView({
             Cancel export
           </Button>
         ) : null}
+      </div>
+
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="workspace-export-announcement">
+        {/* Keep a text node in the accessibility tree between announcements. */}
+        <p>{(exportAnnouncement === visibleExportStatus && exportAnnouncement) || "\u200B"}</p>
       </div>
 
       <main className="relative flex min-h-0 flex-1 gap-3 px-3 pb-3 min-[700px]:gap-4 min-[700px]:px-4 min-[700px]:pb-4">
