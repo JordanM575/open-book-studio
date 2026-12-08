@@ -251,7 +251,7 @@ export function WorkspaceView({
     keepVisible: boolean;
   }) | null>(null);
   const [exportAnnouncement, setExportAnnouncement] = useState("");
-  const exportReceiptRef = useRef<HTMLDivElement>(null);
+  const exportReceiptRef = useRef<HTMLElement>(null);
   const exportGeneration = useRef(0);
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
@@ -1700,9 +1700,8 @@ export function WorkspaceView({
       </div>
 
       {activeExportNote ? (
-        <div
+        <section
           ref={exportReceiptRef}
-          role="region"
           aria-label="Export receipt"
           tabIndex={activeExportNote.keepVisible ? 0 : undefined}
           className="thin-scroll mx-3 mb-3 max-h-[40%] shrink-0 overflow-y-auto rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 wrap-anywhere text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground min-[700px]:mx-4"
@@ -1714,7 +1713,7 @@ export function WorkspaceView({
           {activeExportNote.warnings.length > 0 ? <ul aria-label="Export warnings" className="list-disc pl-4">
             {[...new Set(activeExportNote.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
           </ul> : null}
-        </div>
+        </section>
       ) : null}
 
       {incompleteCharacter ? (
