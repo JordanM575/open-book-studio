@@ -883,7 +883,10 @@ export function WorkspaceView({
   }, [bookId]);
 
   const retainWorkspaceFocus = (control: HTMLButtonElement | null): void => {
-    if (control && document.activeElement === control) workspaceHeader.current?.focus();
+    const header = workspaceHeader.current;
+    if (!header || !control || document.activeElement !== control) return;
+    header.focus({ preventScroll: true });
+    header.scrollIntoView({ block: "start", inline: "start", behavior: "instant" });
   };
 
   /** Saves the open chapter, runs one export and names the written file for a few seconds. */
