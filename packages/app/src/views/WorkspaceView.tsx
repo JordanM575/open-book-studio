@@ -244,6 +244,7 @@ export function WorkspaceView({
   const [exportCancelling, setExportCancelling] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [exportNote, setExportNote] = useState<(ManuscriptExportReceipt & { bookId: string; message: string; target: string }) | null>(null);
+  const [exportAnnouncement, setExportAnnouncement] = useState("");
   const exportGeneration = useRef(0);
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
@@ -1447,6 +1448,16 @@ export function WorkspaceView({
 
   const displayedReportLifetime = reportLifetime.current;
   const wordTotal = detail?.chapters.reduce((total, chapter) => total + chapter.wordCount, 0) ?? 0;
+  const activeExportNote = exportNote?.bookId === bookId ? exportNote : null;
+  useEffect(() => {
+    setExportAnnouncement("");
+    if (!activeExportNote) return;
+    // Let the toolbar and focus updates settle before sending a single completion announcement.
+    const timer = window.setTimeout(() => {
+      setExportAnnouncement(`${activeExportNote.message}. Destination ${activeExportNote.path}`);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [activeExportNote]);
   const conflict = status.kind === "conflict" ? status.conflict : null;
   const incompleteCharacter = status.kind === "error" && status.message === INCOMPLETE_CHAPTER_CHARACTER;
 
@@ -1668,17 +1679,21 @@ export function WorkspaceView({
         </div>
       </header>
 
-      {exportNote?.bookId === bookId ? (
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {/* Keep the text node in the accessibility tree between announcements. */}
+        <p className="whitespace-break-spaces">{exportAnnouncement || "\u200B"}</p>
+      </div>
+
+      {activeExportNote ? (
         <div
           className="thin-scroll mx-3 mb-3 max-h-[40%] shrink-0 overflow-y-auto rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 wrap-anywhere text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground min-[700px]:mx-4"
-          role="status"
           data-testid="workspace-export-details"
         >
-          <p className="font-medium text-foreground">{exportNote.message}</p>
-          <p>{exportNote.target} · Saved version captured when export began · {exportNote.path}</p>
+          <p className="font-medium whitespace-break-spaces text-foreground">{activeExportNote.message}</p>
+          <p className="whitespace-break-spaces">{`${activeExportNote.target} · Saved version captured when export began · ${activeExportNote.path}`}</p>
           <p>Saved data collected for this export. Changes made while collecting can mix observations, and edits after collection are not included.</p>
-          {exportNote.warnings.length > 0 ? <ul aria-label="Export warnings" className="list-disc pl-4">
-            {[...new Set(exportNote.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
+          {activeExportNote.warnings.length > 0 ? <ul aria-label="Export warnings" className="list-disc pl-4">
+            {[...new Set(activeExportNote.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
           </ul> : null}
         </div>
       ) : null}

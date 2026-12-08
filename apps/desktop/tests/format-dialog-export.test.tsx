@@ -561,7 +561,7 @@ describe("format dialog export", () => {
   }
 
   test("workspace Word and Markdown exports share one receipt outside the responsive toolbar", async () => {
-    const docxPath = "/synthetic/frozen-workspace.docx";
+    const docxPath = "/synthetic/two  spaces/frozen-workspace.docx";
     const markdownPath = `/synthetic/${"long-destination".repeat(12)}/frozen-workspace.md`;
     const warning = "Markdown export does not include illustrations.";
     const setup = mockWorkspace({
@@ -572,22 +572,29 @@ describe("format dialog export", () => {
     });
     const view = testing.within(document.body);
     await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
+    const status = view.getAllByRole("status").find((node) => node.getAttribute("aria-live") === "polite" &&
+      node.getAttribute("aria-atomic") === "true" && node.textContent === "\u200B");
+    expect(status).toBeTruthy();
     testing.fireEvent.click(view.getByRole("button", { name: "More" }));
     testing.fireEvent.click(testing.within(view.getByRole("dialog", { name: "More" })).getByTestId("more-export"));
 
     const expectReceipt = (target: string, file: string, path: string) => {
       const details = view.getByTestId("workspace-export-details");
-      expect(view.getAllByRole("status")).toContain(details);
+      expect(details.contains(status ?? null)).toBe(false);
       expect(details.closest("header") === null).toBe(true);
       expect(view.getByTestId("workspace-view").contains(details)).toBe(true);
       const receipt = testing.within(details);
       expect(receipt.getByText(`Saved ${file}`)).toBeTruthy();
-      expect(receipt.getByText(`${target} · Saved version captured when export began · ${path}`)).toBeTruthy();
+      const destination = `${target} · Saved version captured when export began · ${path}`;
+      expect(receipt.getByText(destination, { normalizer: (text) => text }).textContent).toBe(destination);
       expect(receipt.getByText(FROZEN_SOURCE)).toBeTruthy();
       return receipt;
     };
     await testing.waitFor(() => expectReceipt("Word document", "frozen-workspace.docx", docxPath));
     expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+    await testing.waitFor(() => {
+      expect(status?.textContent).toBe(`Saved frozen-workspace.docx. Destination ${docxPath}`);
+    });
     setup.mounted.rerender(setup.component(BOOK));
     expectReceipt("Word document", "frozen-workspace.docx", docxPath);
 
@@ -597,6 +604,9 @@ describe("format dialog export", () => {
       const warnings = testing.within(receipt.getByRole("list", { name: "Export warnings" }));
       expect(warnings.getAllByRole("listitem").map((item) => item.textContent)).toEqual([warning]);
       expect(receipt.queryByText(/frozen-workspace\.docx/)).toBeNull();
+    });
+    await testing.waitFor(() => {
+      expect(status?.textContent).toBe(`Saved frozen-workspace.md. Destination ${markdownPath}`);
     });
     setup.mounted.rerender(setup.component(OTHER_BOOK));
     await testing.waitFor(() => expect(view.getByTestId("workspace-view").querySelector("header h1")?.textContent).toBe("Other export book"));
