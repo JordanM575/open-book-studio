@@ -9,6 +9,7 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Workspace export controls
 - Keep Word and Markdown export progress, Cancel export, and cancellation feedback visible and keyboard-reachable in compact and wide workspaces (035 FR-019/T017, 002 FR-070).
+- Keep keyboard focus in the workspace when an export control disables or disappears, and announce the cancellation response as soon as it arrives.
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)

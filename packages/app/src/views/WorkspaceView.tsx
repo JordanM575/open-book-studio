@@ -247,6 +247,8 @@ export function WorkspaceView({
   const exportGeneration = useRef(0);
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
+  const workspaceHeading = useRef<HTMLHeadingElement>(null);
+  const exportCancelButton = useRef<HTMLButtonElement>(null);
   const formatExportPreflight = useRef<(() => Promise<void>) | null>(null);
   const registerExportPreflight = useCallback((check: () => Promise<void>) => {
     formatExportPreflight.current = check;
@@ -880,12 +882,18 @@ export function WorkspaceView({
     };
   }, [bookId]);
 
+  const retainWorkspaceFocus = (control: HTMLButtonElement | null): void => {
+    if (control && document.activeElement === control) workspaceHeading.current?.focus();
+  };
+
   /** Saves the open chapter, runs one export and names the written file for a few seconds. */
   const runExport = async (
     target: string,
-    request: (attemptId: string) => Promise<Result<ManuscriptExportOutcome | null>>
+    request: (attemptId: string) => Promise<Result<ManuscriptExportOutcome | null>>,
+    launcher: HTMLButtonElement | null
   ): Promise<void> => {
     if (exportPending.current || detail?.book.id !== bookId) return;
+    retainWorkspaceFocus(launcher);
     const generation = ++exportGeneration.current;
     const originId = bookId;
     const current = () => exportGeneration.current === generation && shownBookId.current === originId;
@@ -938,6 +946,7 @@ export function WorkspaceView({
       }
     } finally {
       if (current()) {
+        retainWorkspaceFocus(exportCancelButton.current);
         exportPending.current = false;
         exportAttemptId.current = null;
         setExporting(false);
@@ -952,6 +961,7 @@ export function WorkspaceView({
   const cancelExport = async (): Promise<void> => {
     const attemptId = exportAttemptId.current;
     if (!attemptId || exportCancelling) return;
+    retainWorkspaceFocus(exportCancelButton.current);
     setExportCancelling(true);
     try {
       const reply = await must(window.studio.books.exportCancel({ bookId, attemptId }));
@@ -966,8 +976,10 @@ export function WorkspaceView({
     }
   };
 
-  const exportDocx = (): Promise<void> => runExport("Word document", (attemptId) => window.studio.books.exportDocx(bookId, attemptId));
-  const exportMarkdown = (): Promise<void> => runExport("Markdown", (attemptId) => window.studio.books.exportMarkdown(bookId, attemptId));
+  const exportDocx = (launcher: HTMLButtonElement | null = null): Promise<void> =>
+    runExport("Word document", (attemptId) => window.studio.books.exportDocx(bookId, attemptId), launcher);
+  const exportMarkdown = (launcher: HTMLButtonElement | null = null): Promise<void> =>
+    runExport("Markdown", (attemptId) => window.studio.books.exportMarkdown(bookId, attemptId), launcher);
 
   const saveFormatSettings = ({ patch, from }: FormatChange): Promise<void> => {
     // The book the author changed the setting in, which the save belongs to even if the workspace has
@@ -1466,7 +1478,7 @@ export function WorkspaceView({
             <ChevronLeft size={18} />
           </Button>
           <div className="min-w-0">
-            <h1 className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
+            <h1 ref={workspaceHeading} tabIndex={-1} className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
             <p className="tabular text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)">
               {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
             </p>
@@ -1581,7 +1593,7 @@ export function WorkspaceView({
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => void exportDocx()}
+              onClick={(event) => void exportDocx(event.currentTarget)}
               aria-label="Export Word document"
               title="Export Word document"
               data-testid="export-docx"
@@ -1592,7 +1604,7 @@ export function WorkspaceView({
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => void exportMarkdown()}
+              onClick={(event) => void exportMarkdown(event.currentTarget)}
               aria-label="Export Markdown"
               title="Export Markdown"
               data-testid="export-markdown"
@@ -1676,7 +1688,7 @@ export function WorkspaceView({
 
       <div className={`flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-3 min-[700px]:px-4 ${exporting || exportStatus ? "mb-3" : ""}`}>
         <div role="status" aria-atomic="true" className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
-          {exporting && exportingTarget ? (
+          {exporting && exportingTarget && !exportStatus ? (
             <p data-testid="workspace-export-progress">
               {exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`}
             </p>
@@ -1685,6 +1697,7 @@ export function WorkspaceView({
         </div>
         {exporting && exportAttemptActive ? (
           <Button
+            ref={exportCancelButton}
             className="max-[699px]:h-11"
             data-testid="workspace-export-cancel"
             disabled={exportCancelling}
