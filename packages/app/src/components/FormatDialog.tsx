@@ -574,8 +574,17 @@ export function FormatDialog({
 
   /** Cancel the consented collection before any destination is chosen. Nothing is published. */
   const cancelFolderConsent = async (capture: ReadyFolderCapture): Promise<void> => {
+    if (exportPending.current || !open || folderPending.current !== capture.attemptId) return;
+    const generation = ++exportGeneration.current;
+    const currentExport = () => exportGeneration.current === generation && isOpen.current && shownBookId.current === bookId;
+    exportPending.current = true;
+    setFolderCancelling(true);
     try {
       const result = await must(window.studio.books.exportMarkdownFolderCancel({ bookId, attemptId: capture.attemptId }));
+      if (!currentExport()) return;
+      if (result.attemptId !== capture.attemptId) {
+        throw new Error("Cancellation could not be confirmed. Collect the book again before exporting.");
+      }
       folderPending.current = null;
       if (result.status === "too-late") {
         setFolder({
@@ -588,7 +597,12 @@ export function FormatDialog({
       }
       setFolder({ kind: "cancelled", message: FOLDER_CANCELLED });
     } catch (error) {
-      setFolder({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+      if (currentExport()) setFolder({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      if (currentExport()) {
+        exportPending.current = false;
+        setFolderCancelling(false);
+      }
     }
   };
 
@@ -775,7 +789,7 @@ export function FormatDialog({
                 variant="primary"
                 className="shrink-0"
                 onClick={() => void runExport()}
-                disabled={!canExport || exporting}
+                disabled={!canExport || exporting || folderCancelling}
                 data-testid="format-export"
               >
                 <Download size={15} />
@@ -786,7 +800,7 @@ export function FormatDialog({
         }
       >
         <div className="space-y-6">
-          <fieldset disabled={exporting}>
+          <fieldset disabled={exporting || folderCancelling}>
             <legend className={LEGEND}>Target</legend>
             <div className="mt-2 flex flex-wrap gap-4" role="radiogroup" aria-label="Output target">
               {TARGETS.map((option) => (
@@ -796,7 +810,7 @@ export function FormatDialog({
                     name="format-target"
                     value={option}
                     checked={target === option}
-                    disabled={exporting}
+                    disabled={exporting || folderCancelling}
                     onChange={() => setTarget(option)}
                   />
                   {option}
@@ -841,11 +855,17 @@ export function FormatDialog({
                       {folderNotice}
                     </p>
                   ) : null}
+                  {folderCancelling ? (
+                    <p role="status" data-testid="markdown-folder-consent-cancelling" className={SMALL}>
+                      Cancelling the Markdown folder export…
+                    </p>
+                  ) : null}
                   <label className={LABEL}>
                     Folder name
                     <input
                       className={FIELD}
                       value={folderName}
+                      disabled={folderCancelling}
                       onChange={(event) => setFolderName(event.target.value)}
                       data-testid="markdown-folder-name"
                     />
@@ -888,12 +908,16 @@ export function FormatDialog({
                     <Button
                       variant="primary"
                       data-testid="markdown-folder-continue"
-                      disabled={folderNameCheck ? !folderNameCheck.ok : false}
+                      disabled={folderCancelling || folderNameCheck?.ok === false}
                       onClick={() => void publishFolder(folder.capture)}
                     >
                       {folder.capture.excludedLegacy.length > 0 ? "Continue without them" : "Continue"}
                     </Button>
-                    <Button data-testid="markdown-folder-cancel" onClick={() => void cancelFolderConsent(folder.capture)}>
+                    <Button
+                      data-testid="markdown-folder-cancel"
+                      disabled={folderCancelling}
+                      onClick={() => void cancelFolderConsent(folder.capture)}
+                    >
                       Cancel
                     </Button>
                   </div>

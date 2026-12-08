@@ -222,6 +222,70 @@ describe("markdown folder journey in the Format dialog", () => {
     expect(view.getByTestId("markdown-folder-cancelled").textContent).toContain("Nothing was published.");
   });
 
+  test("blocks Continue and recapture while consent cancellation is pending", async () => {
+    const cancellation = Promise.withResolvers<Result<MarkdownFolderCancelResult>>();
+    const { view, capture, publish, cancel } = renderBook({ cancel: () => cancellation.promise });
+    await openConsent(view);
+    const cancelButton = view.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    const proceed = view.getByRole("button", { name: "Continue without them" }) as HTMLButtonElement;
+    const exportButton = view.getByTestId("format-export") as HTMLButtonElement;
+    testing.fireEvent.click(cancelButton);
+    expect(proceed.disabled).toBe(true);
+    expect(cancelButton.disabled).toBe(true);
+    expect(exportButton.disabled).toBe(true);
+    expect(view.getByTestId("markdown-folder-consent-cancelling").getAttribute("role")).toBe("status");
+    testing.fireEvent.click(proceed);
+    testing.fireEvent.click(cancelButton);
+    testing.fireEvent.click(exportButton);
+    expect(publish).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(capture).toHaveBeenCalledTimes(1);
+    await testing.act(async () => cancellation.resolve(ACCEPTED));
+    expect(view.getByTestId("markdown-folder-cancelled").textContent).toBe(CANCELLED);
+    expect(view.queryByTestId("markdown-folder-continue")).toBeNull();
+    expect(exportButton.disabled).toBe(false);
+  });
+
+  test("does not confirm cancellation with a reply for a different collection", async () => {
+    const { view, publish } = renderBook({
+      cancel: async () => ({ ok: true, data: { status: "accepted", attemptId: ATTEMPT_TWO } })
+    });
+    await openConsent(view);
+    testing.fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    const alert = await view.findByRole("alert");
+    expect(alert.textContent).toContain("Cancellation could not be confirmed.");
+    expect(view.queryByTestId("markdown-folder-cancelled")).toBeNull();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ACCEPTED,
+    { ok: false, error: { code: "attempt-not-found", message: "Collection not found" } }
+  ] as const)("ignores a consent cancellation from a closed Format visit ($ok)", async (reply) => {
+    const cancellation = Promise.withResolvers<Result<MarkdownFolderCancelResult>>();
+    let collections = 0;
+    const { view, publish, setOpen } = renderBook({
+      capture: async () => ready(++collections === 1 ? ATTEMPT_ONE : ATTEMPT_TWO, collections),
+      publish: async () => PICKER_DISMISSED,
+      cancel: () => cancellation.promise
+    });
+    await openConsent(view);
+    testing.fireEvent.click(view.getByRole("button", { name: "Cancel" }));
+    setOpen(false);
+    setOpen(true);
+    await openConsent(view);
+    await testing.act(async () => cancellation.resolve(reply));
+    expect(view.queryByTestId("markdown-folder-cancelled")).toBeNull();
+    expect(view.queryByTestId("markdown-folder-error")).toBeNull();
+    expect(view.getByTestId("markdown-folder-consent").textContent).toContain("Collection 2");
+    testing.fireEvent.click(view.getByRole("button", { name: "Continue without them" }));
+    await testing.waitFor(() => expect(view.getByTestId("markdown-folder-consent")).toBeTruthy());
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(publish).toHaveBeenCalledWith({
+      bookId: BOOK, attemptId: ATTEMPT_TWO, folderName: "the-salt-road-markdown"
+    });
+  });
+
   test("a new capture supersedes the pending consent and says so", async () => {
     let calls = 0;
     const { view } = renderBook({
