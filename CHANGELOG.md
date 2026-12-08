@@ -8,7 +8,7 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Format export
-- When a folder denies staging a single-file export, explain that the attempt wrote nothing to the destination and show how to retry in a writable folder. Cleanup failures still name the remaining temporary file.
+- When a folder denies staging a single-file export, tell the author that the attempt wrote nothing to the destination and how to retry in a writable folder. A cleanup failure names any remaining temporary file.
 
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.

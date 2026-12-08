@@ -54,10 +54,10 @@ export function createExportWriter(beforePublish: () => Promise<void>, overrides
         } catch (error) {
           if (flags !== "wx" || (error as NodeJS.ErrnoException).code !== "EACCES") throw error;
           // Exclusive staging open failed before the writer owned a temp file or could publish.
-        throw Object.assign(new LibraryError(
-          "io",
-          "The export could not be saved. This attempt did not write to the destination. Choose a folder you can write to and try again."
-        ), { cause: error });
+          throw Object.assign(new LibraryError(
+            "io",
+            "The export could not be saved. This attempt did not write to the destination. Choose a folder you can write to and try again."
+          ), { cause: error });
         }
       },
       rename: async (from, to) => {
