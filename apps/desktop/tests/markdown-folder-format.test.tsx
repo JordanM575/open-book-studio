@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
+import type { MarkdownFolderCancelResult, MarkdownFolderPublishOutcome, Result } from "@ai-book-studio/core/ipc";
 import { bookSchema, chapterMetaSchema, manuscriptSettingsSchema } from "@ai-book-studio/core/schema";
 import type { BookMeta, Chapter } from "@ai-book-studio/core/schema";
 import type { SaveStatus } from "@ai-book-studio/app/components/ManuscriptEditor";
@@ -29,6 +30,10 @@ const NOW = "2026-11-09T00:00:00.000Z";
 const BOOK = "book_mdf00001";
 const ATTEMPT_ONE = "11111111-1111-4111-8111-111111111111";
 const ATTEMPT_TWO = "22222222-2222-4222-8222-222222222222";
+const CANCELLED = "The Markdown folder export was cancelled. Nothing was published.";
+const ACCEPTED = { ok: true, data: { status: "accepted", attemptId: ATTEMPT_ONE } } as const;
+const PICKER_DISMISSED = { ok: true, data: null } as const;
+const ATTEMPT_CANCELLED = { ok: false, error: { code: "attempt-cancelled", message: CANCELLED } } as const;
 const DISCLOSURE =
   "This export is saved data collected over an interval whose start and end samples agreed. " +
   "It is not the book at a single instant and not a simultaneous snapshot. " +
@@ -80,7 +85,7 @@ function renderBook(options: {
   onFlush?: () => Promise<SaveStatus | null>;
   matter?: (input: { bookId: string; matter: unknown; baseVersion: number; baseHash: string }) => Promise<unknown>;
   order?: string[];
-} = {}): FolderMocks & { view: ReturnType<typeof testing.within> } {
+} = {}): FolderMocks & { view: ReturnType<typeof testing.within>; setOpen: (open: boolean) => void } {
   const book: BookMeta = bookSchema.parse({ id: BOOK, title: "The Salt Road", createdAt: NOW, updatedAt: NOW });
   const capture = mock(async () => {
     options.order?.push("capture");
@@ -116,8 +121,7 @@ function renderBook(options: {
     },
     conflicts: { reveal: mock(async () => ({ ok: true, data: null })) }
   };
-  testing.render(
-    React.createElement(FormatDialog, {
+  const props: React.ComponentProps<typeof FormatDialog> = {
       open: true,
       onClose: () => {},
       bookId: BOOK,
@@ -132,15 +136,27 @@ function renderBook(options: {
         options.order?.push("flush");
         return options.onFlush ? options.onFlush() : null;
       })
-    })
-  );
-  return { view: testing.within(document.body), capture, publish, cancel };
+  };
+  const rendered = testing.render(React.createElement(FormatDialog, props));
+  return {
+    view: testing.within(document.body),
+    capture,
+    publish,
+    cancel,
+    setOpen: (open) => rendered.rerender(React.createElement(FormatDialog, { ...props, open }))
+  };
 }
 
 async function openConsent(view: ReturnType<typeof testing.within>): Promise<void> {
   testing.fireEvent.click(view.getByRole("radio", { name: "Markdown folder" }));
   testing.fireEvent.click(view.getByTestId("format-export"));
   await testing.waitFor(() => expect(view.getByTestId("markdown-folder-consent")).toBeTruthy());
+}
+
+async function beginFolderCancellation(view: ReturnType<typeof testing.within>): Promise<void> {
+  await openConsent(view);
+  testing.fireEvent.click(view.getByTestId("markdown-folder-continue"));
+  testing.fireEvent.click(view.getByRole("button", { name: "Cancel export" }));
 }
 
 describe("markdown folder journey in the Format dialog", () => {
@@ -239,6 +255,149 @@ describe("markdown folder journey in the Format dialog", () => {
     (settle as (value: unknown) => void)({ ok: true, data: { status: "cancelled", message: "The Markdown folder export was cancelled. Nothing was published." } });
     await testing.waitFor(() => expect(view.getByTestId("markdown-folder-cancelled")).toBeTruthy());
     expect(view.queryByTestId("markdown-folder-result")).toBeNull();
+  });
+
+  test.each([
+    ["dismissed", "cancel first", PICKER_DISMISSED],
+    ["dismissed", "publish first", PICKER_DISMISSED],
+    ["selected", "cancel first", ATTEMPT_CANCELLED],
+    ["selected", "publish first", ATTEMPT_CANCELLED]
+  ] as const)("retires consent for a %s picker with %s", async (picker, order, outcome) => {
+    const publication = Promise.withResolvers<Result<MarkdownFolderPublishOutcome | null>>();
+    const cancellation = Promise.withResolvers<Result<MarkdownFolderCancelResult>>();
+    let collections = 0;
+    const { view, publish, cancel } = renderBook({
+      capture: async () => ready(++collections === 1 ? ATTEMPT_ONE : ATTEMPT_TWO, collections),
+      publish: () => publication.promise,
+      cancel: () => cancellation.promise
+    });
+    await beginFolderCancellation(view);
+    expect(cancel).toHaveBeenCalledWith({ bookId: BOOK, attemptId: ATTEMPT_ONE });
+
+    if (order === "cancel first") {
+      await testing.act(async () => cancellation.resolve(ACCEPTED));
+      expect(view.queryByTestId("markdown-folder-continue")).toBeNull();
+      await testing.act(async () => publication.resolve(outcome));
+    } else {
+      await testing.act(async () => publication.resolve(outcome));
+      expect(view.queryByTestId("markdown-folder-continue")).toBeNull();
+      if (picker === "dismissed") {
+        expect((view.getByTestId("format-export") as HTMLButtonElement).disabled).toBe(true);
+        expect(view.queryByTestId("markdown-folder-cancelled")).toBeNull();
+      } else {
+        expect(view.getByTestId("markdown-folder-cancelled").textContent).toBe(CANCELLED);
+      }
+      await testing.act(async () => cancellation.resolve(ACCEPTED));
+    }
+
+    expect(view.getByTestId("markdown-folder-cancelled").getAttribute("role")).toBe("status");
+    expect(view.getByTestId("markdown-folder-cancelled").textContent).toBe(CANCELLED);
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.queryByTestId("markdown-folder-continue")).toBeNull();
+    expect(view.queryByTestId("markdown-folder-result")).toBeNull();
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect((view.getByTestId("format-export") as HTMLButtonElement).disabled).toBe(false);
+    await openConsent(view);
+    expect(view.getByTestId("markdown-folder-consent").textContent).toContain("Collection 2");
+    expect(view.queryByTestId("markdown-folder-superseded")).toBeNull();
+  });
+
+  test.each(["different attempt", "already settled", "request failed"] as const)(
+    "a dismissed picker keeps consent when cancellation is %s",
+    async (reason) => {
+      const publication = Promise.withResolvers<Result<MarkdownFolderPublishOutcome | null>>();
+      const cancellation = Promise.withResolvers<Result<MarkdownFolderCancelResult>>();
+      const { view, publish } = renderBook({
+        publish: () => publication.promise,
+        cancel: () => cancellation.promise
+      });
+      await beginFolderCancellation(view);
+      await testing.act(async () => publication.resolve(PICKER_DISMISSED));
+      expect(view.queryByTestId("markdown-folder-continue")).toBeNull();
+      await testing.act(async () => cancellation.resolve(
+        reason === "request failed"
+          ? { ok: false, error: { code: "attempt-not-found", message: "Collection not found" } }
+          : { ok: true, data: {
+              status: reason === "already settled" ? "already-settled" : "accepted",
+              attemptId: reason === "different attempt" ? ATTEMPT_TWO : ATTEMPT_ONE
+            } }
+      ));
+      expect(view.queryByTestId("markdown-folder-cancelled")).toBeNull();
+      expect(view.getByTestId("markdown-folder-consent").textContent).toContain("Collection 1");
+      expect((view.getByTestId("markdown-folder-continue") as HTMLButtonElement).disabled).toBe(false);
+      expect(publish).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test("keeps the typed publish failure when its wording matches cancellation", async () => {
+    const publication = Promise.withResolvers<Result<MarkdownFolderPublishOutcome | null>>();
+    const { view } = renderBook({ publish: () => publication.promise, cancel: async () => ACCEPTED });
+    await beginFolderCancellation(view);
+    await testing.act(async () => publication.resolve({ ok: false, error: { code: "destination-invalid", message: CANCELLED } }));
+    expect(view.getByTestId("markdown-folder-error").getAttribute("role")).toBe("alert");
+    expect(view.getByTestId("markdown-folder-error").textContent).toBe(CANCELLED);
+    expect(view.queryByTestId("markdown-folder-cancelled")).toBeNull();
+  });
+
+  test.each(["published", "unknown"] as const)("a late cancellation preserves %s settlement", async (status) => {
+    const publication = Promise.withResolvers<Result<MarkdownFolderPublishOutcome | null>>();
+    const cancellation = Promise.withResolvers<Result<MarkdownFolderCancelResult>>();
+    const { view } = renderBook({ publish: () => publication.promise, cancel: () => cancellation.promise });
+    const destinationPath = "/tmp/exports/the-salt-road-markdown";
+    const cleanupName = ".the-salt-road-markdown.markdown-folder-staging-tok123";
+    const cleanup = `/tmp/exports/${cleanupName}`;
+    await beginFolderCancellation(view);
+
+    const late = { ok: true, data: { status: "too-late", attemptId: ATTEMPT_ONE } } as const;
+    if (status === "unknown") {
+      await testing.act(async () => cancellation.resolve(late));
+      expect(view.getByTestId("markdown-folder-cancel-note").textContent).toContain("Cancellation arrived after publication began");
+      await testing.act(async () => publication.resolve({
+        ok: true, data: { status, destinationPath, message: "Check the destination folder before trying again." }
+      }));
+      expect(view.getByTestId("markdown-folder-unknown").textContent).toContain(destinationPath);
+      expect(view.queryByTestId("markdown-folder-result")).toBeNull();
+    } else {
+      await testing.act(async () => publication.resolve({
+        ok: true, data: {
+          status, destinationPath, files: ["README.md"], warnings: [],
+          cleanupLeftover: { name: cleanupName, path: cleanup }
+        }
+      }));
+      expect(view.getByTestId("markdown-folder-result")).toBeTruthy();
+      await testing.act(async () => cancellation.resolve(late));
+      expect(view.getByTestId("markdown-folder-destination").textContent).toBe(destinationPath);
+      expect(view.getByTestId("markdown-folder-files").textContent).toContain("README.md");
+      expect(view.getByTestId("markdown-folder-cleanup").textContent).toContain(cleanup);
+    }
+    expect(view.queryByTestId("markdown-folder-cancel-note")).toBeNull();
+    expect(view.queryByTestId("markdown-folder-cancelled")).toBeNull();
+    expect(view.queryByTestId("markdown-folder-continue")).toBeNull();
+  });
+
+  test("an earlier Format visit cannot cancel a later publication", async () => {
+    const first = Promise.withResolvers<Result<MarkdownFolderPublishOutcome | null>>();
+    const second = Promise.withResolvers<Result<MarkdownFolderPublishOutcome | null>>();
+    const cancellation = Promise.withResolvers<Result<MarkdownFolderCancelResult>>();
+    let collections = 0;
+    const { view, setOpen } = renderBook({
+      capture: async () => ready(++collections === 1 ? ATTEMPT_ONE : ATTEMPT_TWO, collections),
+      publish: (input) => input.attemptId === ATTEMPT_ONE ? first.promise : second.promise,
+      cancel: () => cancellation.promise
+    });
+    await beginFolderCancellation(view);
+    setOpen(false);
+    setOpen(true);
+    await openConsent(view);
+    testing.fireEvent.click(view.getByTestId("markdown-folder-continue"));
+    await testing.act(async () => {
+      cancellation.resolve(ACCEPTED);
+      first.resolve(ATTEMPT_CANCELLED);
+      second.resolve(PICKER_DISMISSED);
+    });
+    expect(view.queryByTestId("markdown-folder-cancelled")).toBeNull();
+    expect(view.getByTestId("markdown-folder-consent").textContent).toContain("Collection 2");
+    expect((view.getByTestId("markdown-folder-continue") as HTMLButtonElement).disabled).toBe(false);
   });
 
   test("the folder name field is visible but disabled while publishing", async () => {

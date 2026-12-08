@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Download, Trash2 } from "lucide-react";
 import type {
   ManuscriptExportOutcome,
+  MarkdownFolderCancelResult,
   MarkdownFolderCaptureResult,
   MarkdownFolderWarningView,
   Result
@@ -77,6 +78,12 @@ const EXPORTS: Record<
 };
 
 type ReadyFolderCapture = Extract<MarkdownFolderCaptureResult, { status: "ready" }>;
+
+type FolderPublication = {
+  attemptId: string;
+  cancellation: Promise<MarkdownFolderCancelResult["status"] | null> | null;
+};
+const FOLDER_CANCELLED = "The Markdown folder export was cancelled. Nothing was published.";
 
 type FolderPhase =
   | { kind: "idle" }
@@ -223,6 +230,7 @@ export function FormatDialog({
   const [note, setNote] = useState<ExportNote | null>(null);
   const [folder, setFolder] = useState<FolderPhase>({ kind: "idle" });
   const folderPending = useRef<string | null>(null);
+  const folderPublication = useRef<FolderPublication | null>(null);
   const [folderCancelling, setFolderCancelling] = useState(false);
   const [folderName, setFolderName] = useState("");
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
@@ -263,6 +271,7 @@ export function FormatDialog({
     setNote(null);
     setFolder({ kind: "idle" });
     folderPending.current = null;
+    folderPublication.current = null;
     setFolderCancelling(false);
     setFolderName("");
     setFolderNotice(null);
@@ -488,7 +497,7 @@ export function FormatDialog({
 
   /** Publish the consented collection. A cancelled picker returns to the same consent with nothing written. */
   const publishFolder = async (capture: ReadyFolderCapture): Promise<void> => {
-    if (exportPending.current || !open) return;
+    if (exportPending.current || !open || folderPending.current !== capture.attemptId) return;
     const validated = validateMarkdownFolderName(folderName.trim() ? folderName : capture.suggestedFolderName);
     if (!validated.ok) {
       setFolderNotice(validated.message);
@@ -502,21 +511,39 @@ export function FormatDialog({
     setExporting(true);
     setFolderCancelling(false);
     setFolderNotice(null);
+    const publication: FolderPublication = { attemptId: capture.attemptId, cancellation: null };
+    folderPublication.current = publication;
     setFolder({ kind: "publishing", capture });
     try {
-      const outcome = await must(
-        window.studio.books.exportMarkdownFolderPublish({
-          bookId,
-          attemptId: capture.attemptId,
-          folderName: validated.name
-        })
-      );
+      const reply = await window.studio.books.exportMarkdownFolderPublish({
+        bookId,
+        attemptId: capture.attemptId,
+        folderName: validated.name
+      });
       if (!currentExport()) return;
-      if (outcome === null) {
-        setFolder({ kind: "consent", capture, superseded: false });
+      if (!reply.ok) {
+        const { code, message } = reply.error;
+        if (code === "attempt-cancelled") {
+          folderPending.current = null;
+          setFolder({ kind: "cancelled", message });
+        } else {
+          setFolder({ kind: "error", message });
+        }
         return;
       }
-      if (outcome.status === "published") {
+      const outcome = reply.data;
+      if (outcome === null || outcome.status === "name-conflict" || outcome.status === "name-invalid") {
+        // A cancel reply can follow the picker reply. Wait before offering Continue again.
+        const cancellation = publication.cancellation && await publication.cancellation;
+        if (!currentExport()) return;
+        if (cancellation === "accepted") {
+          folderPending.current = null;
+          setFolder({ kind: "cancelled", message: FOLDER_CANCELLED });
+        } else {
+          setFolderNotice(outcome?.message ?? null);
+          setFolder({ kind: "consent", capture, superseded: false });
+        }
+      } else if (outcome.status === "published") {
         folderPending.current = null;
         setFolder({
           kind: "published",
@@ -529,9 +556,6 @@ export function FormatDialog({
       } else if (outcome.status === "cancelled") {
         folderPending.current = null;
         setFolder({ kind: "cancelled", message: outcome.message });
-      } else if (outcome.status === "name-conflict" || outcome.status === "name-invalid") {
-        setFolderNotice(outcome.message);
-        setFolder({ kind: "consent", capture, superseded: false });
       } else {
         folderPending.current = null;
         setFolder({ kind: "unknown", message: outcome.message, destinationPath: outcome.destinationPath });
@@ -540,7 +564,9 @@ export function FormatDialog({
       if (currentExport()) setFolder({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     } finally {
       if (currentExport()) {
+        folderPublication.current = null;
         exportPending.current = false;
+        setFolderCancelling(false);
         setExporting(false);
       }
     }
@@ -560,7 +586,7 @@ export function FormatDialog({
         });
         return;
       }
-      setFolder({ kind: "cancelled", message: "The Markdown folder export was cancelled. Nothing was published." });
+      setFolder({ kind: "cancelled", message: FOLDER_CANCELLED });
     } catch (error) {
       setFolder({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     }
@@ -568,16 +594,24 @@ export function FormatDialog({
 
   /** Ask to stop a publishing folder before its commit begins. The publish reply settles the outcome. */
   const cancelFolderPublishing = async (capture: ReadyFolderCapture): Promise<void> => {
+    const publication = folderPublication.current;
+    if (!publication || publication.attemptId !== capture.attemptId || publication.cancellation) return;
     setFolderCancelling(true);
     try {
-      const reply = await must(window.studio.books.exportMarkdownFolderCancel({ bookId, attemptId: capture.attemptId }));
-      if (reply.status === "too-late") {
+      publication.cancellation = window.studio.books.exportMarkdownFolderCancel({ bookId, attemptId: publication.attemptId })
+        .then(
+          (reply) => reply.ok && reply.data.attemptId === publication.attemptId ? reply.data.status : null,
+          () => null
+        );
+      const status = await publication.cancellation;
+      if (status === "too-late" && folderPublication.current === publication && isOpen.current && shownBookId.current === bookId) {
         setFolderNotice(
           "Cancellation arrived after publication began. The export is finishing; it will report whether the folder was published."
         );
       }
     } catch {
-      // The publish reply that is still in flight reports the real settlement.
+      // The bridge refused the request before returning a promise.
+      if (folderPublication.current === publication) setFolderCancelling(false);
     }
   };
 
