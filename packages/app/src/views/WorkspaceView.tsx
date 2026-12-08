@@ -243,8 +243,15 @@ export function WorkspaceView({
   const [exportAttemptActive, setExportAttemptActive] = useState(false);
   const [exportCancelling, setExportCancelling] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const [exportNote, setExportNote] = useState<(ManuscriptExportReceipt & { bookId: string; message: string; target: string }) | null>(null);
+  const [exportNote, setExportNote] = useState<(ManuscriptExportReceipt & {
+    bookId: string;
+    message: string;
+    target: string;
+    announcement: string;
+    keepVisible: boolean;
+  }) | null>(null);
   const [exportAnnouncement, setExportAnnouncement] = useState("");
+  const exportReceiptRef = useRef<HTMLDivElement>(null);
   const exportGeneration = useRef(0);
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
@@ -926,11 +933,19 @@ export function WorkspaceView({
         return;
       }
       setExportStatus(null);
-      const name = receipt.path.split(/[\\/]/).pop() ?? receipt.path;
-      setExportNote({ ...receipt, bookId: originId, message: `Saved ${name}`, target });
-      // A warning remains available to read until the next export, rather than timing out.
-      if (receipt.warnings.length === 0) exportNoteTimer.current = window.setTimeout(() => {
-        if (current()) setExportNote(null);
+      const separator = window.studio.platform === "win32" ? /[\\/]/u : "/";
+      const name = receipt.path.split(separator).at(-1) ?? receipt.path;
+      const message = `Saved ${name}`;
+      const fullAnnouncement = `${message}. Destination ${receipt.path}`;
+      // Screen readers can drop large text insertions. Keep the complete path in the named receipt.
+      const longAnnouncement = fullAnnouncement.length > 512;
+      const announcement = longAnnouncement
+        ? `${target} saved. Find the full destination in the export receipt.`
+        : fullAnnouncement;
+      const keepVisible = longAnnouncement || receipt.warnings.length > 0;
+      setExportNote({ ...receipt, bookId: originId, message, target, announcement, keepVisible });
+      if (!keepVisible) exportNoteTimer.current = window.setTimeout(() => {
+        if (current() && !exportReceiptRef.current?.contains(document.activeElement)) setExportNote(null);
       }, 8000);
     } catch (error) {
       if (current()) {
@@ -1454,7 +1469,7 @@ export function WorkspaceView({
     if (!activeExportNote) return;
     // Let the toolbar and focus updates settle before sending a single completion announcement.
     const timer = window.setTimeout(() => {
-      setExportAnnouncement(`${activeExportNote.message}. Destination ${activeExportNote.path}`);
+      setExportAnnouncement(activeExportNote.announcement);
     }, 200);
     return () => window.clearTimeout(timer);
   }, [activeExportNote]);
@@ -1686,6 +1701,10 @@ export function WorkspaceView({
 
       {activeExportNote ? (
         <div
+          ref={exportReceiptRef}
+          role="region"
+          aria-label="Export receipt"
+          tabIndex={activeExportNote.keepVisible ? 0 : undefined}
           className="thin-scroll mx-3 mb-3 max-h-[40%] shrink-0 overflow-y-auto rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 wrap-anywhere text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground min-[700px]:mx-4"
           data-testid="workspace-export-details"
         >

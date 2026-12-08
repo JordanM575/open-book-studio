@@ -613,6 +613,40 @@ describe("format dialog export", () => {
     expect(view.queryByTestId("workspace-export-details")).toBeNull();
   });
 
+  test("a long workspace destination has a short announcement and a keyboard-readable exact receipt", async () => {
+    const file = String.raw`Harbor\Draft.docx`;
+    const path = `/synthetic/${"a nested folder/".repeat(175)}${file}`;
+    mockWorkspace({
+      platform: "linux",
+      answers: { exportDocx: async () => ({ ok: true, data: { path, warnings: [] } }) }
+    });
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Export Word document" }));
+    const region = await view.findByRole("region", { name: "Export receipt" });
+    expect(region.tabIndex).toBe(0);
+    expect(testing.within(region).getByText(`Saved ${file}`)).toBeTruthy();
+    const destination = `Word document · Saved version captured when export began · ${path}`;
+    expect(testing.within(region).getByText(destination, { normalizer: (text) => text }).textContent).toBe(destination);
+    const summary = await view.findByText("Word document saved. Find the full destination in the export receipt.");
+    expect(summary.closest('[role="status"]')?.textContent).toBe(summary.textContent);
+  });
+
+  test("the workspace receipt extracts Windows filenames and speaks an ordinary exact destination", async () => {
+    const path = String.raw`C:\synthetic\Harbor.docx`;
+    mockWorkspace({
+      platform: "win32",
+      answers: { exportDocx: async () => ({ ok: true, data: { path, warnings: [] } }) }
+    });
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Export Word document" }));
+    const region = await view.findByRole("region", { name: "Export receipt" });
+    expect(testing.within(region).getByText("Saved Harbor.docx")).toBeTruthy();
+    const summary = await view.findByText(`Saved Harbor.docx. Destination ${path}`);
+    expect(summary.closest('[role="status"]')?.textContent).toBe(summary.textContent);
+  });
+
   test("a workspace export with no destination clears the previous success receipt", async () => {
     mockWorkspace({ answers: { exportMarkdown: async () => ({ ok: true, data: null }) } });
     const view = testing.within(document.body);
