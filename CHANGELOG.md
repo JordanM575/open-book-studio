@@ -13,7 +13,8 @@ Update the `Unreleased` section before every commit.
   Two independent reviews qualified the offline Format replay with the full runtime commit,
   keyboard export to fresh destinations, exact saved receipts, published PDF and EPUB assertions
   with negative controls, and synthetic library preservation through normal quit. Full T017
-  and T019 remain open. [PR #211](https://github.com/JordanM575/open-book-studio/pull/211)
+  and T019 remain open, including built-app checks and independent review of the combined
+  export candidate. [PR #211](https://github.com/JordanM575/open-book-studio/pull/211)
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)

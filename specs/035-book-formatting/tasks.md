@@ -232,7 +232,8 @@ manuscripts, credentials, live providers, paid services or devices.
   single-file Cancel export control and a folder-name field for repeat exports. Folder save-conflict,
   refusal and preflight-order tests are in place. Separate later synthetic runs on the main build
   identified below verified optional-illustration warnings in all four formats and prepublication
-  cancellation for PDF and EPUB with scripted picker replies. Full T017 remains open, including
+  cancellation for PDF and EPUB with scripted picker replies. Built-app checks and independent
+  review of the combined export candidate remain pending. Full T017 remains open, including
   mounted save-conflict and failure behavior and broader warning and cancellation acceptance.
 
 ### PDF and EPUB chapter headings (D-209)
