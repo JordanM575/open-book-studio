@@ -35,6 +35,8 @@ export interface Speech {
   phase: SpeechPhase;
   /** The last settled host operation, for the receipt line. Null for device speech and before any request. */
   receipt: VoiceOperationView | null;
+  /** The title captured for the chapter currently playing or paused, if any. */
+  readingChapterTitle: string | null;
   /** True right after the author stopped local playback, so the panel can say the settled receipt still stands. */
   playbackStopped: boolean;
   /** The voices the service offers, when there is one. */
@@ -49,8 +51,8 @@ export interface Speech {
   setDeviceVoiceURI: (uri: string | null) => void;
   /** The device's own voices, for offline reading. Empty when the browser exposes none. */
   deviceVoices: ReadonlyArray<{ uri: string; name: string; lang: string }>;
-  /** Say something. Resolves false when nothing could be said. */
-  speak: (text: string) => Promise<boolean>;
+  /** Say something, with an optional chapter title for the local playback status. */
+  speak: (text: string, chapterTitle?: string) => Promise<boolean>;
   /** Hold the current utterance. Does nothing when nothing is being said. */
   pause: () => void;
   /** Go on after a pause. Does nothing when nothing is held. */
@@ -66,6 +68,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   const [paused, setPaused] = useState(false);
   const [phase, setPhase] = useState<SpeechPhase>("idle");
   const [receipt, setReceipt] = useState<VoiceOperationView | null>(null);
+  const [readingChapterTitle, setReadingChapterTitle] = useState<string | null>(null);
   const [playbackStopped, setPlaybackStopped] = useState(false);
   const operationId = useRef<number | null>(null);
   const operationRevision = useRef(0);
@@ -206,6 +209,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     if (deviceSupported) window.speechSynthesis.cancel();
     setSpeaking(false);
     setPaused(false);
+    setReadingChapterTitle(null);
     setError(null);
   }, [deviceSupported, stopAudio]);
 
@@ -229,7 +233,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   }, [phase, stopPlayback]);
 
   const speakWithDevice = useCallback(
-    (text: string, mine: number): boolean => {
+    (text: string, mine: number, chapterTitle: string | null): boolean => {
       if (!deviceSupported || mine !== token.current) return false;
       const current = () => mine === token.current && source.current === "device";
       const settle = (failed: boolean) => {
@@ -270,6 +274,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
 
       // The device may settle the utterance inside the speak call.
       if (current()) {
+        setReadingChapterTitle(chapterTitle);
         setSpeaking(true);
         setPhase("playing");
       }
@@ -337,7 +342,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   }, [deviceSupported, paused, stopAudio]);
 
   const speak = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, chapterTitle: string | null = null): Promise<boolean> => {
       // Speech reads every symbol it is given, so the markup goes first and the words are what is spoken.
       const trimmed = toSpeechText(text);
       if (!trimmed) return false;
@@ -427,6 +432,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
               setError("The selected speaking service returned audio that could not be played.");
             };
             source.current = "tts";
+            setReadingChapterTitle(chapterTitle);
             setSpeaking(true);
             setPhase("playing");
             const attempt = ++playAttempt.current;
@@ -462,7 +468,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
         return false;
       }
 
-      return speakWithDevice(trimmed, mine);
+      return speakWithDevice(trimmed, mine, chapterTitle);
     },
     [stopPlayback, speakWithDevice, stopAudio, speed]
   );
@@ -482,6 +488,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     paused,
     phase,
     receipt,
+    readingChapterTitle: phase === "playing" || phase === "paused" ? readingChapterTitle : null,
     playbackStopped,
     error,
     statusMessage,
