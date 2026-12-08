@@ -8,6 +8,7 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Workspace export controls
+- Let the book header wrap at tablet widths and high zoom so the title and counts stay visible above export progress and cancellation feedback.
 - Keep Word and Markdown export progress, Cancel export, and cancellation feedback visible and keyboard-reachable in compact and wide workspaces (035 FR-019/T017, 002 FR-070).
 - Keep keyboard focus in the workspace when an export control disables or disappears, and announce the cancellation response as soon as it arrives.
 - Keep export focus visible at tablet widths and high zoom. Ignore cancellation replies after the attempt has finished so a newer export keeps its own progress.

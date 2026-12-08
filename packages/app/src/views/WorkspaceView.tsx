@@ -1484,9 +1484,9 @@ export function WorkspaceView({
         ref={workspaceHeader}
         tabIndex={-1}
         data-testid="workspace-header"
-        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 min-[700px]:h-16 min-[700px]:gap-4 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
+        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-2 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
       >
-        <div className="flex min-w-0 items-center gap-1.5 min-[700px]:gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 min-[700px]:min-w-44 min-[700px]:flex-1 min-[700px]:gap-2">
           <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="shrink-0">
             <ChevronLeft size={18} />
           </Button>
@@ -1498,7 +1498,7 @@ export function WorkspaceView({
           </div>
         </div>
 
-        <div className="titlebar-no-drag flex shrink-0 items-center gap-2">
+        <div className="titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap">
           <span
             className="flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"
@@ -1530,7 +1530,7 @@ export function WorkspaceView({
             ) : null}
           </span>
 
-          <div className="hidden items-center gap-2 min-[700px]:flex">
+          <div className="hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex">
             <Button
               variant="ghost"
               size="icon"
