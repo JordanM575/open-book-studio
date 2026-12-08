@@ -897,7 +897,7 @@ export function WorkspaceView({
     setExportingTarget(target);
     setExportAttemptActive(false);
     setExportCancelling(false);
-    setExportStatus(`Exporting ${target}…`);
+    setExportStatus(null);
     setExportNote(null);
     window.clearTimeout(exportNoteTimer.current);
     try {
@@ -1558,33 +1558,6 @@ export function WorkspaceView({
                 <History size={16} aria-hidden />
               </Button>
             ) : null}
-            {exporting && exportingTarget ? (
-              <div
-                className="flex items-center gap-2 text-(length:--text-caption-size) text-muted-foreground"
-                role="status"
-                data-testid="workspace-export-progress"
-              >
-                <span>{exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`}</span>
-                {exportAttemptActive ? (
-                  <Button
-                    data-testid="workspace-export-cancel"
-                    disabled={exportCancelling}
-                    onClick={() => void cancelExport()}
-                  >
-                    Cancel export
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-            {exportStatus ? (
-              <p
-                className="max-w-sm break-words text-(length:--text-caption-size) text-muted-foreground"
-                role="status"
-                data-testid="workspace-export-note"
-              >
-                {exportStatus}
-              </p>
-            ) : null}
             {exportNote?.bookId === bookId ? (
               <div className="max-w-sm break-words text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="workspace-export-details">
                 <p>{exportNote.message}</p>
@@ -1700,6 +1673,27 @@ export function WorkspaceView({
           </button>
         </p>
       ) : null}
+
+      <div className={`flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-3 min-[700px]:px-4 ${exporting || exportStatus ? "mb-3" : ""}`}>
+        <div role="status" aria-atomic="true" className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
+          {exporting && exportingTarget ? (
+            <p data-testid="workspace-export-progress">
+              {exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`}
+            </p>
+          ) : null}
+          {exportStatus ? <p data-testid="workspace-export-note">{exportStatus}</p> : null}
+        </div>
+        {exporting && exportAttemptActive ? (
+          <Button
+            className="max-[699px]:h-11"
+            data-testid="workspace-export-cancel"
+            disabled={exportCancelling}
+            onClick={() => void cancelExport()}
+          >
+            Cancel export
+          </Button>
+        ) : null}
+      </div>
 
       <main className="relative flex min-h-0 flex-1 gap-3 px-3 pb-3 min-[700px]:gap-4 min-[700px]:px-4 min-[700px]:pb-4">
         <div className="hidden min-[700px]:flex">

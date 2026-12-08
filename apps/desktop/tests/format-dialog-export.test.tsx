@@ -515,15 +515,25 @@ describe("format dialog export", () => {
     await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
     testing.fireEvent.click(view.getByTestId("export-docx"));
     await testing.waitFor(() => expect(view.getByTestId("workspace-export-cancel")).toBeTruthy());
+    const progress = view.getByTestId("workspace-export-progress");
+    const liveStatus = progress.closest('[role="status"]');
+    const cancel = view.getByRole("button", { name: /^Cancel export$/ });
+    expect(liveStatus).toBeTruthy();
+    expect(liveStatus?.textContent).toBe("Exporting Word document…");
+    expect(view.getAllByText("Exporting Word document…")).toHaveLength(1);
+    expect(liveStatus?.contains(cancel)).toBe(false);
     const attemptId = mocks.exportDocx.mock.calls[0]?.[1];
     expect(typeof attemptId).toBe("string");
-    testing.fireEvent.click(view.getByTestId("workspace-export-cancel"));
+    testing.fireEvent.click(cancel);
     await testing.waitFor(() => expect(mocks.exportCancel).toHaveBeenCalledWith({ bookId: BOOK, attemptId }));
+    expect(liveStatus?.textContent).toBe("Cancelling…");
+    expect(cancel).toHaveProperty("disabled", true);
     await testing.act(async () =>
       finish({ ok: true, data: { status: "cancelled", message: "The export was cancelled before it was published. Nothing was written." } })
     );
     await testing.waitFor(() => expect(view.getByTestId("workspace-export-note")).toBeTruthy());
-    expect(view.getByTestId("workspace-export-note").textContent).toContain("cancelled before it was published");
+    expect(liveStatus?.contains(view.getByTestId("workspace-export-note"))).toBe(true);
+    expect(liveStatus?.textContent).toBe("The export was cancelled before it was published. Nothing was written.");
     expect((view.getByTestId("export-docx") as HTMLButtonElement).disabled).toBe(false);
     expect(view.queryByTestId("workspace-export-cancel")).toBeNull();
   });
