@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, type LucideIcon } from "lucide-react";
 import type {
   BookDetail,
@@ -158,6 +158,25 @@ function readIssueCopy(issues: BookDetail["chapterReadIssues"]): string {
   }
   const names = issues.map((issue) => `${issue.fileName} (${readIssueReasonCopy[issue.reason]})`);
   return `${issues.length} chapter files were skipped (${names.join(", ")}). The rest of the book is unchanged.`;
+}
+
+function revealMoreAction(event: FocusEvent<HTMLDivElement>) {
+  const button = event.target;
+  if (!(button instanceof HTMLButtonElement) || !button.matches(":focus-visible")) return;
+  const scrollport = button.closest<HTMLElement>(".thin-scroll");
+  if (!scrollport || !event.currentTarget.contains(scrollport) || scrollport.scrollHeight <= scrollport.clientHeight) return;
+
+  // Radix wraps focus with preventScroll. Move only the dialog body, allowing room for the outline.
+  const { top, bottom } = button.getBoundingClientRect();
+  const { outlineWidth, outlineOffset } = getComputedStyle(button);
+  const outset = Math.max(0, Number.parseFloat(outlineWidth) + Number.parseFloat(outlineOffset));
+  const visibleTop = scrollport.getBoundingClientRect().top + scrollport.clientTop;
+  const visibleBottom = visibleTop + scrollport.clientHeight;
+  if (top - outset < visibleTop) {
+    scrollport.scrollBy({ top: top - outset - visibleTop, behavior: "instant" });
+  } else if (bottom + outset > visibleBottom) {
+    scrollport.scrollBy({ top: bottom + outset - visibleBottom, behavior: "instant" });
+  }
 }
 
 export function WorkspaceView({
@@ -2032,9 +2051,23 @@ export function WorkspaceView({
       />
 
       <Dialog open={moreOpen} onOpenChange={setMoreOpen}>
-        <DialogContent title="More" description="Book tools, settings, and appearance.">
+        <DialogContent
+          title="More"
+          description="Book tools, settings, and appearance."
+          className={[
+            "[&>.thin-scroll]:py-[var(--space-1)]",
+            // Give the action list room when desktop zoom leaves very little viewport height.
+            "[@media(max-height:240px)]:max-h-[calc(100dvh-var(--space-4))]",
+            "[@media(max-height:240px)]:py-[var(--space-2)]",
+            "[@media(max-height:240px)]:[&>.thin-scroll]:mt-[var(--space-2)]",
+            "[@media(max-height:200px)]:[&_[data-slot=dialog-description]]:sr-only",
+            "[@media(max-width:319px)_and_(max-height:240px)]:max-w-[calc(100vw-var(--space-4))]",
+            "[@media(max-width:319px)_and_(max-height:240px)]:px-[var(--space-2)]"
+          ].join(" ")}
+          onFocus={revealMoreAction}
+        >
           {/* These buttons fill the scroll viewport, so keep their focus outlines inside the buttons. */}
-          <div className="grid gap-1 [&>button:focus-visible]:-outline-offset-4">
+          <div className="grid gap-1 [&>button:focus-visible]:-outline-offset-4 [@media(max-width:319px)_and_(max-height:240px)]:[&>button]:whitespace-normal [@media(max-width:319px)_and_(max-height:240px)]:[&>button]:text-left">
             <Button
               variant="ghost"
               className="justify-start"

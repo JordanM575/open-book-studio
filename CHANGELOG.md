@@ -11,6 +11,8 @@ Update the `Unreleased` section before every commit.
 - Show the full keyboard focus outline on compact workspace More items, including Export Word document, Export Markdown and Format book (002 FR-070, 035 T017).
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
+### Compact More keyboard navigation
+- Reveal the focused action in the compact workspace More dialog when keyboard navigation wraps to it. Keep the actions readable and reachable at high desktop zoom (002 FR-070, SC-014).
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)
 - Close Spec 003 T014 on evidence with no source or behavior change: chapter text survives the documented newline normalisation exactly across verse blanks, leading spaces, CRLF/CR, a `---` line and a combined case, pinned in `apps/desktop/tests/legacy-import.test.ts` against hand-written literals read back from the chapter files on disk, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Trailing spaces and tabs stay unpinned outside the letter.
 ### Legacy import missing-draft chapter (003 T017, closed on evidence)
