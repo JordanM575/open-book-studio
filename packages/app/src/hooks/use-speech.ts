@@ -75,6 +75,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   const cancelArmed = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const audioChapterTitle = useRef<string | null>(null);
   /** Which voice is saying the current utterance, so pause and resume hold the right one. */
   const source = useRef<"tts" | "device" | null>(null);
   const token = useRef(0);
@@ -195,6 +196,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     pendingResume.current = null;
     const element = audio.current;
     audio.current = null;
+    audioChapterTitle.current = null;
     if (element) {
       element.pause();
       element.src = "";
@@ -259,6 +261,9 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
           utterance.lang = "en-US";
         }
         utterance.rate = speed;
+        utterance.onstart = () => {
+          if (current()) setReadingChapterTitle(chapterTitle);
+        };
         utterance.onend = () => {
           if (current()) settle(false);
         };
@@ -274,7 +279,6 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
 
       // The device may settle the utterance inside the speak call.
       if (current()) {
-        setReadingChapterTitle(chapterTitle);
         setSpeaking(true);
         setPhase("playing");
       }
@@ -333,6 +337,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       void element.play().then(() => {
         if (!current()) return;
         pendingResume.current = null;
+        setReadingChapterTitle(audioChapterTitle.current);
         setPaused(false);
         setPhase("playing");
       }, failed);
@@ -414,6 +419,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
             // The provider already synthesised at the requested speed. Playback stays at normal
             // rate so the choice is not applied twice; the receipt describes the actual request.
             audio.current = element;
+            audioChapterTitle.current = chapterTitle;
             element.onended = () => {
               if (mine !== token.current || audio.current !== element || source.current !== "tts") return;
               stopAudio();
@@ -432,7 +438,6 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
               setError("The selected speaking service returned audio that could not be played.");
             };
             source.current = "tts";
-            setReadingChapterTitle(chapterTitle);
             setSpeaking(true);
             setPhase("playing");
             const attempt = ++playAttempt.current;
@@ -449,6 +454,8 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
               setError("The selected speaking service returned audio, but playback was blocked. Try reading again.");
               return false;
             }
+            if (mine === token.current && audio.current === element && source.current === "tts" &&
+                attempt === playAttempt.current) setReadingChapterTitle(chapterTitle);
             return mine === token.current;
           }
           setPhase("idle");

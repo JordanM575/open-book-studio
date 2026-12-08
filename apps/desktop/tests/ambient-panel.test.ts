@@ -126,8 +126,10 @@ let speakFails = false;
 let speakGate: { promise: Promise<void>; resolve: () => void } | null = null;
 /** When false, utterances stay open until a test ends them, which makes pausing observable. */
 let utteranceAutoEnd = true;
+let holdUtteranceStart = false;
 let deviceStartFailure: "constructor" | "speak" | null = null;
 let pendingEnds: Array<() => void> = [];
+let pendingStarts: Array<() => void> = [];
 let pendingErrors: Array<() => void> = [];
 
 /** A host operation view for the fixture, filled in per test. */
@@ -282,8 +284,10 @@ beforeEach(() => {
   speakGate = null;
   operationListenersSet = [];
   utteranceAutoEnd = true;
+  holdUtteranceStart = false;
   deviceStartFailure = null;
   pendingEnds = [];
+  pendingStarts = [];
   pendingErrors = [];
   synthesisPauseCalls = 0;
   synthesisResumeCalls = 0;
@@ -296,6 +300,7 @@ beforeEach(() => {
   // unless a test holds the ending back, which is what makes pausing observable.
   (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = class {
     lang = "en-US";
+    onstart: (() => void) | null = null;
     onend: (() => void) | null = null;
     onerror: (() => void) | null = null;
     constructor(readonly text: string) {
@@ -304,7 +309,7 @@ beforeEach(() => {
   };
   Object.defineProperty(window, "speechSynthesis", {
     value: {
-      speak: (utterance: { text: string; onend?: (() => void) | null; onerror?: (() => void) | null }) => {
+      speak: (utterance: { text: string; onstart?: (() => void) | null; onend?: (() => void) | null; onerror?: (() => void) | null }) => {
         if (!utteranceAutoEnd) {
           const { onend, onerror } = utterance;
           pendingEnds.push(() => onend?.());
@@ -312,6 +317,9 @@ beforeEach(() => {
         }
         if (deviceStartFailure === "speak") throw new Error("private device startup detail");
         spoken.push(utterance.text);
+        const { onstart } = utterance;
+        if (holdUtteranceStart) pendingStarts.push(() => onstart?.());
+        else onstart?.();
         if (utteranceAutoEnd) utterance.onend?.();
       },
       cancel: () => {},
@@ -1071,6 +1079,28 @@ describe("reading the prose", () => {
     expect(synthesisPauseCalls).toBe(1);
   });
 
+test("announces a queued device chapter only when its own utterance starts", async () => {
+  holdUtteranceStart = true;
+  utteranceAutoEnd = false;
+  const { view, openChapter } = render();
+  await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toContain("Chapter One"));
+  await testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+  const read = view.getByTestId("ambient-action-read_aloud");
+  const source = view.getByTestId("ambient-reading-source");
+  await testing.fireEvent.click(read);
+  await testing.waitFor(() => expect(pendingStarts).toHaveLength(1));
+  expect(source.textContent).toBe("");
+  openChapter("ch_amb00000002", "Second harbor", "A new boat reached shore.");
+  await testing.fireEvent.click(read);
+  await testing.waitFor(() => expect(pendingStarts).toHaveLength(2));
+  await testing.act(async () => { pendingStarts[0]?.(); });
+  expect(source.textContent).toBe("");
+  await testing.act(async () => { pendingStarts[1]?.(); });
+  expect(source.textContent).toBe("Reading from “Second harbor”");
+  await testing.act(async () => { pendingStarts[0]?.(); });
+  expect(source.textContent).toBe("Reading from “Second harbor”");
+});
+
   for (const outcome of ["resolve", "reject"] as const) {
     test(`an old resume ${outcome} cannot change a newer paused provider utterance`, async () => {
       const { view, reply } = await openProviderRead();
@@ -1132,7 +1162,10 @@ describe("reading the prose", () => {
       const pending = deferredPlay();
       FakeAudio.nextInitialPlay = pending.promise;
       const { view, reply } = await openProviderRead();
+    const source = view.getByTestId("ambient-reading-source");
+    expect(source.textContent).toBe("");
       await testing.fireEvent.click(view.getByTestId("ambient-pause"));
+    expect(source.textContent).toBe("");
       if (!rejectAfterResume) {
         await testing.act(async () => { pending.reject(new Error("play interrupted by pause")); });
         expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Resume reading");
@@ -1140,6 +1173,7 @@ describe("reading the prose", () => {
       await testing.fireEvent.click(view.getByTestId("ambient-pause"));
       await testing.waitFor(() => expect(reply.playedCount).toBe(2));
       await testing.waitFor(() => expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Pause reading"));
+    expect(source.textContent).toBe("Reading from “The Light”");
       if (rejectAfterResume) {
         await testing.act(async () => { pending.reject(new Error("play interrupted by pause")); });
         expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Pause reading");
@@ -1147,6 +1181,24 @@ describe("reading the prose", () => {
       expect(view.queryByTestId("ambient-note")).toBeNull();
     });
   }
+
+test("a replaced provider play cannot announce its title while the new play is pending", async () => {
+  const first = deferredPlay();
+  FakeAudio.nextInitialPlay = first.promise;
+  const { view, openChapter } = await openProviderRead();
+  const source = view.getByTestId("ambient-reading-source");
+  expect(source.textContent).toBe("");
+  openChapter("ch_amb00000002", "Second harbor", "A new boat reached shore.");
+  const second = deferredPlay();
+  FakeAudio.nextInitialPlay = second.promise;
+  await testing.fireEvent.click(view.getByTestId("ambient-action-read_aloud"));
+  await testing.waitFor(() => expect(FakeAudio.instances).toHaveLength(2));
+  await testing.act(async () => { first.resolve(); });
+  expect(source.textContent).toBe("");
+  await testing.act(async () => { second.reject(new Error("blocked playback")); });
+  expect(source.textContent).toBe("");
+  expect(view.getByTestId("ambient-note").textContent).toContain("playback was blocked");
+});
 
   for (const event of ["end", "fail"] as const) {
     test(`an old provider ${event} callback cannot change a newer utterance`, async () => {
