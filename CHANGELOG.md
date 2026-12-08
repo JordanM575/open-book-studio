@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+
+### Visible Chapter History Restore result (032 T010)
+
+- Show the Restore result and its focused Undo restore button above the history records. Both stay in view while the list and saved-text comparison refresh. The automatic refresh respects a later focus move.
+
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)

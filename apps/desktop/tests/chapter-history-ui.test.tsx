@@ -1243,7 +1243,7 @@ describe("chapter history restore dialog result states", () => {
     }
   });
 
-  test("the post-terminal re-list and re-compare run automatically and gate Restore until settled", async () => {
+  test.each(["Undo restore", "Close"])("keeps the Restore result in place and focus on %s through automatic re-compare", async (focusTarget) => {
     const chapter = restoredChapter(9, "e".repeat(64));
     const listGate = deferred<HistoryListing>();
     let lists = 0;
@@ -1265,7 +1265,12 @@ describe("chapter history restore dialog result states", () => {
     await compareFirst(host);
     await confirmRestore(host);
     host.click("Restore snapshot");
-    await testing.waitFor(() => expect(host.view.getByText(/Restored “first”/)).toBeDefined());
+    const result = await host.view.findByRole("region", { name: "Restore outcome" });
+    const undo = await testing.within(result).findByRole("button", { name: "Undo restore" }) as HTMLButtonElement;
+    await testing.waitFor(() => expect(document.activeElement).toBe(undo));
+    expect(undo.disabled).toBe(false);
+    expect(result.compareDocumentPosition(host.view.getByRole("region", { name: "History records" })))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     // The re-list runs without author input; Restore is gone with the cleared detail until the
     // re-compare settles.
     await testing.waitFor(() => expect(lists).toBe(2));
@@ -1274,13 +1279,18 @@ describe("chapter history restore dialog result states", () => {
     await testing.waitFor(() => expect(compares).toBe(2));
     expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
     expect(host.view.getByText("Comparing saved text…")).toBeDefined();
+    const focused = host.view.getByRole("button", { name: focusTarget });
+    if (focused !== undo) focused.focus();
     // The parent propagates the restored saved token; the expected rebind survives it.
     host.update({ state: { ...clean(), revision: 2, saved: { version: 9, hash: "e".repeat(64) } } });
     await settle(() => compareGate.resolve(comparisonAs(record(), 9, "e".repeat(64), record().content)));
     await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Restore this snapshot" })).toBeDefined());
-    // Focus never left the outcome: the automatic rebind does not steal it.
-    await testing.waitFor(() => expect(document.activeElement?.textContent).toBe("Undo restore"));
-    expect(host.view.getByText(/Restored “first”/)).toBeDefined();
+    expect(host.view.getByRole("region", { name: "Restore outcome" })).toBe(result);
+    expect(testing.within(result).getByRole("button", { name: "Undo restore" })).toBe(undo);
+    expect(result.compareDocumentPosition(host.view.getByRole("region", { name: "Selected history record" })))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(document.activeElement).toBe(focused);
+    expect(testing.within(result).getByText(/Restored “first”/)).toBeDefined();
     expect(onRestored).toHaveBeenCalledTimes(1);
   });
 });
