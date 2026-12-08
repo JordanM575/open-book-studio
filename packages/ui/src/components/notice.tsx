@@ -51,51 +51,50 @@ export function Notice({
   const { Icon, iconLabel, iconClassName, role } = severityPresentation[severity];
   const visibleActions = actions.slice(0, 2);
 
+  // Override glass-strong's relative position on the card itself so it inherits pointer policy.
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[60] flex justify-center px-4">
-      <div
-        role={role}
-        aria-live={severity === "info" ? "polite" : "assertive"}
-        className="glass-strong pointer-events-auto flex w-full max-w-[560px] items-start gap-3 rounded-[var(--corner-lg)] py-3 pr-2 pl-4 shadow-[var(--elevation-overlay)]"
-      >
-        <Icon
-          size={18}
-          role="img"
-          aria-label={iconLabel}
-          className={`mt-0.5 shrink-0 ${iconClassName}`}
-        />
-        <div className="min-w-0 flex-1">
-          <p className="text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-foreground">
-            {message}
-          </p>
-          {visibleActions.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-2">
-              {visibleActions.map((action, index) => (
-                <button
-                  key={action.label}
-                  type="button"
-                  onClick={action.onClick}
-                  className={
-                    index === 0
-                      ? "rounded-[var(--corner-md)] bg-primary px-2.5 py-1 text-[13px] font-medium text-primary-foreground shadow-[var(--elevation-1)] hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      : "rounded-[var(--corner-md)] bg-secondary px-2.5 py-1 text-[13px] font-medium text-secondary-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  }
-                >
-                  {action.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-        <button
-          type="button"
-          onClick={onDismiss}
-          aria-label="Dismiss"
-          className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
-          <X size={14} />
-        </button>
+    <div
+      role={role}
+      aria-live={severity === "info" ? "polite" : "assertive"}
+      className="glass-strong fixed! inset-x-0 bottom-6 z-[60] mx-auto flex w-[calc(100%-2rem)] max-w-[560px] items-start gap-3 rounded-[var(--corner-lg)] py-3 pr-2 pl-4 shadow-[var(--elevation-overlay)]"
+    >
+      <Icon
+        size={18}
+        role="img"
+        aria-label={iconLabel}
+        className={`mt-0.5 shrink-0 ${iconClassName}`}
+      />
+      <div className="min-w-0 flex-1">
+        <p className="text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-foreground">
+          {message}
+        </p>
+        {visibleActions.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {visibleActions.map((action, index) => (
+              <button
+                key={action.label}
+                type="button"
+                onClick={action.onClick}
+                className={
+                  index === 0
+                    ? "rounded-[var(--corner-md)] bg-primary px-2.5 py-1 text-[13px] font-medium text-primary-foreground shadow-[var(--elevation-1)] hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    : "rounded-[var(--corner-md)] bg-secondary px-2.5 py-1 text-[13px] font-medium text-secondary-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                }
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
+      <button
+        type="button"
+        onClick={onDismiss}
+        aria-label="Dismiss"
+        className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      >
+        <X size={14} />
+      </button>
     </div>
   );
 }
