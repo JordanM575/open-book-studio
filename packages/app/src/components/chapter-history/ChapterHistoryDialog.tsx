@@ -145,7 +145,8 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const [target] = useState(() => ({ ...suppliedTarget }));
   const [closed, setClosed] = useState(false);
   const [listing, setListing] = useState<HistoryListing | null>(null);
-  const [listPending, setListPending] = useState(false);
+  const [listLoad, setListLoad] = useState<"loading" | "focused-refresh" | null>(null);
+  const listPending = listLoad !== null;
   const [listError, setListError] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [label, setLabel] = useState("");
@@ -190,6 +191,16 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const labelId = useId();
   const hintId = useId();
   const gateId = useId();
+  const deleteErrorId = useId();
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const cancelDeleteButton = useRef<HTMLButtonElement>(null);
+  const deleteActions = useRef<HTMLDivElement>(null);
+  const openRecordButtons = useRef(new Map<string, HTMLButtonElement>());
+  const deleteFocus = useRef<{
+    neighbors: HistoryReference[];
+    outcome: "pending" | "moved" | "refused";
+  } | null>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const confirmHeading = useRef<HTMLHeadingElement>(null);
   const restoreHeading = useRef<HTMLHeadingElement>(null);
@@ -227,7 +238,7 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     setConfirmRestore(null);
   }, [sourceKey, state, onRestored]);
 
-  const refresh = useCallback(async (reviewed: boolean) => {
+  const refresh = useCallback(async (reviewed: boolean, afterDelete = false) => {
     if (!live.current) return;
     const request = ++listRequest.current;
     const lifetime = generation.current;
@@ -239,7 +250,9 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     setDetail(null);
     setDeleteTarget(null);
     setDeleteError(null);
-    setListPending(true);
+    // Keep the author's current position if the delete starts a reload while they are on Refresh.
+    const keepRefreshFocus = afterDelete && document.activeElement === refreshButton.current;
+    setListLoad(keepRefreshFocus ? "focused-refresh" : "loading");
     setListError(null);
     try {
       const result = await api.list(target);
@@ -259,11 +272,40 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     } catch (error) {
       if (current()) setListError(`History could not be refreshed. ${errorText(error)} Use Refresh history to try again.`);
     } finally {
-      if (current()) setListPending(false);
+      if (current()) setListLoad(null);
     }
   }, [api.list, target]);
 
   useEffect(() => { void refresh(false); }, [refresh]);
+
+  useLayoutEffect(() => {
+    const handoff = deleteFocus.current;
+    if (!handoff || handoff.outcome === "pending" || deletePending || listPending) return;
+    if (!live.current || document.activeElement !== historyHeading.current) {
+      deleteFocus.current = null;
+      return;
+    }
+    let next = capturePending ? null : refreshButton.current;
+    if (handoff.outcome === "refused") next = cancelDeleteButton.current ?? next;
+    else if (listing && !listError) {
+      const refreshed = new Map(listing.records.map((record) => [record.fileName, record]));
+      for (const neighbor of handoff.neighbors) {
+        const record = refreshed.get(neighbor.fileName);
+        if (record?.meta.id !== neighbor.id || record.hash !== neighbor.hash) continue;
+        const button = openRecordButtons.current.get(neighbor.fileName);
+        if (button?.isConnected && !button.disabled) {
+          next = button;
+          break;
+        }
+      }
+    }
+    if (!next?.isConnected || next.disabled) return;
+    deleteFocus.current = null;
+    if (next === cancelDeleteButton.current && deleteActions.current) {
+      next.focus({ preventScroll: true });
+      deleteActions.current.scrollIntoView({ block: "nearest" });
+    } else next.focus();
+  }, [deletePending, listPending, listing, listError, capturePending]);
 
   useEffect(() => {
     if (detail && !detail.loading) {
@@ -364,12 +406,23 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     }
   }
 
-  async function confirmDelete(summary: HistorySummary) {
+  async function confirmDelete(summary: HistorySummary, button: HTMLButtonElement) {
     const remove = api.delete;
     if (!live.current || deleting.current || !remove) return;
     const lifetime = generation.current;
     const current = () => live.current && generation.current === lifetime;
     deleting.current = true;
+    if (button === document.activeElement && historyHeading.current) {
+      const records = listing?.records ?? [];
+      const position = records.indexOf(summary);
+      const neighbors = records.map((record, index) => ({ record, index }))
+        .filter(({ record }) => record.fileName !== summary.fileName)
+        .sort((a, b) => Math.abs(a.index - position) - Math.abs(b.index - position) || b.index - a.index)
+        .map(({ record }) => ({ fileName: record.fileName, id: record.meta.id, hash: record.hash }));
+      // The list heading stays mounted while Confirm is disabled and the record list reloads.
+      historyHeading.current.focus();
+      deleteFocus.current = { neighbors, outcome: "pending" };
+    }
     setDeletePending(true);
     setDeleteError(null);
     setDeleteStatus(null);
@@ -379,12 +432,16 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
       if (typeof result.trashedAt !== "string" || !result.trashedAt.startsWith(`.studio/trash/${target.bookId}/`)) {
         throw new Error("The delete response did not confirm a record in this book's trash. Review history before trying again.");
       }
+      if (deleteFocus.current) deleteFocus.current.outcome = "moved";
       setDeleteStatus(`Moved “${summary.meta.label}” to ${result.trashedAt}. It can be restored from the trash.`);
       setDeleteTarget(null);
       setDetail((active) => active?.summary.fileName === summary.fileName ? null : active);
-      void refresh(false);
+      void refresh(false, true);
     } catch (error) {
-      if (current()) setDeleteError(`Delete was not confirmed. ${errorText(error)}`);
+      if (current()) {
+        if (deleteFocus.current) deleteFocus.current.outcome = "refused";
+        setDeleteError(`Delete was not confirmed. ${errorText(error)}`);
+      }
     } finally {
       if (current()) {
         deleting.current = false;
@@ -665,6 +722,7 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const gate = captureGate(state);
   const restoreReason = restoreGate(state);
   const invalidLabel = labelError(label);
+  const keepRefreshFocus = listLoad === "focused-refresh";
   const confirming = confirmRestore && detail?.mode === "compare" && detail.comparison && confirmRestore.fileName === detail.summary.fileName ? confirmRestore : null;
   return (
     <Dialog open={!closed} onOpenChange={(open) => { if (!open) close(); }}>
@@ -688,33 +746,54 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
           {captureError ? <p role="alert">{captureError}</p> : null}
           <section aria-label="History records" className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-medium">Saved history</h2>
-              <Button variant="secondary" disabled={listPending || capturePending} onClick={() => { void refresh(true); }}>Refresh history</Button>
+              <h2 ref={historyHeading} tabIndex={-1} onBlur={() => { deleteFocus.current = null; }} className="font-medium">Saved history</h2>
+              <Button ref={refreshButton} variant="secondary"
+                disabled={!keepRefreshFocus && (listPending || capturePending)}
+                aria-disabled={keepRefreshFocus || undefined}
+                tabIndex={keepRefreshFocus ? -1 : undefined}
+                className="aria-disabled:opacity-40"
+                onClick={() => { if (!listPending && !capturePending) void refresh(true); }}>Refresh history</Button>
             </div>
             <p role="status">{listPending ? "Loading history…" : listing ? `${listing.records.length} records · ${listing.records.reduce((sum, item) => sum + item.size, 0)} bytes in available records · ${listing.issues.length} unavailable` : "History has not loaded."}</p>
             {api.delete ? null : <p>Deletion is not available in this host. No record can be moved to trash here.</p>}
-            {deleteStatus ? <p role="status">{deleteStatus}</p> : null}
-            {deleteError ? <p role="alert">{deleteError}</p> : null}
+            {deletePending || deleteStatus ? <p role="status">{deletePending ? "Moving the record to the trash…" : deleteStatus}</p> : null}
+            {deleteError && !deleteTarget ? <p role="alert">{deleteError}</p> : null}
             {listError ? <p role="alert">{listError}</p> : null}
             {listing?.records.length === 0 && listing.issues.length === 0 ? <p>No saved history yet.</p> : null}
             <ul className="space-y-3">
-              {listing?.records.map((summary) => (
-                <li key={summary.fileName} className="rounded-[var(--corner-md)] border border-border p-3">
-                  <p className="whitespace-pre-wrap font-medium">{summary.meta.label}</p>
-                  <p><time dateTime={summary.meta.capturedAt}>{summary.meta.capturedAt}</time> · version {summary.meta.sourceVersion} · {summary.size} bytes · {summary.meta.kind}{summary.meta.kind === "intent" ? ` · ${summary.meta.state}` : ""}</p>
-                  <p className="break-all text-(length:--text-caption-size) text-muted-foreground">{summary.fileName}</p>
-                  {summary.meta.kind === "intent" && api.delete ? <p>Restore intents are kept for recovery and cannot be deleted.</p> : null}
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <Button variant="secondary" aria-pressed={detail?.summary.fileName === summary.fileName && detail.mode === "open"} onClick={() => { void openRecord(summary, "open"); }}>Open record</Button>
-                    {summary.meta.kind !== "intent" ? <Button variant="secondary" disabled={!savedTokenValid(state)} aria-pressed={detail?.summary.fileName === summary.fileName && detail.mode === "compare"} onClick={() => { void openRecord(summary, "compare"); }}>Compare saved text</Button> : null}
-                    {summary.meta.kind === "intent" && api.reconcile ? <Button variant="secondary" disabled={reconcilePending} onClick={() => { void dispatchReconcile(summary.fileName, summary.meta.label); }}>Review recovery</Button> : null}
-                    {summary.meta.kind !== "intent" && api.delete ? (deleteTarget?.fileName === summary.fileName ? <>
-                      <Button variant="secondary" disabled={deletePending} onClick={() => { setDeleteTarget(null); }}>Cancel delete</Button>
-                      <Button variant="primary" disabled={deletePending} onClick={() => { void confirmDelete(summary); }}>Confirm delete</Button>
-                    </> : <Button variant="secondary" disabled={deletePending || listPending} onClick={() => { setDeleteError(null); setDeleteTarget(summary); }}>Delete record</Button>) : null}
-                  </div>
-                </li>
-              ))}
+            {listing?.records.map((summary) => {
+              const confirmingDelete = deleteTarget?.fileName === summary.fileName;
+              return (
+                  <li key={summary.fileName} className="rounded-[var(--corner-md)] border border-border p-3">
+                    <p className="whitespace-pre-wrap font-medium">{summary.meta.label}</p>
+                    <p><time dateTime={summary.meta.capturedAt}>{summary.meta.capturedAt}</time> · version {summary.meta.sourceVersion} · {summary.size} bytes · {summary.meta.kind}{summary.meta.kind === "intent" ? ` · ${summary.meta.state}` : ""}</p>
+                    <p className="break-all text-(length:--text-caption-size) text-muted-foreground">{summary.fileName}</p>
+                    {summary.meta.kind === "intent" && api.delete ? <p>Restore intents are kept for recovery and cannot be deleted.</p> : null}
+                    <div ref={confirmingDelete ? deleteActions : undefined} className="mt-2 flex scroll-my-1 flex-wrap gap-2">
+                      {confirmingDelete && deleteError ? <p id={deleteErrorId} role="alert" className="w-full">{deleteError}</p> : null}
+                      <Button ref={(button) => {
+                        if (button) openRecordButtons.current.set(summary.fileName, button);
+                        else openRecordButtons.current.delete(summary.fileName);
+                      }} variant="secondary" aria-pressed={detail?.summary.fileName === summary.fileName && detail.mode === "open"} onClick={() => { void openRecord(summary, "open"); }}>Open record</Button>
+                      {summary.meta.kind !== "intent" ? <Button variant="secondary" disabled={!savedTokenValid(state)} aria-pressed={detail?.summary.fileName === summary.fileName && detail.mode === "compare"} onClick={() => { void openRecord(summary, "compare"); }}>Compare saved text</Button> : null}
+                      {summary.meta.kind === "intent" && api.reconcile ? <Button variant="secondary" disabled={reconcilePending} onClick={() => { void dispatchReconcile(summary.fileName, summary.meta.label); }}>Review recovery</Button> : null}
+                      {summary.meta.kind !== "intent" && api.delete ? <>
+                        <Button ref={confirmingDelete ? cancelDeleteButton : undefined} variant="secondary"
+                          disabled={deletePending || (!confirmingDelete && listPending)}
+                          aria-describedby={confirmingDelete && deleteError ? deleteErrorId : undefined}
+                          onClick={() => {
+                            if (confirmingDelete) setDeleteTarget(null);
+                            else {
+                              setDeleteError(null);
+                              setDeleteTarget(summary);
+                            }
+                          }}>{confirmingDelete ? "Cancel delete" : "Delete record"}</Button>
+                        {confirmingDelete ? <Button variant="primary" disabled={deletePending} onClick={(event) => { void confirmDelete(summary, event.currentTarget); }}>Confirm delete</Button> : null}
+                      </> : null}
+                    </div>
+                  </li>
+              );
+            })}
               {listing?.issues.map((issue) => <li key={`issue:${issue.fileName}`} className="rounded-[var(--corner-md)] border border-border p-3"><p className="break-all">{issue.fileName} · Unavailable ({issue.code})</p><p>{issue.message}</p><p>The record is kept untouched for recovery.</p></li>)}
             </ul>
           </section>
