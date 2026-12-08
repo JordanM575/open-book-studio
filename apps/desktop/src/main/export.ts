@@ -536,7 +536,7 @@ async function publishManuscript(
     throwIfExportCancelled(deps.signal);
     deps.onPublishStart?.();
   };
-  const write = deps.writeFile ?? createExportWriter(gate, deps.atomic);
+  const write = deps.writeFile ?? createExportWriter(gate, inspected.exists, deps.atomic);
   // Anchor staging and cleanup to the checked real parent, not a retargetable alias supplied by the picker.
   await write(inspected.resolvedPath, data);
   return destination;

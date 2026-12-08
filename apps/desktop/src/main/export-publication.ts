@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, readFile, realpath, rename, unlink } from "node:fs/promises";
+import { lstat, open, readFile, realpath, rename, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createAtomicWriter } from "./library/atomic";
 import { LibraryError } from "./library/errors";
@@ -43,11 +43,21 @@ export async function inspectExportDestination(libraryRoot: string, path: string
 export type ExportAtomicOverrides = Parameters<typeof createAtomicWriter>[0];
 
 /** Reuse the central atomic writer, adding export-specific last-moment validation and diagnostics. */
-export function createExportWriter(beforePublish: () => Promise<void>, overrides: ExportAtomicOverrides = {}) {
+export function createExportWriter(beforePublish: () => Promise<void>, destinationExists: boolean, overrides: ExportAtomicOverrides = {}) {
   return async (path: string, bytes: Uint8Array): Promise<void> => {
     let leftover: string | null = null;
     const write = createAtomicWriter({
       ...overrides,
+      open: async (file, flags, mode) => {
+        try {
+          return await (overrides.open ?? open)(file, flags, mode);
+        } catch (error) {
+          if (flags !== "wx" || (error as NodeJS.ErrnoException).code !== "EACCES") throw error;
+          // Exclusive staging open failed before the writer owned a temp file or could publish.
+          const prior = destinationExists ? " The existing file was kept." : "";
+          throw Object.assign(new LibraryError("io", `The export could not be saved.${prior} Choose a folder you can write to and try again.`), { cause: error });
+        }
+      },
       rename: async (from, to) => {
         await beforePublish();
         await (overrides.rename ?? rename)(from, to);

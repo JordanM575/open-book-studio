@@ -5,6 +5,7 @@ import { join, relative } from "node:path";
 import { XMLParser } from "fast-xml-parser";
 import { unzipSync } from "fflate";
 import { Library } from "../src/main/library/store";
+import { LibraryError } from "../src/main/library/errors";
 import {
   collectManuscriptImages, exportManuscriptDocx, exportManuscriptEpub, exportManuscriptMarkdown,
   exportManuscriptPdf, type ExportDeps
@@ -81,6 +82,25 @@ function atStaging(operation: "writeFile" | "sync" | "close", run: (handle: Awai
 }
 
 describe("single-file export safety with real synthetic bytes", () => {
+  test.each([
+    { existing: true, message: "The export could not be saved. The existing file was kept. Choose a folder you can write to and try again." },
+    { existing: false, message: "The export could not be saved. Choose a folder you can write to and try again." }
+  ])("staging permission denial gives actionable IO copy (existing: $existing)", async ({ existing, message }) => {
+    const { root, library, detail, source } = await fixture();
+    const before = await source();
+    const path = join(root, "export.md");
+    if (existing) await writeFile(path, "SYNTHETIC_PREVIOUS");
+    const denied = Object.assign(new Error("EACCES: permission denied, open '.export.md.123.synthetic.tmp'"), { code: "EACCES" });
+    const result = publish("markdown", detail, library, dependencies(path, {
+      atomic: { open: async (_file, flags) => { expect(flags).toBe("wx"); throw denied; } }
+    }));
+    await expect(result).rejects.toBeInstanceOf(LibraryError);
+    await expect(result).rejects.toMatchObject({ code: "io", message, cause: denied });
+    expect((await readdir(root)).sort()).toEqual(existing ? ["export.md", "library"] : ["library"]);
+    if (existing) expect(await readFile(path, "utf8")).toBe("SYNTHETIC_PREVIOUS");
+    expect(await source()).toEqual(before);
+  });
+
   for (const kind of ["docx", "markdown", "pdf", "epub"] as const) {
     test(`${kind}: a library opened through an alias still refuses its real source directory`, async () => {
       const { root, library, detail, source } = await fixture();
@@ -207,10 +227,11 @@ describe("single-file export safety with real synthetic bytes", () => {
       await writeFile(path, "SYNTHETIC_PREVIOUS");
       let leftover = "";
       let message = "";
-      const primary = new Error("synthetic rename failure");
+      const primary = Object.assign(new Error("synthetic rename failure"), { code: "EACCES" });
       try {
         await publish(kind, detail, library, dependencies(path, { atomic: {
           rename: async () => { throw primary; },
+          wait: async () => {},
           unlink: async (temp) => { leftover = String(temp); throw new Error("synthetic cleanup failure"); }
         } }));
       } catch (error) { message = (error as Error).message; expect((error as Error).cause).toBe(primary); }
