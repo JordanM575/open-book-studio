@@ -46,6 +46,14 @@ const severities = [
 ] as const;
 
 describe("Notice", () => {
+  test("passes pointer input through the wrapper and keeps the entire card interactive", () => {
+    const view = renderNotice({ message: "Choose a model first.", onDismiss: () => {} });
+    const card = view.getByRole("alert");
+
+    expect(card.parentElement?.classList.contains("pointer-events-none")).toBe(true);
+    expect(card.classList.contains("pointer-events-auto")).toBe(true);
+  });
+
   for (const { severity, icon, role } of severities) {
     test(`shows the ${severity} notice with its clear icon`, () => {
       const view = renderNotice({

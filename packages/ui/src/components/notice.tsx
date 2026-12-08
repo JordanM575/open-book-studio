@@ -52,11 +52,11 @@ export function Notice({
   const visibleActions = actions.slice(0, 2);
 
   return (
-    <div className="fixed inset-x-0 bottom-6 z-[60] flex justify-center px-4">
+    <div className="pointer-events-none fixed inset-x-0 bottom-6 z-[60] flex justify-center px-4">
       <div
         role={role}
         aria-live={severity === "info" ? "polite" : "assertive"}
-        className="glass-strong flex w-full max-w-[560px] items-start gap-3 rounded-[var(--corner-lg)] py-3 pr-2 pl-4 shadow-[var(--elevation-overlay)]"
+        className="glass-strong pointer-events-auto flex w-full max-w-[560px] items-start gap-3 rounded-[var(--corner-lg)] py-3 pr-2 pl-4 shadow-[var(--elevation-overlay)]"
       >
         <Icon
           size={18}
