@@ -9,10 +9,10 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Word export Contents
 
-- Word adds a Contents heading when **Table of contents** is saved on and a section or title-page
-  Author or Subtitle is saved, or **Title page** is off. The heading lists chapters and back
-  sections in order and appears alone when there are no entries. Format explains how older front
-  matter and the approximate preview affect what appears in Word.
+- Word adds a Contents heading when **Table of contents** is saved on and the book has saved matter.
+  A saved section, a saved title-page Author or Subtitle, or turning off **Title page** qualifies.
+  The heading lists chapters and back sections in order and appears alone when there are no entries.
+  Format explains how older front matter and the approximate preview affect what appears in Word.
 
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.

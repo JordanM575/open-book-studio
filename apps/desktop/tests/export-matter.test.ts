@@ -99,6 +99,9 @@ interface WordParagraph {
 }
 
 function parseWord(xml: string): { "w:p"?: WordParagraph[]; "w:sectPr": unknown } {
+  // The structural validator accepts some literal characters that XML 1.0 forbids.
+  assert(!/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.test(xml),
+    "Word XML contains a forbidden literal character");
   expect(XMLValidator.validate(xml)).toBe(true);
   return new XMLParser({
     ignoreAttributes: false,
@@ -119,6 +122,16 @@ function paragraphText(paragraph: WordParagraph): string {
 }
 
 describe("Word", () => {
+  test("the valid fixture parser rejects forbidden literals anywhere in the document", async () => {
+    const xml = await wordXml(detail(MATTER));
+    const chapterText = "The hall was cold.";
+    expect(xml).toContain(chapterText);
+    for (const literal of ["\u0007", "\uFFFF"]) {
+      const malformed = xml.replace(chapterText, `${chapterText}${literal}`);
+      expect(() => parseWord(malformed)).toThrow("Word XML contains a forbidden literal character");
+    }
+  });
+
   test("the title page is its own centred section, and every section starts a page in order", async () => {
     const zip = unzipSync(new Uint8Array(await buildDocx(detail(MATTER))));
     const document = strFromU8(zip["word/document.xml"] ?? new Uint8Array());
