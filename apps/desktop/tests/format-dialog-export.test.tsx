@@ -513,11 +513,11 @@ describe("format dialog export", () => {
     const mocks = mockWorkspace({ answers: { exportDocx: () => pending } });
     const view = testing.within(document.body);
     await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
-  const heading = view.getByRole("heading", { name: "Exported" });
+  const header = view.getByTestId("workspace-header");
   const launcher = view.getByTestId("export-docx");
   launcher.focus();
   testing.fireEvent.click(launcher);
-  expect(document.activeElement).toBe(heading);
+  expect(document.activeElement).toBe(header);
     await testing.waitFor(() => expect(view.getByTestId("workspace-export-cancel")).toBeTruthy());
     const progress = view.getByTestId("workspace-export-progress");
     const liveStatus = progress.closest('[role="status"]');
@@ -530,7 +530,7 @@ describe("format dialog export", () => {
     expect(typeof attemptId).toBe("string");
   cancel.focus();
     testing.fireEvent.click(cancel);
-  expect(document.activeElement).toBe(heading);
+  expect(document.activeElement).toBe(header);
     await testing.waitFor(() => expect(mocks.exportCancel).toHaveBeenCalledWith({ bookId: BOOK, attemptId }));
     expect(liveStatus?.textContent).toBe("Cancelling…");
     expect(cancel).toHaveProperty("disabled", true);
@@ -542,53 +542,83 @@ describe("format dialog export", () => {
     expect(liveStatus?.textContent).toBe("The export was cancelled before it was published. Nothing was written.");
     expect((view.getByTestId("export-docx") as HTMLButtonElement).disabled).toBe(false);
     expect(view.queryByTestId("workspace-export-cancel")).toBeNull();
-  expect(document.activeElement).toBe(heading);
+  expect(document.activeElement).toBe(header);
   });
 
-for (const [reply, feedback] of [
-  [{ ok: false, error: { code: "IO", message: "Cancellation could not be confirmed." } }, "Cancellation could not be confirmed."],
-  [{ ok: true, data: { status: "too-late" } }, "Cancellation arrived after publication began."]
-] as const) {
-  test(`workspace cancellation replaces pending copy with "${feedback}"`, async () => {
+  for (const [reply, feedback] of [
+    [{ ok: false, error: { code: "IO", message: "Cancellation could not be confirmed." } }, "Cancellation could not be confirmed."],
+    [{ ok: true, data: { status: "too-late" } }, "Cancellation arrived after publication began."]
+  ] as const) {
+    test(`workspace cancellation replaces pending copy with "${feedback}"`, async () => {
+      let finish!: (value: Answer) => void;
+      const pending = new Promise<Answer>((resolve) => { finish = resolve; });
+      mockWorkspace({
+        answers: { exportMarkdown: () => pending },
+        cancel: async () => reply
+      });
+      const view = testing.within(document.body);
+      await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
+      testing.fireEvent.click(view.getByTestId("export-markdown"));
+      const cancel = await view.findByRole("button", { name: "Cancel export" });
+      const liveStatus = view.getByTestId("workspace-export-progress").closest('[role="status"]');
+      testing.fireEvent.click(cancel);
+      await testing.waitFor(() => expect(liveStatus?.textContent).toContain(feedback));
+      expect(liveStatus?.textContent).not.toContain("Cancelling…");
+      expect(view.queryByTestId("workspace-export-progress")).toBeNull();
+
+      const format = view.getByTestId("format-book");
+      format.focus();
+      await testing.act(async () => finish({ ok: true, data: null }));
+      expect(document.activeElement).toBe(format);
+      expect(liveStatus?.textContent).toBe("");
+    });
+  }
+
+  test("workspace export dismissal moves focus before removing a focused cancel control", async () => {
     let finish!: (value: Answer) => void;
     const pending = new Promise<Answer>((resolve) => { finish = resolve; });
-    mockWorkspace({
-      answers: { exportMarkdown: () => pending },
-      cancel: async () => reply
-    });
+    mockWorkspace({ answers: { exportMarkdown: () => pending } });
     const view = testing.within(document.body);
     await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
     testing.fireEvent.click(view.getByTestId("export-markdown"));
     const cancel = await view.findByRole("button", { name: "Cancel export" });
-    const liveStatus = view.getByTestId("workspace-export-progress").closest('[role="status"]');
-    testing.fireEvent.click(cancel);
-    await testing.waitFor(() => expect(liveStatus?.textContent).toContain(feedback));
-    expect(liveStatus?.textContent).not.toContain("Cancelling…");
-    expect(view.queryByTestId("workspace-export-progress")).toBeNull();
+    cancel.focus();
+    expect(document.activeElement).toBe(cancel);
 
-    const format = view.getByTestId("format-book");
-    format.focus();
     await testing.act(async () => finish({ ok: true, data: null }));
-    expect(document.activeElement).toBe(format);
-    expect(liveStatus?.textContent).toBe("");
+    expect(view.queryByTestId("workspace-export-cancel")).toBeNull();
+    expect(document.activeElement).toBe(view.getByTestId("workspace-header"));
   });
-}
 
-test("workspace export dismissal moves focus before removing a focused cancel control", async () => {
-  let finish!: (value: Answer) => void;
-  const pending = new Promise<Answer>((resolve) => { finish = resolve; });
-  mockWorkspace({ answers: { exportMarkdown: () => pending } });
-  const view = testing.within(document.body);
-  await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
-  testing.fireEvent.click(view.getByTestId("export-markdown"));
-  const cancel = await view.findByRole("button", { name: "Cancel export" });
-  cancel.focus();
-  expect(document.activeElement).toBe(cancel);
+  test("an older cancel refusal leaves the next workspace export's progress visible", async () => {
+    let dismissWord!: (value: Answer) => void;
+    let dismissMarkdown!: (value: Answer) => void;
+    let finishOldCancel!: (value: Answer) => void;
+    const word = new Promise<Answer>((resolve) => { dismissWord = resolve; });
+    const markdown = new Promise<Answer>((resolve) => { dismissMarkdown = resolve; });
+    const oldCancel = new Promise<Answer>((resolve) => { finishOldCancel = resolve; });
+    const mocks = mockWorkspace({
+      answers: { exportDocx: () => word, exportMarkdown: () => markdown },
+      cancel: () => oldCancel
+    });
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
+    testing.fireEvent.click(view.getByTestId("export-docx"));
+    testing.fireEvent.click(await view.findByRole("button", { name: "Cancel export" }));
+    await testing.waitFor(() => expect(mocks.exportCancel).toHaveBeenCalledTimes(1));
+    await testing.act(async () => dismissWord({ ok: true, data: null }));
 
-  await testing.act(async () => finish({ ok: true, data: null }));
-  expect(view.queryByTestId("workspace-export-cancel")).toBeNull();
-  expect(document.activeElement).toBe(view.getByRole("heading", { name: "Exported" }));
-});
+    testing.fireEvent.click(view.getByTestId("export-markdown"));
+    const nextProgress = await view.findByText("Exporting Markdown…");
+    const status = nextProgress.closest('[role="status"]');
+    await testing.act(async () => finishOldCancel({
+      ok: false, error: { code: "IO", message: "The old cancellation request was refused." }
+    }));
+    expect(status?.textContent).toBe("Exporting Markdown…");
+    expect(view.getByRole("button", { name: "Cancel export" })).toHaveProperty("disabled", false);
+    await testing.act(async () => dismissMarkdown({ ok: true, data: null }));
+    expect(status?.textContent).toBe("");
+  });
 
   test("the Markdown folder target keeps its own cancel control only", async () => {
     mockWorkspace();

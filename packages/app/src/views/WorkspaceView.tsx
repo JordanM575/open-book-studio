@@ -247,7 +247,7 @@ export function WorkspaceView({
   const exportGeneration = useRef(0);
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
-  const workspaceHeading = useRef<HTMLHeadingElement>(null);
+  const workspaceHeader = useRef<HTMLElement>(null);
   const exportCancelButton = useRef<HTMLButtonElement>(null);
   const formatExportPreflight = useRef<(() => Promise<void>) | null>(null);
   const registerExportPreflight = useCallback((check: () => Promise<void>) => {
@@ -883,7 +883,7 @@ export function WorkspaceView({
   }, [bookId]);
 
   const retainWorkspaceFocus = (control: HTMLButtonElement | null): void => {
-    if (control && document.activeElement === control) workspaceHeading.current?.focus();
+    if (control && document.activeElement === control) workspaceHeader.current?.focus();
   };
 
   /** Saves the open chapter, runs one export and names the written file for a few seconds. */
@@ -961,16 +961,21 @@ export function WorkspaceView({
   const cancelExport = async (): Promise<void> => {
     const attemptId = exportAttemptId.current;
     if (!attemptId || exportCancelling) return;
+    const generation = exportGeneration.current;
+    const current = () => exportAttemptId.current === attemptId && exportGeneration.current === generation &&
+      shownBookId.current === bookId;
     retainWorkspaceFocus(exportCancelButton.current);
     setExportCancelling(true);
     try {
       const reply = await must(window.studio.books.exportCancel({ bookId, attemptId }));
+      if (!current()) return;
       if (reply.status === "too-late") {
         setExportStatus(
           "Cancellation arrived after publication began. The export is finishing; it will report whether the file was published."
         );
       }
     } catch (error) {
+      if (!current()) return;
       // A failed cancel request claims nothing; the export reply settles the real outcome.
       setExportStatus(error instanceof Error ? error.message : String(error));
     }
@@ -1472,13 +1477,18 @@ export function WorkspaceView({
         if (node && historyApi) (node as HTMLElement & { historyApi?: BoundChapterHistoryApi }).historyApi = historyApi;
       }}
     >
-      <header className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 min-[700px]:h-16 min-[700px]:gap-4 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}>
+      <header
+        ref={workspaceHeader}
+        tabIndex={-1}
+        data-testid="workspace-header"
+        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 min-[700px]:h-16 min-[700px]:gap-4 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
+      >
         <div className="flex min-w-0 items-center gap-1.5 min-[700px]:gap-2">
           <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="shrink-0">
             <ChevronLeft size={18} />
           </Button>
           <div className="min-w-0">
-            <h1 ref={workspaceHeading} tabIndex={-1} className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
+            <h1 className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
             <p className="tabular text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)">
               {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
             </p>
