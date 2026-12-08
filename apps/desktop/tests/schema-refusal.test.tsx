@@ -134,7 +134,7 @@ describe("SchemaRefusalDialog", () => {
 
     async function copyAndExpect(result: string) {
       testing.fireEvent.click(copyButton);
-      expect(await dialog.findByText(result)).toBe(status);
+      await testing.waitFor(() => expect(status.textContent).toBe(result));
       expect(dialog.getByRole("status")).toBe(status);
       expect(document.activeElement).toBe(copyButton);
     }
@@ -149,6 +149,50 @@ describe("SchemaRefusalDialog", () => {
     await copyAndExpect(copied);
     expect(dialog.queryByText(failed)).toBeNull();
     expect(writeText.mock.calls).toEqual([[preview], [preview], [preview]]);
+  });
+
+  test("announces the same copy result again after a retry", async () => {
+    const retry = Promise.withResolvers<void>();
+    mockStudio().mockResolvedValueOnce(undefined).mockReturnValueOnce(retry.promise);
+    renderDialog();
+    const dialog = testing.within(testing.within(document.body).getByRole("dialog"));
+    await dialog.findByTestId("schema-refusal-summary");
+    const copyButton = dialog.getByRole("button", { name: "Copy summary" });
+    const status = dialog.getByRole("status");
+
+    copyButton.focus();
+    testing.fireEvent.click(copyButton);
+    await testing.waitFor(() => expect(status.textContent).toBe("Copied."));
+    const originalAnnouncement = status.firstChild;
+    testing.fireEvent.click(copyButton);
+    expect(status.textContent).toBe("");
+    await testing.act(async () => retry.resolve());
+
+    expect(dialog.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("Copied.");
+    expect(status.firstChild).not.toBe(originalAnnouncement);
+    expect(document.activeElement).toBe(copyButton);
+  });
+
+  test("keeps the latest copy result when an older attempt fails", async () => {
+    const older = Promise.withResolvers<void>();
+    const latest = Promise.withResolvers<void>();
+    mockStudio().mockReturnValueOnce(older.promise).mockReturnValueOnce(latest.promise);
+    renderDialog();
+    const dialog = testing.within(testing.within(document.body).getByRole("dialog"));
+    await dialog.findByTestId("schema-refusal-summary");
+    const copyButton = dialog.getByRole("button", { name: "Copy summary" });
+    const status = dialog.getByRole("status");
+
+    copyButton.focus();
+    testing.fireEvent.click(copyButton);
+    testing.fireEvent.click(copyButton);
+    await testing.act(async () => latest.resolve());
+    expect(status.textContent).toBe("Copied.");
+    await testing.act(async () => older.reject(new DOMException("Clipboard write denied", "NotAllowedError")));
+
+    expect(status.textContent).toBe("Copied.");
+    expect(document.activeElement).toBe(copyButton);
   });
 
   test("back returns without writing anything", () => {

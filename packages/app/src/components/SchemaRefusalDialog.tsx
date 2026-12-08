@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { BuildMetadata } from "@ai-book-studio/core/build";
 import { Button } from "@ai-book-studio/ui/button";
 import { Dialog, DialogContent } from "@ai-book-studio/ui/dialog";
@@ -18,7 +18,8 @@ interface Props {
  */
 export function SchemaRefusalDialog({ detectedSchema, onBack }: Props) {
   const [build, setBuild] = useState<BuildMetadata | null>(null);
-  const [copyResult, setCopyResult] = useState("");
+  const [copyResult, setCopyResult] = useState<{ attempt: number; message: string } | null>(null);
+  const copyAttempt = useRef(0);
 
   useEffect(() => {
     let alive = true;
@@ -39,12 +40,15 @@ export function SchemaRefusalDialog({ detectedSchema, onBack }: Props) {
 
   const copy = async () => {
     if (!summary) return;
+    const attempt = ++copyAttempt.current;
+    setCopyResult(null);
+    let message = "Copied.";
     try {
       await navigator.clipboard.writeText(summary);
-      setCopyResult("Copied.");
     } catch {
-      setCopyResult("Copy failed. Select the summary text manually.");
+      message = "Copy failed. Select the summary text manually.";
     }
+    if (copyAttempt.current === attempt) setCopyResult({ attempt, message });
   };
 
   const mismatch =
@@ -91,7 +95,7 @@ export function SchemaRefusalDialog({ detectedSchema, onBack }: Props) {
           )}
         </div>
         <p role="status" aria-live="polite" aria-atomic="true" className={copyResult ? "mt-3" : undefined}>
-          {copyResult}
+          {copyResult && <span key={copyResult.attempt}>{copyResult.message}</span>}
         </p>
       </DialogContent>
     </Dialog>
