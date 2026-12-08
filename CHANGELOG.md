@@ -8,6 +8,7 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Workspace export controls
+- Make workspace export progress and cancellation feedback readable by assistive navigation from the first render, with one live announcement for each stage that stays on screen.
 - Announce Word and Markdown export progress, cancelling, and the full cancellation outcome through one persistent workspace status.
 - Check that the built tablet workspace keeps the book title and count visible within the header without horizontal overflow.
 - Let workspace controls wrap below the book title, counts and save status at tablet widths and high zoom so they stay clear of export feedback.

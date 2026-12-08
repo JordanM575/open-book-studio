@@ -887,6 +887,8 @@ export function WorkspaceView({
     ? (exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`)
     : null;
   const visibleExportStatus = exportStatus ?? exportProgress;
+  const announcedExportStatus = exportAnnouncement === visibleExportStatus ? exportAnnouncement : null;
+  const exportStatusTestId = exportStatus ? "workspace-export-note" : "workspace-export-progress";
   useEffect(() => {
     setExportAnnouncement(null);
     if (!visibleExportStatus) return;
@@ -1718,10 +1720,14 @@ export function WorkspaceView({
       ) : null}
 
       <div className={`flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-3 min-[700px]:px-4 ${exporting || exportStatus ? "mb-3" : ""}`}>
-        <div aria-hidden="true" className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
-          {visibleExportStatus ? (
-            <p data-testid={exportStatus ? "workspace-export-note" : "workspace-export-progress"}>{visibleExportStatus}</p>
+        <div className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
+          {visibleExportStatus && !announcedExportStatus ? (
+            <p data-testid={exportStatusTestId}>{visibleExportStatus}</p>
           ) : null}
+          <div role="status" aria-live="polite" aria-atomic="true" className={announcedExportStatus ? undefined : "sr-only"} data-testid="workspace-export-announcement">
+            {/* Keep the live text mounted. When it speaks, it takes the original text's place. */}
+            <p data-testid={announcedExportStatus ? exportStatusTestId : undefined}>{announcedExportStatus ?? "\u200B"}</p>
+          </div>
         </div>
         {exporting && exportAttemptActive ? (
           <Button
@@ -1734,11 +1740,6 @@ export function WorkspaceView({
             Cancel export
           </Button>
         ) : null}
-      </div>
-
-      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-testid="workspace-export-announcement">
-        {/* Keep a text node in the accessibility tree between announcements. */}
-        <p>{(exportAnnouncement === visibleExportStatus && exportAnnouncement) || "\u200B"}</p>
       </div>
 
       <main className="relative flex min-h-0 flex-1 gap-3 px-3 pb-3 min-[700px]:gap-4 min-[700px]:px-4 min-[700px]:pb-4">
