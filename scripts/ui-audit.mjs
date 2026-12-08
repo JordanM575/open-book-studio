@@ -235,12 +235,15 @@ const readingSpeed = await page
     if (!usable) return { status: "unusable" };
     if (width < minimum || height < minimum) return { status: "undersized", width, height, minimum };
 
-    // Sample just inside the corners of the required target as well as its center.
-    const inset = minimum / 2 - 1;
-    const cornersHit = [x - inset, x + inset].every((px) =>
-      [y - inset, y + inset].every((py) => hits(px, py))
-    );
-    return cornersHit ? { status: "usable", width, height } : { status: "unusable" };
+    // Probe the center of each 1 CSS px cell in the centered minimum square.
+    const firstX = x - (minimum - 1) / 2;
+    const firstY = y - (minimum - 1) / 2;
+    for (let row = 0; row < minimum; row++) {
+      for (let column = 0; column < minimum; column++) {
+        if (!hits(firstX + column, firstY + row)) return { status: "unusable" };
+      }
+    }
+    return { status: "usable", width, height, minimum };
   }, undefined, { timeout: waitTimeout })
   .catch((error) => {
     if (error instanceof playwright.errors.TimeoutError) return null;
@@ -256,7 +259,7 @@ if (!readingSpeed) {
   if (readingSpeed.status === "undersized") {
     problem("ambient", `Reading speed target is ${size}, below ${minimum}px`);
   } else {
-    notes.push(`Reading speed target is ${size}`);
+    notes.push(`Reading speed target is ${size} (centered ${minimum}px square sampled every 1 CSS px)`);
   }
 }
 
