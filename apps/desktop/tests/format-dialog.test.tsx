@@ -218,15 +218,37 @@ describe("format dialog contract", () => {
     expect(view.queryByText(/Only DOCX can be exported today/)).toBeNull();
     expect((view.getByRole("radio", { name: "DOCX" }) as HTMLInputElement).checked).toBe(true);
     expect(view.getByTestId("format-export").textContent).toBe("Export Word document");
+    const wordNote = view.getByTestId("format-target-note").textContent;
+    expect(wordNote).toContain("If there are no entries, only the heading appears.");
+    expect(wordNote).toContain("Word leaves out Contents even if the preview shows it.");
 
     testing.fireEvent.click(view.getByRole("radio", { name: "EPUB" }));
     expect((view.getByRole("radio", { name: "EPUB" }) as HTMLInputElement).checked).toBe(true);
     expect(view.getByTestId("format-export").textContent).toBe("Export EPUB");
     expect(view.getByTestId("format-target-note").textContent).toContain("E-readers may change the font and size");
+    testing.fireEvent.click(view.getByRole("radio", { name: "Markdown folder" }));
+    expect(view.getByTestId("format-target-note").textContent).toContain("A folder of Markdown files in book order");
+    testing.fireEvent.click(view.getByRole("radio", { name: "DOCX" }));
+    expect(view.getByTestId("format-target-note").textContent).toBe(wordNote);
     expect(view.getByTestId("format-disclosure").textContent).toContain(
       "nothing claims Kindle or publisher acceptance"
     );
     expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  test("switching targets keeps the checked table of contents setting", async () => {
+    mockWorkspace();
+    const view = await openFormat();
+    const checkbox = () => view.getByRole("checkbox", { name: "Table of contents" }) as HTMLInputElement;
+    expect(checkbox().checked).toBe(false);
+    testing.fireEvent.click(checkbox());
+    await testing.waitFor(() => expect(checkbox().checked).toBe(true));
+    testing.fireEvent.click(view.getByRole("radio", { name: "Markdown folder" }));
+    testing.fireEvent.click(view.getByRole("radio", { name: "EPUB" }));
+    expect(checkbox().checked).toBe(true);
+    testing.fireEvent.click(view.getByRole("radio", { name: "DOCX" }));
+    expect(checkbox().checked).toBe(true);
+    expect(view.getByTestId("format-preview").textContent).toContain("Contents");
   });
 
   test("rendered options match the saved schema enums", async () => {

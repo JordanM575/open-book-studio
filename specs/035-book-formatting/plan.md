@@ -88,6 +88,14 @@ The D-108 renderers now exist: `manuscript-html.ts` and `pdf.ts`
 behind `exportManuscriptPdf` and `exportManuscriptEpub` in `export.ts`. They read the same saved
 `BookDetail` and the same collected illustrations as DOCX; no export-model package was added.
 
+For Word Contents (D-169), use the saved manuscript switch and effective matter from
+`exportPlan` on the same frozen detail as the rest of the document. Insert the heading after emitted
+title and front matter. Reuse Word's page-start behavior and chapter heading typography. List chapter
+and back-section labels as separate, unindented body-font paragraphs. Apply the shared XML text
+sanitizer and plain-label whitespace normalization to the generated runs. The target note explains
+the saved-matter gate and the legacy-only preview discrepancy. The single-file Markdown Contents
+contract remains open pending a decision on rendered isolation or a disclosed source projection.
+
 ### Chapter heading projection (D-209)
 
 Add one chapter-only projection in `apps/desktop/src/main/manuscript-html.ts`. Both it and the
