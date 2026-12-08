@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, type LucideIcon } from "lucide-react";
 import type {
   BookDetail,
@@ -160,11 +160,12 @@ function readIssueCopy(issues: BookDetail["chapterReadIssues"]): string {
   return `${issues.length} chapter files were skipped (${names.join(", ")}). The rest of the book is unchanged.`;
 }
 
-function revealMoreAction(event: FocusEvent<HTMLDivElement>) {
-  const button = event.target;
-  if (!(button instanceof HTMLButtonElement) || !button.matches(":focus-visible")) return;
+function revealMoreAction(dialog: HTMLDivElement) {
+  const { ownerDocument } = dialog;
+  const button = ownerDocument.activeElement;
+  if (!ownerDocument.hasFocus() || !(button instanceof HTMLButtonElement) || !button.matches(":focus-visible")) return;
   const scrollport = button.closest<HTMLElement>(".thin-scroll");
-  if (!scrollport || !event.currentTarget.contains(scrollport) || scrollport.scrollHeight <= scrollport.clientHeight) return;
+  if (!scrollport || !dialog.contains(scrollport) || scrollport.scrollHeight <= scrollport.clientHeight) return;
 
   // Radix wraps focus with preventScroll. Move only the dialog body, allowing room for the outline.
   const { top, bottom } = button.getBoundingClientRect();
@@ -177,6 +178,23 @@ function revealMoreAction(event: FocusEvent<HTMLDivElement>) {
   } else if (bottom + outset > visibleBottom) {
     scrollport.scrollBy({ top: bottom + outset - visibleBottom, behavior: "instant" });
   }
+}
+
+function observeMoreActionList(dialog: HTMLDivElement | null) {
+  const scrollport = dialog?.querySelector<HTMLElement>(":scope > .thin-scroll");
+  if (!dialog || !scrollport || typeof ResizeObserver === "undefined") return;
+
+  // The first notification can arrive without a size change. Leave wheel scrolling alone until the list resizes.
+  let { clientWidth: width, clientHeight: height } = scrollport;
+  const observer = new ResizeObserver(() => {
+    const { clientWidth, clientHeight } = scrollport;
+    if (width === clientWidth && height === clientHeight) return;
+    width = clientWidth;
+    height = clientHeight;
+    revealMoreAction(dialog);
+  });
+  observer.observe(scrollport);
+  return () => observer.disconnect();
 }
 
 export function WorkspaceView({
@@ -2063,7 +2081,8 @@ export function WorkspaceView({
             "[&>.thin-scroll]:mt-[min(var(--more-block-space),var(--space-5))] [&>.thin-scroll]:py-[var(--space-1)]",
             "[&_[data-slot=dialog-description]]:sr-only"
           ].join(" ")}
-          onFocus={revealMoreAction}
+          ref={observeMoreActionList}
+          onFocus={(event) => revealMoreAction(event.currentTarget)}
         >
           {/* These buttons fill the scroll viewport, so keep their focus outlines inside the buttons. */}
           <div className="grid grid-cols-1 gap-1 [&>button]:h-auto [&>button]:min-h-[var(--touch-target)] [&>button]:py-[var(--space-1)] [&>button]:text-left [&>button]:whitespace-normal [&>button]:wrap-anywhere [&>button:focus-visible]:-outline-offset-4">

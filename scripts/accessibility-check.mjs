@@ -235,7 +235,36 @@ async function checkCompactMoreFocus(page) {
   await close.click({ trial: true });
 
   await page.keyboard.press("Shift+Tab");
-  const landing = await dialog.getByRole("button", { name: "Back to library" }).evaluate((button) => {
+  const last = await dialog.getByRole("button", { name: "Back to library", exact: true }).elementHandle();
+  const landing = await measureMoreAction(last);
+  assert(landing.focused && landing.outlined && landing.contained && landing.labelVisible && landing.hits.every(Boolean) && landing.scrollTop > 0,
+    `Reverse wrap should reveal Back to library immediately at ${width} × ${height}, got ${JSON.stringify(landing)}`);
+
+  if (width === 204 && height === 242) {
+    const outsideScroll = () => page.evaluate(() => [scrollX, scrollY,
+      ...Array.from(document.querySelectorAll('[data-testid="workspace-view"] .thin-scroll'),
+        (node) => [node.scrollLeft, node.scrollTop])]);
+    const before = await outsideScroll();
+    for (const resizedHeight of [134, height]) {
+      await page.setViewportSize({ width, height: resizedHeight });
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const resized = await measureMoreAction(last);
+      assert(resized.focused && resized.outlined && resized.contained && resized.labelVisible && resized.hits.every(Boolean),
+        `Already-open More should keep Back to library visible at ${width} × ${resizedHeight}, got ${JSON.stringify(resized)}`);
+      assert.deepEqual(await outsideScroll(), before, "Resizing More should preserve surrounding scroll positions");
+    }
+    console.log("[a11y] already-open More retains visible focus while shrinking and enlarging");
+  }
+  await last.dispose();
+  await page.keyboard.press("Tab");
+  await close.waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="mobile-more"]:focus-visible').waitFor();
+  console.log(`[a11y] compact More focus wraps in both directions and returns on Escape at ${width} × ${height}`);
+}
+
+function measureMoreAction(target) {
+  return target.evaluate((button) => {
     const scrollport = button.closest(".thin-scroll");
     const { top, bottom, left, right } = button.getBoundingClientRect();
     const port = scrollport.getBoundingClientRect();
@@ -250,7 +279,7 @@ async function checkCompactMoreFocus(page) {
     if (label) range.selectNodeContents(label);
     const lines = [...range.getClientRects()];
     return {
-      focused: document.activeElement === button && button.matches(":focus-visible"),
+      focused: document.hasFocus() && document.activeElement === button && button.matches(":focus-visible"),
       outlined: outlineStyle !== "none" && Number.parseFloat(outlineWidth) > 0,
       scrollTop: scrollport.scrollTop,
       scrollportHeight: scrollport.clientHeight,
@@ -259,17 +288,10 @@ async function checkCompactMoreFocus(page) {
       labelVisible: lines.length > 0 && lines.every((line) =>
         line.top >= clipTop - 0.5 && line.bottom <= clipBottom + 0.5 &&
         line.left >= clipLeft - 0.5 && line.right <= clipRight + 0.5),
-      hit: button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))
+      hits: [[0.5, 0.5], [0.05, 0.5], [0.95, 0.5], [0.5, 0.12], [0.5, 0.88]].map(([x, y]) =>
+        button.contains(document.elementFromPoint(left + (right - left) * x, top + (bottom - top) * y)))
     };
   });
-  assert(landing.focused && landing.outlined && landing.contained && landing.labelVisible && landing.hit && landing.scrollTop > 0,
-    `Reverse wrap should reveal Back to library immediately at ${width} × ${height}, got ${JSON.stringify(landing)}`);
-
-  await page.keyboard.press("Tab");
-  await close.waitFor();
-  await page.keyboard.press("Escape");
-  await page.locator('[data-testid="mobile-more"]:focus-visible').waitFor();
-  console.log(`[a11y] compact More focus wraps in both directions and returns on Escape at ${width} × ${height}`);
 }
 
 async function walkSize(browser, port, size, runDir) {
@@ -311,6 +333,7 @@ async function walkSize(browser, port, size, runDir) {
         { width: 393, height: 700 },
         // CSS viewports at maximum View menu zoom with the minimum and a taller desktop window.
         { width: 204, height: 134 },
+        { width: 204, height: 240 },
         { width: 204, height: 242 }
       ]) {
         await page.setViewportSize(compact);

@@ -14,6 +14,7 @@ Update the `Unreleased` section before every commit.
 ### Compact More keyboard navigation
 - Reveal the focused action in the compact workspace More dialog when keyboard navigation wraps to it. Keep the actions readable and reachable at high desktop zoom (002 FR-070, SC-014).
 - Size the More action list from the available width and height so labels and focus stay visible as a zoomed window is resized. Check the 204 × 242 CSS viewport in the built accessibility runner (012 T016).
+- Keep the currently focused action visible when the window resizes with More open (002 FR-070, SC-014).
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)
 - Close Spec 003 T014 on evidence with no source or behavior change: chapter text survives the documented newline normalisation exactly across verse blanks, leading spaces, CRLF/CR, a `---` line and a combined case, pinned in `apps/desktop/tests/legacy-import.test.ts` against hand-written literals read back from the chapter files on disk, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Trailing spaces and tabs stay unpinned outside the letter.
 ### Legacy import missing-draft chapter (003 T017, closed on evidence)
