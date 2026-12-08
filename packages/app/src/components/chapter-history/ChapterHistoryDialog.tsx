@@ -752,6 +752,7 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
                 aria-disabled={keepRefreshFocus || undefined}
                 tabIndex={keepRefreshFocus ? -1 : undefined}
                 className="aria-disabled:opacity-40"
+                onBlur={() => setListLoad((load) => load === "focused-refresh" ? "loading" : load)}
                 onClick={() => { if (!listPending && !capturePending) void refresh(true); }}>Refresh history</Button>
             </div>
             <p role="status">{listPending ? "Loading history…" : listing ? `${listing.records.length} records · ${listing.records.reduce((sum, item) => sum + item.size, 0)} bytes in available records · ${listing.issues.length} unavailable` : "History has not loaded."}</p>

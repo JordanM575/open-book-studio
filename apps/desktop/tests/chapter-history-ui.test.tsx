@@ -627,12 +627,24 @@ describe("isolated saved chapter history UI", () => {
     host.click("Refresh history");
     expect(list).toHaveBeenCalledTimes(2);
     const later = choice === "keep Refresh focus" ? refresh : host.view.getByLabelText("Snapshot label");
-    later.focus();
+    await settle(() => later.focus());
+    expect(document.activeElement).toBe(later);
+    expect(host.view.getByText("Loading history…")).toBeDefined();
+    if (later !== refresh) {
+      expect(refresh.disabled).toBe(true);
+      expect(refresh.getAttribute("aria-disabled")).toBeNull();
+      host.click("Refresh history");
+      expect(list).toHaveBeenCalledTimes(2);
+    }
     await settle(() => refreshed.resolve(listing()));
     expect(document.activeElement).toBe(later);
     expect(onBlur).toHaveBeenCalledTimes(choice === "keep Refresh focus" ? 0 : 1);
+    expect(refresh.disabled).toBe(false);
     expect(refresh.getAttribute("aria-disabled")).toBeNull();
     expect(refresh.tabIndex).toBe(0);
+    expect(list).toHaveBeenCalledTimes(2);
+    await settle(() => host.click("Refresh history"));
+    expect(list).toHaveBeenCalledTimes(3);
     expect(remove).toHaveBeenCalledTimes(1);
   });
 
