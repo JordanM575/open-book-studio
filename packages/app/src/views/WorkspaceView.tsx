@@ -250,11 +250,13 @@ export function WorkspaceView({
     announcement: string;
     keepVisible: boolean;
   }) | null>(null);
-  const [exportAnnouncement, setExportAnnouncement] = useState("");
+  const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
   const exportReceiptRef = useRef<HTMLElement>(null);
   const exportGeneration = useRef(0);
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
+  const workspaceHeader = useRef<HTMLElement>(null);
+  const exportCancelButton = useRef<HTMLButtonElement>(null);
   const formatExportPreflight = useRef<(() => Promise<void>) | null>(null);
   const registerExportPreflight = useCallback((check: () => Promise<void>) => {
     formatExportPreflight.current = check;
@@ -888,12 +890,43 @@ export function WorkspaceView({
     };
   }, [bookId]);
 
-  /** Saves the open chapter, runs one export and names the written file for a few seconds. */
+  const exportProgress = exporting && exportingTarget
+    ? (exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`)
+    : null;
+  const activeExportNote = exportNote?.bookId === bookId ? exportNote : null;
+  const visibleExportStatus = !activeExportNote && detail?.book.id === bookId ? exportStatus ?? exportProgress : null;
+  const announcedExportStatus = exportAnnouncement === visibleExportStatus ? exportAnnouncement : null;
+  const announcedCompletion = exportAnnouncement === activeExportNote?.announcement ? exportAnnouncement : null;
+  const exportStatusTestId = exportStatus ? "workspace-export-note" : "workspace-export-progress";
+  useEffect(() => {
+    setExportAnnouncement(null);
+    const announcement = activeExportNote?.announcement ?? visibleExportStatus;
+    if (!announcement) return;
+    const generation = exportGeneration.current;
+    // Let the controls and focus settle before updating the persistent live text.
+    const timer = window.setTimeout(() => {
+      if (exportGeneration.current === generation && shownBookId.current === bookId) {
+        setExportAnnouncement(announcement);
+      }
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [activeExportNote, bookId, visibleExportStatus]);
+
+  const retainWorkspaceFocus = (control: HTMLButtonElement | null): void => {
+    const header = workspaceHeader.current;
+    if (!header || !control || document.activeElement !== control) return;
+    header.focus({ preventScroll: true });
+    header.scrollIntoView({ block: "start", inline: "start", behavior: "instant" });
+  };
+
+  /** Saves the open chapter, runs one export and shows the confirmed receipt. */
   const runExport = async (
     target: string,
-    request: (attemptId: string) => Promise<Result<ManuscriptExportOutcome | null>>
+    request: (attemptId: string) => Promise<Result<ManuscriptExportOutcome | null>>,
+    launcher: HTMLButtonElement | null
   ): Promise<void> => {
     if (exportPending.current || detail?.book.id !== bookId) return;
+    retainWorkspaceFocus(launcher);
     const generation = ++exportGeneration.current;
     const originId = bookId;
     const current = () => exportGeneration.current === generation && shownBookId.current === originId;
@@ -905,8 +938,9 @@ export function WorkspaceView({
     setExportingTarget(target);
     setExportAttemptActive(false);
     setExportCancelling(false);
-    setExportStatus(`Exporting ${target}…`);
+    setExportStatus(null);
     setExportNote(null);
+    setExportAnnouncement(null);
     window.clearTimeout(exportNoteTimer.current);
     try {
       // An export reads the saved files, so a chapter whose latest text did not save would leave the
@@ -954,6 +988,7 @@ export function WorkspaceView({
       }
     } finally {
       if (current()) {
+        retainWorkspaceFocus(exportCancelButton.current);
         exportPending.current = false;
         exportAttemptId.current = null;
         setExporting(false);
@@ -968,22 +1003,30 @@ export function WorkspaceView({
   const cancelExport = async (): Promise<void> => {
     const attemptId = exportAttemptId.current;
     if (!attemptId || exportCancelling) return;
+    const generation = exportGeneration.current;
+    const current = () => exportAttemptId.current === attemptId && exportGeneration.current === generation &&
+      shownBookId.current === bookId;
+    retainWorkspaceFocus(exportCancelButton.current);
     setExportCancelling(true);
     try {
       const reply = await must(window.studio.books.exportCancel({ bookId, attemptId }));
+      if (!current()) return;
       if (reply.status === "too-late") {
         setExportStatus(
           "Cancellation arrived after publication began. The export is finishing; it will report whether the file was published."
         );
       }
     } catch (error) {
+      if (!current()) return;
       // A failed cancel request claims nothing; the export reply settles the real outcome.
       setExportStatus(error instanceof Error ? error.message : String(error));
     }
   };
 
-  const exportDocx = (): Promise<void> => runExport("Word document", (attemptId) => window.studio.books.exportDocx(bookId, attemptId));
-  const exportMarkdown = (): Promise<void> => runExport("Markdown", (attemptId) => window.studio.books.exportMarkdown(bookId, attemptId));
+  const exportDocx = (launcher: HTMLButtonElement | null = null): Promise<void> =>
+    runExport("Word document", (attemptId) => window.studio.books.exportDocx(bookId, attemptId), launcher);
+  const exportMarkdown = (launcher: HTMLButtonElement | null = null): Promise<void> =>
+    runExport("Markdown", (attemptId) => window.studio.books.exportMarkdown(bookId, attemptId), launcher);
 
   const saveFormatSettings = ({ patch, from }: FormatChange): Promise<void> => {
     // The book the author changed the setting in, which the save belongs to even if the workspace has
@@ -1463,16 +1506,6 @@ export function WorkspaceView({
 
   const displayedReportLifetime = reportLifetime.current;
   const wordTotal = detail?.chapters.reduce((total, chapter) => total + chapter.wordCount, 0) ?? 0;
-  const activeExportNote = exportNote?.bookId === bookId ? exportNote : null;
-  useEffect(() => {
-    setExportAnnouncement("");
-    if (!activeExportNote) return;
-    // Let the toolbar and focus updates settle before sending a single completion announcement.
-    const timer = window.setTimeout(() => {
-      setExportAnnouncement(activeExportNote.announcement);
-    }, 200);
-    return () => window.clearTimeout(timer);
-  }, [activeExportNote]);
   const conflict = status.kind === "conflict" ? status.conflict : null;
   const incompleteCharacter = status.kind === "error" && status.message === INCOMPLETE_CHAPTER_CHARACTER;
 
@@ -1486,8 +1519,13 @@ export function WorkspaceView({
         if (node && historyApi) (node as HTMLElement & { historyApi?: BoundChapterHistoryApi }).historyApi = historyApi;
       }}
     >
-      <header className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 min-[700px]:h-16 min-[700px]:gap-4 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}>
-        <div className="flex min-w-0 items-center gap-1.5 min-[700px]:gap-2">
+      <header
+        ref={workspaceHeader}
+        tabIndex={-1}
+        data-testid="workspace-header"
+        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-2 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
+      >
+        <div className="flex min-w-0 items-center gap-1.5 min-[700px]:min-w-44 min-[700px]:flex-1 min-[700px]:gap-2">
           <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="shrink-0">
             <ChevronLeft size={18} />
           </Button>
@@ -1499,9 +1537,9 @@ export function WorkspaceView({
           </div>
         </div>
 
-        <div className="titlebar-no-drag flex shrink-0 items-center gap-2">
+        <div className="titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[1000px]:contents">
           <span
-            className="flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
+            className="titlebar-no-drag flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"
             aria-label={statusLabel(status)}
             title={status.kind === "error" ? statusLabel(status) : undefined}
@@ -1531,7 +1569,7 @@ export function WorkspaceView({
             ) : null}
           </span>
 
-          <div className="hidden items-center gap-2 min-[700px]:flex">
+          <div className="titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[1000px]:basis-full">
             <Button
               variant="ghost"
               size="icon"
@@ -1584,33 +1622,6 @@ export function WorkspaceView({
                 <History size={16} aria-hidden />
               </Button>
             ) : null}
-            {exporting && exportingTarget ? (
-              <div
-                className="flex items-center gap-2 text-(length:--text-caption-size) text-muted-foreground"
-                role="status"
-                data-testid="workspace-export-progress"
-              >
-                <span>{exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`}</span>
-                {exportAttemptActive ? (
-                  <Button
-                    data-testid="workspace-export-cancel"
-                    disabled={exportCancelling}
-                    onClick={() => void cancelExport()}
-                  >
-                    Cancel export
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-            {exportStatus ? (
-              <p
-                className="max-w-sm break-words text-(length:--text-caption-size) text-muted-foreground"
-                role="status"
-                data-testid="workspace-export-note"
-              >
-                {exportStatus}
-              </p>
-            ) : null}
             <Button
               variant="ghost"
               size="icon"
@@ -1624,7 +1635,7 @@ export function WorkspaceView({
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => void exportDocx()}
+              onClick={(event) => void exportDocx(event.currentTarget)}
               aria-label="Export Word document"
               title="Export Word document"
               data-testid="export-docx"
@@ -1635,7 +1646,7 @@ export function WorkspaceView({
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => void exportMarkdown()}
+              onClick={(event) => void exportMarkdown(event.currentTarget)}
               aria-label="Export Markdown"
               title="Export Markdown"
               data-testid="export-markdown"
@@ -1694,9 +1705,29 @@ export function WorkspaceView({
         </div>
       </header>
 
-      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {/* Keep the text node in the accessibility tree between announcements. */}
-        <p className="whitespace-break-spaces">{exportAnnouncement || "\u200B"}</p>
+      <div className={`flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-3 min-[700px]:px-4 ${exporting || exportStatus ? "mb-3" : ""}`}>
+        <div className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
+          {visibleExportStatus && !announcedExportStatus ? (
+            <p data-testid={exportStatusTestId}>{visibleExportStatus}</p>
+          ) : null}
+          <div role="status" aria-live="polite" aria-atomic="true" className={announcedExportStatus ? undefined : "sr-only"} data-testid="workspace-export-announcement">
+            {/* Keep the live text mounted. Announced progress replaces its first-render text. */}
+            <p className="whitespace-break-spaces" data-testid={announcedExportStatus ? exportStatusTestId : undefined}>
+              {announcedExportStatus ?? announcedCompletion ?? "\u200B"}
+            </p>
+          </div>
+        </div>
+        {exporting && exportAttemptActive ? (
+          <Button
+            ref={exportCancelButton}
+            className="focus-visible:-outline-offset-2 max-[699px]:h-11"
+            data-testid="workspace-export-cancel"
+            disabled={exportCancelling}
+            onClick={() => void cancelExport()}
+          >
+            Cancel export
+          </Button>
+        ) : null}
       </div>
 
       {activeExportNote ? (

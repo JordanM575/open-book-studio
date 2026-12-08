@@ -8,8 +8,18 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Workspace export receipt
+- Hand off workspace export progress and cancellation to the confirmed receipt through the same live status. Keep the full destination readable in the receipt while announcing a brief completion for long paths.
 - Announce successful exports with very long destinations and keep the exact destination in a named receipt for keyboard reading. Show filenames using the host’s path separators.
 - Show the saved Word and Markdown export receipt below the workspace header at compact and desktop widths. The filename, full destination, saved-source explanation and warnings wrap within the workspace, leaving the toolbar controls reachable. Keep the completion announcement available to screen readers and preserve spaces in the destination path (035 FR-020/T017, 002 FR-070).
+### Workspace export controls
+- Make workspace export progress and cancellation feedback readable by assistive navigation from the first render, with one live announcement for each stage that stays on screen.
+- Announce Word and Markdown export progress, cancelling, and the full cancellation outcome through one persistent workspace status.
+- Check that the built tablet workspace keeps the book title and count visible within the header without horizontal overflow.
+- Let workspace controls wrap below the book title, counts and save status at tablet widths and high zoom so they stay clear of export feedback.
+- Keep Word and Markdown export progress, Cancel export, and cancellation feedback visible and keyboard-reachable in compact and wide workspaces (035 FR-019/T017, 002 FR-070).
+- Keep keyboard focus in the workspace when an export control disables or disappears, and announce the cancellation response as soon as it arrives.
+- Keep export focus visible at tablet widths and high zoom. Ignore cancellation replies after the attempt has finished so a newer export keeps its own progress.
+- Draw the Cancel export focus outline inside its button and bring cancellation feedback into view when the workspace is horizontally scrolled.
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)
