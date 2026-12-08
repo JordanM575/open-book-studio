@@ -219,6 +219,25 @@ if (ambientInput === 0) {
   notes.push("the minimal mode can be talked to");
 }
 
+const readingSpeed = await page.evaluate(() => {
+  const input = document.querySelector('input[type="range"][data-testid="ambient-reading-speed"]');
+  if (!input) return null;
+  const { width, height } = input.getBoundingClientRect();
+  const minimum = matchMedia("(max-width: 999px), (pointer: coarse)").matches ? 44 : 24;
+  return { width, height, minimum };
+});
+if (!readingSpeed) {
+  problem("ambient", "Read-aloud options has no native Reading speed slider");
+} else {
+  const { width, height, minimum } = readingSpeed;
+  const size = `${width.toFixed(2)}×${height.toFixed(2)}px`;
+  if (width < minimum || height < minimum) {
+    problem("ambient", `Reading speed target is ${size}, below ${minimum}px`);
+  } else {
+    notes.push(`Reading speed target is ${size}`);
+  }
+}
+
 // Accessibility: the things a keyboard or a screen reader needs, which look fine to the eye.
 const a11y = await page.evaluate(() => {
   const visible = (el) => el.offsetParent !== null || el.getClientRects().length > 0;
