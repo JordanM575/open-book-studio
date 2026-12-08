@@ -1585,16 +1585,6 @@ export function WorkspaceView({
                 {exportStatus}
               </p>
             ) : null}
-            {exportNote?.bookId === bookId ? (
-              <div className="max-w-sm break-words text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="workspace-export-details">
-                <p>{exportNote.message}</p>
-                <p>{exportNote.target} · Saved version captured when export began · {exportNote.path}</p>
-                <p>Saved data collected for this export. Changes made while collecting can mix observations, and edits after collection are not included.</p>
-                {exportNote.warnings.length > 0 ? <ul aria-label="Export warnings" className="list-disc pl-4">
-                  {[...new Set(exportNote.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
-                </ul> : null}
-              </div>
-            ) : null}
             <Button
               variant="ghost"
               size="icon"
@@ -1677,6 +1667,22 @@ export function WorkspaceView({
           </div>
         </div>
       </header>
+
+      {exportNote?.bookId === bookId ? (
+        <div
+          className="thin-scroll mx-3 mb-3 max-h-[40%] shrink-0 overflow-y-auto rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 wrap-anywhere text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground min-[700px]:mx-4"
+          role="status"
+          data-testid="workspace-export-details"
+        >
+          <p className="font-medium text-foreground">{exportNote.message}</p>
+          <p>{exportNote.target} · Saved version captured when export began · {exportNote.path}</p>
+          <p>Saved data collected for this export. Changes made while collecting can mix observations, and edits after collection are not included.</p>
+          {exportNote.warnings.length > 0 ? <ul aria-label="Export warnings" className="list-disc pl-4">
+            {[...new Set(exportNote.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
+          </ul> : null}
+        </div>
+      ) : null}
+
       {incompleteCharacter ? (
         <p className="shrink-0 px-3 pb-2 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-destructive-text min-[700px]:px-4">
           {INCOMPLETE_CHAPTER_CHARACTER}

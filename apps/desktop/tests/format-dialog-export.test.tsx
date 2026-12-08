@@ -560,20 +560,63 @@ describe("format dialog export", () => {
     });
   }
 
-  test("the header export note shows the frozen-source sentence for the matching book only", async () => {
-    const path = "/synthetic/frozen-header.docx";
-    const setup = mockWorkspace({ answers: { exportDocx: async () => ({ ok: true, data: { path, warnings: [] } }) } });
+  test("workspace Word and Markdown exports share one receipt outside the responsive toolbar", async () => {
+    const docxPath = "/synthetic/frozen-workspace.docx";
+    const markdownPath = `/synthetic/${"long-destination".repeat(12)}/frozen-workspace.md`;
+    const warning = "Markdown export does not include illustrations.";
+    const setup = mockWorkspace({
+      answers: {
+        exportDocx: async () => ({ ok: true, data: { path: docxPath, warnings: [] } }),
+        exportMarkdown: async () => ({ ok: true, data: { path: markdownPath, warnings: [warning, warning] } })
+      }
+    });
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "More" }));
+    testing.fireEvent.click(testing.within(view.getByRole("dialog", { name: "More" })).getByTestId("more-export"));
+
+    const expectReceipt = (target: string, file: string, path: string) => {
+      const details = view.getByTestId("workspace-export-details");
+      expect(view.getAllByRole("status")).toContain(details);
+      expect(details.closest("header") === null).toBe(true);
+      expect(view.getByTestId("workspace-view").contains(details)).toBe(true);
+      const receipt = testing.within(details);
+      expect(receipt.getByText(`Saved ${file}`)).toBeTruthy();
+      expect(receipt.getByText(`${target} · Saved version captured when export began · ${path}`)).toBeTruthy();
+      expect(receipt.getByText(FROZEN_SOURCE)).toBeTruthy();
+      return receipt;
+    };
+    await testing.waitFor(() => expectReceipt("Word document", "frozen-workspace.docx", docxPath));
+    expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+    setup.mounted.rerender(setup.component(BOOK));
+    expectReceipt("Word document", "frozen-workspace.docx", docxPath);
+
+    testing.fireEvent.click(view.getByRole("button", { name: "Export Markdown" }));
+    await testing.waitFor(() => {
+      const receipt = expectReceipt("Markdown", "frozen-workspace.md", markdownPath);
+      const warnings = testing.within(receipt.getByRole("list", { name: "Export warnings" }));
+      expect(warnings.getAllByRole("listitem").map((item) => item.textContent)).toEqual([warning]);
+      expect(receipt.queryByText(/frozen-workspace\.docx/)).toBeNull();
+    });
+    setup.mounted.rerender(setup.component(OTHER_BOOK));
+    await testing.waitFor(() => expect(view.getByTestId("workspace-view").querySelector("header h1")?.textContent).toBe("Other export book"));
+    expect(view.queryByTestId("workspace-export-details")).toBeNull();
+  });
+
+  test("a workspace export with no destination clears the previous success receipt", async () => {
+    mockWorkspace({ answers: { exportMarkdown: async () => ({ ok: true, data: null }) } });
     const view = testing.within(document.body);
     await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
     testing.fireEvent.click(view.getByTestId("export-docx"));
     await testing.waitFor(() => expect(view.getByTestId("workspace-export-details")).toBeTruthy());
-    const details = view.getByTestId("workspace-export-details");
-    expect(details.textContent).toContain("Word document");
-    expect(details.textContent).toContain(path);
-    expect(testing.within(details).getByText(FROZEN_SOURCE)).toBeTruthy();
-    setup.mounted.rerender(setup.component(OTHER_BOOK));
-    await testing.waitFor(() => expect(view.getByTestId("workspace-view").querySelector("header h1")?.textContent).toBe("Other export book"));
-    expect(view.queryByTestId("workspace-export-details")).toBeNull();
+
+    const exportMarkdown = view.getByRole("button", { name: "Export Markdown" }) as HTMLButtonElement;
+    testing.fireEvent.click(exportMarkdown);
+    await testing.waitFor(() => {
+      expect(exportMarkdown.disabled).toBe(false);
+      expect(view.queryByTestId("workspace-export-details")).toBeNull();
+      expect(view.queryByText(FROZEN_SOURCE)).toBeNull();
+    });
   });
 
   test("an export error shows the error without the frozen-source sentence", async () => {
