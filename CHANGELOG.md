@@ -16,6 +16,9 @@ Update the `Unreleased` section before every commit.
 - Keep keyboard focus on the archive action while it runs. Block repeat requests to either archive action and preserve the author's later focus choice through completion (Spec 002 FR-070, Spec 012 T016).
 - Keep an archive request pending when you open a book and return to Library. Tab skips both unavailable archive controls once you move focus away (Spec 002 FR-070, Spec 012 T016).
 
+### Settings Add connection contrast
+- Use the night label color on the Settings **Add connection** primary action in dark mode when a key is present, so the normal-size label reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
+
 ### Chapter History lifecycle evidence (032 T012)
 - Close Spec 032 T012 under D-175 on two independent readiness reviews of the 2026-12-08 synthetic evidence at `c15f0b7a`. The evidence covers stable chapter identity through title, order, and filename changes, recoverable chapter and book trash, and byte-preserving portable archives in built Linux Electron and Chromium. The archive controls listed all three History records and opened the named snapshot read-only. A separate 40-test transport run verified prepared-intent, unknown-field, and future-schema preservation. [Acceptance evidence](specs/032-chapter-history/tasks.md#phase-4--retention-lifecycle-and-integration)
 
