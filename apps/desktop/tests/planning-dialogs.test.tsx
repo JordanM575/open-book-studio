@@ -562,6 +562,13 @@ describe("view-bound operations", () => {
 });
 
 describe("saved-word goal leaf", () => {
+  test("dark primary Save changes keeps an AA night label", async () => {
+    const save = mock(async (): Promise<SidecarSave<Goal>> => ({ status: "saved", current: goal() }));
+    testing.render(<GoalDialog {...basic} read={async () => goal()} save={save} readProgress={async () => complete()} sourceGeneration={1} manuscriptState="clean" />);
+    await ready();
+    expect(page().getByRole("button", { name: "Save changes" }).className).toContain("dark:text-(color:--night-950)");
+  });
+
   test("accepts the safe maximum, then a new draft clears the previous Saved status", async () => {
     const save = mock(async (_request: GoalSaveRequest): Promise<SidecarSave<Goal>> => ({ status: "saved", current: goal(Number.MAX_SAFE_INTEGER) }));
     testing.render(<GoalDialog {...basic} read={async () => goal()} save={save} readProgress={async () => complete()} sourceGeneration={1} manuscriptState="clean" />);
