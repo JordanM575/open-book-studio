@@ -83,6 +83,51 @@ function renderLibrary(
   return testing.within(document.body);
 }
 
+describe("Library archive controls", () => {
+  for (const action of ["export", "import"] as const) {
+    test(`keeps ${action} focusable while dispatching only one held archive request`, async () => {
+      const view = renderLibrary(stubStudio(async () => ({ ok: true, data: READY })));
+      await view.findByTestId("location-health");
+      const active = view.getByTestId<HTMLButtonElement>(`${action}-archive`);
+      const peer = view.getByTestId<HTMLButtonElement>(action === "export" ? "import-archive" : "export-archive");
+      const next = view.getByRole("button", { name: "Settings" });
+      const reply = Promise.withResolvers<{ ok: true; data: null }>();
+      const dispatch = mock(() => {
+        // A competing action can fire before React commits its disabled state.
+        if (dispatch.mock.calls.length === 1) {
+          active.click();
+          peer.click();
+        }
+        return reply.promise;
+      });
+      const competing = mock(async () => ({ ok: true as const, data: null }));
+      window.studio.library.exportArchive = action === "export" ? dispatch : competing;
+      window.studio.library.importArchive = action === "import" ? dispatch : competing;
+
+      active.focus();
+      testing.act(() => active.click());
+      expect(document.activeElement).toBe(active);
+      expect(active.disabled).toBe(false);
+      expect(active.getAttribute("aria-disabled")).toBe("true");
+      expect(peer.disabled).toBe(true);
+      testing.act(() => {
+        active.click();
+        peer.click();
+      });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(competing).not.toHaveBeenCalled();
+
+      next.focus();
+      await testing.act(async () => reply.resolve({ ok: true, data: null }));
+      expect(document.activeElement).toBe(next);
+      expect(active.hasAttribute("aria-disabled")).toBe(false);
+      expect(peer.disabled).toBe(false);
+      await testing.act(async () => peer.click());
+      expect(competing).toHaveBeenCalledTimes(1);
+    });
+  }
+});
+
 describe("library location health line", () => {
   test("a ready location shows the state label and copy", async () => {
     const mocks = stubStudio(() => Promise.resolve({ ok: true, data: READY }));

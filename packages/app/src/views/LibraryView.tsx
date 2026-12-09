@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ArchiveRestore, Download, FileUp, FolderOpen, FolderSearch, Monitor, Moon, MoreHorizontal, Plus, Settings2, Sun, Upload } from "lucide-react";
 import type { LibraryInfo } from "@ai-book-studio/core/ipc";
 import {
@@ -56,6 +56,8 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importing, setImporting] = useState(false);
   const [archiving, setArchiving] = useState<"export" | "import" | null>(null);
+  // Reserve the request before React commits the pending controls.
+  const archiveInFlight = useRef(false);
   const [importNote, setImportNote] = useState<string | null>(null);
   const [manuscript, setManuscript] = useState<
     | { stage: "idle" }
@@ -193,7 +195,8 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
   };
 
   const exportArchive = async (): Promise<void> => {
-    if (archiving) return;
+    if (archiving || archiveInFlight.current) return;
+    archiveInFlight.current = true;
     setArchiving("export");
     try {
       const summary = await must(window.studio.library.exportArchive());
@@ -204,12 +207,14 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     } catch (error) {
       onNotice(error);
     } finally {
+      archiveInFlight.current = false;
       setArchiving(null);
     }
   };
 
   const importArchive = async (): Promise<void> => {
-    if (archiving) return;
+    if (archiving || archiveInFlight.current) return;
+    archiveInFlight.current = true;
     setArchiving("import");
     try {
       const summary = await must(window.studio.library.importArchive());
@@ -221,6 +226,7 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     } catch (error) {
       onNotice(error);
     } finally {
+      archiveInFlight.current = false;
       setArchiving(null);
     }
   };
@@ -354,8 +360,10 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
               <Button
                 variant="ghost"
                 size="sm"
+                className="aria-disabled:[&>*]:opacity-40"
                 onClick={() => void exportArchive()}
-                disabled={archiving !== null}
+                disabled={archiving === "import"}
+                aria-disabled={archiving === "export" || undefined}
                 data-testid="export-archive"
                 title="Export library archive"
               >
@@ -365,8 +373,10 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
               <Button
                 variant="ghost"
                 size="sm"
+                className="aria-disabled:[&>*]:opacity-40"
                 onClick={() => void importArchive()}
-                disabled={archiving !== null}
+                disabled={archiving === "export"}
+                aria-disabled={archiving === "import" || undefined}
                 data-testid="import-archive"
                 title="Import library archive"
               >
