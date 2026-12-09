@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Saved reader review host binding
+- Bind an explicit saved-review scope when Reader review opens, enabling Save review for a completed result. A failed or foreign binding keeps the result volatile, shows exact retry copy, and ignores late replies after close and reopen. Reopening Saved reviews reloads its current page so a newly saved report appears (Spec 039 FR-008/T014–T015).
+
 ### Workspace export receipt
 - Hand off workspace export progress and cancellation to the confirmed receipt through the same live status. Keep the full destination readable in the receipt while announcing a brief completion for long paths.
 - Announce successful exports with very long destinations and keep the exact destination in a named receipt for keyboard reading. Show filenames using the host’s path separators.

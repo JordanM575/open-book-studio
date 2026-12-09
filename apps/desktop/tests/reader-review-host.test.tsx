@@ -5,6 +5,7 @@ import { buildReviewEnvelope, reviewResourceUsage, type ReviewEnvelope } from "@
 import { buildReaderRun, type ReaderRun } from "@ai-book-studio/core/review/findings";
 import { builtinReaderProfile } from "@ai-book-studio/core/review/profiles";
 import type { ReaderReviewApi, ReaderReviewPrepareResult } from "@ai-book-studio/core/review/reader-api";
+import type { ReviewRecordApi } from "@ai-book-studio/core/library/review-record-api";
 import type { Result } from "@ai-book-studio/core/ipc";
 import { captureChapterSource } from "@ai-book-studio/core/review/sources";
 import { citation, input, saved, selectedEnd, selectedStart, stamp } from "../../../packages/core/tests/review/scoped-fixtures";
@@ -73,7 +74,13 @@ function prepareResult(value: ReviewEnvelope): ReaderReviewPrepareResult {
   };
 }
 
-function render(options: { value?: ReviewEnvelope; supported?: boolean; startData?: unknown; onNavigate?: Parameters<typeof ReaderReviewHost>[0]["onNavigate"] } = {}) {
+function render(options: {
+  value?: ReviewEnvelope;
+  supported?: boolean;
+  startData?: unknown;
+  onNavigate?: Parameters<typeof ReaderReviewHost>[0]["onNavigate"];
+  reviewRecords?: ReviewRecordApi | undefined;
+} = {}) {
   const value = options.value;
   const loadBook = mock(async () => details);
   const prepare = mock(async (): Promise<Result<ReaderReviewPrepareResult>> => value
@@ -92,8 +99,37 @@ function render(options: { value?: ReviewEnvelope; supported?: boolean; startDat
     stop: stop as unknown as ReaderReviewApi["stop"],
     cancelPrepare: cancelPrepare as unknown as ReaderReviewApi["cancelPrepare"]
   };
-  const view = testing.render(<ReaderReviewHost bookId={saved.bookId} api={api} loadBook={loadBook} onNavigate={options.onNavigate} />);
+  const view = testing.render(<ReaderReviewHost bookId={saved.bookId} api={api} loadBook={loadBook}
+    onNavigate={options.onNavigate} reviewRecords={options.reviewRecords} />);
   return { ...view, api, loadBook, prepare, start, stop, cancelPrepare, support };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function recordClient(overrides: Partial<ReviewRecordApi> = {}) {
+  const open = mock(async (bookId: string, viewId: string) => ({
+    ok: true as const, data: { bookId, viewId, libraryId: "library-1" }
+  }));
+  const save = mock(async (_scope: unknown, _run: unknown) => ({ ok: true as const, data: { status: "created" as const } }));
+  const api = {
+    open,
+    list: mock(async () => ({ ok: false as const, error: { code: "unsupported" as const, message: "No list", outcome: "refused" as const } })),
+    read: mock(async () => ({ ok: false as const, error: { code: "unsupported" as const, message: "No read", outcome: "refused" as const } })),
+    readDispositions: mock(async () => ({ ok: false as const, error: { code: "unsupported" as const, message: "No dispositions", outcome: "refused" as const } })),
+    save,
+    saveDisposition: mock(async () => ({ ok: false as const, error: { code: "unsupported" as const, message: "No disposition save", outcome: "refused" as const } })),
+    inspectGroup: mock(async () => ({ ok: false as const, error: { code: "unsupported" as const, message: "No inspection", outcome: "refused" as const } })),
+    listTrash: mock(async () => ({ ok: false as const, error: { code: "unsupported" as const, message: "No trash", outcome: "refused" as const } })),
+    inspectTrash: mock(async () => ({ ok: false as const, error: { code: "unsupported" as const, message: "No trash inspection", outcome: "refused" as const } })),
+    moveGroup: mock(async () => ({ ok: false as const, error: { code: "unsupported" as const, message: "No move", outcome: "refused" as const } })),
+    ...overrides
+  } as unknown as ReviewRecordApi;
+  return { api, open, save };
 }
 function body() { return testing.within(document.body); }
 function click(name: string) { testing.fireEvent.click(body().getByRole("button", { name })); }
@@ -267,6 +303,160 @@ describe("explicit saved-source checks and navigation forwarding", () => {
     expect(onNavigate.mock.calls[0]?.[0].run.runId).toBe("request-1");
     expect(onNavigate.mock.calls[0]?.[0].signal).toBeInstanceOf(AbortSignal);
     expect(view.start).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("explicit saved-review host binding", () => {
+  async function completeRun(view: ReturnType<typeof render>, value: ReviewEnvelope, action = "Prepare review") {
+    testing.fireEvent.click(body().getByRole("checkbox", { name: /Chapter 1/ }));
+    view.prepare.mockImplementation(async () => ({ ok: true as const, data: prepareResult(value) }));
+    click(action);
+    await testing.waitFor(() => expect(body().getByRole("button", { name: "Start with Synthetic provider" })).toBeTruthy());
+    view.start.mockImplementation(async () => ({ ok: true as const, data: { kind: "completed" as const, run: await completed(value) } }));
+    click("Start with Synthetic provider");
+    await testing.waitFor(() => expect(body().getByRole("article", { name: `Reader run ${value.requestId}` })).toBeTruthy());
+  }
+
+  test("the closed entry requests no scope and renders no save surface", async () => {
+    const records = recordClient();
+    render({ reviewRecords: records.api });
+    expect(body().getByRole("button", { name: "Open reader review" })).toBeTruthy();
+    expect(records.open).not.toHaveBeenCalled();
+    expect(body().queryByRole("button", { name: "Save review" })).toBeNull();
+  });
+
+  test("opening binds one matching scope and Save sends the exact scope and run", async () => {
+    const value = await envelope();
+    const records = recordClient();
+    const view = render({ value, reviewRecords: records.api });
+    await openAndWait(view);
+    expect(records.open).toHaveBeenCalledTimes(1);
+    const [bookId, viewId] = records.open.mock.calls[0]!;
+    expect(bookId).toBe(saved.bookId);
+    expect(typeof viewId).toBe("string");
+    view.rerender(<ReaderReviewHost bookId={saved.bookId} api={view.api} loadBook={view.loadBook} reviewRecords={records.api} />);
+    expect(records.open).toHaveBeenCalledTimes(1);
+
+    await completeRun(view, value);
+    const saveButton = body().getByRole("button", { name: "Save review" }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    testing.fireEvent.click(saveButton);
+    await testing.waitFor(() => expect(records.save).toHaveBeenCalledTimes(1));
+    expect(records.save.mock.calls[0]?.[0]).toEqual({ bookId: saved.bookId, viewId, libraryId: "library-1" });
+    expect(records.save.mock.calls[0]?.[1]).toMatchObject({ runId: "request-1" });
+  });
+
+  test("no save surface leaves the completed result volatile without an open or retry", async () => {
+    const value = await envelope();
+    const view = render({ value });
+    await openAndWait(view);
+    await completeRun(view, value);
+    expect((body().getByRole("button", { name: "Save review" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(body().getByText("Saving is unavailable until this result is bound to the open library.")).toBeTruthy();
+    expect(body().queryByRole("button", { name: "Retry binding" })).toBeNull();
+    expect(view.start).toHaveBeenCalledTimes(1);
+  });
+
+  test("a failed bind keeps the result volatile and retry is disabled while its reply is pending", async () => {
+    const value = await envelope();
+    const retry = deferred<Awaited<ReturnType<ReviewRecordApi["open"]>>>();
+    let calls = 0;
+    const open = mock((bookId: string, viewId: string) => {
+      calls++;
+      return calls === 1
+        ? Promise.resolve({ ok: false as const, error: { code: "io" as const, message: "Synthetic bind failure", outcome: "refused" as const } })
+        : retry.promise.then((opened) => opened.ok ? { ...opened, data: { ...opened.data, bookId, viewId } } : opened);
+    });
+    const records = recordClient({ open: open as unknown as ReviewRecordApi["open"] });
+    const view = render({ value, reviewRecords: records.api });
+    await openAndWait(view);
+    await testing.waitFor(() => expect(body().getByText(/Saving is unavailable because this review could not be bound/)).toBeTruthy());
+    await completeRun(view, value);
+    expect((body().getByRole("button", { name: "Save review" }) as HTMLButtonElement).disabled).toBe(true);
+    click("Retry binding");
+    expect((body().getByRole("button", { name: "Retry binding" }) as HTMLButtonElement).disabled).toBe(true);
+    await testing.act(async () => retry.resolve({ ok: true, data: { bookId: saved.bookId, viewId: open.mock.calls[1]![1], libraryId: "library-1" } }));
+    await testing.waitFor(() => expect((body().getByRole("button", { name: "Save review" }) as HTMLButtonElement).disabled).toBe(false));
+    expect(body().queryByText(/Saving is unavailable because/)).toBeNull();
+  });
+
+  test("a foreign scope is refused by the host gate with retry and no write", async () => {
+    const value = await envelope();
+    const records = recordClient({ open: mock(async (bookId: string) => ({
+      ok: true as const, data: { bookId, viewId: crypto.randomUUID(), libraryId: "library-1" }
+    })) as unknown as ReviewRecordApi["open"] });
+    const view = render({ value, reviewRecords: records.api });
+    await openAndWait(view);
+    await testing.waitFor(() => expect(body().getByText(/Saving is unavailable because this review could not be bound/)).toBeTruthy());
+    await completeRun(view, value);
+    const saveButton = body().getByRole("button", { name: "Save review" }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(true);
+    testing.fireEvent.click(saveButton);
+    expect(records.save).not.toHaveBeenCalled();
+    expect(body().getByRole("button", { name: "Retry binding" })).toBeTruthy();
+  });
+
+  test("a late scope from a closed view cannot replace the new view binding", async () => {
+    const value = await envelope();
+    const first = deferred<Awaited<ReturnType<ReviewRecordApi["open"]>>>();
+    let calls = 0;
+    const open = mock((bookId: string, viewId: string) => {
+      calls++;
+      return calls === 1 ? first.promise : Promise.resolve({ ok: true as const, data: { bookId, viewId, libraryId: "library-2" } });
+    });
+    const records = recordClient({ open: open as unknown as ReviewRecordApi["open"] });
+    const view = render({ value, reviewRecords: records.api });
+    await openAndWait(view);
+    const firstView = open.mock.calls[0]![1];
+    click("Close review");
+    click("Open reader review");
+    await testing.waitFor(() => expect(body().getByRole("group", { name: "Saved chapters" })).toBeTruthy());
+    const secondView = open.mock.calls[1]![1];
+    await completeRun(view, value);
+    await testing.act(async () => first.resolve({ ok: true, data: { bookId: saved.bookId, viewId: firstView, libraryId: "library-1" } }));
+    const saveButton = body().getByRole("button", { name: "Save review" }) as HTMLButtonElement;
+    expect(saveButton.disabled).toBe(false);
+    testing.fireEvent.click(saveButton);
+    await testing.waitFor(() => expect(records.save).toHaveBeenCalledTimes(1));
+    expect(records.save.mock.calls[0]?.[0]).toEqual({ bookId: saved.bookId, viewId: secondView, libraryId: "library-2" });
+  });
+
+  test("a late rejection from a closed view cannot show failure or retry in the new view", async () => {
+    const value = await envelope();
+    const first = deferred<Awaited<ReturnType<ReviewRecordApi["open"]>>>();
+    let calls = 0;
+    const open = mock((bookId: string, viewId: string) => {
+      calls++;
+      return calls === 1 ? first.promise : Promise.resolve({ ok: true as const, data: { bookId, viewId, libraryId: "library-2" } });
+    });
+    const records = recordClient({ open: open as unknown as ReviewRecordApi["open"] });
+    const view = render({ value, reviewRecords: records.api });
+    await openAndWait(view);
+    click("Close review");
+    click("Open reader review");
+    await testing.waitFor(() => expect(body().getByRole("group", { name: "Saved chapters" })).toBeTruthy());
+    await completeRun(view, value);
+    await testing.act(async () => first.reject(new Error("PRIVATE_LATE_BIND_FAILURE")));
+    expect(body().queryByText(/Saving is unavailable because/)).toBeNull();
+    expect(body().queryByRole("button", { name: "Retry binding" })).toBeNull();
+    expect(body().queryByText("PRIVATE_LATE_BIND_FAILURE")).toBeNull();
+    expect((body().getByRole("button", { name: "Save review" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  test("a changed-library refusal keeps the result and re-refuses on explicit retry", async () => {
+    const value = await envelope();
+    const save = mock(async () => ({ ok: false as const,
+      error: { code: "changed" as const, message: "The library changed. Close and reopen the review to bind the current library.", outcome: "refused" as const } }));
+    const records = recordClient({ save: save as unknown as ReviewRecordApi["save"] });
+    const view = render({ value, reviewRecords: records.api });
+    await openAndWait(view);
+    await completeRun(view, value);
+    testing.fireEvent.click(body().getByRole("button", { name: "Save review" }));
+    await testing.waitFor(() => expect(body().getByText(/The library changed/)).toBeTruthy());
+    expect(body().getByRole("article", { name: "Reader run request-1" })).toBeTruthy();
+    testing.fireEvent.click(body().getByRole("button", { name: "Save review" }));
+    await testing.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(body().getByText(/The library changed/)).toBeTruthy();
   });
 });
 
