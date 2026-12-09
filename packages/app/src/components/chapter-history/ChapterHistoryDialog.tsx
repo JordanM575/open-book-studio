@@ -192,6 +192,7 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const gateId = useId();
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const confirmHeading = useRef<HTMLHeadingElement>(null);
+  const restoreOutcome = useRef<HTMLElement>(null);
   const restoreHeading = useRef<HTMLHeadingElement>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
 
@@ -277,13 +278,24 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
     if (confirmRestore) confirmHeading.current?.focus();
   }, [confirmRestore]);
 
+  useLayoutEffect(() => {
+    // The confirmation is below the records. Reveal progress when it takes over,
+    // before the checked operation returns and refreshes the pane.
+    if (mutationPending === "restore") restoreOutcome.current?.scrollIntoView({ block: "nearest" });
+  }, [mutationPending]);
+
   // After a terminal outcome, focus the actionable successor (Undo restore) or the outcome
   // heading. Clearing the offer — a dispatch consumed it — returns focus to the heading.
   useEffect(() => {
     if (outcomeEpoch === 0) return;
     const undo = undoButton.current;
-    if (undoOffer && undo && !undo.disabled) undo.focus();
-    else restoreHeading.current?.focus();
+    if (undoOffer && undo && !undo.disabled) {
+      // Reveal the message as well as the action when handing focus to Undo.
+      restoreOutcome.current?.scrollIntoView({ block: "nearest" });
+      undo.focus({ preventScroll: true });
+    } else {
+      restoreHeading.current?.focus();
+    }
   }, [outcomeEpoch, undoOffer]);
 
   async function openRecord(summary: HistorySummary, mode: Detail["mode"], expectedSource?: { version: number; hash: string }, auto = false) {
@@ -666,10 +678,29 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
   const restoreReason = restoreGate(state);
   const invalidLabel = labelError(label);
   const confirming = confirmRestore && detail?.mode === "compare" && detail.comparison && confirmRestore.fileName === detail.summary.fileName ? confirmRestore : null;
+  const showRestoreOutcome = Boolean(outcome || mutationPending || recovery || undoOffer);
+  const mutationStatus = mutationPending === "restore" ? "Restoring the snapshot…"
+    : mutationPending === "undo" ? "Undoing the restoration…" : outcome?.status;
   return (
     <Dialog open={!closed} onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent title="Chapter history" description={chapterTitle} className="w-[900px]">
-        <div className="space-y-5 text-(length:--text-body-size)">
+        <div className="space-y-5 wrap-anywhere text-(length:--text-body-size)">
+          <section ref={restoreOutcome} aria-label={showRestoreOutcome ? "Restore outcome" : undefined} className={showRestoreOutcome ? "space-y-2" : "sr-only"}>
+            {showRestoreOutcome ? <h2 ref={restoreHeading} tabIndex={-1} className="font-medium">{outcome ? (outcome.operation === "undo" ? "Undo result" : "Restore result") : "Recovery review"}</h2> : null}
+            {/* Keep the live region mounted so progress and completion are updates to the same status. */}
+            <p role="status" className="empty:sr-only">{mutationStatus}</p>
+            {outcome?.error ? <p role="alert">{outcome.error}</p> : null}
+            {undoOffer && !mutationPending ? <div><Button ref={undoButton} variant="primary" disabled={restoreGate(state) !== null} onClick={() => { void dispatchUndo(); }}>Undo restore</Button></div> : null}
+            {recovery ? (
+              <div className="space-y-2">
+                <p>Recovery review · {recovery.label}</p>
+                {recovery.loading ? <p role="status">Reviewing the restore intent…</p> : null}
+                {recovery.error ? <p role="alert">{recovery.error}</p> : null}
+                {recovery.result ? <p role="status">{RECOVERY_COPY[recovery.result.status]}</p> : null}
+                {!recovery.loading ? <Button variant="secondary" disabled={reconcilePending} onClick={() => { void dispatchReconcile(recovery.fileName, recovery.label); }}>Review recovery</Button> : null}
+              </div>
+            ) : null}
+          </section>
           <p>History uses saved text only. Browsing and comparing do not save or flush the editor.</p>
           <p role="status">{draftDisclosure(state)}</p>
           {state.saved ? <p className="break-all text-(length:--text-caption-size) text-muted-foreground">Current saved source · version {state.saved.version} · raw file hash {state.saved.hash}</p> : <p>No confirmed current saved source is available. Existing records can still be opened.</p>}
@@ -741,24 +772,6 @@ function HistorySession({ target: suppliedTarget, chapterTitle, state, api, onCl
               </section>
             ) : null}
           </section> : null}
-          {outcome || mutationPending || recovery || undoOffer ? (
-            <section aria-label="Restore outcome" className="space-y-2">
-              <h2 ref={restoreHeading} tabIndex={-1} className="font-medium">{outcome ? (outcome.operation === "undo" ? "Undo result" : "Restore result") : "Recovery review"}</h2>
-              {mutationPending ? <p role="status">{mutationPending === "undo" ? "Undoing the restoration…" : "Restoring the snapshot…"}</p> : null}
-              {outcome?.status ? <p role="status">{outcome.status}</p> : null}
-              {outcome?.error ? <p role="alert">{outcome.error}</p> : null}
-              {undoOffer && !mutationPending ? <div><Button ref={undoButton} variant="primary" disabled={restoreGate(state) !== null} onClick={() => { void dispatchUndo(); }}>Undo restore</Button></div> : null}
-              {recovery ? (
-                <div className="space-y-2">
-                  <p>Recovery review · {recovery.label}</p>
-                  {recovery.loading ? <p role="status">Reviewing the restore intent…</p> : null}
-                  {recovery.error ? <p role="alert">{recovery.error}</p> : null}
-                  {recovery.result ? <p role="status">{RECOVERY_COPY[recovery.result.status]}</p> : null}
-                  {!recovery.loading ? <Button variant="secondary" disabled={reconcilePending} onClick={() => { void dispatchReconcile(recovery.fileName, recovery.label); }}>Review recovery</Button> : null}
-                </div>
-              ) : null}
-            </section>
-          ) : null}
         </div>
       </DialogContent>
     </Dialog>

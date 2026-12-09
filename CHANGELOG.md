@@ -7,6 +7,13 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+
+### Visible Chapter History Restore result (032 T010)
+
+- Show the Restore result and its focused Undo restore button above the history records. Both stay in view while the list and saved-text comparison refresh. The automatic refresh respects a later focus move.
+- Reveal the Restore progress message when the confirmation closes. Long snapshot labels wrap in Chapter History so the full result stays readable beside its Undo action.
+
+
 ### Word export Contents
 
 - Word adds a Contents heading when **Table of contents** is saved on and the book has saved matter.
