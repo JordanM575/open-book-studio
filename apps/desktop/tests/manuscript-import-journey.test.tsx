@@ -90,6 +90,7 @@ function renderLibrary(mocks: JourneyMocks) {
   testing.render(
     React.createElement(LibraryView, {
       library: { root: "/tmp/studio-library", deviceId: "device_test000001", deviceName: "Test device" },
+      archive: { pending: null, begin: () => undefined },
       theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
       onOpenBook: mocks.onOpenBook,
       onChooseLibrary: () => {},
