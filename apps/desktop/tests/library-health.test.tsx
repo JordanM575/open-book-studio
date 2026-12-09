@@ -221,6 +221,29 @@ describe("Library archive controls", () => {
     expect(document.activeElement).toBe(button);
   });
 
+  test("clears the archive status when the active library changes", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.library.exportArchive = mock(async () => ({
+      ok: true as const,
+      data: { path: "/tmp/out/library.zip", entryCount: 1, expandedBytes: 1234 }
+    }));
+    const props = libraryProps(mocks);
+    const rendered = testing.render(React.createElement(LibraryVisits, props));
+    const view = testing.within(rendered.container);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("export-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    expect(view.getByTestId("library-archive-status").textContent).toBe("Exported 1 file to library.zip.");
+
+    rendered.rerender(React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/second-library")));
+    await testing.waitFor(() => {
+      if (view.getByTestId("library-archive-status").textContent !== "") {
+        throw new Error("archive status has not cleared after the library change");
+      }
+    });
+  });
+
   test("holds the original archive request across Library visits and admits one fresh request after settlement", async () => {
     const mocks = stubStudio(async () => ({ ok: true, data: READY }));
     const props = libraryProps(mocks);

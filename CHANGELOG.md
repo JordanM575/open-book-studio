@@ -8,7 +8,7 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Library archive result focus and announcement
-- Confirm a completed archive import or export through a polite live status. Focus moves to the named result after import and returns to the initiating control after export, refusal or cancellation, while a later author focus choice is preserved (Spec 002 FR-070, Spec 012 T016).
+- Confirm a completed archive import or export through a polite live status. Focus moves to the named result after import and returns to the initiating control after export, refusal or cancellation, while a later author focus choice is preserved. A library change clears the result and any pending focus return so a previous library's outcome is never announced in the new one (Spec 002 FR-070, Spec 012 T016).
 ### Library archive keyboard focus
 - Keep keyboard focus on the archive action while it runs. Block repeat requests to either archive action and preserve the author's later focus choice through completion (Spec 002 FR-070, Spec 012 T016).
 - Keep an archive request pending when you open a book and return to Library. Tab skips both unavailable archive controls once you move focus away (Spec 002 FR-070, Spec 012 T016).

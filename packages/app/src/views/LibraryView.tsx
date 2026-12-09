@@ -72,6 +72,9 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
   // is kept; focus is only restored to the result or initiator when it was not moved.
   const archiveInitiatorFocused = useRef(false);
   const archiveFocusTarget = useRef<"status" | "book" | "export" | "import" | null>(null);
+  // The library root produced by a confirmed import. Its own root change must keep
+  // the result line and focus; a later change to any other library clears them.
+  const archiveResultRoot = useRef<string | null>(null);
   const [manuscript, setManuscript] = useState<
     | { stage: "idle" }
     | { stage: "picking" }
@@ -136,6 +139,17 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: library.root is the trigger, not a closure value — dropping it would leave a stale book list after a library switch
   useEffect(() => {
+    // A result belongs to the library that produced it. The confirmed import's own
+    // root change keeps the fresh result; any other library change clears it and
+    // never restores focus from the previous visit.
+    if (archiveResultRoot.current !== null && archiveResultRoot.current === library.root) {
+      archiveResultRoot.current = null;
+    } else {
+      archiveResultRoot.current = null;
+      setArchiveNote(null);
+      archiveFocusTarget.current = null;
+      archiveInitiatorFocused.current = false;
+    }
     void refresh();
     void refreshHealth();
   }, [library.root, refresh, refreshHealth]);
@@ -242,6 +256,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
   const exportArchive = async (button: HTMLButtonElement): Promise<void> => {
     const release = archive.begin("export");
     if (!release) return;
+    archiveResultRoot.current = null;
     archiveFocusTarget.current = null;
     const startedFocused = button.ownerDocument.activeElement === button;
     archiveInitiatorFocused.current = startedFocused;
@@ -268,6 +283,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
   const importArchive = async (button: HTMLButtonElement): Promise<void> => {
     const release = archive.begin("import");
     if (!release) return;
+    archiveResultRoot.current = null;
     archiveFocusTarget.current = null;
     const startedFocused = button.ownerDocument.activeElement === button;
     archiveInitiatorFocused.current = startedFocused;
@@ -282,6 +298,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
       noteArchive(
         `Imported ${formatCount(summary.bookCount)} ${summary.bookCount === 1 ? "book" : "books"} into ${summary.library.storage?.tier === "browser" ? "this browser" : summary.library.root}.`
       );
+      archiveResultRoot.current = summary.library.root;
       onLibraryImported(summary.library);
       await refresh();
       if (archiveInitiatorFocused.current) archiveFocusTarget.current = "book";
