@@ -11,6 +11,8 @@ Update the `Unreleased` section before every commit.
 - Hand off workspace export progress and cancellation to the confirmed receipt through the same live status. Keep the full destination readable in the receipt while announcing a brief completion for long paths.
 - Announce successful exports with very long destinations and keep the exact destination in a named receipt for keyboard reading. Show filenames using the host’s path separators.
 - Show the saved Word and Markdown export receipt below the workspace header at compact and desktop widths. The filename, full destination, saved-source explanation and warnings wrap within the workspace, leaving the toolbar controls reachable. Keep the completion announcement available to screen readers and preserve spaces in the destination path (035 FR-020/T017, 002 FR-070).
+
+
 ### Workspace export controls
 - Make workspace export progress and cancellation feedback readable by assistive navigation from the first render, with one live announcement for each stage that stays on screen.
 - Announce Word and Markdown export progress, cancelling, and the full cancellation outcome through one persistent workspace status.
@@ -235,6 +237,9 @@ Update the `Unreleased` section before every commit.
 
 ### Planning accessibility
 - Screen readers can announce whether World details is expanded or collapsed. Both planning buttons report the same state when either one is used.
+
+### Library New book contrast
+- Improve dark-mode label contrast on the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
 
 ### Dark primary action contrast
 - Use the night label color on the Story Bible and checked-draft primary Save changes buttons in dark mode so each normal-size action reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
