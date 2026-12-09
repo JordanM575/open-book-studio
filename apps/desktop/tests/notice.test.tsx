@@ -46,6 +46,16 @@ const severities = [
 ] as const;
 
 describe("Notice", () => {
+  test("positions the card itself and inherits the surrounding pointer policy", () => {
+    const view = renderNotice({ message: "Choose a model first.", onDismiss: () => {} });
+    const card = view.getByRole("alert");
+
+    expect(card.parentElement).toBe(view.container);
+    expect(card.classList.contains("fixed!")).toBe(true);
+    expect(card.classList.contains("max-w-[560px]")).toBe(true);
+    expect(card.className).not.toContain("pointer-events-");
+  });
+
   for (const { severity, icon, role } of severities) {
     test(`shows the ${severity} notice with its clear icon`, () => {
       const view = renderNotice({
