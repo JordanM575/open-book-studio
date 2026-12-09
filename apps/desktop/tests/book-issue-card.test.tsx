@@ -76,6 +76,7 @@ function renderLibrary(
   testing.render(
     React.createElement(LibraryView, {
       library: { deviceId: "device_test000001", deviceName: "Test device", ...library },
+      archive: { pending: null, begin: () => undefined },
       theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
       onOpenBook: mocks.onOpenBook,
       onChooseLibrary: () => {},
