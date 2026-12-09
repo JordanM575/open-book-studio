@@ -5,10 +5,12 @@ import { mountDom, unmountDom } from "./support/dom";
 
 let testing!: typeof import("@testing-library/react/pure");
 let LibraryView!: typeof import("@ai-book-studio/app/views/LibraryView").LibraryView;
+let useLibraryArchive!: typeof import("@ai-book-studio/app/hooks/use-library-archive").useLibraryArchive;
 
 beforeAll(async () => {
   testing = await mountDom();
   ({ LibraryView } = await import("@ai-book-studio/app/views/LibraryView"));
+  ({ useLibraryArchive } = await import("@ai-book-studio/app/hooks/use-library-archive"));
 });
 afterAll(async () => {
   await unmountDom();
@@ -66,22 +68,242 @@ function stubStudio(locationHealth: () => Promise<unknown>) {
   return { onNotice, onOpenBook };
 }
 
-function renderLibrary(
-  mocks: { onNotice: ReturnType<typeof mock>; onOpenBook: ReturnType<typeof mock> },
-  root = "/tmp/studio-library"
-) {
-  testing.render(
-    React.createElement(LibraryView, {
-      library: { root, deviceId: "device_test000001", deviceName: "Test device" },
-      theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
-      onOpenBook: mocks.onOpenBook,
-      onChooseLibrary: () => {},
-      onLibraryImported: () => {},
-      onNotice: mocks.onNotice
-    })
-  );
+function LibraryVisits({ visible = true, ...props }: Omit<React.ComponentProps<typeof LibraryView>, "archive"> & { visible?: boolean }) {
+  const archive = useLibraryArchive();
+  return visible ? React.createElement(LibraryView, { ...props, archive }) : null;
+}
+
+function libraryProps(mocks: ReturnType<typeof stubStudio>, root = "/tmp/studio-library") {
+  return {
+    library: { root, deviceId: "device_test000001", deviceName: "Test device" },
+    theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
+    onOpenBook: mocks.onOpenBook,
+    onChooseLibrary: () => {},
+    onLibraryImported: () => {},
+    onNotice: mocks.onNotice
+  };
+}
+
+function renderLibrary(mocks: ReturnType<typeof stubStudio>) {
+  testing.render(React.createElement(LibraryVisits, libraryProps(mocks)));
   return testing.within(document.body);
 }
+
+describe("Library archive controls", () => {
+  for (const action of ["export", "import"] as const) {
+    test(`keeps focus on ${action} through the busy render and disables it when focus leaves`, async () => {
+      const view = renderLibrary(stubStudio(async () => ({ ok: true, data: READY })));
+      await view.findByTestId("location-health");
+      const active = view.getByTestId<HTMLButtonElement>(`${action}-archive`);
+      const peer = view.getByTestId<HTMLButtonElement>(action === "export" ? "import-archive" : "export-archive");
+      const next = view.getByRole("button", { name: "Settings" });
+      const reply = Promise.withResolvers<{ ok: true; data: null }>();
+      const dispatch = mock(() => {
+        // A competing action can fire before React commits its disabled state.
+        if (dispatch.mock.calls.length === 1) {
+          active.click();
+          peer.click();
+        }
+        return reply.promise;
+      });
+      const competing = mock(async () => ({ ok: true as const, data: null }));
+      window.studio.library.exportArchive = action === "export" ? dispatch : competing;
+      window.studio.library.importArchive = action === "import" ? dispatch : competing;
+
+      active.focus();
+      testing.act(() => active.click());
+      expect(document.activeElement).toBe(active);
+      expect(active.disabled).toBe(false);
+      expect(active.getAttribute("aria-disabled")).toBe("true");
+      expect(active.tabIndex).toBe(-1);
+      expect(peer.disabled).toBe(true);
+      testing.act(() => {
+        active.click();
+        peer.click();
+      });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(competing).not.toHaveBeenCalled();
+
+      testing.act(() => next.focus());
+      expect(active.disabled).toBe(true);
+      await testing.act(async () => reply.resolve({ ok: true, data: null }));
+      expect(document.activeElement).toBe(next);
+      expect(active.hasAttribute("aria-disabled")).toBe(false);
+      expect(active.tabIndex).toBe(0);
+      expect(peer.disabled).toBe(false);
+      await testing.act(async () => peer.click());
+      expect(competing).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  test("announces a completed export and keeps focus on the Export control", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.library.exportArchive = mock(async () => ({
+      ok: true as const,
+      data: { path: "/tmp/out/library.zip", entryCount: 6, expandedBytes: 1234 }
+    }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("export-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    const status = view.getByTestId("library-archive-status");
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.getAttribute("aria-live")).toBe("polite");
+    expect(status.textContent).toBe("Exported 6 files to library.zip.");
+    expect(document.activeElement).toBe(button);
+  });
+
+  test("announces a completed import and moves focus to the named result", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    let listing = 0;
+    window.studio.books.listWithIssues = mock(() => {
+      listing += 1;
+      const books =
+        listing > 1
+          ? [
+              {
+                id: "book_imported0001",
+                title: "Imported book",
+                description: "",
+                chapterCount: 1,
+                wordCount: 12,
+                stage: "drafting" as const,
+                updatedAt: "2026-12-09T16:00:00.000Z"
+              }
+            ]
+          : [];
+      return Promise.resolve({ ok: true as const, data: { books, bookReadIssues: [] } });
+    });
+    window.studio.library.importArchive = mock(async () => ({
+      ok: true as const,
+      data: {
+        library: { root: "/tmp/imported", deviceId: "device_imported01", deviceName: "Test device" },
+        bookCount: 1
+      }
+    }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("import-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    const status = view.getByTestId("library-archive-status");
+    expect(status.textContent).toBe("Imported 1 book into /tmp/imported.");
+    expect(document.activeElement).toBe(view.getByTestId("book-card"));
+    expect(view.getByTestId("book-card")).toBeTruthy();
+  });
+
+  test("returns focus to the Import control after a refusal", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.library.importArchive = mock(async () => ({
+      ok: false as const,
+      error: { code: "io", message: "Archive refused." }
+    }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("import-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    expect(mocks.onNotice).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(button);
+  });
+
+  test("announces a cancelled export and keeps focus on the Export control", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.library.exportArchive = mock(async () => ({ ok: true as const, data: null }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("export-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    const status = view.getByTestId("library-archive-status");
+    expect(status.textContent).toBe("Export cancelled. Nothing was written.");
+    expect(document.activeElement).toBe(button);
+  });
+
+  test("clears the archive status when the active library changes", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.library.exportArchive = mock(async () => ({
+      ok: true as const,
+      data: { path: "/tmp/out/library.zip", entryCount: 1, expandedBytes: 1234 }
+    }));
+    const props = libraryProps(mocks);
+    const rendered = testing.render(React.createElement(LibraryVisits, props));
+    const view = testing.within(rendered.container);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("export-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    expect(view.getByTestId("library-archive-status").textContent).toBe("Exported 1 file to library.zip.");
+
+    rendered.rerender(React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/second-library")));
+    await testing.waitFor(() => {
+      if (view.getByTestId("library-archive-status").textContent !== "") {
+        throw new Error("archive status has not cleared after the library change");
+      }
+    });
+  });
+
+  test("holds the original archive request across Library visits and admits one fresh request after settlement", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    const props = libraryProps(mocks);
+    const rendered = testing.render(React.createElement(LibraryVisits, props));
+    const view = testing.within(rendered.container);
+    await view.findByTestId("location-health");
+    const original = view.getByTestId<HTMLButtonElement>("export-archive");
+    const exportReply = Promise.withResolvers<{ ok: true; data: null }>();
+    const refusal = { ok: false, error: { code: "io", message: "Archive refused." } } as const;
+    const importReply = Promise.withResolvers<typeof refusal>();
+    const exportArchive = mock(() => exportReply.promise);
+    const importArchive = mock(() => importReply.promise);
+    window.studio.library.exportArchive = exportArchive;
+    window.studio.library.importArchive = importArchive;
+
+    original.focus();
+    testing.act(() => original.click());
+    expect(document.activeElement).toBe(original);
+    rendered.rerender(React.createElement(LibraryVisits, { ...props, visible: false }));
+    expect(original.isConnected).toBe(false);
+    rendered.rerender(React.createElement(LibraryVisits, props));
+    await view.findByTestId("location-health");
+    const freshExport = view.getByTestId<HTMLButtonElement>("export-archive");
+    const freshImport = view.getByTestId<HTMLButtonElement>("import-archive");
+    expect(freshExport).not.toBe(original);
+    expect(freshExport.disabled).toBe(true);
+    expect(freshImport.disabled).toBe(true);
+    const newBook = testing.within(view.getByRole("banner")).getByRole("button", { name: "New book" });
+    newBook.focus();
+    testing.act(() => {
+      freshExport.click();
+      freshImport.click();
+      testing.fireEvent.click(freshExport);
+      testing.fireEvent.click(freshImport);
+    });
+    expect(exportArchive).toHaveBeenCalledTimes(1);
+    expect(importArchive).toHaveBeenCalledTimes(0);
+
+    await testing.act(async () => exportReply.resolve({ ok: true, data: null }));
+    expect(document.activeElement).toBe(newBook);
+    expect(freshExport.disabled).toBe(false);
+    expect(freshImport.disabled).toBe(false);
+    testing.act(() => {
+      freshImport.click();
+      freshImport.click();
+      freshExport.click();
+    });
+    expect(importArchive).toHaveBeenCalledTimes(1);
+    expect(exportArchive).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(newBook);
+    expect(freshImport.disabled).toBe(true);
+    expect(freshExport.disabled).toBe(true);
+
+    await testing.act(async () => importReply.resolve(refusal));
+    expect(mocks.onNotice).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(newBook);
+    await testing.act(async () => freshExport.click());
+    expect(exportArchive).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe("library location health line", () => {
   test("a ready location shows the state label and copy", async () => {
@@ -124,14 +346,7 @@ describe("library location health line", () => {
   test("switching libraries refreshes the line instead of keeping the old state", async () => {
     const mocks = stubStudio(() => Promise.resolve({ ok: true, data: READY }));
     const rendered = testing.render(
-      React.createElement(LibraryView, {
-        library: { root: "/tmp/first", deviceId: "device_test000001", deviceName: "Test device" },
-        theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
-        onOpenBook: mocks.onOpenBook,
-        onChooseLibrary: () => {},
-        onLibraryImported: () => {},
-        onNotice: mocks.onNotice
-      })
+      React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/first"))
     );
     await testing.waitFor(() => {
       expect(testing.within(document.body).getByTestId("location-health")).toBeTruthy();
@@ -140,14 +355,7 @@ describe("library location health line", () => {
     (globalThis as unknown as { window: { studio: { library: { locationHealth: unknown } } } }).window.studio.library.locationHealth =
       () => Promise.resolve({ ok: true, data: NOT_DOWNLOADED });
     rendered.rerender(
-      React.createElement(LibraryView, {
-        library: { root: "/tmp/second", deviceId: "device_test000001", deviceName: "Test device" },
-        theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
-        onOpenBook: mocks.onOpenBook,
-        onChooseLibrary: () => {},
-        onLibraryImported: () => {},
-        onNotice: mocks.onNotice
-      })
+      React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/second"))
     );
 
     await testing.waitFor(() => {
@@ -155,4 +363,51 @@ describe("library location health line", () => {
       if (!line?.textContent?.includes("Not downloaded")) throw new Error("health line has not refreshed yet");
     });
   });
+});
+
+test("a settled Legacy import result keeps its keyboard visit when it stops scrolling", async () => {
+  const mocks = stubStudio(() => Promise.resolve({ ok: true, data: READY }));
+  window.studio.platform = "linux";
+  let tall = true;
+  let imported = 0;
+  window.studio.library.importLegacy = mock(async () => ({
+    ok: true as const,
+    data: { imported: ++imported, books: [], recognised: [], warnings: [], notImported: [], oldModelId: null }
+  }));
+  const view = renderLibrary(mocks);
+  const importButton = view.getByRole("button", { name: "Import backup" });
+  const newBook = view.getAllByRole("button", { name: "New book" })[0]!;
+
+  testing.fireEvent.click(importButton);
+  const result = await view.findByRole("region", { name: "Library operation result" });
+  // Supply only the two sizes happy-dom cannot measure for the rendered result.
+  Object.defineProperties(result, {
+    clientHeight: { value: 80 },
+    scrollHeight: { get: () => tall ? 200 : 80 }
+  });
+
+  testing.fireEvent.click(importButton);
+  await testing.waitFor(() => expect(result.tabIndex).toBe(0));
+  result.focus();
+  expect(document.activeElement).toBe(result);
+  result.scrollTop = 120;
+
+  tall = false;
+  testing.fireEvent.click(importButton);
+  await testing.waitFor(() => expect(result.getAttribute("tabindex")).toBe("-1"));
+  expect(result.textContent).toBe("Imported 3 books and 0 chapters.");
+  expect(document.activeElement).toBe(result);
+  expect(result.scrollTop).toBe(0);
+
+  newBook.focus();
+  tall = true;
+  testing.fireEvent.click(importButton);
+  await testing.waitFor(() => expect(result.tabIndex).toBe(0));
+  expect(document.activeElement).toBe(newBook);
+  tall = false;
+  testing.fireEvent.click(importButton);
+  await testing.waitFor(() => expect(result.getAttribute("tabindex")).toBe("-1"));
+  expect(result.textContent).toBe("Imported 5 books and 0 chapters.");
+  expect(document.activeElement).toBe(newBook);
+  expect(mocks.onNotice).not.toHaveBeenCalled();
 });
