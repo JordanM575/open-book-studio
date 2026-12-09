@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Library import summary
+- Keep the full import summary, including the picture count, visible below the title bar while the Library is scrolled at widths of 700 px and up. Long results wrap and can be scrolled with the keyboard when space is tight.
+- Keep keyboard focus visible when a focused Library result becomes shorter. Once you move away, Tab and Shift+Tab skip results that fit without scrolling.
+
 ### Chapter history delete confirmation focus
 - Focus Cancel delete when its confirmation opens and return to Delete record on cancel. After a confirmed move, focus the nearest unchanged record or Refresh history when no unchanged neighbor remains. Keep the author's focus on Refresh history through the reload and show a refusal beside the affected row's confirmation controls.
 - When focus leaves Refresh history during that reload, disable the button until loading finishes so a click cannot bring focus back to it.
