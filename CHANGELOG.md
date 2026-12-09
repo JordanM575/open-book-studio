@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Library archive keyboard focus
+- Keep keyboard focus on the archive action while it runs. Block repeat requests to either archive action and preserve the author's later focus choice through completion (Spec 002 FR-070, Spec 012 T016).
+- Keep an archive request pending when you open a book and return to Library. Tab skips both unavailable archive controls once you move focus away (Spec 002 FR-070, Spec 012 T016).
+
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)
