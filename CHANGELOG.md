@@ -204,6 +204,9 @@ Update the `Unreleased` section before every commit.
 ### Planning accessibility
 - Screen readers can announce whether World details is expanded or collapsed. Both planning buttons report the same state when either one is used.
 
+### Dark primary action contrast
+- Use the night label color on the Story Bible and checked-draft primary Save changes buttons in dark mode so each normal-size action reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
+
 ### Model picker prices
 
 - Show the input and output rates independently in the book and turn model pickers. A missing rate reads “Unknown” beside the published rate, and a published zero remains distinct from a small positive price. When both rates are missing, the picker says “Price not reported.” Spec 011 FR-033 and T030.
