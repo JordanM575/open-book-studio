@@ -7,6 +7,14 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Word export Contents
+
+- Word adds a Contents heading when **Table of contents** is saved on and the book has saved matter.
+  A saved section, a saved title-page Author or Subtitle, or turning off **Title page** qualifies.
+  The heading lists chapters and back sections in order and appears alone when there are no entries.
+  Format explains how older front matter and the approximate preview affect what appears in Word.
+
+
 ### Workspace export receipt
 - Hand off workspace export progress and cancellation to the confirmed receipt through the same live status. Keep the full destination readable in the receipt while announcing a brief completion for long paths.
 - Announce successful exports with very long destinations and keep the exact destination in a named receipt for keyboard reading. Show filenames using the host’s path separators.
