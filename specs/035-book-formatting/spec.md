@@ -77,6 +77,9 @@ what happened and does not replace a previous export with a partial one.
 - **FR-003** The editor MUST show which target is selected and which options are supported for it.
   A target without an implemented renderer MUST be labelled unavailable or planned; it MUST NOT
   appear to export successfully.
+  The Word target MUST disclose when saved matter qualifies for a generated Contents heading, that
+  zero entries produce only the heading, and that the approximate preview can show Contents when
+  Word omits it. Older front matter qualifies only after it is saved as current matter.
 - **FR-004** The local preview MUST remain visibly labelled **Approximate preview** while displayed
   and state that final output can differ in the target reader or word processor. It MUST NOT present
   measured pagination, guaranteed page breaks, exact page counts, trim measurements or printer
@@ -91,8 +94,12 @@ what happened and does not replace a previous export with a partial one.
 - **FR-007** The proposed book format MUST add a versioned ordered-matter value to `book.json`, separate
   from the existing `frontMatter` record. The additive value MUST represent ordered front sections and
   ordered back sections, with stable section IDs, editable titles and content, and a section kind for
-  built-in templates. The export sequence MUST be front sections, chapters in chapter order, then back
-  sections. The exact field name and migration contract remain subject to the open decision below.
+  built-in templates. The shared order is title page, front sections, the target's Contents slot,
+  chapters in reading order, and back sections. Word MUST fill the slot when the saved Table of
+  contents setting is on and the book has a saved section, a nonblank saved title-page Author or
+  Subtitle, or Title page turned off. It MUST list chapters followed by back sections as plain text,
+  retaining duplicate labels, and emit the heading alone with zero entries. Other saved inputs keep
+  their previous Word layout. The single-file Markdown Contents decision remains open.
 - **FR-008** The author MUST be able to add, edit, reorder and remove sections in each side. Removing a
   section MUST require confirmation before its saved content is removed. Reordering MUST be available
   without a pointer.

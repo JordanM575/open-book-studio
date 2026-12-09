@@ -56,6 +56,7 @@ function setup(overrides: Partial<ChapterHistoryDialogProps> = {}) {
     update(next: Partial<ChapterHistoryDialogProps>) { props = { ...props, ...next }; rendered.rerender(<ChapterHistoryDialog {...props} />); },
     loaded: async () => { await testing.waitFor(() => expect(view.getAllByRole("button", { name: "Open record" }).length).toBeGreaterThan(0)); },
     label(value: string) { testing.fireEvent.change(view.getByLabelText("Snapshot label"), { target: { value } }); },
+    focus(name: string, index = 0) { required(view.getAllByRole("button", { name })[index]).focus(); },
     click(name: string, index = 0) { testing.fireEvent.click(required(view.getAllByRole("button", { name })[index])); }
   };
 }
@@ -524,15 +525,127 @@ describe("isolated saved chapter history UI", () => {
     expect(list.mock.calls.length).toBeGreaterThan(1);
   });
 
-  test("cancelling a pending delete dispatches nothing", async () => {
+  test("delete opens with focus on Cancel and cancelling returns focus to the same row without dispatching", async () => {
     const remove = mock(async () => ({ trashedAt: `.studio/trash/${target.bookId}/stamp.md` }));
     const host = setup({ api: { ...setupApi(), delete: remove } });
     await host.loaded();
-    host.click("Delete record");
+    const origin = required(host.view.getAllByRole("button", { name: "Delete record" })[1]);
+    host.focus("Delete record", 1);
+    host.click("Delete record", 1);
+    expect(document.activeElement).toBe(host.view.getByRole("button", { name: "Cancel delete" }));
     expect(host.view.getByRole("button", { name: "Confirm delete" })).toBeDefined();
+    expect(remove).not.toHaveBeenCalled();
     host.click("Cancel delete");
+    expect(document.activeElement).toBe(origin);
     expect(host.view.queryByRole("button", { name: "Confirm delete" })).toBeNull();
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  test.each(["nearest row", "reused filename", "changed hash", "no unchanged neighbor", "empty list", "later focus", "reopened visit"] as const)("hands off confirmed delete focus with %s", async (scenario) => {
+    const pending = deferred<{ trashedAt: string }>();
+    const refreshed = deferred<HistoryListing>();
+    const remove = mock(() => pending.promise);
+    const first = record("first");
+    const second = record("second");
+    const third = record("third");
+    const empty = scenario === "empty list";
+    const initial = empty ? listing(second) : listing(first, second, third);
+    const list = mock(async (): Promise<HistoryListing> =>
+      list.mock.calls.length === 1 || scenario === "reopened visit" ? initial : refreshed.promise);
+    const host = setup({ api: { ...setupApi(), list, delete: remove } });
+    await host.loaded();
+    host.click("Delete record", empty ? 0 : 1);
+    host.focus("Confirm delete");
+    host.click("Confirm delete");
+    expect(document.activeElement).toBe(host.view.getByRole("heading", { name: "Saved history" }));
+    expect(remove).toHaveBeenCalledTimes(1);
+    const snapshotLabel = host.view.getByLabelText("Snapshot label");
+    if (scenario === "reopened visit") {
+      host.click("Close");
+      host.update({ open: false });
+      host.update({ open: true });
+      await host.loaded();
+      const later = host.view.getByLabelText("Snapshot label");
+      later.focus();
+      await settle(() => pending.resolve({ trashedAt: `.studio/trash/${target.bookId}/stamp-second.md` }));
+      expect(document.activeElement).toBe(later);
+      expect(host.view.queryByText(/Moved “second”/)).toBeNull();
+      expect(list).toHaveBeenCalledTimes(2);
+      return;
+    }
+    await settle(() => pending.resolve({ trashedAt: `.studio/trash/${target.bookId}/stamp-second.md` }));
+    expect(host.view.getByText("Loading history…")).toBeDefined();
+    expect(document.activeElement).toBe(host.view.getByRole("heading", { name: "Saved history" }));
+    if (scenario === "later focus") snapshotLabel.focus();
+    const newId = { ...third, meta: { ...third.meta, id: "hist_replacement" } };
+    const changedHash = { ...third, hash: "e".repeat(64) };
+    const renamed = { ...third, fileName: "renamed.md" };
+    const records = {
+      "nearest row": [first, third],
+      "reused filename": [first, newId],
+      "changed hash": [first, changedHash],
+      "no unchanged neighbor": [renamed],
+      "empty list": [],
+      "later focus": [first, third]
+    }[scenario];
+    await settle(() => refreshed.resolve(listing(...records)));
+    expect(host.view.queryByText("second")).toBeNull();
+    const openButtons = host.view.queryAllByRole("button", { name: "Open record" });
+    const next = {
+      "nearest row": openButtons[1],
+      "reused filename": openButtons[0],
+      "changed hash": openButtons[0],
+      "no unchanged neighbor": host.view.getByRole("button", { name: "Refresh history" }),
+      "empty list": host.view.getByRole("button", { name: "Refresh history" }),
+      "later focus": snapshotLabel
+    }[scenario];
+    expect(document.activeElement).toBe(required(next));
+    expect(host.view.getByText(/Moved “second”.*restored from the trash/)).toBeDefined();
+  });
+
+  test.each(["keep Refresh focus", "move to Snapshot label"] as const)("can %s while the delete reload is held", async (choice) => {
+    const pending = deferred<{ trashedAt: string }>();
+    const refreshed = deferred<HistoryListing>();
+    const remove = mock(() => pending.promise);
+    const list = mock(() => list.mock.calls.length === 1 ? Promise.resolve(listing(record())) : refreshed.promise);
+    const host = setup({ api: { ...setupApi(), list, delete: remove } });
+    await host.loaded();
+    host.click("Delete record");
+    host.focus("Confirm delete");
+    host.click("Confirm delete");
+    const refresh = host.view.getByRole("button", { name: "Refresh history" }) as HTMLButtonElement;
+    refresh.focus();
+    const onBlur = mock(() => {});
+    refresh.addEventListener("blur", onBlur);
+    expect(refresh.getAttribute("aria-disabled")).toBeNull();
+    await settle(() => pending.resolve({ trashedAt: `.studio/trash/${target.bookId}/stamp-first.md` }));
+    expect(host.view.getByText("Loading history…")).toBeDefined();
+    expect(document.activeElement).toBe(refresh);
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.getAttribute("aria-disabled")).toBe("true");
+    expect(refresh.tabIndex).toBe(-1);
+    host.click("Refresh history");
+    expect(list).toHaveBeenCalledTimes(2);
+    const later = choice === "keep Refresh focus" ? refresh : host.view.getByLabelText("Snapshot label");
+    await settle(() => later.focus());
+    expect(document.activeElement).toBe(later);
+    expect(host.view.getByText("Loading history…")).toBeDefined();
+    if (later !== refresh) {
+      expect(refresh.disabled).toBe(true);
+      expect(refresh.getAttribute("aria-disabled")).toBeNull();
+      host.click("Refresh history");
+      expect(list).toHaveBeenCalledTimes(2);
+    }
+    await settle(() => refreshed.resolve(listing()));
+    expect(document.activeElement).toBe(later);
+    expect(onBlur).toHaveBeenCalledTimes(choice === "keep Refresh focus" ? 0 : 1);
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.getAttribute("aria-disabled")).toBeNull();
+    expect(refresh.tabIndex).toBe(0);
+    expect(list).toHaveBeenCalledTimes(2);
+    await settle(() => host.click("Refresh history"));
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(remove).toHaveBeenCalledTimes(1);
   });
 
   test("an intent offers no delete control", async () => {
@@ -545,18 +658,30 @@ describe("isolated saved chapter history UI", () => {
     expect(host.view.getByText("Restore intents are kept for recovery and cannot be deleted.")).toBeDefined();
   });
 
-  test("a refused delete is shown in the author's words and keeps the record listed", async () => {
-    const remove = mock(async () => { throw new Error("A restore intent uses this record. It is kept for recovery; nothing was moved."); });
+  test.each(["Cancel delete", "Snapshot label"] as const)("a refused delete stays beside confirmation while focus is on %s", async (destination) => {
+    const pending = deferred<{ trashedAt: string }>();
+    const remove = mock(() => pending.promise);
     const list = mock(async () => listing(record(), record("second")));
     const host = setup({ api: { ...setupApi(), list, delete: remove } });
     await host.loaded();
     const listed = list.mock.calls.length;
     host.click("Delete record");
+    host.focus("Confirm delete");
     host.click("Confirm delete");
-    await testing.waitFor(() => expect(host.view.getByText(/A restore intent uses this record/)).toBeDefined());
+    const label = host.view.getByLabelText("Snapshot label");
+    if (destination === "Snapshot label") label.focus();
+    await settle(() => pending.reject(new Error("A restore intent uses this record. It is kept for recovery; nothing was moved.")));
+    const alert = await host.view.findByRole("alert");
+    expect(alert.textContent).toMatch(/A restore intent uses this record/);
+    const cancel = host.view.getByRole("button", { name: "Cancel delete" });
+    expect(document.activeElement).toBe(destination === "Cancel delete" ? cancel : label);
+    expect(cancel.closest("li")?.contains(alert)).toBe(true);
+    expect(cancel.getAttribute("aria-describedby")).toBe(alert.id);
+    expect(cancel.closest("li")?.contains(host.view.getByRole("button", { name: "Confirm delete" }))).toBe(true);
     expect(host.view.queryByText(/Moved “first”/)).toBeNull();
     expect(host.view.getAllByRole("button", { name: "Delete record" }).length).toBeGreaterThan(0);
     expect(list.mock.calls.length).toBe(listed);
+    expect(remove).toHaveBeenCalledTimes(1);
   });
 
   test("a trash address outside this book is not reported as a moved record", async () => {
@@ -1243,44 +1368,67 @@ describe("chapter history restore dialog result states", () => {
     }
   });
 
-  test("the post-terminal re-list and re-compare run automatically and gate Restore until settled", async () => {
+  test.each(["Undo restore", "Close"])("keeps the Restore result in place and focus on %s through automatic re-compare", async (focusTarget) => {
     const chapter = restoredChapter(9, "e".repeat(64));
+    const snapshot = record();
+    snapshot.meta.label = "W".repeat(200);
+    const savedListing = listing(snapshot, record("second"));
+    const restoreGate = deferred<HistoryMutationResult>();
     const listGate = deferred<HistoryListing>();
     let lists = 0;
     const list = mock(async () => {
       lists += 1;
-      return lists === 1 ? listing(record(), record("second")) : listGate.promise;
+      return lists === 1 ? savedListing : listGate.promise;
     });
     const compareGate = deferred<HistoryComparison>();
     let compares = 0;
-    const compare = mock(async (_target, input) => {
+    const compare = mock(async () => {
       compares += 1;
-      const snapshot = record(input.fileName.replace(".md", ""));
       return compares === 1 ? comparison(snapshot) : compareGate.promise;
     });
-    const restore = mock(async () => savedMutation(chapter, true));
+    const restore = mock(() => restoreGate.promise);
     const onRestored = mock(() => {});
     const host = setup({ api: { ...setupApi(), list, compare, restore }, onRestored });
     await host.loaded();
     await compareFirst(host);
     await confirmRestore(host);
+    const dialog = host.view.getByRole("dialog", { name: "Chapter history" });
     host.click("Restore snapshot");
-    await testing.waitFor(() => expect(host.view.getByText(/Restored “first”/)).toBeDefined());
+    const result = await host.view.findByRole("region", { name: "Restore outcome" });
+    const status = testing.within(result).getByRole("status");
+    expect(host.view.getAllByText("Restoring the snapshot…")).toEqual([status]);
+    expect(host.view.getByRole("dialog", { name: "Chapter history" })).toBe(dialog);
+    expect(host.view.queryAllByRole("region", { name: "Confirm restore" })).toHaveLength(0);
+    expect(testing.within(result).queryAllByRole("button", { name: "Undo restore" })).toHaveLength(0);
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(onRestored).not.toHaveBeenCalled();
+    await settle(() => restoreGate.resolve(savedMutation(chapter, true)));
+    const undo = await testing.within(result).findByRole("button", { name: "Undo restore" }) as HTMLButtonElement;
+    await testing.waitFor(() => expect(document.activeElement).toBe(undo));
+    expect(undo.disabled).toBe(false);
+    expect(result.compareDocumentPosition(host.view.getByRole("region", { name: "History records" })))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     // The re-list runs without author input; Restore is gone with the cleared detail until the
     // re-compare settles.
     await testing.waitFor(() => expect(lists).toBe(2));
     expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
-    await settle(() => listGate.resolve(listing(record(), record("second"))));
+    await settle(() => listGate.resolve(savedListing));
     await testing.waitFor(() => expect(compares).toBe(2));
     expect(host.view.queryByRole("button", { name: "Restore this snapshot" })).toBeNull();
     expect(host.view.getByText("Comparing saved text…")).toBeDefined();
+    const focused = host.view.getByRole("button", { name: focusTarget });
+    if (focused !== undo) focused.focus();
     // The parent propagates the restored saved token; the expected rebind survives it.
     host.update({ state: { ...clean(), revision: 2, saved: { version: 9, hash: "e".repeat(64) } } });
-    await settle(() => compareGate.resolve(comparisonAs(record(), 9, "e".repeat(64), record().content)));
+    await settle(() => compareGate.resolve(comparisonAs(snapshot, 9, "e".repeat(64), snapshot.content)));
     await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Restore this snapshot" })).toBeDefined());
-    // Focus never left the outcome: the automatic rebind does not steal it.
-    await testing.waitFor(() => expect(document.activeElement?.textContent).toBe("Undo restore"));
-    expect(host.view.getByText(/Restored “first”/)).toBeDefined();
+    expect(host.view.getByRole("region", { name: "Restore outcome" })).toBe(result);
+    expect(testing.within(result).getByRole("button", { name: "Undo restore" })).toBe(undo);
+    expect(result.compareDocumentPosition(host.view.getByRole("region", { name: "Selected history record" })))
+      .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(document.activeElement).toBe(focused);
+    expect(testing.within(result).getByRole("status")).toBe(status);
+    expect(status.textContent).toBe(`Restored “${snapshot.meta.label}”. Your previous saved text is kept as “Before restoration”.`);
     expect(onRestored).toHaveBeenCalledTimes(1);
   });
 });
