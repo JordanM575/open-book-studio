@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Compact chapter selection
+- Keep move and delete controls beside the chapter button in the compact drawer so clicking the center selects the chapter.
 
 ### Notice pointer access
 
