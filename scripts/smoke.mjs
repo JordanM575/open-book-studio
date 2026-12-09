@@ -301,9 +301,11 @@ const legacySmall = {
       title: "Smoke Legacy Import",
       description: "A fixture the hidden smoke run imports.",
       stage: "drafting",
-      scenes: [{ title: "The Crossing", draftContent: "The ferry left before dawn.\n" }]
+      scenes: [{ title: "The Crossing", draftContent: "The ferry left before dawn.\n" }],
+      imagePages: [{ caption: "Ferry chart", currentVersion: "ferry-chart" }]
     }
-  ]
+  ],
+  imageMap: { "ferry-chart": { mimeType: "image/png", data: image.toString("base64") } }
 };
 await writeFile(join(temp, "legacy-small-backup.json"), `${JSON.stringify(legacySmall, null, 2)}\n`);
 env.STUDIO_LEGACY_IMPORT_PATH = join(temp, "legacy-oversized-backup.json");
