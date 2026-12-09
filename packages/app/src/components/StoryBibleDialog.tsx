@@ -120,7 +120,7 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
               <Button variant="ghost" onClick={onClose}>
                 {copy ? "Close" : "Cancel"}
               </Button>
-              <Button variant="primary" onClick={() => void save()} disabled={saving || !title.trim()} data-testid="save-story-bible">
+              <Button variant="primary" className="dark:text-(color:--night-950)" onClick={() => void save()} disabled={saving || !title.trim()} data-testid="save-story-bible">
                 {saving ? "Saving…" : "Save changes"}
               </Button>
             </DialogFooter>

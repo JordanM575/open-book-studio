@@ -241,7 +241,7 @@ export function CheckedDraftDialog<T, Draft, Request extends RequestBase>(props:
             if (dirty || needsReload) setConfirm("reload");
             else void readAgain(false);
           }}>Reload saved data</Button>
-          <Button variant="primary" type="submit" form={formId} disabled={pending || !baseline || needsReload || confirm !== null}>
+          <Button variant="primary" className="dark:text-(color:--night-950)" type="submit" form={formId} disabled={pending || !baseline || needsReload || confirm !== null}>
             {pending ? "Please wait…" : "Save changes"}
           </Button>
         </DialogFooter>}>
