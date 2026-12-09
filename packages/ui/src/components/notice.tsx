@@ -91,7 +91,7 @@ export function Notice({
         type="button"
         onClick={onDismiss}
         aria-label="Dismiss"
-        className="rounded-full p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className="inline-flex size-[24px] shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
       >
         <X size={14} />
       </button>
