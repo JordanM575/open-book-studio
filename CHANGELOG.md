@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Story Bible memory controls
+- Give each memory's importance selector and remove button accessible names that match its numbered text field. In the mounted Story Bible test, check that edits preserve the names and that adding or removing a row updates the numbering.
+
 ### Library archive result focus and announcement
 - Confirm a completed archive import or export through a polite live status. Focus moves to the named result after import and returns to the initiating control after export, refusal or cancellation, while a later author focus choice is preserved. A library change clears the result and any pending focus return so a previous library's outcome is never announced in the new one (Spec 002 FR-070, Spec 012 T016).
 ### Library archive keyboard focus

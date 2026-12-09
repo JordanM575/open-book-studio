@@ -293,7 +293,7 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
                       value={memory.importance}
                       onChange={(event) => updateMemory(index, { importance: event.target.value as Memory["importance"] }, setMemories)}
                       className="shrink-0"
-                      aria-label="Importance"
+                      aria-label={`Importance of memory ${index + 1}`}
                     >
                       <NativeSelectOption value="low">Low</NativeSelectOption>
                       <NativeSelectOption value="medium">Medium</NativeSelectOption>
@@ -302,7 +302,7 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
                     <Button
                       variant="ghost"
                       size="icon-sm"
-                      aria-label="Remove memory"
+                      aria-label={`Remove memory ${index + 1}`}
                       onClick={() => setMemories((current) => current.filter((_, at) => at !== index))}
                     >
                       <Trash2 size={14} />
