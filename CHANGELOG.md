@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Chapter history delete confirmation focus
+- Focus Cancel delete when its confirmation opens and return to Delete record on cancel. After a confirmed move, focus the nearest unchanged record or Refresh history when no unchanged neighbor remains. Keep the author's focus on Refresh history through the reload and show a refusal beside the affected row's confirmation controls.
+- When focus leaves Refresh history during that reload, disable the button until loading finishes so a click cannot bring focus back to it.
+
 
 ### Visible Chapter History Restore result (032 T010)
 
