@@ -160,6 +160,43 @@ function readIssueCopy(issues: BookDetail["chapterReadIssues"]): string {
   return `${issues.length} chapter files were skipped (${names.join(", ")}). The rest of the book is unchanged.`;
 }
 
+function revealMoreAction(dialog: HTMLDivElement) {
+  const { ownerDocument } = dialog;
+  const button = ownerDocument.activeElement;
+  if (!ownerDocument.hasFocus() || !(button instanceof HTMLButtonElement) || !button.matches(":focus-visible")) return;
+  const scrollport = button.closest<HTMLElement>(".thin-scroll");
+  if (!scrollport || !dialog.contains(scrollport) || scrollport.scrollHeight <= scrollport.clientHeight) return;
+
+  // Radix wraps focus with preventScroll. Move only the dialog body, allowing room for the outline.
+  const { top, bottom } = button.getBoundingClientRect();
+  const { outlineWidth, outlineOffset } = getComputedStyle(button);
+  const outset = Math.max(0, Number.parseFloat(outlineWidth) + Number.parseFloat(outlineOffset));
+  const visibleTop = scrollport.getBoundingClientRect().top + scrollport.clientTop;
+  const visibleBottom = visibleTop + scrollport.clientHeight;
+  if (top - outset < visibleTop) {
+    scrollport.scrollBy({ top: top - outset - visibleTop, behavior: "instant" });
+  } else if (bottom + outset > visibleBottom) {
+    scrollport.scrollBy({ top: bottom + outset - visibleBottom, behavior: "instant" });
+  }
+}
+
+function observeMoreActionList(dialog: HTMLDivElement | null) {
+  const scrollport = dialog?.querySelector<HTMLElement>(":scope > .thin-scroll");
+  if (!dialog || !scrollport || typeof ResizeObserver === "undefined") return;
+
+  // The first notification can arrive without a size change. Leave wheel scrolling alone until the list resizes.
+  let { clientWidth: width, clientHeight: height } = scrollport;
+  const observer = new ResizeObserver(() => {
+    const { clientWidth, clientHeight } = scrollport;
+    if (width === clientWidth && height === clientHeight) return;
+    width = clientWidth;
+    height = clientHeight;
+    revealMoreAction(dialog);
+  });
+  observer.observe(scrollport);
+  return () => observer.disconnect();
+}
+
 export function WorkspaceView({
   planningNavigation,
   bookId,
@@ -2102,9 +2139,23 @@ export function WorkspaceView({
       />
 
       <Dialog open={moreOpen} onOpenChange={setMoreOpen}>
-        <DialogContent title="More" description="Book tools, settings, and appearance.">
+        <DialogContent
+          title="More"
+          description="Book tools, settings, and appearance."
+          className={[
+            // Share the available space between the dialog margins, padding and action list.
+            "[--more-inline-space:clamp(var(--space-2),6vw,var(--space-6))]",
+            "[--more-block-space:clamp(var(--space-1),4dvh,var(--space-6))]",
+            "max-w-[calc(100vw-2*var(--more-inline-space))] px-[var(--more-inline-space)]",
+            "max-h-[calc(100dvh-2*var(--more-block-space))] py-[max(var(--space-2),var(--more-block-space))]",
+            "[&>.thin-scroll]:mt-[min(var(--more-block-space),var(--space-5))] [&>.thin-scroll]:py-[var(--space-1)]",
+            "[&_[data-slot=dialog-description]]:sr-only"
+          ].join(" ")}
+          ref={observeMoreActionList}
+          onFocus={(event) => revealMoreAction(event.currentTarget)}
+        >
           {/* These buttons fill the scroll viewport, so keep their focus outlines inside the buttons. */}
-          <div className="grid gap-1 [&>button:focus-visible]:-outline-offset-4">
+          <div className="grid grid-cols-1 gap-1 [&>button]:h-auto [&>button]:min-h-[var(--touch-target)] [&>button]:py-[var(--space-1)] [&>button]:text-left [&>button]:whitespace-normal [&>button]:wrap-anywhere [&>button:focus-visible]:-outline-offset-4">
             <Button
               variant="ghost"
               className="justify-start"

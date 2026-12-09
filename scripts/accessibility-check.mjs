@@ -8,6 +8,7 @@
  *
  *   node scripts/accessibility-check.mjs   (run `bun run build:web` first)
  */
+import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
 import { extname, resolve } from "node:path";
@@ -224,6 +225,75 @@ async function openChapter(page) {
   throw new Error("no visible chapter row");
 }
 
+async function checkCompactMoreFocus(page) {
+  const { width, height } = page.viewportSize();
+  const isMore = (focused) => focused === "mobile-more";
+  assert(reachFrom(await focusStops(page, isMore, 40), isMore).reached, "Tab should reach More");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "More", exact: true });
+  const close = dialog.getByRole("button", { name: "Close", exact: true }).and(page.locator(":focus-visible"));
+  await close.click({ trial: true });
+
+  await page.keyboard.press("Shift+Tab");
+  const last = await dialog.getByRole("button", { name: "Back to library", exact: true }).elementHandle();
+  const landing = await measureMoreAction(last);
+  assert(landing.focused && landing.outlined && landing.contained && landing.labelVisible && landing.hits.every(Boolean) && landing.scrollTop > 0,
+    `Reverse wrap should reveal Back to library immediately at ${width} × ${height}, got ${JSON.stringify(landing)}`);
+
+  if (width === 204 && height === 242) {
+    const outsideScroll = () => page.evaluate(() => [scrollX, scrollY,
+      ...Array.from(document.querySelectorAll('[data-testid="workspace-view"] .thin-scroll'),
+        (node) => [node.scrollLeft, node.scrollTop])]);
+    const before = await outsideScroll();
+    for (const resizedHeight of [134, height]) {
+      await page.setViewportSize({ width, height: resizedHeight });
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const resized = await measureMoreAction(last);
+      assert(resized.focused && resized.outlined && resized.contained && resized.labelVisible && resized.hits.every(Boolean),
+        `Already-open More should keep Back to library visible at ${width} × ${resizedHeight}, got ${JSON.stringify(resized)}`);
+      assert.deepEqual(await outsideScroll(), before, "Resizing More should preserve surrounding scroll positions");
+    }
+    console.log("[a11y] already-open More retains visible focus while shrinking and enlarging");
+  }
+  await last.dispose();
+  await page.keyboard.press("Tab");
+  await close.waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator('[data-testid="mobile-more"]:focus-visible').waitFor();
+  console.log(`[a11y] compact More focus wraps in both directions and returns on Escape at ${width} × ${height}`);
+}
+
+function measureMoreAction(target) {
+  return target.evaluate((button) => {
+    const scrollport = button.closest(".thin-scroll");
+    const { top, bottom, left, right } = button.getBoundingClientRect();
+    const port = scrollport.getBoundingClientRect();
+    const clipTop = Math.max(0, port.top + scrollport.clientTop);
+    const clipBottom = Math.min(innerHeight, port.top + scrollport.clientTop + scrollport.clientHeight);
+    const clipLeft = Math.max(0, port.left + scrollport.clientLeft);
+    const clipRight = Math.min(innerWidth, port.left + scrollport.clientLeft + scrollport.clientWidth);
+    const { outlineWidth, outlineOffset, outlineStyle } = getComputedStyle(button);
+    const outset = Math.max(0, Number.parseFloat(outlineWidth) + Number.parseFloat(outlineOffset));
+    const label = [...button.childNodes].find((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+    const range = document.createRange();
+    if (label) range.selectNodeContents(label);
+    const lines = [...range.getClientRects()];
+    return {
+      focused: document.hasFocus() && document.activeElement === button && button.matches(":focus-visible"),
+      outlined: outlineStyle !== "none" && Number.parseFloat(outlineWidth) > 0,
+      scrollTop: scrollport.scrollTop,
+      scrollportHeight: scrollport.clientHeight,
+      contained: top - outset >= clipTop - 0.5 && bottom + outset <= clipBottom + 0.5 &&
+        left - outset >= clipLeft - 0.5 && right + outset <= clipRight + 0.5,
+      labelVisible: lines.length > 0 && lines.every((line) =>
+        line.top >= clipTop - 0.5 && line.bottom <= clipBottom + 0.5 &&
+        line.left >= clipLeft - 0.5 && line.right <= clipRight + 0.5),
+      hits: [[0.5, 0.5], [0.05, 0.5], [0.95, 0.5], [0.5, 0.12], [0.5, 0.88]].map(([x, y]) =>
+        button.contains(document.elementFromPoint(left + (right - left) * x, top + (bottom - top) * y)))
+    };
+  });
+}
+
 async function walkSize(browser, port, size, runDir) {
   const findings = [];
   const context = await browser.newContext({ viewport: size });
@@ -273,6 +343,23 @@ async function walkSize(browser, port, size, runDir) {
       }
     }
     findings.push(await scan(page, "workspace", size.width));
+
+    if (size.width === 393) {
+      await page.emulateMedia({ colorScheme: "dark", reducedMotion: "reduce" });
+      for (const compact of [
+        { width: 414, height: 516 },
+        { width: 393, height: 700 },
+        // CSS viewports at maximum View menu zoom with the minimum and a taller desktop window.
+        { width: 204, height: 134 },
+        { width: 204, height: 240 },
+        { width: 204, height: 242 }
+      ]) {
+        await page.setViewportSize(compact);
+        await checkCompactMoreFocus(page);
+      }
+      await page.emulateMedia({ colorScheme: null, reducedMotion: null });
+      await page.setViewportSize(size);
+    }
 
     await openChat(page);
     findings.push(await scan(page, "chat", size.width));
