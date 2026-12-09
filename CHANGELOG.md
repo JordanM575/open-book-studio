@@ -234,6 +234,7 @@ Update the `Unreleased` section before every commit.
 
 ### Library New book contrast
 - Improve dark-mode label contrast on the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
+- Improve light-mode label contrast while hovering over the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
 
 ### Dark primary action contrast
 - Use the night label color on the Story Bible and checked-draft primary Save changes buttons in dark mode so each normal-size action reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
