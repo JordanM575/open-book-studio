@@ -5,10 +5,12 @@ import { mountDom, unmountDom } from "./support/dom";
 
 let testing!: typeof import("@testing-library/react/pure");
 let LibraryView!: typeof import("@ai-book-studio/app/views/LibraryView").LibraryView;
+let useLibraryArchive!: typeof import("@ai-book-studio/app/hooks/use-library-archive").useLibraryArchive;
 
 beforeAll(async () => {
   testing = await mountDom();
   ({ LibraryView } = await import("@ai-book-studio/app/views/LibraryView"));
+  ({ useLibraryArchive } = await import("@ai-book-studio/app/hooks/use-library-archive"));
 });
 afterAll(async () => {
   await unmountDom();
@@ -66,26 +68,30 @@ function stubStudio(locationHealth: () => Promise<unknown>) {
   return { onNotice, onOpenBook };
 }
 
-function renderLibrary(
-  mocks: { onNotice: ReturnType<typeof mock>; onOpenBook: ReturnType<typeof mock> },
-  root = "/tmp/studio-library"
-) {
-  testing.render(
-    React.createElement(LibraryView, {
-      library: { root, deviceId: "device_test000001", deviceName: "Test device" },
-      theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
-      onOpenBook: mocks.onOpenBook,
-      onChooseLibrary: () => {},
-      onLibraryImported: () => {},
-      onNotice: mocks.onNotice
-    })
-  );
+function LibraryVisits({ visible = true, ...props }: Omit<React.ComponentProps<typeof LibraryView>, "archive"> & { visible?: boolean }) {
+  const archive = useLibraryArchive();
+  return visible ? React.createElement(LibraryView, { ...props, archive }) : null;
+}
+
+function libraryProps(mocks: ReturnType<typeof stubStudio>, root = "/tmp/studio-library") {
+  return {
+    library: { root, deviceId: "device_test000001", deviceName: "Test device" },
+    theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
+    onOpenBook: mocks.onOpenBook,
+    onChooseLibrary: () => {},
+    onLibraryImported: () => {},
+    onNotice: mocks.onNotice
+  };
+}
+
+function renderLibrary(mocks: ReturnType<typeof stubStudio>) {
+  testing.render(React.createElement(LibraryVisits, libraryProps(mocks)));
   return testing.within(document.body);
 }
 
 describe("Library archive controls", () => {
   for (const action of ["export", "import"] as const) {
-    test(`keeps ${action} focusable while dispatching only one held archive request`, async () => {
+    test(`keeps focus on ${action} through the busy render and disables it when focus leaves`, async () => {
       const view = renderLibrary(stubStudio(async () => ({ ok: true, data: READY })));
       await view.findByTestId("location-health");
       const active = view.getByTestId<HTMLButtonElement>(`${action}-archive`);
@@ -109,6 +115,7 @@ describe("Library archive controls", () => {
       expect(document.activeElement).toBe(active);
       expect(active.disabled).toBe(false);
       expect(active.getAttribute("aria-disabled")).toBe("true");
+      expect(active.tabIndex).toBe(-1);
       expect(peer.disabled).toBe(true);
       testing.act(() => {
         active.click();
@@ -117,15 +124,77 @@ describe("Library archive controls", () => {
       expect(dispatch).toHaveBeenCalledTimes(1);
       expect(competing).not.toHaveBeenCalled();
 
-      next.focus();
+      testing.act(() => next.focus());
+      expect(active.disabled).toBe(true);
       await testing.act(async () => reply.resolve({ ok: true, data: null }));
       expect(document.activeElement).toBe(next);
       expect(active.hasAttribute("aria-disabled")).toBe(false);
+      expect(active.tabIndex).toBe(0);
       expect(peer.disabled).toBe(false);
       await testing.act(async () => peer.click());
       expect(competing).toHaveBeenCalledTimes(1);
     });
   }
+
+  test("holds the original archive request across Library visits and admits one fresh request after settlement", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    const props = libraryProps(mocks);
+    const rendered = testing.render(React.createElement(LibraryVisits, props));
+    const view = testing.within(rendered.container);
+    await view.findByTestId("location-health");
+    const original = view.getByTestId<HTMLButtonElement>("export-archive");
+    const exportReply = Promise.withResolvers<{ ok: true; data: null }>();
+    const refusal = { ok: false, error: { code: "io", message: "Archive refused." } } as const;
+    const importReply = Promise.withResolvers<typeof refusal>();
+    const exportArchive = mock(() => exportReply.promise);
+    const importArchive = mock(() => importReply.promise);
+    window.studio.library.exportArchive = exportArchive;
+    window.studio.library.importArchive = importArchive;
+
+    original.focus();
+    testing.act(() => original.click());
+    expect(document.activeElement).toBe(original);
+    rendered.rerender(React.createElement(LibraryVisits, { ...props, visible: false }));
+    expect(original.isConnected).toBe(false);
+    rendered.rerender(React.createElement(LibraryVisits, props));
+    await view.findByTestId("location-health");
+    const freshExport = view.getByTestId<HTMLButtonElement>("export-archive");
+    const freshImport = view.getByTestId<HTMLButtonElement>("import-archive");
+    expect(freshExport).not.toBe(original);
+    expect(freshExport.disabled).toBe(true);
+    expect(freshImport.disabled).toBe(true);
+    const newBook = testing.within(view.getByRole("banner")).getByRole("button", { name: "New book" });
+    newBook.focus();
+    testing.act(() => {
+      freshExport.click();
+      freshImport.click();
+      testing.fireEvent.click(freshExport);
+      testing.fireEvent.click(freshImport);
+    });
+    expect(exportArchive).toHaveBeenCalledTimes(1);
+    expect(importArchive).toHaveBeenCalledTimes(0);
+
+    await testing.act(async () => exportReply.resolve({ ok: true, data: null }));
+    expect(document.activeElement).toBe(newBook);
+    expect(freshExport.disabled).toBe(false);
+    expect(freshImport.disabled).toBe(false);
+    testing.act(() => {
+      freshImport.click();
+      freshImport.click();
+      freshExport.click();
+    });
+    expect(importArchive).toHaveBeenCalledTimes(1);
+    expect(exportArchive).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(newBook);
+    expect(freshImport.disabled).toBe(true);
+    expect(freshExport.disabled).toBe(true);
+
+    await testing.act(async () => importReply.resolve(refusal));
+    expect(mocks.onNotice).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(newBook);
+    await testing.act(async () => freshExport.click());
+    expect(exportArchive).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("library location health line", () => {
@@ -169,14 +238,7 @@ describe("library location health line", () => {
   test("switching libraries refreshes the line instead of keeping the old state", async () => {
     const mocks = stubStudio(() => Promise.resolve({ ok: true, data: READY }));
     const rendered = testing.render(
-      React.createElement(LibraryView, {
-        library: { root: "/tmp/first", deviceId: "device_test000001", deviceName: "Test device" },
-        theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
-        onOpenBook: mocks.onOpenBook,
-        onChooseLibrary: () => {},
-        onLibraryImported: () => {},
-        onNotice: mocks.onNotice
-      })
+      React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/first"))
     );
     await testing.waitFor(() => {
       expect(testing.within(document.body).getByTestId("location-health")).toBeTruthy();
@@ -185,14 +247,7 @@ describe("library location health line", () => {
     (globalThis as unknown as { window: { studio: { library: { locationHealth: unknown } } } }).window.studio.library.locationHealth =
       () => Promise.resolve({ ok: true, data: NOT_DOWNLOADED });
     rendered.rerender(
-      React.createElement(LibraryView, {
-        library: { root: "/tmp/second", deviceId: "device_test000001", deviceName: "Test device" },
-        theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
-        onOpenBook: mocks.onOpenBook,
-        onChooseLibrary: () => {},
-        onLibraryImported: () => {},
-        onNotice: mocks.onNotice
-      })
+      React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/second"))
     );
 
     await testing.waitFor(() => {
