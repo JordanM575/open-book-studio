@@ -17,6 +17,9 @@ Update the `Unreleased` section before every commit.
 - Keep export focus visible at tablet widths and high zoom. Ignore cancellation replies after the attempt has finished so a newer export keeps its own progress.
 - Draw the Cancel export focus outline inside its button and bring cancellation feedback into view when the workspace is horizontally scrolled.
 
+### Compact chapter selection
+- Keep move and delete controls beside the chapter button in the compact drawer so clicking the center selects the chapter.
+
 ### Notice pointer access
 
 - Keep exposed workspace controls usable while a notice is visible. The notice card, its actions and Dismiss receive pointer input outside modal dialogs. An open modal retains pointer input where it overlaps a notice.
