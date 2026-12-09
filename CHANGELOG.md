@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+
+### Notice pointer access
+
+- Keep exposed workspace controls usable while a notice is visible. The notice card, its actions and Dismiss receive pointer input outside modal dialogs. An open modal retains pointer input where it overlaps a notice.
 ### Story Bible memory controls
 - Give each memory's importance selector and remove button accessible names that match its numbered text field. In the mounted Story Bible test, check that edits preserve the names and that adding or removing a row updates the numbering.
 
