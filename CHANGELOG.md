@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Compact workspace keyboard focus
+- Show the full keyboard focus outline on compact workspace More items, including Export Word document, Export Markdown and Format book (002 FR-070, 035 T017).
+
 ### Library import summary
 - Keep the full import summary, including the picture count, visible below the title bar while the Library is scrolled at widths of 700 px and up. Long results wrap and can be scrolled with the keyboard when space is tight.
 - Keep keyboard focus visible when a focused Library result becomes shorter. Once you move away, Tab and Shift+Tab skip results that fit without scrolling.

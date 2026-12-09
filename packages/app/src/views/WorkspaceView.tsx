@@ -2103,7 +2103,8 @@ export function WorkspaceView({
 
       <Dialog open={moreOpen} onOpenChange={setMoreOpen}>
         <DialogContent title="More" description="Book tools, settings, and appearance.">
-          <div className="grid gap-1">
+          {/* These buttons fill the scroll viewport, so keep their focus outlines inside the buttons. */}
+          <div className="grid gap-1 [&>button:focus-visible]:-outline-offset-4">
             <Button
               variant="ghost"
               className="justify-start"
