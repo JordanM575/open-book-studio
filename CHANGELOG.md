@@ -7,6 +7,16 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Workspace export controls
+- Make workspace export progress and cancellation feedback readable by assistive navigation from the first render, with one live announcement for each stage that stays on screen.
+- Announce Word and Markdown export progress, cancelling, and the full cancellation outcome through one persistent workspace status.
+- Check that the built tablet workspace keeps the book title and count visible within the header without horizontal overflow.
+- Let workspace controls wrap below the book title, counts and save status at tablet widths and high zoom so they stay clear of export feedback.
+- Keep Word and Markdown export progress, Cancel export, and cancellation feedback visible and keyboard-reachable in compact and wide workspaces (035 FR-019/T017, 002 FR-070).
+- Keep keyboard focus in the workspace when an export control disables or disappears, and announce the cancellation response as soon as it arrives.
+- Keep export focus visible at tablet widths and high zoom. Ignore cancellation replies after the attempt has finished so a newer export keeps its own progress.
+- Draw the Cancel export focus outline inside its button and bring cancellation feedback into view when the workspace is horizontally scrolled.
+
 ### Compact chapter selection
 - Keep move and delete controls beside the chapter button in the compact drawer so clicking the center selects the chapter.
 
