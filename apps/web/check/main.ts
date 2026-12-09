@@ -7,6 +7,7 @@ import { BrowserLibraries } from "../src/runtime/browser-libraries";
 import { detectStorageCapabilities } from "../src/storage/capabilities";
 import { webLock, webLocksAvailable } from "../src/storage/directory-port";
 import { deleteStorageSetting, readStorageSetting, writeStorageSetting } from "../src/storage/indexeddb";
+import { runTransactionContractProof } from "./transaction-contract";
 import {
   newBrowserLibraryId,
   openBrowserLibrary,
@@ -160,6 +161,9 @@ async function run(): Promise<void> {
     if (!value?.ok) throw new Error("The value did not come back.");
     return "handle store works";
   });
+
+  // Test-only proof that a write is committed only on the native transaction's terminal event.
+  await runTransactionContractProof(check);
 
   await check("folder mode through a picked OPFS handle", async () => {
     const root = await navigator.storage.getDirectory();
