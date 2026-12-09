@@ -7,6 +7,12 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Workspace export receipt
+- Hand off workspace export progress and cancellation to the confirmed receipt through the same live status. Keep the full destination readable in the receipt while announcing a brief completion for long paths.
+- Announce successful exports with very long destinations and keep the exact destination in a named receipt for keyboard reading. Show filenames using the host’s path separators.
+- Show the saved Word and Markdown export receipt below the workspace header at compact and desktop widths. The filename, full destination, saved-source explanation and warnings wrap within the workspace, leaving the toolbar controls reachable. Keep the completion announcement available to screen readers and preserve spaces in the destination path (035 FR-020/T017, 002 FR-070).
+
+
 ### Workspace export controls
 - Make workspace export progress and cancellation feedback readable by assistive navigation from the first render, with one live announcement for each stage that stays on screen.
 - Announce Word and Markdown export progress, cancelling, and the full cancellation outcome through one persistent workspace status.

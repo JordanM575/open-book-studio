@@ -243,8 +243,15 @@ export function WorkspaceView({
   const [exportAttemptActive, setExportAttemptActive] = useState(false);
   const [exportCancelling, setExportCancelling] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportNote, setExportNote] = useState<(ManuscriptExportReceipt & {
+    bookId: string;
+    message: string;
+    target: string;
+    announcement: string;
+    keepVisible: boolean;
+  }) | null>(null);
   const [exportAnnouncement, setExportAnnouncement] = useState<string | null>(null);
-  const [exportNote, setExportNote] = useState<(ManuscriptExportReceipt & { bookId: string; message: string; target: string }) | null>(null);
+  const exportReceiptRef = useRef<HTMLElement>(null);
   const exportGeneration = useRef(0);
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
@@ -886,21 +893,24 @@ export function WorkspaceView({
   const exportProgress = exporting && exportingTarget
     ? (exportCancelling ? "Cancelling…" : `Exporting ${exportingTarget}…`)
     : null;
-  const visibleExportStatus = exportStatus ?? exportProgress;
+  const activeExportNote = exportNote?.bookId === bookId ? exportNote : null;
+  const visibleExportStatus = !activeExportNote && detail?.book.id === bookId ? exportStatus ?? exportProgress : null;
   const announcedExportStatus = exportAnnouncement === visibleExportStatus ? exportAnnouncement : null;
+  const announcedCompletion = exportAnnouncement === activeExportNote?.announcement ? exportAnnouncement : null;
   const exportStatusTestId = exportStatus ? "workspace-export-note" : "workspace-export-progress";
   useEffect(() => {
     setExportAnnouncement(null);
-    if (!visibleExportStatus) return;
+    const announcement = activeExportNote?.announcement ?? visibleExportStatus;
+    if (!announcement) return;
     const generation = exportGeneration.current;
     // Let the controls and focus settle before updating the persistent live text.
     const timer = window.setTimeout(() => {
       if (exportGeneration.current === generation && shownBookId.current === bookId) {
-        setExportAnnouncement(visibleExportStatus);
+        setExportAnnouncement(announcement);
       }
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [bookId, visibleExportStatus]);
+  }, [activeExportNote, bookId, visibleExportStatus]);
 
   const retainWorkspaceFocus = (control: HTMLButtonElement | null): void => {
     const header = workspaceHeader.current;
@@ -909,7 +919,7 @@ export function WorkspaceView({
     header.scrollIntoView({ block: "start", inline: "start", behavior: "instant" });
   };
 
-  /** Saves the open chapter, runs one export and names the written file for a few seconds. */
+  /** Saves the open chapter, runs one export and shows the confirmed receipt. */
   const runExport = async (
     target: string,
     request: (attemptId: string) => Promise<Result<ManuscriptExportOutcome | null>>,
@@ -930,6 +940,7 @@ export function WorkspaceView({
     setExportCancelling(false);
     setExportStatus(null);
     setExportNote(null);
+    setExportAnnouncement(null);
     window.clearTimeout(exportNoteTimer.current);
     try {
       // An export reads the saved files, so a chapter whose latest text did not save would leave the
@@ -956,11 +967,19 @@ export function WorkspaceView({
         return;
       }
       setExportStatus(null);
-      const name = receipt.path.split(/[\\/]/).pop() ?? receipt.path;
-      setExportNote({ ...receipt, bookId: originId, message: `Saved ${name}`, target });
-      // A warning remains available to read until the next export, rather than timing out.
-      if (receipt.warnings.length === 0) exportNoteTimer.current = window.setTimeout(() => {
-        if (current()) setExportNote(null);
+      const separator = window.studio.platform === "win32" ? /[\\/]/u : "/";
+      const name = receipt.path.split(separator).at(-1) ?? receipt.path;
+      const message = `Saved ${name}`;
+      const fullAnnouncement = `${message}. Destination ${receipt.path}`;
+      // Screen readers can drop large text insertions. Keep the complete path in the named receipt.
+      const longAnnouncement = fullAnnouncement.length > 512;
+      const announcement = longAnnouncement
+        ? `${target} saved. Find the full destination in the export receipt.`
+        : fullAnnouncement;
+      const keepVisible = longAnnouncement || receipt.warnings.length > 0;
+      setExportNote({ ...receipt, bookId: originId, message, target, announcement, keepVisible });
+      if (!keepVisible) exportNoteTimer.current = window.setTimeout(() => {
+        if (current() && !exportReceiptRef.current?.contains(document.activeElement)) setExportNote(null);
       }, 8000);
     } catch (error) {
       if (current()) {
@@ -1603,16 +1622,6 @@ export function WorkspaceView({
                 <History size={16} aria-hidden />
               </Button>
             ) : null}
-            {exportNote?.bookId === bookId ? (
-              <div className="max-w-sm break-words text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="workspace-export-details">
-                <p>{exportNote.message}</p>
-                <p>{exportNote.target} · Saved version captured when export began · {exportNote.path}</p>
-                <p>Saved data collected for this export. Changes made while collecting can mix observations, and edits after collection are not included.</p>
-                {exportNote.warnings.length > 0 ? <ul aria-label="Export warnings" className="list-disc pl-4">
-                  {[...new Set(exportNote.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
-                </ul> : null}
-              </div>
-            ) : null}
             <Button
               variant="ghost"
               size="icon"
@@ -1695,6 +1704,49 @@ export function WorkspaceView({
           </div>
         </div>
       </header>
+
+      <div className={`flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-3 min-[700px]:px-4 ${exporting || exportStatus ? "mb-3" : ""}`}>
+        <div className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
+          {visibleExportStatus && !announcedExportStatus ? (
+            <p data-testid={exportStatusTestId}>{visibleExportStatus}</p>
+          ) : null}
+          <div role="status" aria-live="polite" aria-atomic="true" className={announcedExportStatus ? undefined : "sr-only"} data-testid="workspace-export-announcement">
+            {/* Keep the live text mounted. Announced progress replaces its first-render text. */}
+            <p className="whitespace-break-spaces" data-testid={announcedExportStatus ? exportStatusTestId : undefined}>
+              {announcedExportStatus ?? announcedCompletion ?? "\u200B"}
+            </p>
+          </div>
+        </div>
+        {exporting && exportAttemptActive ? (
+          <Button
+            ref={exportCancelButton}
+            className="focus-visible:-outline-offset-2 max-[699px]:h-11"
+            data-testid="workspace-export-cancel"
+            disabled={exportCancelling}
+            onClick={() => void cancelExport()}
+          >
+            Cancel export
+          </Button>
+        ) : null}
+      </div>
+
+      {activeExportNote ? (
+        <section
+          ref={exportReceiptRef}
+          aria-label="Export receipt"
+          tabIndex={activeExportNote.keepVisible ? 0 : undefined}
+          className="thin-scroll mx-3 mb-3 max-h-[40%] shrink-0 overflow-y-auto rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 wrap-anywhere text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground min-[700px]:mx-4"
+          data-testid="workspace-export-details"
+        >
+          <p className="font-medium whitespace-break-spaces text-foreground">{activeExportNote.message}</p>
+          <p className="whitespace-break-spaces">{`${activeExportNote.target} · Saved version captured when export began · ${activeExportNote.path}`}</p>
+          <p>Saved data collected for this export. Changes made while collecting can mix observations, and edits after collection are not included.</p>
+          {activeExportNote.warnings.length > 0 ? <ul aria-label="Export warnings" className="list-disc pl-4">
+            {[...new Set(activeExportNote.warnings)].map((warning) => <li key={warning}>{warning}</li>)}
+          </ul> : null}
+        </section>
+      ) : null}
+
       {incompleteCharacter ? (
         <p className="shrink-0 px-3 pb-2 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-destructive-text min-[700px]:px-4">
           {INCOMPLETE_CHAPTER_CHARACTER}
@@ -1718,29 +1770,6 @@ export function WorkspaceView({
           </button>
         </p>
       ) : null}
-
-      <div className={`flex min-w-0 shrink-0 flex-wrap items-center gap-2 px-3 min-[700px]:px-4 ${exporting || exportStatus ? "mb-3" : ""}`}>
-        <div className="min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
-          {visibleExportStatus && !announcedExportStatus ? (
-            <p data-testid={exportStatusTestId}>{visibleExportStatus}</p>
-          ) : null}
-          <div role="status" aria-live="polite" aria-atomic="true" className={announcedExportStatus ? undefined : "sr-only"} data-testid="workspace-export-announcement">
-            {/* Keep the live text mounted. When it speaks, it takes the original text's place. */}
-            <p data-testid={announcedExportStatus ? exportStatusTestId : undefined}>{announcedExportStatus ?? "\u200B"}</p>
-          </div>
-        </div>
-        {exporting && exportAttemptActive ? (
-          <Button
-            ref={exportCancelButton}
-            className="focus-visible:-outline-offset-2 max-[699px]:h-11"
-            data-testid="workspace-export-cancel"
-            disabled={exportCancelling}
-            onClick={() => void cancelExport()}
-          >
-            Cancel export
-          </Button>
-        ) : null}
-      </div>
 
       <main className="relative flex min-h-0 flex-1 gap-3 px-3 pb-3 min-[700px]:gap-4 min-[700px]:px-4 min-[700px]:pb-4">
         <div className="hidden min-[700px]:flex">
