@@ -23,6 +23,8 @@ import { formatCount, formatWords, must } from "../lib/utils";
 import type { ThemeChoice } from "../hooks/use-theme";
 import type { LibraryArchiveAction, useLibraryArchive } from "../hooks/use-library-archive";
 
+const newBookContrast = "dark:text-(color:--night-950)";
+
 interface Props {
   library: LibraryInfo;
   archive: ReturnType<typeof useLibraryArchive>;
@@ -383,7 +385,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
           <Button variant="ghost" size="icon" onClick={theme.cycle} aria-label={`Theme: ${theme.choice}`} title={`Theme: ${theme.choice}`}>
             {theme.choice === "light" ? <Sun size={16} /> : theme.choice === "dark" ? <Moon size={16} /> : <Monitor size={16} />}
           </Button>
-          <Button variant="primary" onClick={() => setCreating(true)} aria-label="New book">
+          <Button variant="primary" className={newBookContrast} onClick={() => setCreating(true)} aria-label="New book">
             <Plus size={15} />
             <span className="hidden min-[420px]:inline" aria-hidden="true">
               New book
@@ -498,7 +500,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
               <p className="mx-auto mt-2 max-w-[38ch] text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
                 Start with a title and a one-line idea. You can change both later, or replace them as the story takes shape.
               </p>
-              <Button variant="primary" className="mt-5" onClick={() => setCreating(true)}>
+              <Button variant="primary" className={`mt-5 ${newBookContrast}`} onClick={() => setCreating(true)}>
                 <Plus size={15} />
                 New book
               </Button>
