@@ -949,6 +949,7 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
                 type="submit"
                 size="sm"
                 variant="primary"
+                className="dark:text-(color:--night-950)"
                 disabled={
                   addingKey ||
                   storageAvailable === false ||
