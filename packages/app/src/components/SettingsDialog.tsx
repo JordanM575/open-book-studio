@@ -594,7 +594,7 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
               <Button
                 variant="primary"
                 size="sm"
-                className="shrink-0"
+                className="shrink-0 dark:text-(color:--night-950)"
                 disabled={connectBlocked}
                 onClick={() => void connect()}
               >
