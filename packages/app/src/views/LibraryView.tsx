@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { type FocusEvent, useCallback, useEffect, useState } from "react";
 import { ArchiveRestore, Download, FileUp, FolderOpen, FolderSearch, Monitor, Moon, MoreHorizontal, Plus, Settings2, Sun, Upload } from "lucide-react";
 import type { LibraryInfo } from "@ai-book-studio/core/ipc";
 import {
@@ -21,9 +21,11 @@ import { BookActionsDialog } from "../components/BookActionsDialog";
 import { SettingsDialog } from "../components/SettingsDialog";
 import { formatCount, formatWords, must } from "../lib/utils";
 import type { ThemeChoice } from "../hooks/use-theme";
+import type { LibraryArchiveAction, useLibraryArchive } from "../hooks/use-library-archive";
 
 interface Props {
   library: LibraryInfo;
+  archive: ReturnType<typeof useLibraryArchive>;
   theme: { choice: ThemeChoice; set: (choice: ThemeChoice) => void; cycle: () => void };
   onOpenBook: (bookId: string) => void;
   onChooseLibrary: () => void | Promise<void>;
@@ -47,7 +49,7 @@ function bookIssueCopy(reason: BookReadIssueReason, isBrowserStorage: boolean): 
   }
 }
 
-export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLibraryImported, onNotice }: Props) {
+export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibrary, onLibraryImported, onNotice }: Props) {
   const [books, setBooks] = useState<BookSummary[] | null>(null);
   const [issues, setIssues] = useState<BookReadIssue[]>([]);
   const [health, setHealth] = useState<LocationHealth | null>(null);
@@ -55,7 +57,10 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
   const [managed, setManaged] = useState<BookSummary | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [archiving, setArchiving] = useState<"export" | "import" | null>(null);
+  const archiving = archive.pending;
+  const [archiveFocus, setArchiveFocus] = useState<LibraryArchiveAction | null>(null);
+  const keepExportFocus = archiving === "export" && archiveFocus === "export";
+  const keepImportFocus = archiving === "import" && archiveFocus === "import";
   const [importNote, setImportNote] = useState<string | null>(null);
   const [manuscript, setManuscript] = useState<
     | { stage: "idle" }
@@ -192,9 +197,15 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     if (cancelled) setImportNote("Import cancelled. Nothing was added.");
   };
 
-  const exportArchive = async (): Promise<void> => {
-    if (archiving) return;
-    setArchiving("export");
+  const releaseArchiveFocus = (event: FocusEvent<HTMLButtonElement>): void => {
+    // An unfocused window will restore its own control when it regains focus.
+    if (event.relatedTarget || event.currentTarget.ownerDocument.hasFocus()) setArchiveFocus(null);
+  };
+
+  const exportArchive = async (button: HTMLButtonElement): Promise<void> => {
+    const release = archive.begin("export");
+    if (!release) return;
+    setArchiveFocus(button.ownerDocument.activeElement === button ? "export" : null);
     try {
       const summary = await must(window.studio.library.exportArchive());
       if (!summary) return;
@@ -204,13 +215,14 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     } catch (error) {
       onNotice(error);
     } finally {
-      setArchiving(null);
+      release();
     }
   };
 
-  const importArchive = async (): Promise<void> => {
-    if (archiving) return;
-    setArchiving("import");
+  const importArchive = async (button: HTMLButtonElement): Promise<void> => {
+    const release = archive.begin("import");
+    if (!release) return;
+    setArchiveFocus(button.ownerDocument.activeElement === button ? "import" : null);
     try {
       const summary = await must(window.studio.library.importArchive());
       if (!summary) return;
@@ -221,7 +233,7 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
     } catch (error) {
       onNotice(error);
     } finally {
-      setArchiving(null);
+      release();
     }
   };
 
@@ -354,8 +366,12 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => void exportArchive()}
-                disabled={archiving !== null}
+                className="aria-disabled:[&>*]:opacity-40"
+                onClick={(event) => void exportArchive(event.currentTarget)}
+                onBlur={releaseArchiveFocus}
+                disabled={archiving !== null && !keepExportFocus}
+                aria-disabled={keepExportFocus || undefined}
+                tabIndex={keepExportFocus ? -1 : undefined}
                 data-testid="export-archive"
                 title="Export library archive"
               >
@@ -365,8 +381,12 @@ export function LibraryView({ library, theme, onOpenBook, onChooseLibrary, onLib
               <Button
                 variant="ghost"
                 size="sm"
-                onClick={() => void importArchive()}
-                disabled={archiving !== null}
+                className="aria-disabled:[&>*]:opacity-40"
+                onClick={(event) => void importArchive(event.currentTarget)}
+                onBlur={releaseArchiveFocus}
+                disabled={archiving !== null && !keepImportFocus}
+                aria-disabled={keepImportFocus || undefined}
+                tabIndex={keepImportFocus ? -1 : undefined}
                 data-testid="import-archive"
                 title="Import library archive"
               >

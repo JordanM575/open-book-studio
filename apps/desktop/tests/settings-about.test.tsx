@@ -150,6 +150,16 @@ describe("About signing status", () => {
     expect(view.getAllByText(/Allow site storage or use the desktop app/)).toHaveLength(2);
   });
 
+  test("dark primary Connect keeps an AA night label", async () => {
+    mockStudio({ ok: true, data: buildMetadata("web", {
+      platform: "web", arch: "unknown", webCapabilities: { folderAccess: true, browserStorage: true, connectionStorage: true }
+    }) });
+    renderSettings();
+    const view = testing.within(document.body);
+    const connect = view.getByRole("button", { name: /^Connect$/ }) as HTMLButtonElement;
+    expect(connect.className).toContain("dark:text-(color:--night-950)");
+  });
+
   test("keeps browser sign-in disabled while live storage is pending or refused", async () => {
     const studio = mockStudio({ ok: true, data: buildMetadata("web", {
       platform: "web", arch: "unknown", webCapabilities: { folderAccess: true, browserStorage: true, connectionStorage: true }

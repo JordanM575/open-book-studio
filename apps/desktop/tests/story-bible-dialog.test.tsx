@@ -86,6 +86,12 @@ function renderDialog(book: BookMeta, handlers: { onSaved?: () => void; onClose?
 }
 
 describe("StoryBibleDialog", () => {
+  test("dark primary Save changes keeps an AA night label", () => {
+    renderDialog(bibleBook());
+    const save = testing.within(document.body).getByTestId("save-story-bible");
+    expect(save.className).toContain("dark:text-(color:--night-950)");
+  });
+
   test("stages character and memory edits and sends only them, each with the value it started from", async () => {
     const saved = { ...bibleBook(), title: "The Salt Road" };
     const edit = mockEdit({ ok: true, data: { status: "saved", book: saved } });
