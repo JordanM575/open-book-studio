@@ -136,6 +136,91 @@ describe("Library archive controls", () => {
     });
   }
 
+  test("announces a completed export and keeps focus on the Export control", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.library.exportArchive = mock(async () => ({
+      ok: true as const,
+      data: { path: "/tmp/out/library.zip", entryCount: 6, expandedBytes: 1234 }
+    }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("export-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    const status = view.getByTestId("library-archive-status");
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.getAttribute("aria-live")).toBe("polite");
+    expect(status.textContent).toBe("Exported 6 files to library.zip.");
+    expect(document.activeElement).toBe(button);
+  });
+
+  test("announces a completed import and moves focus to the named result", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    let listing = 0;
+    window.studio.books.listWithIssues = mock(() => {
+      listing += 1;
+      const books =
+        listing > 1
+          ? [
+              {
+                id: "book_imported0001",
+                title: "Imported book",
+                description: "",
+                chapterCount: 1,
+                wordCount: 12,
+                stage: "drafting" as const,
+                updatedAt: "2026-12-09T16:00:00.000Z"
+              }
+            ]
+          : [];
+      return Promise.resolve({ ok: true as const, data: { books, bookReadIssues: [] } });
+    });
+    window.studio.library.importArchive = mock(async () => ({
+      ok: true as const,
+      data: {
+        library: { root: "/tmp/imported", deviceId: "device_imported01", deviceName: "Test device" },
+        bookCount: 1
+      }
+    }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("import-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    const status = view.getByTestId("library-archive-status");
+    expect(status.textContent).toBe("Imported 1 book into /tmp/imported.");
+    expect(document.activeElement).toBe(view.getByTestId("book-card"));
+    expect(view.getByTestId("book-card")).toBeTruthy();
+  });
+
+  test("returns focus to the Import control after a refusal", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.library.importArchive = mock(async () => ({
+      ok: false as const,
+      error: { code: "io", message: "Archive refused." }
+    }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("import-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    expect(mocks.onNotice).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(button);
+  });
+
+  test("announces a cancelled export and keeps focus on the Export control", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.library.exportArchive = mock(async () => ({ ok: true as const, data: null }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const button = view.getByTestId<HTMLButtonElement>("export-archive");
+    button.focus();
+    await testing.act(async () => button.click());
+    const status = view.getByTestId("library-archive-status");
+    expect(status.textContent).toBe("Export cancelled. Nothing was written.");
+    expect(document.activeElement).toBe(button);
+  });
+
   test("holds the original archive request across Library visits and admits one fresh request after settlement", async () => {
     const mocks = stubStudio(async () => ({ ok: true, data: READY }));
     const props = libraryProps(mocks);

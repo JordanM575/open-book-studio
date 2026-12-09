@@ -1,4 +1,4 @@
-import { type FocusEvent, useCallback, useEffect, useState } from "react";
+import { type FocusEvent, useCallback, useEffect, useRef, useState } from "react";
 import { ArchiveRestore, Download, FileUp, FolderOpen, FolderSearch, Monitor, Moon, MoreHorizontal, Plus, Settings2, Sun, Upload } from "lucide-react";
 import type { LibraryInfo } from "@ai-book-studio/core/ipc";
 import {
@@ -62,6 +62,16 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
   const keepExportFocus = archiving === "export" && archiveFocus === "export";
   const keepImportFocus = archiving === "import" && archiveFocus === "import";
   const [importNote, setImportNote] = useState<string | null>(null);
+  const [archiveNote, setArchiveNote] = useState<string | null>(null);
+  const [archiveNoteSequence, setArchiveNoteSequence] = useState(0);
+  const archiveStatus = useRef<HTMLParagraphElement | null>(null);
+  const exportArchiveButton = useRef<HTMLButtonElement | null>(null);
+  const importArchiveButton = useRef<HTMLButtonElement | null>(null);
+  const firstBookCard = useRef<HTMLButtonElement | null>(null);
+  // True while the archive initiator still owns focus. A later author focus choice
+  // is kept; focus is only restored to the result or initiator when it was not moved.
+  const archiveInitiatorFocused = useRef(false);
+  const archiveFocusTarget = useRef<"status" | "book" | "export" | "import" | null>(null);
   const [manuscript, setManuscript] = useState<
     | { stage: "idle" }
     | { stage: "picking" }
@@ -99,6 +109,30 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
       onNotice(error);
     }
   }, [onNotice]);
+
+  const noteArchive = (message: string): void => {
+    setArchiveNote(message);
+    // A replaced text node makes an identical repeat announce again.
+    setArchiveNoteSequence((sequence) => sequence + 1);
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: archiveNote and books are commit triggers so the fresh status or list is mounted before focus moves; the handler stores the target in a ref
+  useEffect(() => {
+    if (archiving !== null) return;
+    const target = archiveFocusTarget.current;
+    if (!target) return;
+    const element =
+      target === "book"
+        ? (firstBookCard.current ?? archiveStatus.current)
+        : target === "status"
+          ? archiveStatus.current
+          : target === "export"
+            ? exportArchiveButton.current
+            : importArchiveButton.current;
+    if (!element) return;
+    archiveFocusTarget.current = null;
+    element.focus();
+  }, [archiving, archiveNote, books]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: library.root is the trigger, not a closure value — dropping it would leave a stale book list after a library switch
   useEffect(() => {
@@ -199,21 +233,33 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
 
   const releaseArchiveFocus = (event: FocusEvent<HTMLButtonElement>): void => {
     // An unfocused window will restore its own control when it regains focus.
-    if (event.relatedTarget || event.currentTarget.ownerDocument.hasFocus()) setArchiveFocus(null);
+    if (event.relatedTarget || event.currentTarget.ownerDocument.hasFocus()) {
+      archiveInitiatorFocused.current = false;
+      setArchiveFocus(null);
+    }
   };
 
   const exportArchive = async (button: HTMLButtonElement): Promise<void> => {
     const release = archive.begin("export");
     if (!release) return;
-    setArchiveFocus(button.ownerDocument.activeElement === button ? "export" : null);
+    archiveFocusTarget.current = null;
+    const startedFocused = button.ownerDocument.activeElement === button;
+    archiveInitiatorFocused.current = startedFocused;
+    setArchiveFocus(startedFocused ? "export" : null);
     try {
       const summary = await must(window.studio.library.exportArchive());
-      if (!summary) return;
-      setImportNote(
+      if (!summary) {
+        noteArchive("Export cancelled. Nothing was written.");
+        if (archiveInitiatorFocused.current) archiveFocusTarget.current = "export";
+        return;
+      }
+      noteArchive(
         `Exported ${formatCount(summary.entryCount)} ${summary.entryCount === 1 ? "file" : "files"} to ${summary.path.split("/").pop()}.`
       );
+      if (archiveInitiatorFocused.current) archiveFocusTarget.current = "export";
     } catch (error) {
       onNotice(error);
+      if (archiveInitiatorFocused.current) archiveFocusTarget.current = "export";
     } finally {
       release();
     }
@@ -222,16 +268,26 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
   const importArchive = async (button: HTMLButtonElement): Promise<void> => {
     const release = archive.begin("import");
     if (!release) return;
-    setArchiveFocus(button.ownerDocument.activeElement === button ? "import" : null);
+    archiveFocusTarget.current = null;
+    const startedFocused = button.ownerDocument.activeElement === button;
+    archiveInitiatorFocused.current = startedFocused;
+    setArchiveFocus(startedFocused ? "import" : null);
     try {
       const summary = await must(window.studio.library.importArchive());
-      if (!summary) return;
-      setImportNote(
+      if (!summary) {
+        noteArchive("Import cancelled. Nothing was added.");
+        if (archiveInitiatorFocused.current) archiveFocusTarget.current = "import";
+        return;
+      }
+      noteArchive(
         `Imported ${formatCount(summary.bookCount)} ${summary.bookCount === 1 ? "book" : "books"} into ${summary.library.storage?.tier === "browser" ? "this browser" : summary.library.root}.`
       );
       onLibraryImported(summary.library);
+      await refresh();
+      if (archiveInitiatorFocused.current) archiveFocusTarget.current = "book";
     } catch (error) {
       onNotice(error);
+      if (archiveInitiatorFocused.current) archiveFocusTarget.current = "import";
     } finally {
       release();
     }
@@ -321,6 +377,21 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
 
       <main className="thin-scroll flex-1 overflow-y-auto px-4 pb-12 min-[700px]:px-6 min-[700px]:pb-14">
         <div className="mx-auto w-full max-w-[1080px]">
+          <p
+            ref={archiveStatus}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            tabIndex={-1}
+            data-testid="library-archive-status"
+            className={
+              archiveNote
+                ? "mt-4 rounded-[var(--corner-md)] bg-secondary/70 px-3 py-2 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] break-words text-muted-foreground focus:outline-2 focus:outline-offset-2 focus:outline-[var(--ring)]"
+                : "sr-only"
+            }
+          >
+            {archiveNote ? <span key={archiveNoteSequence}>{archiveNote}</span> : null}
+          </p>
           <div className="flex flex-wrap items-end justify-between gap-4 pt-5 pb-5 min-[700px]:pt-6 min-[700px]:pb-6">
             <div className="min-w-0">
               <h1 className="text-[30px] leading-[36px] font-semibold tracking-[-0.4px] min-[700px]:text-(length:--text-large-title-size) min-[700px]:leading-[var(--text-large-title-leading)]">Library</h1>
@@ -367,6 +438,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
                 variant="ghost"
                 size="sm"
                 className="aria-disabled:[&>*]:opacity-40"
+                ref={exportArchiveButton}
                 onClick={(event) => void exportArchive(event.currentTarget)}
                 onBlur={releaseArchiveFocus}
                 disabled={archiving !== null && !keepExportFocus}
@@ -382,6 +454,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
                 variant="ghost"
                 size="sm"
                 className="aria-disabled:[&>*]:opacity-40"
+                ref={importArchiveButton}
                 onClick={(event) => void importArchive(event.currentTarget)}
                 onBlur={releaseArchiveFocus}
                 disabled={archiving !== null && !keepImportFocus}
@@ -415,10 +488,11 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
             </div>
           ) : (
             <ul className="grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-4">
-              {books.map((book) => (
+              {books.map((book, index) => (
                 <li key={book.id} className="relative">
                   <button
                     type="button"
+                    ref={index === 0 ? firstBookCard : undefined}
                     data-testid="book-card"
                     onClick={() => onOpenBook(book.id)}
                     className="glass group h-full w-full rounded-[var(--corner-lg)] p-5 pr-12 text-left transition-[box-shadow,background-color,transform] duration-[var(--duration-fast)] hover:brightness-[1.02] focus-visible:outline-2"
