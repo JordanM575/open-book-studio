@@ -160,6 +160,19 @@ describe("About signing status", () => {
     expect(connect.className).toContain("dark:text-(color:--night-950)");
   });
 
+  test("dark primary Add connection keeps an AA night label", async () => {
+    mockStudio({ ok: true, data: buildMetadata("web", {
+      platform: "web", arch: "unknown", webCapabilities: { folderAccess: true, browserStorage: true, connectionStorage: true }
+    }) });
+    renderSettings();
+    const view = testing.within(document.body);
+    const key = view.getByPlaceholderText("Paste the API key") as HTMLInputElement;
+    testing.fireEvent.input(key, { target: { value: "sk-test-1234" } });
+    const add = view.getByRole("button", { name: /^Add connection$/ }) as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
+    expect(add.className).toContain("dark:text-(color:--night-950)");
+  });
+
   test("keeps browser sign-in disabled while live storage is pending or refused", async () => {
     const studio = mockStudio({ ok: true, data: buildMetadata("web", {
       platform: "web", arch: "unknown", webCapabilities: { folderAccess: true, browserStorage: true, connectionStorage: true }
