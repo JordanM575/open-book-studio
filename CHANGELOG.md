@@ -74,6 +74,11 @@ Update the `Unreleased` section before every commit.
 - Add an executable, Chromium-checked proof in `apps/web/check/transaction-contract.ts`, run by `apps/web/check/main.ts`, that the browser storage contract must resolve on the IndexedDB transaction's terminal `complete` event, never on request success: a normal put records request success before `complete` but settles only on `complete`; a put, a same-value put and a delete whose request succeeded and whose transaction then aborts reject on the terminal event and leave the prior value or key unchanged; the original `ConstraintError` and a synchronous `DataCloneError` are preserved unchanged; and a fresh transaction commits immediately after an abort. The proof uses a dedicated `ai-book-studio-contract-proof` database with unique synthetic keys and removes it so the harness repeats in one profile. The contract helper stays local to the check harness, and the production adapter with all activation and archive callers remains held.
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
+### Compact More keyboard navigation
+- Reveal the focused action in the compact workspace More dialog when keyboard navigation wraps to it. Keep the actions readable and reachable at high desktop zoom (002 FR-070, SC-014).
+- Size the More action list from the available width and height so labels and focus stay visible as a zoomed window is resized. Check the 204 × 242 CSS viewport in the built accessibility runner (012 T016).
+- Keep the currently focused action visible when the window resizes with More open (002 FR-070, SC-014).
+
 ### Notice Dismiss target (012 T016)
 
 - Give Notice’s Dismiss button a 24 × 24 CSS pixel target on desktop and keep the existing 44 × 44 minimum on compact and touch layouts.
