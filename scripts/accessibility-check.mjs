@@ -254,6 +254,24 @@ async function walkSize(browser, port, size, runDir) {
     await page.waitForSelector('[data-testid="workspace-view"]');
     await openChapter(page);
     await page.waitForSelector('[data-testid="manuscript-text"]');
+    if (size.width === 744) {
+      const header = await page.locator('[data-testid="workspace-view"] > header').evaluate((element) => {
+        const title = element.querySelector("h1");
+        const count = title?.nextElementSibling;
+        const bounds = element.getBoundingClientRect();
+        const range = document.createRange();
+        if (count) range.selectNodeContents(count);
+        return {
+          titleVisible: Boolean(title?.getBoundingClientRect().width),
+          countContained: Boolean(count?.textContent && [...range.getClientRects()].some((line) => line.width > 0)) &&
+            [...range.getClientRects()].every((line) => line.bottom <= bounds.bottom),
+          overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
+        };
+      });
+      if (!header.titleVisible || !header.countContained || header.overflow !== 0) {
+        throw new Error(`Workspace header overflows at ${size.width}px: ${JSON.stringify(header)}`);
+      }
+    }
     findings.push(await scan(page, "workspace", size.width));
 
     await openChat(page);
