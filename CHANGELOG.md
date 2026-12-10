@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Legacy backup preservation at desktop import (003 T006)
+- Exercise the registered desktop import handler with a successful import, truncated and structurally invalid backups, and a cancelled picker that returns a valid backup path. The tests compare the original file's identity where available, exact bytes, size, historical modification time and source directory entries. They also check that refusal and cancellation leave the destination library intact. T006 remains open pending built-app verification and independent review.
 
 ### Legacy import duplicate scene IDs (003 T039, partial evidence)
 
