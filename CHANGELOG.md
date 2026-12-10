@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Preview models beside the mode row
+- Move the optional **Preview models** action out of the composer footer and into a wrapping row
+  beside the visible mode label and select, so it stays readable and reachable while a warning card
+  covers the bottom of the writing agent at 744 × 1133. One explicit non-submit button, its hint and
+  its callback remain; opening it chooses no task and changes no draft, model or book.
 ### Fresh-proposal plan Start
 - Keep the reviewed plan available to Start after a confirmed plan notice. Plan changes now map the
   synchronous plan list and publish it through one writer instead of mutating it inside a React

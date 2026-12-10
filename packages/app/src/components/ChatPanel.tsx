@@ -1917,19 +1917,34 @@ export function ChatPanel({
       <div className="flex min-h-0 flex-col border-t border-[var(--glass-outline)] max-h-[calc(100%-16rem)]">
         <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 pb-0 [@media(max-height:760px)]:pt-2">
         <div className="mb-2 space-y-2 text-xs text-muted-foreground [@media(max-height:760px)]:space-y-1">
-          <label className="flex items-center gap-2">
-            Mode for next turn
-            <select
-              value={mode}
-              onChange={(event) => setMode(agentModeSchema.parse(event.target.value))}
-              disabled={running}
-              data-testid="agent-mode"
-              className="rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-foreground focus-visible:outline-2"
-            >
-              <option value="discuss">Discuss</option>
-              <option value="edit">Edit</option>
-            </select>
-          </label>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <label className="flex items-center gap-2">
+              Mode for next turn
+              <select
+                value={mode}
+                onChange={(event) => setMode(agentModeSchema.parse(event.target.value))}
+                disabled={running}
+                data-testid="agent-mode"
+                className="rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-foreground focus-visible:outline-2"
+              >
+                <option value="discuss">Discuss</option>
+                <option value="edit">Edit</option>
+              </select>
+            </label>
+            {onPreviewModels ? (
+              <Hint label="Preview which connected models meet a writing task">
+                <InputGroupButton
+                  variant="ghost"
+                  size="xs"
+                  onClick={onPreviewModels}
+                  data-testid="open-task-preview"
+                  className="min-w-0 max-w-full px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                >
+                  <span className="truncate">Preview models</span>
+                </InputGroupButton>
+              </Hint>
+            ) : null}
+          </div>
           <p role="status">
             {running ? "The sent turn's mode and guidance are fixed. Stop it and send a new turn to change them." :
               mode === "discuss" ? "Read-only. Send a new turn in Edit mode to request changes." :
@@ -2023,19 +2038,6 @@ export function ChatPanel({
                   </span>
                 </InputGroupButton>
               </Hint>
-              {onPreviewModels ? (
-                <Hint label="Preview which connected models meet a writing task">
-                  <InputGroupButton
-                    variant="ghost"
-                    size="xs"
-                    onClick={onPreviewModels}
-                    data-testid="open-task-preview"
-                    className="min-w-0 max-w-full px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
-                  >
-                    <span className="truncate">Preview models</span>
-                  </InputGroupButton>
-                </Hint>
-              ) : null}
               <Hint label="Keep the turn running after the window closes and notify you when it finishes">
                 <label
                   className="relative flex shrink-0 cursor-pointer items-center rounded-[var(--corner-md)] focus-within:ring-2 focus-within:ring-[var(--ring)] has-disabled:cursor-not-allowed"
