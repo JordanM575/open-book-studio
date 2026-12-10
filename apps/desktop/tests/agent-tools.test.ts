@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encode } from "gpt-tokenizer";
@@ -31,10 +31,14 @@ async function fixture(content = "The door was open.\n\nShe stepped through.\n\n
 }
 
 async function run(tools: ReturnType<typeof createChapterTools>, name: keyof typeof tools, input: unknown) {
+  return runCall(tools, name, input, "test-call");
+}
+
+async function runCall(tools: ReturnType<typeof createChapterTools>, name: keyof typeof tools, input: unknown, toolCallId: string) {
   const definition = tools[name] as unknown as {
     execute: (input: unknown, options: { toolCallId: string; messages: [] }) => Promise<Record<string, unknown>>;
   };
-  return definition.execute(input, { toolCallId: "test-call", messages: [] });
+  return definition.execute(input, { toolCallId, messages: [] });
 }
 
 describe("chapter tools", () => {
@@ -303,14 +307,161 @@ describe("chapter tools", () => {
     expect(proposed.get("call-overwrite", chapter.id)).toEqual({ version: chapter.version, hash: chapter.hash });
     expect(proposed.get("call-merge", chapter.id)).toEqual({ version: chapter.version, hash: chapter.hash });
     expect(proposed.get("call-merge", second.id)).toEqual({ version: second.version, hash: second.hash });
-    // The missing chapter is left for the call to report when it runs.
+    // The unreadable chapter is recorded so the call refuses before it writes.
     expect(proposed.get("call-gone", "ch_gone00000000")).toBeUndefined();
-    expect(proposed.get("call-memory", chapter.id)).toBeUndefined();
+    expect(proposed.unbound("call-gone")).toEqual(["ch_gone00000000"]);
+    expect(proposed.unbound("call-memory")).toBeUndefined();
     // A call nobody paused for writes against what it reads, as before.
     const tools = createChapterTools(library, book.id, undefined, proposed);
     const result = await run(tools, "overwrite_chapter", { chapterId: chapter.id, content: "New.\n" });
     expect(result.ok).toBe(true);
     expect((await library.readChapter(book.id, chapter.id)).content).toBe("New.\n");
+  });
+
+  test("refuses an approved overwrite when its chapter was unavailable when proposed", async () => {
+    // The author was asked about a chapter that could not be read. The file then arrived at the
+    // same path before Allow. Nothing approved that arrival, so the call must not write over it.
+    const { root, library, book, chapter } = await fixture("The arrival.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-late", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    await rename(held, file);
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(tools, "overwrite_chapter", { chapterId: chapter.id, content: "The quay.\n" }, "call-late");
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("The arrival.\n");
+    expect(result.ok).toBe(false);
+    expect(String(result.message)).toMatch(/no longer available|nothing was approved|nothing was overwritten/i);
+    expect(changes).toEqual([]);
+  });
+
+  test("settles an approved overwrite that already matches without writing", async () => {
+    const { library, book, chapter } = await fixture("The arrival.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-same", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(tools, "overwrite_chapter", { chapterId: chapter.id, content: "The arrival.\n" }, "call-same");
+    expect(result.ok).toBe(true);
+    expect(result.alreadyMatched).toBe(true);
+    expect(String(result.message)).not.toContain("Replaced");
+    expect((await library.readChapter(book.id, chapter.id)).version).toBe(chapter.version);
+    expect(changes).toEqual([]);
+  });
+
+  test("settles a line-ending-only overwrite as already matching", async () => {
+    const { library, book, chapter } = await fixture("The arrival.\nThe quay.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-crlf", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    const tools = createChapterTools(library, book.id, undefined, proposed);
+    const result = await runCall(
+      tools,
+      "overwrite_chapter",
+      { chapterId: chapter.id, content: "The arrival.\r\nThe quay.\r\n" },
+      "call-crlf"
+    );
+    expect(result.ok).toBe(true);
+    expect(result.alreadyMatched).toBe(true);
+    expect(String(result.message)).not.toContain("Replaced");
+    expect((await library.readChapter(book.id, chapter.id)).version).toBe(chapter.version);
+  });
+
+  test("settles a second identical overwrite truthfully", async () => {
+    const { library, book, chapter } = await fixture("The arrival.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-repeat", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    const tools = createChapterTools(library, book.id, undefined, proposed);
+    const first = await runCall(tools, "overwrite_chapter", { chapterId: chapter.id, content: "The arrival.\n" }, "call-repeat");
+    const second = await runCall(tools, "overwrite_chapter", { chapterId: chapter.id, content: "The arrival.\n" }, "call-repeat");
+    expect(first.alreadyMatched).toBe(true);
+    expect(second.alreadyMatched).toBe(true);
+    expect(String(second.message)).not.toContain("Replaced");
+    expect((await library.readChapter(book.id, chapter.id)).version).toBe(chapter.version);
+  });
+
+  test("checks a word limit without claiming a write when the body already matches", async () => {
+    const { library, book, chapter } = await fixture("The arrival.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-words", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    const tools = createChapterTools(library, book.id, undefined, proposed);
+    const result = await runCall(
+      tools,
+      "overwrite_chapter",
+      { chapterId: chapter.id, content: "The arrival.\n", maxWords: 5 },
+      "call-words"
+    );
+    expect(result.ok).toBe(true);
+    expect(result.alreadyMatched).toBe(true);
+    expect(String(result.message)).toContain("within the 5-word limit");
+    expect(String(result.message)).not.toContain("now");
+  });
+
+  test("refuses a split when its chapter was unavailable when proposed", async () => {
+    const { root, library, book, chapter } = await fixture("One.\nTwo.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-split-late", name: "split_chapter", input: { chapterId: chapter.id } });
+    await rename(held, file);
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(tools, "split_chapter", { chapterId: chapter.id, line: 2 }, "call-split-late");
+    expect(result.ok).toBe(false);
+    expect((await library.readBook(book.id)).chapters.map((entry) => entry.title)).toEqual(["The Door"]);
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\nTwo.\n");
+    expect(changes).toEqual([]);
+  });
+
+  test("refuses a line deletion when its chapter was unavailable when proposed", async () => {
+    const { root, library, book, chapter } = await fixture("One.\nTwo.\nThree.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-delete-late", name: "delete_lines_in_chapter", input: { chapterId: chapter.id } });
+    await rename(held, file);
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(
+      tools,
+      "delete_lines_in_chapter",
+      { chapterId: chapter.id, startLine: 2, endLine: 2 },
+      "call-delete-late"
+    );
+    expect(result.ok).toBe(false);
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\nTwo.\nThree.\n");
+    expect(changes).toEqual([]);
+  });
+
+  test("refuses a merge and keeps both chapters when one was unavailable when proposed", async () => {
+    const { root, library, book, chapter } = await fixture("One.\n");
+    const second = await library.createChapter(book.id, { title: "Two", content: "Two.\n" });
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({
+      toolCallId: "call-merge-late",
+      name: "merge_chapters",
+      input: { firstChapterId: chapter.id, secondChapterId: second.id }
+    });
+    await rename(held, file);
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(
+      tools,
+      "merge_chapters",
+      { firstChapterId: chapter.id, secondChapterId: second.id },
+      "call-merge-late"
+    );
+    expect(result.ok).toBe(false);
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\n");
+    expect((await library.readChapter(book.id, second.id)).content).toBe("Two.\n");
+    expect((await library.readBook(book.id)).chapters).toHaveLength(2);
+    expect(changes).toEqual([]);
   });
 
   test("appends text at the end with a blank line", async () => {

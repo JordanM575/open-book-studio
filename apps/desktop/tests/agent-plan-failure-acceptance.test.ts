@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { simulateReadableStream } from "ai";
@@ -565,5 +565,38 @@ describe("plan failure acceptance", () => {
     expect(events.some((event) => event.type === "plan" && event.change === "complete")).toBe(false);
     expect((await library.readChapter(bookId, chapterA)).content).toBe(CHAPTER_A);
     expect(await new CheckpointStore(root).latest(bookId)).toBeNull();
+  });
+
+  test("M8: an unbound overwrite refuses before approval and fails the plan step", async () => {
+    const threadId = await seedPlan(["Replace the door"]);
+    const chapter = await library.readChapter(bookId, chapterB);
+    const file = join(root, "books", bookId, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const streams = [
+      toolStream([step(1)]),
+      toolStream([overwriteB("The new door.")]),
+      replyStream("I did not change the door because it was not available.")
+    ];
+    let calls = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        calls++;
+        const entry = streams[calls - 1];
+        if (!entry) throw new Error("Synthetic stream exhausted");
+        return entry;
+      }
+    });
+    const { runtime, events } = runtimeFor(model);
+    const { terminal } = await startPlan(runtime, threadId);
+    await rename(held, file);
+
+    expect(terminal.type).toBe("done");
+    expect(events.some((event) => event.type === "approval")).toBe(false);
+    expect(planChanges(events)).not.toContain("request-approval");
+    const plan = await planOf(threadId);
+    expect(plan?.status).toBe("failed");
+    expect(states(plan!)).toEqual(["not-completed"]);
+    expect((await library.readChapter(bookId, chapterB)).content).toBe(CHAPTER_B);
   });
 });

@@ -148,6 +148,8 @@ const KEPT_NOTES: Record<string, string> = {
  */
 export function keptNote(tool: ToolNote): { text: string; savedAs?: string } | null {
   if (tool.status !== "end" || !tool.output || typeof tool.output !== "object") return null;
+  const marked = markedNote(tool.output);
+  if (marked) return { text: marked };
   const { ok, changedSinceRead, savedAs } = tool.output as Record<string, unknown>;
   const text = KEPT_NOTES[tool.name];
   if (ok !== false || changedSinceRead !== true || !text) return null;
@@ -225,6 +227,14 @@ function truncate(value: string, limit: number): string {
   return value.length <= limit ? value : `${value.slice(0, limit)}…`;
 }
 
+/** The visible copy carried by a marked result: an unbound-source refusal or an equal-body settlement. */
+function markedNote(output: unknown): string | null {
+  if (!output || typeof output !== "object") return null;
+  const value = output as Record<string, unknown>;
+  if (value.unavailable !== true && value.alreadyMatched !== true) return null;
+  return typeof value.message === "string" ? value.message : null;
+}
+
 /** Turn a stored message back into the panel's view model. */
 export function toChatMessage(message: AgentMessage, latestCheckpointTurn: string | undefined): Message {
   const tools: ToolNote[] = [];
@@ -233,13 +243,14 @@ export function toChatMessage(message: AgentMessage, latestCheckpointTurn: strin
       tools.push({ id: part.id, name: part.name, status: "start", input: part.input });
     } else if (part.type === "tool-result") {
       const index = tools.findIndex((tool) => tool.id === part.id && tool.status === "start");
+      const marked = markedNote(part.output);
       const note: ToolNote = {
         id: part.id,
         name: part.name,
         status: "end",
         ...(index >= 0 && tools[index]?.input !== undefined ? { input: tools[index]!.input } : {}),
         output: part.output,
-        ...(part.isError ? { detail: "The tool failed." } : {})
+        ...(marked ? { detail: marked } : part.isError ? { detail: "The tool failed." } : {})
       };
       if (index >= 0) tools[index] = note;
       else tools.push(note);

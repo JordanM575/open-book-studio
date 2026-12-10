@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APICallError, ToolLoopAgent, isStepCount, simulateReadableStream } from "ai";
@@ -873,6 +873,172 @@ describe("agent runtime contract", () => {
     expect(thread!.messages.at(-1)!.parts.find((part) => part.type === "approval")).toMatchObject({
       status: "denied"
     });
+  });
+
+  test("refuses before approval when a named chapter was unavailable when proposed", async () => {
+    // The author is not asked to approve a destructive call whose source cannot be bound. The
+    // arrived file stays untouched, the refusal settles the step, and no card is stored.
+    const chapter = await createChapter("The arrival.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const events: AgentEvent[] = [];
+    const runtime = new AgentRuntime(
+      studioFor(),
+      providersFor(),
+      (event) => events.push(event),
+      () =>
+        approvalModel("I did not change the chapter because it was not available.", "overwrite_chapter", {
+          chapterId: chapter.id,
+          content: "The quay.\n"
+        })
+    );
+
+    const started = await runtime.start({ mode: "edit", bookId: book.id, prompt: "Rewrite the arrival." });
+    const finished = await new Promise<Extract<AgentEvent, { type: "done" }>>((resolve, reject) => {
+      deadline(reject, "The refused turn did not finish without an approval card.");
+      const check = () => {
+        const done = events.find((event) => event.type === "done");
+        if (done) {
+          resolve(done as Extract<AgentEvent, { type: "done" }>);
+          return;
+        }
+        setTimeout(check, 10);
+      };
+      check();
+    });
+
+    expect(events.some((event) => event.type === "approval")).toBe(false);
+    expect(finished.text).toBe("I did not change the chapter because it was not available.");
+    expect(await library.readChapter(book.id, chapter.id).catch(() => null)).toBeNull();
+    const thread = await library.threads.read(book.id, started.threadId);
+    const message = thread!.messages.at(-1)!;
+    expect(message.parts.find((part) => part.type === "approval")).toBeUndefined();
+    const refusal = message.parts.find((part) => part.type === "tool-result");
+    expect(refusal).toMatchObject({ type: "tool-result", id: "call-approval", isError: true });
+    expect(String((refusal as { output?: { message?: string } }).output?.message)).toMatch(
+      /no longer available|nothing was approved/i
+    );
+    expect(thread!.checkpointTurns).toEqual([]);
+    // Both provider streams (the refused call and the resumed reply) are counted once each.
+    expect(message.usage?.inputTokens).toBe(USAGE.inputTokens.total * 2);
+    await rename(held, file);
+  });
+
+  test("stops automatically resuming an unbound refusal at the turn step budget", async () => {
+    // A model that keeps proposing the same unavailable rewrite must not get a fresh per-stream
+    // budget. The turn's cumulative cap stops the automatic resume and ends with the fixed limit.
+    const chapter = await createChapter("The arrival.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    let calls = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        calls += 1;
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start" as const, warnings: [] },
+              {
+                type: "tool-call" as const,
+                toolCallId: `call-refuse-${calls}`,
+                toolName: "overwrite_chapter",
+                input: JSON.stringify({ chapterId: chapter.id, content: "The quay.\n" })
+              },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "tool-calls" as const, raw: undefined },
+                usage: USAGE
+              }
+            ]
+          })
+        };
+      }
+    });
+    const events: AgentEvent[] = [];
+    const runtime = new AgentRuntime(
+      studioFor(),
+      providersFor(),
+      (event) => events.push(event),
+      () => model
+    );
+
+    const started = await runtime.start({ mode: "edit", bookId: book.id, prompt: "Rewrite the arrival." });
+    const finished = await new Promise<Extract<AgentEvent, { type: "error" }>>((resolve, reject) => {
+      deadline(reject, "The budget-limited turn did not finish.");
+      const check = () => {
+        const error = events.find(
+          (event) => event.type === "error" && event.turnId === started.turnId
+        );
+        if (error) {
+          resolve(error as Extract<AgentEvent, { type: "error" }>);
+          return;
+        }
+        setTimeout(check, 10);
+      };
+      check();
+    });
+
+    expect(calls).toBe(20);
+    expect(finished.message).toBe(
+      "The writing agent reached its step limit for this turn. Nothing was changed; review the conversation before starting a new turn."
+    );
+    expect(events.some((event) => event.type === "approval")).toBe(false);
+    expect(await library.readChapter(book.id, chapter.id).catch(() => null)).toBeNull();
+    await rename(held, file);
+  });
+
+  test("a later ordinary call still asks for approval after a refused turn", async () => {
+    const chapter = await createChapter("The arrival.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    let model = approvalModel("I did not change the chapter because it was not available.", "overwrite_chapter", {
+      chapterId: chapter.id,
+      content: "The quay.\n"
+    });
+    const events: AgentEvent[] = [];
+    const runtime = new AgentRuntime(
+      studioFor(),
+      providersFor(),
+      (event) => events.push(event),
+      () => model
+    );
+    const waitFor = <T,>(check: () => T | undefined, message: string): Promise<T> =>
+      new Promise((resolve, reject) => {
+        deadline(reject, message);
+        const tick = () => {
+          const value = check();
+          if (value) resolve(value);
+          else setTimeout(tick, 10);
+        };
+        tick();
+      });
+
+    const first = await runtime.start({ mode: "edit", bookId: book.id, prompt: "Rewrite the arrival." });
+    await waitFor(
+      () => events.find((event) => event.type === "done" && event.turnId === first.turnId),
+      "The refused turn did not finish."
+    );
+    await rename(held, file);
+
+    // The source is readable now. A later ordinary destructive call must still ask and execute on Allow.
+    model = approvalModel("I replaced the chapter.", "overwrite_chapter", {
+      chapterId: chapter.id,
+      content: "The quay.\n"
+    });
+    const second = await runtime.start({ mode: "edit", bookId: book.id, prompt: "Replace the arrival now." });
+    const request = await waitFor(
+      () => events.find((event) => event.type === "approval" && event.turnId === second.turnId),
+      "The later call did not ask for approval."
+    ) as Extract<AgentEvent, { type: "approval" }>;
+    await runtime.approve(second.turnId, request.approvalId, true);
+    await waitFor(
+      () => events.find((event) => event.type === "done" && event.turnId === second.turnId),
+      "The later approved turn did not finish."
+    );
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("The quay.\n");
   });
 
   test("an approved resume resends the conversation before the call and its approval", async () => {
