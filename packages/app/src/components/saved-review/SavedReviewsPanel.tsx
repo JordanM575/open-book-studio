@@ -217,9 +217,19 @@ function SavedReviewsSession({ bookId, api }: Props) {
   }
 
   function toggle() {
-    if (open) { generation.current++; pending.current = false; setBusy(false); setRecoveryReady(false); setConfirmed(false); }
-    setOpen(!open);
-    if (!open && !list) void load();
+    if (open) {
+      generation.current++;
+      pending.current = false;
+      setBusy(false);
+      setRecoveryReady(false);
+      setConfirmed(false);
+      setOpen(false);
+      return;
+    }
+    setOpen(true);
+    // Every open reloads the current page, so a save made while the panel was closed appears
+    // there when it sorts onto that page. Another page needs paging. Closing reads nothing.
+    void load(list?.offset ?? 0, list?.issueOffset ?? 0);
   }
   const report = inspection?.report.record;
   const filtered = list?.reports.filter((entry) => `${entry.id} ${entry.profileId} ${entry.completedAt}`.toLowerCase().includes(filter.toLowerCase())) ?? [];
