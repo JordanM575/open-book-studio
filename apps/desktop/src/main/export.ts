@@ -14,14 +14,14 @@ import {
 import { lstat, mkdtemp, open, realpath, rename, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ImageExportNote, ImageExportResult } from "@ai-book-studio/core/ipc";
-import { MATTER_STYLE, sectionName, type MatterSection } from "@ai-book-studio/core/matter";
+import { kindLabel, MATTER_STYLE, sectionName, type MatterSection } from "@ai-book-studio/core/matter";
 import type { BookDetail, ManuscriptSettings } from "@ai-book-studio/core/schema";
 import type { ImageList, ImageRecord, StoredImage } from "@ai-book-studio/core/images";
 import { LibraryPortError } from "@ai-book-studio/core/library/errors";
 import { LibraryError } from "./library/errors";
 import { writeFileAtomic } from "./library/atomic";
 import { buildEpub } from "./epub";
-import { buildManuscriptHtml, exportPlan } from "./manuscript-html";
+import { buildManuscriptHtml, chapterHeading, exportPlan, readingOrder, sanitizeXmlText } from "./manuscript-html";
 import { createExportWriter, DESTINATION_CHANGED, inspectExportDestination, type ExportAtomicOverrides, type ExportInspectionOverrides } from "./export-publication";
 
 const LINE_SPACING: Record<ManuscriptSettings["lineSpacing"], number> = {
@@ -33,6 +33,10 @@ const LINE_SPACING: Record<ManuscriptSettings["lineSpacing"], number> = {
 
 function twips(inches: number): number {
   return Math.round(inches * 1440);
+}
+
+function contentsLabel(title: string, fallback: string): string {
+  return sanitizeXmlText(title).replace(/[ \t\n\r\u0085\u2028\u2029]+/g, " ").trim() || fallback;
 }
 
 export interface DocxImage {
@@ -53,7 +57,7 @@ export interface DocxImage {
  * Nothing is written to the library.
  */
 export async function buildDocx(detail: BookDetail, illustrations: Map<string, DocxImage> = new Map()): Promise<Buffer> {
-  const { book, chapters } = detail;
+  const { book } = detail;
   const settings = book.settings.manuscript;
   const plan = exportPlan(detail);
   const bodyFont = settings.bodyFont;
@@ -134,7 +138,30 @@ export async function buildDocx(detail: BookDetail, illustrations: Map<string, D
   }
   plan.front.forEach(addSection);
 
-  const ordered = [...chapters].sort((a, b) => a.order - b.order);
+  const ordered = readingOrder(detail);
+  if (plan.present && settings.includeTableOfContents) {
+    const labels = [
+      ...ordered.map((chapter) => contentsLabel(chapterHeading(chapter), `Chapter ${chapter.order}`)),
+      ...plan.back.map((section) => contentsLabel(sectionName(section), kindLabel(section.kind)))
+    ];
+    children.push(new Paragraph({
+      heading: HeadingLevel.HEADING_1,
+      pageBreakBefore: !fresh,
+      ...(labels.length > 0 ? { keepNext: true } : {}),
+      alignment,
+      spacing: { after: 240 },
+      children: [new TextRun({ text: "Contents", bold: true, font: bodyFont, size: 36 })]
+    }));
+    for (const text of labels) {
+      children.push(new Paragraph({
+        alignment: AlignmentType.LEFT,
+        spacing: { line, lineRule: LineRuleType.AUTO, after: 0 },
+        indent: { firstLine: 0 },
+        children: [new TextRun({ text, font: bodyFont, size: bodySize })]
+      }));
+    }
+    fresh = false;
+  }
   ordered.forEach((chapter, index) => {
     children.push(
       new Paragraph({

@@ -77,7 +77,9 @@ page.on("console", (message) => {
 });
 page.on("pageerror", (error) => consoleErrors.push(error.message));
 
-async function waitFor(selector, timeout = 15_000) {
+const waitTimeout = 15_000;
+
+async function waitFor(selector, timeout = waitTimeout) {
   try {
     await page.waitForSelector(selector, { state: "attached", timeout });
     return true;
@@ -217,6 +219,48 @@ if (ambientInput === 0) {
   problem("ambient", "the minimal mode has no way to tell the agent something");
 } else {
   notes.push("the minimal mode can be talked to");
+}
+
+const readingSpeed = await page
+  .locator('[data-testid="ambient-reading-options"] input[type="range"][data-testid="ambient-reading-speed"]')
+  .evaluate((input) => {
+    const { left, top, width, height } = input.getBoundingClientRect();
+    const minimum = matchMedia("(max-width: 999px), (pointer: coarse)").matches ? 44 : 24;
+    const x = left + width / 2;
+    const y = top + height / 2;
+    const hits = (px, py) => document.elementFromPoint(px, py) === input;
+    const usable = input.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+      && !input.matches(":disabled")
+      && hits(x, y);
+    if (!usable) return { status: "unusable" };
+    if (width < minimum || height < minimum) return { status: "undersized", width, height, minimum };
+
+    // Probe the center of each 1 CSS px cell in the centered minimum square.
+    const firstX = x - (minimum - 1) / 2;
+    const firstY = y - (minimum - 1) / 2;
+    for (let row = 0; row < minimum; row++) {
+      for (let column = 0; column < minimum; column++) {
+        if (!hits(firstX + column, firstY + row)) return { status: "unusable" };
+      }
+    }
+    return { status: "usable", width, height, minimum };
+  }, undefined, { timeout: waitTimeout })
+  .catch((error) => {
+    if (error instanceof playwright.errors.TimeoutError) return null;
+    throw error;
+  });
+if (!readingSpeed) {
+  problem("ambient", "Read-aloud options has no native Reading speed slider");
+} else if (readingSpeed.status === "unusable") {
+  problem("ambient", "Reading speed slider has no usable pointer target");
+} else {
+  const { width, height, minimum } = readingSpeed;
+  const size = `${width.toFixed(2)}×${height.toFixed(2)}px`;
+  if (readingSpeed.status === "undersized") {
+    problem("ambient", `Reading speed target is ${size}, below ${minimum}px`);
+  } else {
+    notes.push(`Reading speed target is ${size} (centered ${minimum}px square sampled every 1 CSS px)`);
+  }
 }
 
 // Accessibility: the things a keyboard or a screen reader needs, which look fine to the eye.
