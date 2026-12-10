@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { IPC, type ManuscriptExportCancelResult, type ManuscriptExportReceipt, type Result, type StudioApi } from "@ai-book-studio/core/ipc";
 import { MATTER_LIMITS, matterHash, newMatterSection, readMatter } from "@ai-book-studio/core/matter";
 import { agentMessageSchema } from "@ai-book-studio/core/agent/messages";
@@ -1543,6 +1543,36 @@ describe("library folders and archives", () => {
     ]
   };
 
+  async function backupSnapshot(file: string) {
+    // Inspect the directory entry itself so replacing the original with a symlink fails.
+    const entry = await lstat(file, { bigint: true });
+    expect(entry.isFile()).toBe(true);
+    return {
+      identity: entry.ino === 0n ? null : { device: entry.dev, inode: entry.ino },
+      bytes: await readFile(file),
+      size: entry.size,
+      mtimeNs: entry.mtimeNs,
+      entries: (await readdir(dirname(file))).sort()
+    };
+  }
+
+  async function legacyPickerFixture(contents: string) {
+    delete process.env.STUDIO_LEGACY_IMPORT_PATH;
+    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
+    await writeFile(file, contents);
+    const historical = new Date("2000-01-01T00:00:00.000Z");
+    await utimes(file, historical, historical);
+    const before = await backupSnapshot(file);
+    expect(before.mtimeNs).toBe(BigInt(historical.getTime()) * 1_000_000n);
+    return { file, before };
+  }
+
+  async function destinationSnapshot(root: string) {
+    const entries = (await readdir(root, { recursive: true })).sort();
+    const files = await Promise.all((await filesUnder(root)).sort().map(async (path) => [path, await readFile(path)]));
+    return { entries, files };
+  }
+
   test("choosing no backup changes nothing, and a backup that vanished is reported as not found", async () => {
     const { library } = await setup();
     expect(await data(IPC.library.importLegacy)).toBeNull();
@@ -1555,16 +1585,28 @@ describe("library folders and archives", () => {
     expect(await library.listBooks()).toEqual([]);
   });
 
+  test("cancelling the picker leaves the highlighted backup and the library unchanged", async () => {
+    const { root, library } = await setup();
+    const { file, before } = await legacyPickerFixture(`${JSON.stringify(legacyBackup, null, 2)}\n`);
+    const destination = await destinationSnapshot(root);
+
+    answers.open.push({ canceled: true, filePaths: [file] });
+    expect(await data(IPC.library.importLegacy)).toBeNull();
+    expect(asked.open).toHaveLength(1);
+    expect(await backupSnapshot(file)).toEqual(before);
+    expect(await destinationSnapshot(root)).toEqual(destination);
+    expect(await library.listBooks()).toEqual([]);
+  });
+
   test("a backup file on disk imports as a book with its chapters, and the file is left as it was", async () => {
     const { library } = await setup();
-    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
-    await writeFile(file, `${JSON.stringify(legacyBackup, null, 2)}\n`);
-    const bytes = await readFile(file);
+    const { file, before } = await legacyPickerFixture(`${JSON.stringify(legacyBackup, null, 2)}\n`);
 
     answers.open.push({ canceled: false, filePaths: [file] });
     const report = await data<{ imported: number; books: Array<{ title: string; chapters: number }> }>(
       IPC.library.importLegacy
     );
+    expect(asked.open).toHaveLength(1);
     expect(report.imported).toBe(1);
     expect(report.books).toEqual([expect.objectContaining({ title: "The Salt Road", chapters: 2, characters: 1, memories: 1 })]);
 
@@ -1575,26 +1617,31 @@ describe("library folders and archives", () => {
       ["The Door", "The hall was cold."],
       ["The Gate", "Morning came slowly."]
     ]);
-    expect(await readFile(file)).toEqual(bytes);
+    expect(await backupSnapshot(file)).toEqual(before);
   });
 
-  test("a damaged backup is refused in plain words and nothing in the library changes", async () => {
+  test.each([
+    {
+      kind: "truncated",
+      contents: JSON.stringify(legacyBackup).slice(0, 120),
+      message: "This file could not be read as a backup, so nothing was imported. It may be damaged or incomplete; export it again from the old app, then choose the new file."
+    },
+    {
+      kind: "structurally invalid",
+      contents: JSON.stringify({ ...legacyBackup, books: {} }),
+      message: "This file does not contain any books this importer recognises."
+    }
+  ])("a $kind backup is refused in plain words and leaves the source and library unchanged", async ({ contents, message }) => {
     const { root, library } = await setup();
-    const file = join(await temp("studio-ipc-legacy-"), "backup.json");
-    // The same export cut off partway, as an interrupted copy leaves it.
-    await writeFile(file, JSON.stringify(legacyBackup).slice(0, 120));
-    const snapshot = async () =>
-      Promise.all((await filesUnder(root)).sort().map(async (path) => [path, await readFile(path, "utf8")]));
-    const before = await snapshot();
+    const { file, before } = await legacyPickerFixture(contents);
+    const destination = await destinationSnapshot(root);
 
     answers.open.push({ canceled: false, filePaths: [file] });
     const { result } = await logged(IPC.library.importLegacy);
-    const message = result.ok ? "" : result.error.message;
-    expect(message).toBe(
-      "This file could not be read as a backup, so nothing was imported. It may be damaged or incomplete; export it again from the old app, then choose the new file."
-    );
-    expect(message).not.toMatch(/SyntaxError|JSON|Unexpected|token/);
-    expect(await snapshot()).toEqual(before);
+    expect(asked.open).toHaveLength(1);
+    expect(result).toEqual({ ok: false, error: { code: "invalid", message } });
+    expect(await backupSnapshot(file)).toEqual(before);
+    expect(await destinationSnapshot(root)).toEqual(destination);
     expect(await library.listBooks()).toEqual([]);
   });
 

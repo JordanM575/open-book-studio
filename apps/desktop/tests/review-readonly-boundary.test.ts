@@ -46,9 +46,10 @@ const APP_READER_REVIEW_COMPONENTS = [
 const STATIC_SCAN_FILES = [...CORE_REVIEW_FILES, ...DESKTOP_MAIN_FILES, ...APP_READER_REVIEW_COMPONENTS] as const;
 
 /**
- * Narrow, documented exceptions: SaveReviewControl is the explicit "Save review" seam. It renders
- * only when the host injects a persistence handle (this slice's hosts never do). It references the
- * review-record API for types and failure copy; no other reader-review component may touch it.
+ * Narrow, documented exceptions: SaveReviewControl is the explicit "Save review" seam. It may be
+ * rendered with a host-injected persistence handle. It imports the review-record API for types
+ * and failure copy; no other reader-review component may import that module. The host binds the
+ * opaque client without importing it, so the static boundary still covers the data plane.
  */
 const IMPORT_ALLOWLIST: Readonly<Record<string, readonly RegExp[]>> = {
   "packages/app/src/components/reader-review/SaveReviewControl.tsx": [/library\/review-record-api/]
@@ -237,7 +238,7 @@ describe("reader-review read-only boundary: static scan", () => {
     }
   });
 
-  test("SaveReviewControl is the only reader-review component that touches the review-record API", async () => {
+  test("SaveReviewControl is the only reader-review component that imports the review-record API", async () => {
     for (const file of APP_READER_REVIEW_COMPONENTS) {
       const source = await sourceOf(file);
       const references = /library\/review-record-api/.test(source);

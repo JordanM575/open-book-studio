@@ -15,8 +15,119 @@ Update the `Unreleased` section before every commit.
   with negative controls, and synthetic library preservation through normal quit. Full T017
   and T019 remain open, including built-app checks and independent review of the combined
   export candidate. [PR #211](https://github.com/JordanM575/open-book-studio/pull/211)
+### Legacy import manuscript settings (003 T009, closed on evidence)
+- Close Spec 003 T009 on evidence with no source or behavior change: legacy manuscript settings map field by field in `mapLegacyManuscriptSettings` (`apps/desktop/src/main/legacy-import.ts`) against the governing `manuscriptSettingsSchema` (`packages/core/src/schema.ts`), pinned in `apps/desktop/tests/legacy-import.test.ts` — all seven fields exact with zero warnings, five same-type unknown values defaulting alone with field-named warnings while the other fields stay exact, extra keys reported and not adopted, and the absent/non-object/wrong-typed branches pinned on the mapper directly — and two consecutive independent evidence reviews at c15f0b7a confirmed the closure. Non-object (including null) and wrong-typed settings fail the legacy pre-parse before mapping, so the book is skipped with a damage warning under FR-031 (or the all-damaged file refused) rather than salvaged per field, with no settings-specific end-to-end test; absent settings default silently (mapper-pinned); the two on/off settings have no same-type unknown value; the renderer warnings display stays with the T016/T025 follow-up.
+### Saved reader review host binding
+- Bind an explicit saved-review scope when Reader review opens, enabling Save review for a completed result. A failed or foreign binding keeps the result volatile, shows exact retry copy, and ignores late replies after close and reopen. Reopening Saved reviews reloads its current page so a newly saved report appears on its page; a report on another page appears after paging (Spec 039 FR-008/T014–T015).
+
+### Legacy backup preservation at desktop import (003 T006)
+- Exercise the registered desktop import handler with a successful import, truncated and structurally invalid backups, and a cancelled picker that returns a valid backup path. The tests compare the original file's identity where available, exact bytes, size, historical modification time and source directory entries. They also check that refusal and cancellation leave the destination library intact. T006 remains open pending built-app verification and independent review.
+
+### Legacy import duplicate scene IDs (003 T039, partial evidence)
+
+- Add a temporary-library regression for interleaved duplicate scene IDs. Three chapters retain source order, distinct generated IDs and exact bodies with a final newline. Importing the same JSON text again recognises the original destination book and leaves the library files unchanged.
+
+### Support summary copy status
+- Announce repeated clipboard outcomes and preserve the latest attempt's result when an earlier attempt settles late (Spec 009 T029).
+- Announce the latest copy result from the newer-schema recovery dialog while keyboard focus stays on Copy summary (Spec 009 T029).
+
+### Library book order
+
+- Show books newest first by their recorded update time across timezone offsets. The Library keeps
+  source order for equal instants, compares fractions beyond milliseconds, and leaves book files
+  byte-identical when listing them.
+### Chapter read-aloud status
+- Show the title of the chapter being read aloud once playback starts. The polite status keeps the title while paused or after opening another chapter, and clears when playback ends or is stopped. Other speech has no chapter label.
+
+### Markdown folder export cancellation
+- Format keeps Continue and Export unavailable while the collection's Cancel request settles. Closing and reopening Format lets you review a fresh collection without an earlier Cancel reply clearing it.
+- Format retires the collection after the app accepts cancellation of a Markdown folder export. Whether the pending picker closes or returns a destination, Format reports cancellation and offers a fresh collection. Closing only the picker still allows you to continue with the same collection.
+### Format export
+- When a folder denies staging a single-file export, tell the author that the attempt wrote nothing to the destination and how to retry in a writable folder. A cleanup failure names any remaining temporary file.
+
+### Reading speed pointer target
+- Make the native Reading speed slider in Ambient actions 24 CSS pixels tall in desktop layouts. The compact and touch layouts use a 44 CSS pixel target. The built UI audit checks both sizes.
+- Wait for the native slider in Read-aloud options during the built UI audit and report missing, unusable, and undersized pointer targets.
+- Sample the centered minimum Reading speed target at 1 CSS pixel intervals in the built UI audit to catch obstructions between the previous center and corner probes.
+### Compact workspace keyboard focus
+- Show the full keyboard focus outline on compact workspace More items, including Export Word document, Export Markdown and Format book (002 FR-070, 035 T017).
+
+### Library import summary
+- Keep the full import summary, including the picture count, visible below the title bar while the Library is scrolled at widths of 700 px and up. Long results wrap and can be scrolled with the keyboard when space is tight.
+- Keep keyboard focus visible when a focused Library result becomes shorter. Once you move away, Tab and Shift+Tab skip results that fit without scrolling.
+
+### Chapter history delete confirmation focus
+- Focus Cancel delete when its confirmation opens and return to Delete record on cancel. After a confirmed move, focus the nearest unchanged record or Refresh history when no unchanged neighbor remains. Keep the author's focus on Refresh history through the reload and show a refusal beside the affected row's confirmation controls.
+- When focus leaves Refresh history during that reload, disable the button until loading finishes so a click cannot bring focus back to it.
+
+
+### Visible Chapter History Restore result (032 T010)
+
+- Show the Restore result and its focused Undo restore button above the history records. Both stay in view while the list and saved-text comparison refresh. The automatic refresh respects a later focus move.
+- Reveal the Restore progress message when the confirmation closes. Long snapshot labels wrap in Chapter History so the full result stays readable beside its Undo action.
+
+
+### Word export Contents
+
+- Word adds a Contents heading when **Table of contents** is saved on and the book has saved matter.
+  A saved section, a saved title-page Author or Subtitle, or turning off **Title page** qualifies.
+  The heading lists chapters and back sections in order and appears alone when there are no entries.
+  Format explains how older front matter and the approximate preview affect what appears in Word.
+
+
+### Workspace export receipt
+- Hand off workspace export progress and cancellation to the confirmed receipt through the same live status. Keep the full destination readable in the receipt while announcing a brief completion for long paths.
+- Announce successful exports with very long destinations and keep the exact destination in a named receipt for keyboard reading. Show filenames using the host’s path separators.
+- Show the saved Word and Markdown export receipt below the workspace header at compact and desktop widths. The filename, full destination, saved-source explanation and warnings wrap within the workspace, leaving the toolbar controls reachable. Keep the completion announcement available to screen readers and preserve spaces in the destination path (035 FR-020/T017, 002 FR-070).
+
+
+### Workspace export controls
+- Make workspace export progress and cancellation feedback readable by assistive navigation from the first render, with one live announcement for each stage that stays on screen.
+- Announce Word and Markdown export progress, cancelling, and the full cancellation outcome through one persistent workspace status.
+- Check that the built tablet workspace keeps the book title and count visible within the header without horizontal overflow.
+- Let workspace controls wrap below the book title, counts and save status at tablet widths and high zoom so they stay clear of export feedback.
+- Keep Word and Markdown export progress, Cancel export, and cancellation feedback visible and keyboard-reachable in compact and wide workspaces (035 FR-019/T017, 002 FR-070).
+- Keep keyboard focus in the workspace when an export control disables or disappears, and announce the cancellation response as soon as it arrives.
+- Keep export focus visible at tablet widths and high zoom. Ignore cancellation replies after the attempt has finished so a newer export keeps its own progress.
+- Draw the Cancel export focus outline inside its button and bring cancellation feedback into view when the workspace is horizontally scrolled.
+
+### Compact chapter selection
+- Keep move and delete controls beside the chapter button in the compact drawer so clicking the center selects the chapter.
+
+### Notice pointer access
+
+- Keep exposed workspace controls usable while a notice is visible. The notice card, its actions and Dismiss receive pointer input outside modal dialogs. An open modal retains pointer input where it overlaps a notice.
+### Story Bible memory controls
+- Give each memory's importance selector and remove button accessible names that match its numbered text field. In the mounted Story Bible test, check that edits preserve the names and that adding or removing a row updates the numbering.
+
+### Library archive result focus and announcement
+- Confirm a completed archive import or export through a polite live status. Focus moves to the named result after import and returns to the initiating control after export, refusal or cancellation, while a later author focus choice is preserved. A library change clears the result and any pending focus return so a previous library's outcome is never announced in the new one (Spec 002 FR-070, Spec 012 T016).
+### Library archive keyboard focus
+- Keep keyboard focus on the archive action while it runs. Block repeat requests to either archive action and preserve the author's later focus choice through completion (Spec 002 FR-070, Spec 012 T016).
+- Keep an archive request pending when you open a book and return to Library. Tab skips both unavailable archive controls once you move focus away (Spec 002 FR-070, Spec 012 T016).
+
+### Settings Add connection contrast
+- Use the night label color on the Settings **Add connection** primary action in dark mode when a key is present, so the normal-size label reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
+
+### Chapter History lifecycle evidence (032 T012)
+- Close Spec 032 T012 under D-175 on two independent readiness reviews of the 2026-12-08 synthetic evidence at `c15f0b7a`. The evidence covers stable chapter identity through title, order, and filename changes, recoverable chapter and book trash, and byte-preserving portable archives in built Linux Electron and Chromium. The archive controls listed all three History records and opened the named snapshot read-only. A separate 40-test transport run verified prepared-intent, unknown-field, and future-schema preservation. [Acceptance evidence](specs/032-chapter-history/tasks.md#phase-4--retention-lifecycle-and-integration)
+
+### IndexedDB native transaction contract proof (010 T023/T026, test-only)
+- Add an executable, Chromium-checked proof in `apps/web/check/transaction-contract.ts`, run by `apps/web/check/main.ts`, that the browser storage contract must resolve on the IndexedDB transaction's terminal `complete` event, never on request success: a normal put records request success before `complete` but settles only on `complete`; a put, a same-value put and a delete whose request succeeded and whose transaction then aborts reject on the terminal event and leave the prior value or key unchanged; the original `ConstraintError` and a synchronous `DataCloneError` are preserved unchanged; and a fresh transaction commits immediately after an abort. The proof uses a dedicated `ai-book-studio-contract-proof` database with unique synthetic keys and removes it so the harness repeats in one profile. The contract helper stays local to the check harness, and the production adapter with all activation and archive callers remains held.
+### Single-file export cancellation feedback
+- Preserve the final export result in Format and the workspace header when a delayed cancellation reply arrives. Only the pending export in the current view can show cancellation feedback. Dismissing the Save picker clears any cancellation refusal shown for that attempt (035 FR-019, T017).
+
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
+### Compact More keyboard navigation
+- Reveal the focused action in the compact workspace More dialog when keyboard navigation wraps to it. Keep the actions readable and reachable at high desktop zoom (002 FR-070, SC-014).
+- Size the More action list from the available width and height so labels and focus stay visible as a zoomed window is resized. Check the 204 × 242 CSS viewport in the built accessibility runner (012 T016).
+- Keep the currently focused action visible when the window resizes with More open (002 FR-070, SC-014).
+
+### Notice Dismiss target (012 T016)
+
+- Give Notice’s Dismiss button a 24 × 24 CSS pixel target on desktop and keep the existing 44 × 44 minimum on compact and touch layouts.
+
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)
 - Close Spec 003 T014 on evidence with no source or behavior change: chapter text survives the documented newline normalisation exactly across verse blanks, leading spaces, CRLF/CR, a `---` line and a combined case, pinned in `apps/desktop/tests/legacy-import.test.ts` against hand-written literals read back from the chapter files on disk, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Trailing spaces and tabs stay unpinned outside the letter.
 ### Legacy import missing-draft chapter (003 T017, closed on evidence)
@@ -27,8 +138,9 @@ Update the `Unreleased` section before every commit.
 ### Library organization checked data services (033 T004, closed on evidence)
 - Close Spec 033 T004 on evidence with no source or behavior change in this entry: the four deferred temporary-library cells (oversize, recovery-as-active and foreign-owner schema refusals plus the annotations write-failure pin) landed test-only in cb0585d in `apps/desktop/tests/organization-templibrary.test.ts` (:403, :432, :460, :522), so all six categories (round-trip, idempotence, conflict, failure, path safety, schema refusal) are pinned at in-memory and temporary-library levels jointly with per-service pins over the shared `CheckedSidecar` engine; goals write-failure rests on its in-memory pin (`packages/core/tests/organization/goals.test.ts:99`) with the filesystem byte-preservation path shared through annotations. Two consecutive independent evidence reviews at eaaa6464 confirmed the closure; recorded per-type by per-level symmetry gaps remain, so no full matrix is claimed. Recents stay T006 scope per D-166; IPC/UI and T005–T008 surfaces remain out of scope.
 ### Legacy import conversation archive
-- Archive an old conversation as a read-only `legacy/conversation.json` in the imported book folder (003 T025, FR-025) instead of dropping it: `parseLegacyExport` discovers the documented `chatState` plus defensive spellings at book and export level, attributes export-level conversations by legacy book id or to a lone book, and never guesses by title or position; `importLegacyBackup` writes the provenance envelope atomically beside the service with a best-effort drift-baseline note, warns in plain words, and names an unmatched conversation in the report as not carried across. The fingerprint covers the archived export-level conversation with a pre-T025 fallback key so earlier imports still recognise; books imported before this change gain no archive on re-run, and an export whose conversation changed re-imports as a new book. The renderer warnings display remains the named follow-up; T025 stays unchecked pending integrated acceptance.
+- Archive an old conversation as a read-only `legacy/conversation.json` in the imported book folder (003 T025, FR-025) instead of dropping it: `parseLegacyExport` discovers the documented `chatState` plus defensive spellings at book and export level, attributes export-level conversations by legacy book id or to a lone book, and never guesses by title or position; `importLegacyBackup` writes the provenance envelope atomically beside the service with a best-effort drift-baseline note, warns in plain words, and names an unmatched conversation in the report as not carried across. The fingerprint covers the archived export-level conversation with a pre-T025 fallback key so earlier imports still recognise; books imported before this change gain no archive on re-run, and an export whose conversation changed re-imports as a new book.
 - Cover the discovery in `packages/core/tests/legacy.test.ts` (documented and defensive keys, presence rules, id-keyed attribution with `__proto__` exclusion, displacement, damage alignment, single-book and bare shapes) and the importer in `apps/desktop/tests/legacy-import.test.ts` plus `apps/desktop/tests/legacy-import-archive-fault.test.ts` (happy paths, re-run inventory, fingerprint sensitivity and upgrade fallback, unmatched and displaced lines with recognised re-run silence, write-fault warning, drift-baseline clean with control, no-conversation clean report).
+- Record the synthetic Linux Electron evidence for T025 (FR-025). **Import backup** used a scripted picker reply and wrote the exact parsed conversation to the archive envelope. The Writing agent and its empty **Conversation history** opened by keyboard before quit and after restart. Recognised re-import preserved the archive and manuscript bytes. T025 stays open because the Library success result omitted the handler's archive warning. The warning still needs to appear in a result scoped to the initiating library visit.
 ### Legacy import test seam for the hidden checks
 - Answer the legacy-import picker with `STUDIO_LEGACY_IMPORT_PATH` on unpackaged test runs only (D-213): `legacyImportForcedPath` and `legacyImportPathSet` in `apps/desktop/src/main/launch-mode.ts` read the flag fresh on every call, and the `library:importLegacy` handler opens the named file through the unchanged bounded read and importer with no dialog when `STUDIO_TEST=1` and the build is unpackaged. A packaged build, or a run without `STUDIO_TEST`, opens the dialog and warns once, naming the variable and never the path; an unset or blank value stays silent. The path comes only from the main-process environment.
 - Cover the seam in `apps/desktop/tests/launch-mode.test.ts` (helper matrix) and `apps/desktop/tests/ipc-handlers.test.ts` (sparse oversized refusal with zero writes, small-backup report equality against the dialog path across two fresh libraries, seam-only missing-file and directory refusals, and the packaged-simulation warn/silent matrix). `scripts/smoke.mjs` writes a sparse 256 MiB + 1 byte backup and a small valid one, and the hidden run refuses the first through the real Import control with the library tree unchanged, then reassigns mid-run and imports the second; packaged runs report both checks skipped. T005 stays unchecked until FR-035's streaming clause is separately addressed.
@@ -39,7 +151,9 @@ Update the `Unreleased` section before every commit.
 ### Legacy import damaged book and chapter skip
 - Continue past a damaged book or chapter in `parseLegacyExport` (003 T030, FR-031) instead of refusing the whole file on the first damaged book: each candidate is validated alone, a book whose damage is scene-local is salvaged scene by scene with the valid scenes kept in source order, and every pass-over is recorded as a `LegacySkippedItem` on `LegacyExport.skipped` (zero-based source indices, source title only from a plain record with a non-empty string title, schema path segments only, never field values). A book skip names its field from the decisive scenes-removed parse; non-record candidates skip with an unknown field; `scenes: null` imports through the empty-scenes path with no skip; and a backup where every recognised book is damaged is refused whole with a plain explanation. Identity, recognition and empty refusals are unchanged and still precede salvage.
 - Map each skip to a plain-language warning at the front of `LegacyImportReport.warnings` in `apps/desktop/src/main/legacy-import.ts`, ahead of the migration-record and per-book warnings and in source order; `imported` and `books[]` count only books actually written. Known behavior: re-importing a repaired file fingerprints differently and imports as a new book rather than topping up the salvaged one. Persisted reports (T032) and the renderer warnings display remain open.
-- Cover the salvage in `packages/core/tests/legacy.test.ts` (per-book and per-scene salvage with order and unknown-field preservation, non-scene and combined damage naming the decisive field, non-record and non-array `scenes` skips, null scenes, all-damaged and unchanged refusal copies, single-book salvage and refusal, clean-export regression, no source values in skip records, input never mutated) and in `apps/desktop/tests/legacy-import.test.ts` (damaged-second-book import with the skip warning first, damaged-scene import with titled warning and matching on-disk chapters, all-damaged refusal with zero writes). T030 stays unchecked pending review.
+- Cover the salvage in `packages/core/tests/legacy.test.ts` (per-book and per-scene salvage with order and unknown-field preservation, non-scene and combined damage naming the decisive field, non-record and non-array `scenes` skips, null scenes, all-damaged and unchanged refusal copies, single-book salvage and refusal, clean-export regression, no source values in skip records, input never mutated) and in `apps/desktop/tests/legacy-import.test.ts` (damaged-second-book import with the skip warning first, damaged-scene import with titled warning and matching on-disk chapters, all-damaged refusal with an empty library book list).
+### Legacy import salvage (003 T030, closed on evidence)
+- Close Spec 003 T030 on evidence from two independent reviews at `c15f0b7a`. A damaged book or chapter can be skipped while valid material imports, and skip warnings come first in the returned import report. The all-damaged test confirms the refusal and an empty book list. The all-scenes-damaged test confirms that a surviving manuscript still imports as one chapter. Byte-level refusal evidence, persisted reports, itemized skips, later report access and warning rendering remain follow-ups.
 ### Legacy import oversized backup refusal
 - Refuse a legacy backup above 256 MiB with a plain explanation before parsing (003 T005, FR-035 refusal half, D-212): the `library:importLegacy` handler reads the picked file through the existing bounded snapshot reader, and `importLegacyBackup` checks the UTF-8 byte length of string input before parsing, so neither path materializes more than the named `LEGACY_EXPORT_MAX_BYTES` limit. Both layers throw the same `LegacyImportError` built by `oversizedLegacyBackupMessage`; a special picked file keeps the existing unreadable-backup refusal, and every other read error behaves as before. Already-parsed input is not size-checked. No streaming or incremental parsing is claimed.
 - Cover the refusal in `apps/desktop/tests/legacy-import.test.ts` (oversized valid JSON refuses with zero library or on-disk change, exactly-at-limit imports while one byte over refuses, UTF-8 byte counting, the 256 MiB default, parsed-input scope, malformed-small keeps the parse copy while oversized-and-malformed gets the size copy, and `TypeError` on NaN/negative/non-integer overrides before any library call) and in `apps/desktop/tests/ipc-handlers.test.ts` (a sparse 256 MiB + 1 byte file is refused with the literal size message and zero books; a small valid backup still imports through the bounded read). T005 stays unchecked until FR-035's streaming clause is separately addressed.
@@ -202,6 +316,16 @@ Update the `Unreleased` section before every commit.
 
 ### Planning accessibility
 - Screen readers can announce whether World details is expanded or collapsed. Both planning buttons report the same state when either one is used.
+
+### Library New book contrast
+- Improve dark-mode label contrast on the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
+- Improve light-mode label contrast while hovering over the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
+
+### Dark primary action contrast
+- Use the night label color on the Story Bible and checked-draft primary Save changes buttons in dark mode so each normal-size action reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
+
+### Settings connection action contrast
+- Use the night label color on the Settings **Connect** primary action in dark mode so the normal-size label reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
 
 ### Model picker prices
 
