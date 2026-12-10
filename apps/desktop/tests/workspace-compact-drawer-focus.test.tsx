@@ -74,12 +74,11 @@ interface StudioMocks {
   delete: ReturnType<typeof mock>;
 }
 
-function studio(): StudioMocks {
+function studio(remove: StudioMocks["delete"] = mock(async () => ({ ok: true, data: null }))): StudioMocks {
   const book = bookSchema.parse({ id: BOOK, title: "The Salt Road", outline: "Two sisters.", createdAt: NOW, updatedAt: NOW });
   const create = mock(async () => ({ ok: true, data: CHAPTERS[0] }));
   const reorder = mock(async () => ({ ok: true, data: { status: "saved", chapters: CHAPTERS } }));
   const move = mock(async () => ({ ok: true, data: { status: "saved", chapters: CHAPTERS } }));
-  const remove = mock(async () => ({ ok: true, data: null }));
   (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
     platform: "darwin",
     books: {
@@ -182,6 +181,87 @@ async function until(ready: () => boolean, label: string): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
   }
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+/**
+ * Dismiss the confirmation while `chapters.delete` is still pending, let the request settle, then
+ * cancel a fresh confirmation in the reopened drawer. The first dismissal used to leave the
+ * launcher restore armed for the second cancel, which put focus behind the still-open drawer.
+ */
+async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Promise<void> {
+  const pending = deferred<{ ok: true; data: null }>();
+  const mocks = studio(mock(() => pending.promise));
+  const view = renderWorkspace();
+  await openBook(view);
+
+  let overlay = openDrawer(view);
+  testing.fireEvent.click(testing.within(overlay).getByRole("button", { name: "Delete First" }));
+  await testing.waitFor(() => expect(view.getByRole("button", { name: "Delete chapter" })).toBeTruthy());
+  testing.fireEvent.click(view.getByRole("button", { name: "Delete chapter" }));
+  await until(() => mocks.delete.mock.calls.length === 1, "the delete to start");
+
+  if (dismiss === "keep") {
+    testing.fireEvent.click(view.getByRole("button", { name: "Keep chapter" }));
+  } else {
+    testing.fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  }
+  await until(
+    () => view.queryByRole("dialog", { name: "Delete this chapter?" }) === null,
+    "the in-flight confirmation to close"
+  );
+  // Let the dialog's close focus work finish before the delete settles, as it does in the app.
+  await testing.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  // Only the confirmation closed; the compact drawer is still open while the request runs.
+  expect(view.queryByRole("dialog", { name: "Chapters" })).toBeTruthy();
+
+  await testing.act(async () => {
+    pending.resolve({ ok: true, data: null });
+    await pending.promise;
+  });
+  await until(
+    () => document.querySelector("[data-compact-rail='true']") === null,
+    "the drawer to close once the dismissed delete settles"
+  );
+
+  overlay = openDrawer(view);
+  testing.fireEvent.click(testing.within(overlay).getByRole("button", { name: "Delete Second" }));
+  await testing.waitFor(() => expect(view.getByRole("button", { name: "Delete chapter" })).toBeTruthy());
+  testing.fireEvent.click(view.getByRole("button", { name: "Keep chapter" }));
+  await until(
+    () => view.queryByRole("dialog", { name: "Delete this chapter?" }) === null,
+    "the later confirmation to close"
+  );
+
+  // The later cancel must return focus inside the still-open drawer, never to the launcher behind it.
+  expect(view.getByRole("dialog", { name: "Chapters" })).toBe(overlay);
+  // The dialog's fallback returns focus to its opener on a timer; one task is enough to settle it.
+  await testing.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  expect(overlay.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).not.toBe(view.getByTestId("mobile-chapters"));
+  expect(document.activeElement).not.toBe(document.body);
+  for (let index = 0; index < 8; index += 1) {
+    pressTab(false);
+    expectInside(overlay);
+  }
+  for (let index = 0; index < 8; index += 1) {
+    pressTab(true);
+    expectInside(overlay);
+  }
+
+  testing.fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull());
+  expect(document.activeElement).toBe(view.getByTestId("mobile-chapters"));
 }
 
 describe("compact chapter drawer focus", () => {
@@ -416,5 +496,13 @@ describe("compact chapter drawer focus", () => {
     expect(view.queryByRole("button", { name: "Delete First" })).toBeNull();
     expect(document.querySelectorAll("[role='dialog']")).toHaveLength(0);
     expect(document.activeElement).toBe(view.getByTestId("mobile-chapters"));
+  });
+
+  test("Keep chapter during an in-flight delete cannot steal focus in a later confirmation", async () => {
+    await dismissInFlightDeleteThenCancel("keep");
+  });
+
+  test("Escape during an in-flight delete cannot steal focus in a later confirmation", async () => {
+    await dismissInFlightDeleteThenCancel("escape");
   });
 });
