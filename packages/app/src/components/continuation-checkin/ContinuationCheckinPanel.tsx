@@ -79,18 +79,20 @@ function ContinuationCheckinSession({ bookId, readCheckin = readContinuationChec
   return <section aria-labelledby={heading} data-testid="continuation-checkin-panel" className="glass mb-4 rounded-[var(--corner-lg)] p-4 text-(length:--text-body-size) space-y-4">
     <h2 id={heading} className="text-(length:--text-title-3-size) font-semibold">Continuation check-in</h2>
     <p className="text-muted-foreground">Saved continuation only · Counts copied from the checked campaign record.</p>
-    <label className="block">Campaign identity
-      <input data-testid="continuation-checkin-campaign-input" className="field mt-1 w-full" value={campaignId} disabled={busy}
-        onChange={(event) => {
-          setCampaignId(event.target.value);
-          if (state.kind === "loaded" || state.kind === "refused") setState({ kind: "idle" });
-        }} />
-    </label>
-    <div className="flex flex-wrap gap-2">
-      <Button variant="primary" data-testid="continuation-checkin-load" className={reviewActionClass} disabled={!canLoad} onClick={() => void load()}>
-        {state.kind === "loaded" ? "Refresh check-in" : "Load check-in"}
-      </Button>
-    </div>
+    <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void load(); }}>
+      <label className="block">Campaign identity
+        <input data-testid="continuation-checkin-campaign-input" className="field mt-1 w-full" value={campaignId} disabled={busy}
+          onChange={(event) => {
+            setCampaignId(event.target.value);
+            if (state.kind === "loaded" || state.kind === "refused") setState({ kind: "idle" });
+          }} />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" variant="primary" data-testid="continuation-checkin-load" className={reviewActionClass} disabled={!canLoad}>
+          {state.kind === "loaded" ? "Refresh check-in" : "Load check-in"}
+        </Button>
+      </div>
+    </form>
     <p ref={status} role="status" aria-live="polite" tabIndex={-1} data-testid={statusTestId}
       className="rounded-[var(--corner-md)] focus-visible:outline-2 focus-visible:outline-[var(--ring)]">{statusCopy}</p>
     {state.kind === "loaded" ? <ContinuationCheckinResults checkin={state.checkin} /> : null}

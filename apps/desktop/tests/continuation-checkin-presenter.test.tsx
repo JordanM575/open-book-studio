@@ -32,6 +32,8 @@ const HOST_MESSAGES: Record<string, string> = {
 };
 const NO_COORDINATOR_MESSAGE =
   "No 037 coordinator run is active in the studio, so there is no run owner or current direction to check this campaign in against. Nothing was changed.";
+const IDLE_STATUS = "Enter a campaign identity to inspect its saved check-in counts. Nothing starts automatically.";
+const LOADING_STATUS = "Reading the saved continuation.";
 
 function checkin(overrides: Partial<ContinuationCheckinInput> = {}): ContinuationCheckinInput {
   return {
@@ -82,6 +84,15 @@ function campaignInput(): HTMLInputElement {
 }
 function renderPanel(readCheckin?: (input: ReadContinuationCheckinInput) => Promise<ContinuationCheckinInput>) {
   return testing.render(<ContinuationCheckinPanel bookId={BOOK_ID} {...(readCheckin ? { readCheckin } : {})} />);
+}
+function submitForm(): Event {
+  const form = campaignInput().form;
+  if (!form) throw new Error("The campaign input has no form owner");
+  const event = new Event("submit", { bubbles: true, cancelable: true });
+  testing.act(() => {
+    form.dispatchEvent(event);
+  });
+  return event;
 }
 async function loadCampaign(readCheckin?: (input: ReadContinuationCheckinInput) => Promise<ContinuationCheckinInput>) {
   const view = renderPanel(readCheckin);
@@ -147,6 +158,94 @@ describe("counted payload presentation", () => {
     expect(body().queryByTestId("continuation-checkin-counts")).toBeNull();
     expect(body().getByTestId("continuation-checkin-status").textContent)
       .toContain("Enter a campaign identity");
+  });
+});
+
+describe("form submission", () => {
+  test("the campaign field and Load check-in share one native form without reading on mount or typing", () => {
+    const readCheckin = mock(async (_input: ReadContinuationCheckinInput) => checkin());
+    renderPanel(readCheckin);
+    const input = campaignInput();
+    const form = input.form;
+    const button = body().getByTestId("continuation-checkin-load") as HTMLButtonElement;
+    const idleStatus = body().getByTestId("continuation-checkin-status").textContent;
+    expect(form).not.toBeNull();
+    expect(button.form).toBe(form!);
+    expect(form!.querySelector('button[type="submit"]')).toBe(button);
+    expect(button.getAttribute("type")).toBe("submit");
+    expect(button.disabled).toBe(true);
+    expect(idleStatus).toBe(IDLE_STATUS);
+    expect(readCheckin).not.toHaveBeenCalled();
+    testing.fireEvent.change(input, { target: { value: CAMPAIGN_ID } });
+    expect(button.disabled).toBe(false);
+    expect(readCheckin).not.toHaveBeenCalled();
+    expect(body().getByTestId("continuation-checkin-status").textContent).toBe(IDLE_STATUS);
+  });
+
+  for (const [label, value] of [["blank", ""], ["whitespace-only", "   "]] as const) {
+    test(`${label} campaign submission is prevented and reads nothing`, () => {
+      const readCheckin = mock(async (_input: ReadContinuationCheckinInput) => checkin());
+      renderPanel(readCheckin);
+      testing.fireEvent.change(campaignInput(), { target: { value } });
+      campaignInput().focus();
+      const idleStatus = body().getByTestId("continuation-checkin-status").textContent;
+      const event = submitForm();
+      expect(event.defaultPrevented).toBe(true);
+      expect(readCheckin).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(campaignInput());
+      expect(body().getByTestId("continuation-checkin-status").textContent).toBe(idleStatus);
+      expect(body().queryByTestId("continuation-checkin-counts")).toBeNull();
+      expect(body().queryByTestId("continuation-checkin-no-coordinator")).toBeNull();
+    });
+  }
+
+  test("a trimmed campaign submits once, focuses the loading status and ignores a duplicate", async () => {
+    let settle!: (value: ContinuationCheckinInput) => void;
+    const readCheckin = mock((_input: ReadContinuationCheckinInput) => new Promise<ContinuationCheckinInput>((resolve) => {
+      settle = resolve;
+    }));
+    renderPanel(readCheckin);
+    testing.fireEvent.change(campaignInput(), { target: { value: ` ${CAMPAIGN_ID} ` } });
+    const event = submitForm();
+    expect(event.defaultPrevented).toBe(true);
+    expect(readCheckin).toHaveBeenCalledTimes(1);
+    expect(readCheckin.mock.calls[0]?.[0]).toEqual({ bookId: BOOK_ID, campaignId: CAMPAIGN_ID });
+    const status = body().getByTestId("continuation-checkin-status");
+    expect(status.textContent).toBe(LOADING_STATUS);
+    expect(document.activeElement).toBe(status);
+    expect(campaignInput().disabled).toBe(true);
+    expect((body().getByTestId("continuation-checkin-load") as HTMLButtonElement).disabled).toBe(true);
+    const duplicate = submitForm();
+    expect(duplicate.defaultPrevented).toBe(true);
+    expect(readCheckin).toHaveBeenCalledTimes(1);
+    await testing.act(async () => {
+      settle(checkin());
+    });
+    await body().findByTestId("continuation-checkin-counts");
+    expect(readCheckin).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(body().getByTestId("continuation-checkin-status"));
+    expect(campaignInput().value).toBe(` ${CAMPAIGN_ID} `);
+  });
+
+  test("settlement does not steal focus the author moved outside the panel", async () => {
+    let settle!: (value: ContinuationCheckinInput) => void;
+    const readCheckin = mock((_input: ReadContinuationCheckinInput) => new Promise<ContinuationCheckinInput>((resolve) => {
+      settle = resolve;
+    }));
+    testing.render(<>
+      <ContinuationCheckinPanel bookId={BOOK_ID} readCheckin={readCheckin} />
+      <button type="button" data-testid="outside-control">Outside</button>
+    </>);
+    testing.fireEvent.change(campaignInput(), { target: { value: CAMPAIGN_ID } });
+    submitForm();
+    const outside = body().getByTestId("outside-control");
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    await testing.act(async () => {
+      settle(checkin());
+    });
+    await body().findByTestId("continuation-checkin-counts");
+    expect(document.activeElement).toBe(outside);
   });
 });
 
