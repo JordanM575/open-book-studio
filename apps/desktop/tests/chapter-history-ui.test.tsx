@@ -1234,6 +1234,72 @@ describe("chapter history restore dialog result states", () => {
     await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   });
 
+  test("a permission-required restore failure shows the core message without Undo or Review recovery", async () => {
+    const message = "The restore intent could not be written because the library folder is not writable. The chapter was not changed.";
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async (): Promise<HistoryMutationResult> => ({
+      status: "failed", stage: "intent", code: "permission-required", message
+    }));
+    const onRestored = mock(() => {});
+    const host = setup({ api: { ...setupApi(), list, restore }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByText(message)).toBeDefined());
+    const result = testing.within(host.view.getByRole("region", { name: "Restore outcome" }));
+    expect(result.getByRole("heading", { name: "Restore result" })).toBeDefined();
+    expect(result.getByText(message)).toBeDefined();
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    expect(host.view.queryByRole("button", { name: "Review recovery" })).toBeNull();
+    expect(host.view.queryByText(/canceled/i)).toBeNull();
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledWith(target, {
+      bookId: target.bookId,
+      chapterId: target.chapterId,
+      source: { status: "saved", version: 8, hash: "b".repeat(64) },
+      selected: { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) }
+    });
+    expect(onRestored).not.toHaveBeenCalled();
+  });
+
+  test("a storage-full undo failure shows the core message in the undo result and does not re-offer Undo restore", async () => {
+    const restored = restoredChapter(9, "e".repeat(64));
+    const message = "The chapter file could not be written because the library is out of space. The undo was not applied.";
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async () => savedMutation(restored, true));
+    const undo = mock(async (): Promise<HistoryMutationResult> => ({
+      status: "failed", stage: "chapter", code: "io", message
+    }));
+    const onRestored = mock(() => {});
+    const host = setup({ api: { ...setupApi(), list, restore, undo }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined());
+    expect(list).toHaveBeenCalledTimes(2);
+    host.click("Undo restore");
+    await testing.waitFor(() => expect(host.view.getByText(message)).toBeDefined());
+    const result = testing.within(host.view.getByRole("region", { name: "Restore outcome" }));
+    expect(result.getByRole("heading", { name: "Undo result" })).toBeDefined();
+    expect(result.getByText(message)).toBeDefined();
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    expect(result.queryByRole("button", { name: "Review recovery" })).toBeNull();
+    expect(host.view.queryByText(/canceled/i)).toBeNull();
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(undo).toHaveBeenCalledWith(target, {
+      bookId: target.bookId,
+      chapterId: target.chapterId,
+      intent: { fileName: "intent.md", id: "hist_intent000", hash: "c".repeat(64) },
+      source: { status: "saved", version: 9, hash: "e".repeat(64) }
+    });
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(onRestored).toHaveBeenCalledWith(restored);
+  });
+
   test("uncertain offers Review recovery and renders each reconcile status distinctly", async () => {
     const copies: Array<[HistoryRecovery["status"], string]> = [
       ["base-matches", "The chapter still holds the earlier text."],
@@ -1325,14 +1391,61 @@ describe("chapter history restore dialog result states", () => {
     host.click("Restore snapshot");
     await testing.waitFor(() => expect(host.view.getByText("The host did not answer.")).toBeDefined());
     await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledWith(target, {
+      bookId: target.bookId,
+      chapterId: target.chapterId,
+      source: { status: "saved", version: 8, hash: "b".repeat(64) },
+      selected: { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) }
+    });
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
     // Bound automatically: the outcome offers Review recovery for the one new intent, and the
     // intent row offers its own. The last one in the page is the outcome's.
     await testing.waitFor(() => expect(host.view.getAllByRole("button", { name: "Review recovery" })).toHaveLength(2));
+    const outcome = testing.within(host.view.getByRole("region", { name: "Restore outcome" }));
+    expect(outcome.getAllByRole("button", { name: "Review recovery" })).toHaveLength(1);
     const reviews = host.view.getAllByRole("button", { name: "Review recovery" });
     testing.fireEvent.click(required(reviews.at(-1)));
     await testing.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
     expect(reconcile).toHaveBeenCalledWith(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: fresh.fileName });
     expect(host.view.queryByText(/canceled/i)).toBeNull();
+  });
+
+  test("a code-less undo throw reports in the undo region, re-lists once and never re-offers Undo restore", async () => {
+    const restored = restoredChapter(9, "e".repeat(64));
+    const message = "The undo response was lost before it reached the app.";
+    const list = mock(async () => listing(record(), record("second")));
+    const restore = mock(async () => savedMutation(restored, true));
+    const undo = mock(async () => { throw new Error(message); });
+    // A recovery that would offer Undo is never consulted on this throw path.
+    const reconcile = mock(async () => recoveryFor("restore-matches", true, restored));
+    const onRestored = mock(() => {});
+    const host = setup({ api: { ...setupApi(), list, restore, undo, reconcile }, onRestored });
+    await host.loaded();
+    await compareFirst(host);
+    await confirmRestore(host);
+    host.click("Restore snapshot");
+    await testing.waitFor(() => expect(host.view.getByRole("button", { name: "Undo restore" })).toBeDefined());
+    expect(list).toHaveBeenCalledTimes(2);
+    host.click("Undo restore");
+    await testing.waitFor(() => expect(host.view.getByText(message)).toBeDefined());
+    const result = testing.within(host.view.getByRole("region", { name: "Restore outcome" }));
+    expect(result.getByRole("heading", { name: "Undo result" })).toBeDefined();
+    expect(result.getByText(message)).toBeDefined();
+    expect(result.getByRole("status").textContent).toBe("Find the restore intent in the history list and choose Review recovery to check what was kept.");
+    expect(host.view.queryByText(/canceled/i)).toBeNull();
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
+    await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+    expect(undo).toHaveBeenCalledTimes(1);
+    expect(undo).toHaveBeenCalledWith(target, {
+      bookId: target.bookId,
+      chapterId: target.chapterId,
+      intent: { fileName: "intent.md", id: "hist_intent000", hash: "c".repeat(64) },
+      source: { status: "saved", version: 9, hash: "e".repeat(64) }
+    });
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(onRestored).toHaveBeenCalledTimes(1);
+    expect(onRestored).toHaveBeenCalledWith(restored);
   });
 
   test("zero or several new intents direct the author to the intent record in the list", async () => {
