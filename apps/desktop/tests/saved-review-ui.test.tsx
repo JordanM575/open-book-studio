@@ -48,6 +48,11 @@ async function openReview(id: string) {
   testing.fireEvent.click(await page().findByRole("button", { name: `Inspect review ${id}` }));
   await page().findByText(/Review opened · Quotations/);
 }
+async function reopenSavedReviews() {
+  click("Saved reviews");
+  click("Saved reviews");
+  await page().findByText(/Saved review list loaded/);
+}
 
 describe("saved reviews mounted over the real browser adapter and Library", () => {
   test("explicit result save/repeat/reopen, persisted disposition, confirmed recovery and unchanged manuscript", async () => {
@@ -78,7 +83,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     const saved = required(value(await api.readDispositions(scope, run.runId, required(value(await api.list(scope)).reports[0]).hash)));
     expect(saved.record.dispositions[0]?.events[0]?.note).toBe("Exact local note  \n");
     testing.fireEvent.change(note, { target: { value: "Unsaved draft survives recovery  \n" } });
-    click("Saved reviews"); click("Saved reviews");
+    await reopenSavedReviews();
     expect((page().getByRole("textbox", { name: "Local note for finding-1" }) as HTMLTextAreaElement).value).toBe("Unsaved draft survives recovery  \n");
     click("Move review to trash");
     await page().findByText(/Exact recovery contents inspected/);
@@ -97,6 +102,28 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     expect(value(await api.readDispositions(scope, run.runId, saved.record.report.hash))?.rawJson).toBe(saved.rawJson);
     expect((page().getByRole("textbox", { name: "Local note for finding-1" }) as HTMLTextAreaElement).value).toBe("Unsaved draft survives recovery  \n");
     expect((await port.readFile(path))?.sha256).toBe(before);
+  });
+
+  test("reopening after a new save reloads the visible page without a Refresh or write", async () => {
+    const { api, scope, run, book } = await fixture();
+    value(await api.save(scope, run));
+    let writes = 0;
+    const observed: ReviewRecordApi = { ...api,
+      save: async (...args) => { writes++; return api.save(...args); },
+      saveDisposition: async (input) => { writes++; return api.saveDisposition(input); },
+      moveGroup: async (...args) => { writes++; return api.moveGroup(...args); }
+    };
+    testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic" api={observed} />);
+    await openReview(run.runId);
+    expect(page().getByText(/1 saved reviews/)).toBeTruthy();
+    click("Saved reviews");
+    const second = await readerRun(book.id, "run_00000002");
+    value(await api.save(scope, second));
+    click("Saved reviews");
+    await page().findByText(/Saved review list loaded/);
+    expect(page().getByText(/2 saved reviews/)).toBeTruthy();
+    expect(page().getByRole("button", { name: `Inspect review ${second.runId}` })).toBeTruthy();
+    expect(writes).toBe(0);
   });
 
   test("real Workspace exposes Saved reviews and inspection through browser storage", async () => {
@@ -296,7 +323,8 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     expect(note.value).toBe("Exact uncertain note  \n");
     expect((page().getByRole("button", { name: "Save disposition" }) as HTMLButtonElement).disabled).toBe(true);
     expect((page().getByRole("button", { name: "Use inspected history for this draft" }) as HTMLButtonElement).disabled).toBe(true);
-    click("Saved reviews"); click("Saved reviews"); click("Save disposition");
+    await reopenSavedReviews();
+    click("Save disposition");
     expect(calls).toBe(1);
     click(`Inspect review ${run.runId}`);
     await page().findByText(/Review opened · Quotations/);

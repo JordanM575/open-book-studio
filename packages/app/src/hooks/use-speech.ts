@@ -35,6 +35,8 @@ export interface Speech {
   phase: SpeechPhase;
   /** The last settled host operation, for the receipt line. Null for device speech and before any request. */
   receipt: VoiceOperationView | null;
+  /** The title captured for the chapter currently playing or paused, if any. */
+  readingChapterTitle: string | null;
   /** True right after the author stopped local playback, so the panel can say the settled receipt still stands. */
   playbackStopped: boolean;
   /** The voices the service offers, when there is one. */
@@ -49,8 +51,8 @@ export interface Speech {
   setDeviceVoiceURI: (uri: string | null) => void;
   /** The device's own voices, for offline reading. Empty when the browser exposes none. */
   deviceVoices: ReadonlyArray<{ uri: string; name: string; lang: string }>;
-  /** Say something. Resolves false when nothing could be said. */
-  speak: (text: string) => Promise<boolean>;
+  /** Say something, with an optional chapter title for the local playback status. */
+  speak: (text: string, chapterTitle?: string) => Promise<boolean>;
   /** Hold the current utterance. Does nothing when nothing is being said. */
   pause: () => void;
   /** Go on after a pause. Does nothing when nothing is held. */
@@ -66,12 +68,14 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   const [paused, setPaused] = useState(false);
   const [phase, setPhase] = useState<SpeechPhase>("idle");
   const [receipt, setReceipt] = useState<VoiceOperationView | null>(null);
+  const [readingChapterTitle, setReadingChapterTitle] = useState<string | null>(null);
   const [playbackStopped, setPlaybackStopped] = useState(false);
   const operationId = useRef<number | null>(null);
   const operationRevision = useRef(0);
   const cancelArmed = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
+  const audioChapterTitle = useRef<string | null>(null);
   /** Which voice is saying the current utterance, so pause and resume hold the right one. */
   const source = useRef<"tts" | "device" | null>(null);
   const token = useRef(0);
@@ -192,6 +196,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     pendingResume.current = null;
     const element = audio.current;
     audio.current = null;
+    audioChapterTitle.current = null;
     if (element) {
       element.pause();
       element.src = "";
@@ -206,6 +211,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     if (deviceSupported) window.speechSynthesis.cancel();
     setSpeaking(false);
     setPaused(false);
+    setReadingChapterTitle(null);
     setError(null);
   }, [deviceSupported, stopAudio]);
 
@@ -229,7 +235,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   }, [phase, stopPlayback]);
 
   const speakWithDevice = useCallback(
-    (text: string, mine: number): boolean => {
+    (text: string, mine: number, chapterTitle: string | null): boolean => {
       if (!deviceSupported || mine !== token.current) return false;
       const current = () => mine === token.current && source.current === "device";
       const settle = (failed: boolean) => {
@@ -255,6 +261,9 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
           utterance.lang = "en-US";
         }
         utterance.rate = speed;
+        utterance.onstart = () => {
+          if (current()) setReadingChapterTitle(chapterTitle);
+        };
         utterance.onend = () => {
           if (current()) settle(false);
         };
@@ -328,6 +337,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       void element.play().then(() => {
         if (!current()) return;
         pendingResume.current = null;
+        setReadingChapterTitle(audioChapterTitle.current);
         setPaused(false);
         setPhase("playing");
       }, failed);
@@ -337,7 +347,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   }, [deviceSupported, paused, stopAudio]);
 
   const speak = useCallback(
-    async (text: string): Promise<boolean> => {
+    async (text: string, chapterTitle: string | null = null): Promise<boolean> => {
       // Speech reads every symbol it is given, so the markup goes first and the words are what is spoken.
       const trimmed = toSpeechText(text);
       if (!trimmed) return false;
@@ -409,6 +419,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
             // The provider already synthesised at the requested speed. Playback stays at normal
             // rate so the choice is not applied twice; the receipt describes the actual request.
             audio.current = element;
+            audioChapterTitle.current = chapterTitle;
             element.onended = () => {
               if (mine !== token.current || audio.current !== element || source.current !== "tts") return;
               stopAudio();
@@ -443,6 +454,8 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
               setError("The selected speaking service returned audio, but playback was blocked. Try reading again.");
               return false;
             }
+            if (mine === token.current && audio.current === element && source.current === "tts" &&
+                attempt === playAttempt.current) setReadingChapterTitle(chapterTitle);
             return mine === token.current;
           }
           setPhase("idle");
@@ -462,7 +475,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
         return false;
       }
 
-      return speakWithDevice(trimmed, mine);
+      return speakWithDevice(trimmed, mine, chapterTitle);
     },
     [stopPlayback, speakWithDevice, stopAudio, speed]
   );
@@ -482,6 +495,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     paused,
     phase,
     receipt,
+    readingChapterTitle: phase === "playing" || phase === "paused" ? readingChapterTitle : null,
     playbackStopped,
     error,
     statusMessage,

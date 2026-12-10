@@ -425,19 +425,24 @@ export class LibraryService {
    * either: the grid says why it cannot open. Its folder is never changed or deleted automatically.
    */
   async listBooksWithIssues(): Promise<BookListing> {
-    const books: BookSummary[] = [];
+    const books: { summary: BookSummary; sortKey: ReturnType<typeof bookUpdateSortKey> }[] = [];
     const bookReadIssues: BookReadIssue[] = [];
     for (const entry of await this.env.storage.listDirectory(booksPath())) {
       if (entry.kind !== "directory" || entry.name.startsWith(".")) continue;
       try {
-        books.push(summarize(await this.readBook(entry.name)));
+        const summary = summarize(await this.readBook(entry.name));
+        books.push({ summary, sortKey: bookUpdateSortKey(summary.updatedAt) });
       } catch (error: unknown) {
         bookReadIssues.push(await this.bookReadIssue(entry.name, error));
       }
     }
-    books.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    books.sort(({ sortKey: a }, { sortKey: b }) => {
+      if (a.wholeSecondMs !== b.wholeSecondMs) return b.wholeSecondMs - a.wholeSecondMs;
+      if (a.fraction === b.fraction) return 0;
+      return a.fraction < b.fraction ? 1 : -1;
+    });
     bookReadIssues.sort((a, b) => a.folder.localeCompare(b.folder));
-    return { books, bookReadIssues };
+    return { books: books.map(({ summary }) => summary), bookReadIssues };
   }
 
   async createBook(input: {
@@ -1818,6 +1823,21 @@ export class LibraryService {
 }
 
 /* -------------------------------------------------------------------- helpers */
+
+function bookUpdateSortKey(updatedAt: string) {
+  // The book schema has already validated the zoned timestamp. Parse the offset with the
+  // whole second and keep the fraction as digits to preserve all of its precision.
+  const fraction = /\.\d+/.exec(updatedAt);
+  if (!fraction) return { wholeSecondMs: Date.parse(updatedAt), fraction: "" };
+  const offsetStart = fraction.index + fraction[0].length;
+  // Without trailing zeros, digit strings sort as decimal fractions and ties compare equal.
+  let fractionEnd = offsetStart;
+  while (updatedAt[fractionEnd - 1] === "0") fractionEnd--;
+  return {
+    wholeSecondMs: Date.parse(updatedAt.slice(0, fraction.index) + updatedAt.slice(offsetStart)),
+    fraction: updatedAt.slice(fraction.index + 1, fractionEnd)
+  };
+}
 
 function summarize(detail: BookDetail): BookSummary {
   return {

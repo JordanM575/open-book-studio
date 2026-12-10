@@ -171,13 +171,45 @@ integration, cleanup and end-to-end acceptance remain open.
   behavior. Preserve required restore-undo data, make any destructive cleanup author-visible and
   recoverable, and test policy boundaries with synthetic snapshots. No automatic pruning, quota,
   expiry or compaction is authorized; include unapplied intents in preservation tests.
-- [ ] T012 **Under accepted D-175, after storage exists.** Verify the selected snapshot layout follows chapter identity
+- [x] T012 **Under accepted D-175, after storage exists.** Verify the selected snapshot layout follows chapter identity
   through rename/reorder and follows existing trash/restore behavior; verify portable archive
   export/import preserves history records and hashes without making archive import a chapter
   history action. Update format/archive documentation only as required by the accepted decision.
   W01 core evidence: actual snapshot round-trips through live-book archive, whole-book trash/archive/
   restore, chapter trash/restore, title/filename/order changes; future/unknown-field history bytes
-  survive transport. Remains open for the complete safety/intent/restore journey delivered by W02.
+  survive transport.
+
+  **Lifecycle evidence (2026-12-08).** Two independent readiness reviews qualified the synthetic
+  controls at `c15f0b7a53e1bbb362d40bd04babd80137ef5e5e` (tree
+  `8ee9cb8c6c67e7c32e3c83589c25841e3bf76c39`). The built Linux Electron chapter control kept
+  the chapter ID, saved text, and three History records through a title edit and rail reorder.
+  A separate control moved the actual chapter file with Electron stopped and reopened it with the
+  same ID and exact bytes. The chapter and whole-book recoverable trash controls preserved the
+  chapter and History bytes. After the original file or folder was returned with the app stopped,
+  startup reported the return and the named snapshot opened read-only.
+
+  The built Linux Electron archive control used Library export and import with scripted chooser
+  replies. The built Chromium control used origin-private storage, a Blob download, and scripted
+  file-input cancellation and selection. In both controls cancellation preserved the source and
+  a fresh import selected a separate destination. The archive and imported records matched the
+  source bytes and hashes. The History visits listed the named snapshot, safety copy, and applied
+  intent and opened the named snapshot read-only. Electron listed the records again after restart.
+  Chromium listed them and opened the named snapshot again after reload. The supplemental desktop
+  IPC observer and Chromium mutation and state hooks observed no History Restore, Undo, or chapter
+  save in their sampled passive History visits.
+
+  The separate independent transport run passed **40 tests and 399 assertions**. The filesystem
+  suite verified byte-for-byte transport of a prepared intent, safety copy, and named snapshot
+  from both live and trashed books. The core suite verified survival of an unknown field value
+  and byte preservation of a future-schema record that remained unavailable. The existing format
+  and archive contract describe this lifecycle. [Filesystem suite](../../apps/desktop/tests/chapter-history-restore.test.ts) ·
+  [Core suite](../../packages/core/tests/chapter-history.test.ts) · [Format](../../docs/FORMAT.md#chapter-history) ·
+  [Archive contract](../010-web-target/contracts/archive-v1.md)
+
+  T005–T011 and T013–T015 remain open, including T010 integrated acceptance and its
+  [PR #260](https://github.com/JordanM575/open-book-studio/pull/260) dependency. Installed targets,
+  native pickers, physical input, live providers, screen-reader output, and author release
+  acceptance still require their own evidence.
 - [ ] T013 [P] Cover storage-full, permission-loss, corrupt record, wrong identity, cancellation,
   interrupted response, and stale restore/undo paths at library boundaries. Use only the existing
   checked library writer, synthetic fixtures, the in-memory port, and isolated temporary
