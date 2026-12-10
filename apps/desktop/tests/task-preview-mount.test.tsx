@@ -169,11 +169,20 @@ describe("task preview mount", () => {
 
     // M1: the entry opens the preview with the no-cache refusal; still no bridge or fetch.
     await testing.act(async () => {
+      testing.fireEvent.change(view.getByTestId("chat-input"), { target: { value: "Keep this synthetic draft." } });
+    });
+    await testing.act(async () => {
       await testing.fireEvent.click(view.getByTestId("open-task-preview"));
     });
     expect(view.getByTestId("task-preview")).toBeTruthy();
     expect(view.getByTestId("task-preview-no-catalogues")).toBeTruthy();
     expect(view.getByText("No model list is loaded yet.")).toBeTruthy();
+    const previewDialog = view.getByRole("dialog", { name: "Preview models" });
+    const profileButtons = [...previewDialog.querySelectorAll("button[aria-pressed]")];
+    expect(profileButtons.length).toBeGreaterThan(0);
+    expect(profileButtons.every((button) => button.getAttribute("aria-pressed") === "false")).toBe(true);
+    expect(view.getByTestId("chat-input")).toHaveProperty("value", "Keep this synthetic draft.");
+    expect((view.getByTestId("agent-mode") as HTMLSelectElement).value).toBe("discuss");
     expect(counts.providersList).toBe(0);
     expect(counts.providersModels).toBe(0);
     expect(counts.connectionsList).toBe(0);

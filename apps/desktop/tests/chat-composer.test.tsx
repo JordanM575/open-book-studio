@@ -156,19 +156,69 @@ function composer(): { input: HTMLElement; view: ReturnType<typeof testing.withi
 }
 
 describe("chat composer", () => {
-  test("the preview entry renders only with a handler and changes nothing else", async () => {
+  test("the preview entry sits beside the mode row outside the prompt form and changes nothing else", async () => {
     const onPreviewModels = mock(() => {});
-    const { onTurnModelUsed } = renderComposer(null, null, null, null, onPreviewModels);
+    const { start, onTurnModelUsed, onChanged } = renderComposer(
+      { connectionId: "conn_test000001", modelId: "test/model" },
+      null,
+      null,
+      null,
+      onPreviewModels
+    );
     const view = testing.within(document.body);
     const entry = view.getByTestId("open-task-preview");
-    expect(entry.textContent).toContain("Preview models");
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("Model: book default");
+    const mode = view.getByTestId("agent-mode");
+    const input = view.getByTestId("chat-input") as HTMLTextAreaElement;
+    const form = input.form;
+    if (!form) throw new Error("Synthetic composer form is missing");
+    expect(entry.textContent).toBe("Preview models");
+    expect(entry.getAttribute("type")).toBe("button");
+    expect(entry.closest("form")).toBeNull();
+    expect(view.getByTestId("agent-turn-model").textContent).toContain("This turn: model");
+
+    // One wrapping row holds the complete mode label/select item and the Preview action,
+    // directly before the mode explanation and the guidance.
+    const row = entry.parentElement;
+    const label = mode.closest("label");
+    if (!label) throw new Error("Synthetic mode label is missing");
+    expect(row).toBe(label.parentElement);
+    expect(row?.className).toContain("flex-wrap");
+    expect(row?.nextElementSibling?.getAttribute("role")).toBe("status");
+    expect(row?.querySelector("details")).toBeNull();
+    // The footer keeps its turn-model and Background sequence, and no Preview entry.
+    const footer = form.querySelector('[data-slot="prompt-input-tools"]');
+    expect(footer?.querySelector('[data-testid="open-task-preview"]')).toBeNull();
+    expect([...footer?.querySelectorAll("[data-testid]") ?? []].map((node) => node.getAttribute("data-testid")))
+      .toEqual(["agent-turn-model", "agent-background"]);
+
+    // The hint stays attached to the same action.
+    await testing.act(async () => {
+      entry.focus();
+    });
+    const hint = await testing.waitFor(() => view.getByRole("tooltip"));
+    expect(hint.textContent).toBe("Preview which connected models meet a writing task");
+
+    // Armed with a draft, a nondefault mode, guidance and a one-turn override, opening the
+    // preview performs no submit, start, write or override consumption.
+    testing.fireEvent.change(input, { target: { value: "Keep this synthetic draft." } });
+    testing.fireEvent.change(mode, { target: { value: "edit" } });
+    testing.fireEvent.change(view.getByTestId("agent-guidance"), { target: { value: "Keep the answer short." } });
+    let submits = 0;
+    form.addEventListener("submit", () => {
+      submits += 1;
+    });
     await testing.act(async () => {
       testing.fireEvent.click(entry);
     });
     expect(onPreviewModels).toHaveBeenCalledTimes(1);
+    expect(submits).toBe(0);
+    expect(start).not.toHaveBeenCalled();
+    expect(onChanged).not.toHaveBeenCalled();
     expect(onTurnModelUsed).not.toHaveBeenCalled();
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("Model: book default");
+    expect(input.value).toBe("Keep this synthetic draft.");
+    expect((mode as HTMLSelectElement).value).toBe("edit");
+    expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "Keep the answer short.");
+    expect(view.getByTestId("agent-turn-model").textContent).toContain("This turn: model");
     expect(view.getByTestId("chat-send")).toBeTruthy();
   });
 
