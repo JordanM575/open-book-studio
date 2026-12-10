@@ -274,17 +274,24 @@ manuscripts, credentials, live providers, paid services or devices.
   T017 remain open.
 ## Phase 5 — Public format and acceptance record
 
-- [ ] **T018** Update `docs/FORMAT.md`, the public decision record and any required ADRs for accepted
+- [x] **T018** Update `docs/FORMAT.md`, the public decision record and any required ADRs for accepted
   schema and renderer decisions. Keep D-115 separate from export. Update the changelog in the
   implementation change, not in this spec-authoring task.
   D-202, the FORMAT folder section, the folder format and the changelog entry are recorded with this
-  packet; the task stays unchecked until the implementation changes complete the remaining format
-  and decision updates and T019 reviews them. This slice updates FORMAT.md, the host capability matrix
-  and the spec, plan and task status. T018 stays unchecked until T019 reviews the corrected public
-  record.
+  packet. The task stayed unchecked until the implementation changes completed the remaining format
+  and decision updates and T019 reviewed them. Earlier slices updated FORMAT.md and the host capability
+  matrix; this closeout updates the spec, plan, task, index, DAG and product-completion status. Closed
+  2026-12-10: the public record is complete for the
+  accepted D-169/D-170/D-202/D-203/D-209 schema and renderer decisions, and the corrected non-held
+  T019 evidence record was accepted by two consecutive independent rounds (R2 0B/0M/0m/2n and R3
+  0B/0M/0m/0n) at `d907a193`/tree `e34b4a6`. The record keeps every hold explicit; T019 itself stays
+  unchecked for those holds.
 - [ ] **T019** Review the final author-visible journey against spec 002 and spec 019: DOCX/PDF/EPUB/
   Markdown scope, ordered matter, canonical typography, approximate-preview disclosure, saved-source
   safety and image-store ownership. Record remaining gaps without claiming publisher readiness.
   The public status now agrees that the desktop local-folder target is implemented and exposed.
-  Replacement, other destination classes, single-file Markdown Contents, FR-020's full completion notice and
-  FR-054 remain open. No publisher, measurement or device readiness is claimed.
+  The corrected non-held evidence record was accepted by independent R2 (`0B/0M/0m/2n`) and R3
+  (`0B/0M/0m/0n`) at `d907a193`/tree `e34b4a6`; the D-209 mounted heading read-back and the full
+  built four-format keyboard-reorder journey remain explicit evidence holds. Replacement, other
+  destination classes, single-file Markdown Contents, FR-020's full completion notice and FR-054
+  remain open. No publisher, measurement or device readiness is claimed.
