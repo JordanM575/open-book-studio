@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Support summary copy status
+- Announce repeated clipboard outcomes and preserve the latest attempt's result when an earlier attempt settles late (Spec 009 T029).
+- Announce the latest copy result from the newer-schema recovery dialog while keyboard focus stays on Copy summary (Spec 009 T029).
 
 ### Library book order
 
