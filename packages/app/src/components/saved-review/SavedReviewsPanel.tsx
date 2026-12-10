@@ -228,7 +228,7 @@ function SavedReviewsSession({ bookId, api }: Props) {
     }
     setOpen(true);
     // Every open reloads the current page, so a save made while the panel was closed appears
-    // on the page the author last viewed. Closing reads nothing.
+    // there when it sorts onto that page. Another page needs paging. Closing reads nothing.
     void load(list?.offset ?? 0, list?.issueOffset ?? 0);
   }
   const report = inspection?.report.record;

@@ -8,7 +8,7 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Saved reader review host binding
-- Bind an explicit saved-review scope when Reader review opens, enabling Save review for a completed result. A failed or foreign binding keeps the result volatile, shows exact retry copy, and ignores late replies after close and reopen. Reopening Saved reviews reloads its current page so a newly saved report appears (Spec 039 FR-008/T014–T015).
+- Bind an explicit saved-review scope when Reader review opens, enabling Save review for a completed result. A failed or foreign binding keeps the result volatile, shows exact retry copy, and ignores late replies after close and reopen. Reopening Saved reviews reloads its current page so a newly saved report appears on its page; a report on another page appears after paging (Spec 039 FR-008/T014–T015).
 ### Chapter read-aloud status
 - Show the title of the chapter being read aloud once playback starts. The polite status keeps the title while paused or after opening another chapter, and clears when playback ends or is stopped. Other speech has no chapter label.
 
