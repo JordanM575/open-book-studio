@@ -307,9 +307,10 @@ describe("chapter tools", () => {
     expect(proposed.get("call-overwrite", chapter.id)).toEqual({ version: chapter.version, hash: chapter.hash });
     expect(proposed.get("call-merge", chapter.id)).toEqual({ version: chapter.version, hash: chapter.hash });
     expect(proposed.get("call-merge", second.id)).toEqual({ version: second.version, hash: second.hash });
-    // The missing chapter is left for the call to report when it runs.
+    // The unreadable chapter is recorded so the call refuses before it writes.
     expect(proposed.get("call-gone", "ch_gone00000000")).toBeUndefined();
-    expect(proposed.get("call-memory", chapter.id)).toBeUndefined();
+    expect(proposed.unbound("call-gone")).toEqual(["ch_gone00000000"]);
+    expect(proposed.unbound("call-memory")).toBeUndefined();
     // A call nobody paused for writes against what it reads, as before.
     const tools = createChapterTools(library, book.id, undefined, proposed);
     const result = await run(tools, "overwrite_chapter", { chapterId: chapter.id, content: "New.\n" });

@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Writing agent approval sources
+- Refuse a destructive rewrite before its approval card when a named chapter was unavailable when proposed, apply the same unbound-source guard to overwrite, delete-lines, split and merge, and report an overwrite whose body already matches truthfully without claiming a replacement.
 ### Compact writing agent transcript
 - Keep the message transcript visible when the writing panel is short: the prompt controls scroll inside a bounded region and the composer stays visible at 1024 × 672, while the wide layout is unchanged.
 ### Spec 032 task summary

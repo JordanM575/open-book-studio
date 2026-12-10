@@ -4,6 +4,7 @@ import type { BookChanges, BookMeta, Chapter } from "@ai-book-studio/core/schema
 import { bookChanges } from "@ai-book-studio/core/library/book-merge";
 import type { ToolDescriptor, ToolTier } from "@ai-book-studio/core/agent/tools";
 import { countWords } from "@ai-book-studio/core/words";
+import { normalizeBody } from "@ai-book-studio/core/markdown";
 import { newId } from "../library/paths";
 import type { Library } from "../library/store";
 import { bodyHash, checkpointMeta, metaHash, type CheckpointChange } from "./checkpoints";
@@ -127,14 +128,17 @@ export interface ChapterBase {
  * conflict and is never written over (ADR 0014).
  */
 export class ProposedBases {
-  private readonly calls = new Map<string, Map<string, ChapterBase>>();
+  private readonly calls = new Map<string, { bases: Map<string, ChapterBase>; unbound: string[] }>();
 
   constructor(
     private readonly library: Library,
     private readonly bookId: string
   ) {}
 
-  /** Note the chapters a call rewrites as they are now. One that cannot be read is left to the call. */
+  /**
+   * Note the chapters a call rewrites as they are now, and record the named ones that could not be
+   * read so the call can refuse before it writes. A call that names no chapter stores no entry.
+   */
   async note(call: { toolCallId: string; name: string; input: unknown }): Promise<void> {
     const input = (call.input ?? {}) as Record<string, unknown>;
     const named =
@@ -143,18 +147,44 @@ export class ProposedBases {
         : ["overwrite_chapter", "delete_lines_in_chapter", "split_chapter"].includes(call.name)
           ? [input.chapterId]
           : [];
+    const chapterIds = named.filter((id): id is string => typeof id === "string");
+    if (chapterIds.length === 0) return;
     const bases = new Map<string, ChapterBase>();
-    for (const chapterId of named) {
-      if (typeof chapterId !== "string") continue;
+    const unbound: string[] = [];
+    for (const chapterId of chapterIds) {
       const chapter = await this.library.readChapter(this.bookId, chapterId).catch(() => null);
       if (chapter) bases.set(chapterId, { version: chapter.version, hash: chapter.hash });
+      else unbound.push(chapterId);
     }
-    if (bases.size > 0) this.calls.set(call.toolCallId, bases);
+    this.calls.set(call.toolCallId, { bases, unbound });
   }
 
   get(toolCallId: string, chapterId: string): ChapterBase | undefined {
-    return this.calls.get(toolCallId)?.get(chapterId);
+    return this.calls.get(toolCallId)?.bases.get(chapterId);
   }
+
+  /** The named chapter ids that could not be read when the call was noted, or undefined if never noted. */
+  unbound(toolCallId: string): string[] | undefined {
+    return this.calls.get(toolCallId)?.unbound;
+  }
+}
+
+/**
+ * The refusal copy for a call whose named source was unavailable when it was proposed. The title
+ * is not known after a failed noted read, so the copy says "That chapter" rather than inventing one.
+ */
+export function unboundRefusalMessage(toolName: string, unbound: string[]): string {
+  if (toolName === "merge_chapters") {
+    return "At least one chapter in that change was not available when it was proposed, so nothing was merged or deleted and nothing was approved. Read the book again.";
+  }
+  const action =
+    toolName === "overwrite_chapter"
+      ? "overwritten"
+      : toolName === "delete_lines_in_chapter"
+        ? "deleted"
+        : "split";
+  const named = unbound.length === 1 ? "That chapter" : "Those chapters";
+  return `${named} was not available when this change was proposed, so nothing was approved and nothing was ${action}. Read the book again.`;
 }
 
 /**
@@ -173,6 +203,28 @@ export function createChapterTools(
   const changedSinceProposed = (toolCallId: string, chapter: Chapter): boolean => {
     const base = proposed?.get(toolCallId, chapter.id);
     return base !== undefined && (base.version !== chapter.version || base.hash !== chapter.hash);
+  };
+
+  /**
+   * Refuse a noted call whose named chapter could not be bound when the approval was requested.
+   * `ids` are the ids this call would write; a hit means the call is unbound and must not read for
+   * writing or save. `firstId` is the result's chapter id (the first chapter for merge).
+   */
+  const unboundRefusal = (
+    toolCallId: string,
+    ids: string[],
+    toolName: string,
+    firstId: string
+  ): ToolResult | null => {
+    const unbound = proposed?.unbound(toolCallId);
+    if (!unbound || unbound.length === 0) return null;
+    const hit = ids.filter((id) => unbound.includes(id));
+    if (hit.length === 0) return null;
+    return result(false, unboundRefusalMessage(toolName, hit), {
+      chapterId: firstId,
+      unavailable: true,
+      unboundChapterIds: hit
+    });
   };
 
   /**
@@ -389,7 +441,22 @@ export function createChapterTools(
           .describe(`Word limit to check the rewritten chapter against, at most ${MAX_WORD_CHECK} words`)
       }),
       execute: async ({ chapterId, content, maxWords }, { toolCallId }) => {
+        const refusal = unboundRefusal(toolCallId, [chapterId], "overwrite_chapter", chapterId);
+        if (refusal) return refusal;
         const chapter = await library.readChapter(bookId, chapterId);
+        const normalized = normalizeBody(content);
+        if (chapter.content === normalized) {
+          const words = countWords(normalized);
+          const checked =
+            maxWords === undefined
+              ? ""
+              : ` The proposed text is ${words} ${words === 1 ? "word" : "words"} (${words <= maxWords ? "within" : "over"} the ${maxWords}-word limit).`;
+          return result(true, `“${chapter.title}” already matches the proposed text; nothing was written.${checked}`, {
+            chapterId,
+            alreadyMatched: true,
+            wordCount: chapter.wordCount
+          });
+        }
         // Saved against the chapter the author was asked about: words saved during the pause stay,
         // and the replacement is kept as a conflict copy instead.
         const saved = await checkpoint(chapter, content, proposed?.get(toolCallId, chapterId));
@@ -445,6 +512,8 @@ export function createChapterTools(
         endLine: z.number().int().min(1).max(MAX_LINE)
       }),
       execute: async ({ chapterId, startLine, endLine }, { toolCallId }) => {
+        const refusal = unboundRefusal(toolCallId, [chapterId], "delete_lines_in_chapter", chapterId);
+        if (refusal) return refusal;
         if (endLine < startLine) return result(false, "The end line must be at or after the start line.");
         const chapter = await library.readChapter(bookId, chapterId);
         if (changedSinceProposed(toolCallId, chapter)) {
@@ -527,6 +596,8 @@ export function createChapterTools(
         title: z.string().max(200).optional()
       }),
       execute: async ({ chapterId, line, title }, { toolCallId }) => {
+        const refusal = unboundRefusal(toolCallId, [chapterId], "split_chapter", chapterId);
+        if (refusal) return refusal;
         const chapter = await library.readChapter(bookId, chapterId);
         if (changedSinceProposed(toolCallId, chapter)) {
           return result(
@@ -601,6 +672,13 @@ export function createChapterTools(
         secondChapterId: z.string()
       }),
       execute: async ({ firstChapterId, secondChapterId }, { toolCallId }) => {
+        const refusal = unboundRefusal(
+          toolCallId,
+          [firstChapterId, secondChapterId],
+          "merge_chapters",
+          firstChapterId
+        );
+        if (refusal) return refusal;
         const first = await library.readChapter(bookId, firstChapterId);
         const second = await library.readChapter(bookId, secondChapterId);
         if (first.id === second.id) return result(false, "A chapter cannot be merged with itself.");

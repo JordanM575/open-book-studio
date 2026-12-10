@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { agentMessageSchema, type AgentMessage, type AgentPart } from "@ai-book-studio/core/agent/messages";
-import { approvalLabel, approvalTarget, toolDetailText, toolLabel, toChatMessage, waitWords } from "../src/lib/chat-view";
+import { approvalLabel, approvalTarget, keptNote, toolDetailText, toolLabel, toChatMessage, waitWords } from "../src/lib/chat-view";
 
 const AT = "2026-01-01T00:00:00.000Z";
 
@@ -286,5 +286,66 @@ describe("chat view", () => {
         { id: "ch_mrg0002", title: "Two", order: 2 }
       ])
     ).toEqual({ id: "approval-target-approval_mrg0001", text: 'Chapter 1: "One" and Chapter 2: "Two"' });
+  });
+
+  test("keeps an unbound refusal on the visible step line after reload", () => {
+    const refusal = "That chapter was not available when this change was proposed, so nothing was approved and nothing was overwritten. Read the book again.";
+    const view = toChatMessage(
+      message([
+        { type: "tool-call", id: "call_late", name: "overwrite_chapter", input: { chapterId: "ch_late0001" } },
+        {
+          type: "tool-result",
+          id: "call_late",
+          name: "overwrite_chapter",
+          isError: true,
+          output: {
+            ok: false,
+            message: refusal,
+            unavailable: true,
+            chapterId: "ch_late0001",
+            unboundChapterIds: ["ch_late0001"]
+          }
+        }
+      ]),
+      undefined
+    );
+    expect(keptNote(view.tools[0]!)).toEqual({ text: refusal });
+    expect(view.tools[0]?.detail).toBe(refusal);
+  });
+
+  test("keeps an equal-body settlement on the visible step line after reload", () => {
+    const settled = "“The arrival.” already matches the proposed text; nothing was written.";
+    const view = toChatMessage(
+      message([
+        { type: "tool-call", id: "call_same", name: "overwrite_chapter", input: { chapterId: "ch_same0001" } },
+        {
+          type: "tool-result",
+          id: "call_same",
+          name: "overwrite_chapter",
+          output: { ok: true, message: settled, alreadyMatched: true, chapterId: "ch_same0001" }
+        }
+      ]),
+      undefined
+    );
+    expect(keptNote(view.tools[0]!)).toEqual({ text: settled });
+    expect(view.tools[0]?.detail).toBe(settled);
+  });
+
+  test("keeps the generic failure detail for an unmarked error", () => {
+    const view = toChatMessage(
+      message([
+        { type: "tool-call", id: "call_plain", name: "read_chapter", input: { chapterId: "ch_plain0001" } },
+        {
+          type: "tool-result",
+          id: "call_plain",
+          name: "read_chapter",
+          isError: true,
+          output: { ok: false, message: "The file could not be read." }
+        }
+      ]),
+      undefined
+    );
+    expect(keptNote(view.tools[0]!)).toBeNull();
+    expect(view.tools[0]?.detail).toBe("The tool failed.");
   });
 });
