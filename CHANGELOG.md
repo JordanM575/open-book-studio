@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Compact writing agent status lines
+- Show the full two-line read-only status at rest in the bounded prompt region at 1024 × 672; the mode row, guidance and hands-free controls stay reachable and the wide layout is unchanged.
 ### Compact writing agent transcript
 - Keep the message transcript visible when the writing panel is short: the prompt controls scroll inside a bounded region and the composer stays visible at 1024 × 672, while the wide layout is unchanged.
 ### Spec 032 task summary

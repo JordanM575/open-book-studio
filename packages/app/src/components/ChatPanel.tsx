@@ -1939,8 +1939,8 @@ export function ChatPanel({
       </Conversation>
 
       <div className="flex min-h-0 flex-col border-t border-[var(--glass-outline)] max-h-[calc(100%-16rem)]">
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 pb-0">
-        <div className="mb-2 space-y-2 text-xs text-muted-foreground">
+        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 pb-0 [@media(max-height:760px)]:pt-2">
+        <div className="mb-2 space-y-2 text-xs text-muted-foreground [@media(max-height:760px)]:space-y-1">
           <label className="flex items-center gap-2">
             Mode for next turn
             <select
