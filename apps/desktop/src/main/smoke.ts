@@ -2861,16 +2861,55 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       const small = join(dirname(forced), "legacy-small-backup.json");
       process.env.STUDIO_LEGACY_IMPORT_PATH = small;
       const fixture = await legacyFixtureDetail(small);
-      const cardsBefore = await evaluate<number>(win, `document.querySelectorAll('[data-testid="book-card"]').length`);
-      await clickImportBackup();
-      await waitUntil(
-        () =>
-          evaluate<boolean>(
-            win,
-            inPage(`document.querySelectorAll('[data-testid="book-card"]').length === ${cardsBefore + 1}`)
-          ),
-        "the imported book card"
+      const bookCards = `document.querySelectorAll('[data-testid="book-card"]').length`;
+      const cardsBefore = await evaluate<number>(win, bookCards);
+      const seededBooks: string[] = [];
+      const waitForCards = (count: number) => waitUntil(
+        () => evaluate<boolean>(win, inPage(`${bookCards} === ${count}`)),
+        `${count} Library book cards`
       );
+      try {
+        for (let i = 0; i < 48; i += 1) {
+          const book = await library.createBook({ title: `Smoke browsing fixture ${i + 1}` });
+          seededBooks.push(book.id);
+        }
+        win.webContents.reload();
+        await waitForCards(cardsBefore + seededBooks.length);
+        const scrolled = await evaluate<number>(win, `(() => {
+          const grid = document.querySelector('[data-testid="library-view"] main');
+          grid.scrollTop = 850;
+          return grid.scrollTop;
+        })()`);
+        if (scrolled !== 850) throw new Error(`the Library grid only scrolled ${scrolled}px`);
+        await clickImportBackup();
+        await waitForCards(cardsBefore + seededBooks.length + 1);
+        const summaryVisible = await evaluate<boolean>(win, `(() => {
+          const grid = document.querySelector('[data-testid="library-view"] main');
+          const sentence = "Imported 1 book and 1 chapter with 1 picture.";
+          const summary = [...document.querySelectorAll("p")].find((entry) => entry.textContent === sentence);
+          if (!summary || grid.scrollTop < 850) return false;
+          const range = document.createRange();
+          range.selectNodeContents(summary);
+          const fragments = [...range.getClientRects()];
+          return fragments.length > 0 && fragments.every(({left, top, right, bottom, width, height}) => {
+            if (width <= 0 || height <= 0 || left < 0 || top < 0 || right > innerWidth || bottom > innerHeight) return false;
+            for (let ancestor = summary; ancestor; ancestor = ancestor.parentElement) {
+              const style = getComputedStyle(ancestor);
+              const bounds = ancestor.getBoundingClientRect();
+              const x = bounds.left + ancestor.clientLeft;
+              const y = bounds.top + ancestor.clientTop;
+              if (style.overflowX !== "visible" && (left < x - 0.5 || right > x + ancestor.clientWidth + 0.5)) return false;
+              if (style.overflowY !== "visible" && (top < y - 0.5 || bottom > y + ancestor.clientHeight + 0.5)) return false;
+            }
+            return true;
+          });
+        })()`);
+        if (!summaryVisible) throw new Error("the complete legacy import summary was not visible while the Library was scrolled");
+      } finally {
+        for (const id of seededBooks) await library.deleteBook(id);
+        win.webContents.reload();
+      }
+      await waitForCards(cardsBefore + 1);
       const readback = await evaluate<{ ok: boolean; error?: string }>(
         win,
         `(async () => {
@@ -2890,7 +2929,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         })()`
       );
       if (!readback.ok) throw new Error(readback.error ?? "the imported book could not be read back");
-      return `${fixture}; one new card and its chapter text reads back`;
+      return `${fixture}; full summary visible in a scrolled Library; one new card and its chapter text reads back`;
     });
 
     await check("an empty book reports insufficient evidence", async () => {
