@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Legacy import manuscript settings (003 T009, closed on evidence)
+- Close Spec 003 T009 on evidence with no source or behavior change: legacy manuscript settings map field by field in `mapLegacyManuscriptSettings` (`apps/desktop/src/main/legacy-import.ts`) against the governing `manuscriptSettingsSchema` (`packages/core/src/schema.ts`), pinned in `apps/desktop/tests/legacy-import.test.ts` — all seven fields exact with zero warnings, five same-type unknown values defaulting alone with field-named warnings while the other fields stay exact, extra keys reported and not adopted, and the absent/non-object/wrong-typed branches pinned on the mapper directly — and two consecutive independent evidence reviews at c15f0b7a confirmed the closure. Non-object (including null) and wrong-typed settings fail the legacy pre-parse before mapping, so the book is skipped with a damage warning under FR-031 (or the all-damaged file refused) rather than salvaged per field, with no settings-specific end-to-end test; absent settings default silently (mapper-pinned); the two on/off settings have no same-type unknown value; the renderer warnings display stays with the T016/T025 follow-up.
 ### Saved reader review host binding
 - Bind an explicit saved-review scope when Reader review opens, enabling Save review for a completed result. A failed or foreign binding keeps the result volatile, shows exact retry copy, and ignores late replies after close and reopen. Reopening Saved reviews reloads its current page so a newly saved report appears on its page; a report on another page appears after paging (Spec 039 FR-008/T014–T015).
 
