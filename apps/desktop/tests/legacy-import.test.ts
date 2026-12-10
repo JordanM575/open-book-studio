@@ -5,12 +5,14 @@ import { join } from "node:path";
 import { parseChapterFile } from "@ai-book-studio/core/markdown";
 import { LEGACY_EXPORT_MAX_BYTES, LegacyImportError, unsupportedLegacyData } from "@ai-book-studio/core/legacy";
 import type { DriftReport } from "@ai-book-studio/core/sync/types";
+import { parse as parseYaml } from "yaml";
 import { Library } from "../src/main/library/store";
 import {
   importLegacyBackup,
   mapLegacyManuscriptSettings,
   oversizedLegacyBackupMessage
 } from "../src/main/legacy-import";
+import { treeFingerprint } from "./support/tree-fingerprint";
 
 const cleanups: string[] = [];
 
@@ -487,6 +489,74 @@ describe("legacy import", () => {
     const booksAfter = await library.listBooks();
     expect(booksAfter.map((book) => book.id)).toEqual(booksBefore.map((book) => book.id));
     expect((await library.readBook(booksAfter[0]!.id)).chapters.length).toBe(chaptersBefore);
+  });
+
+  test("keeps interleaved duplicate scene ids in source order and recognises an exact repeat", async () => {
+    const library = await fixture();
+    const title = "Synthetic river survey";
+    const rawBackup = JSON.stringify({
+      app: "moms-ai-book-studio",
+      version: 1,
+      kind: "library",
+      exportedAt: "2026-03-29T00:00:00.000Z",
+      books: [
+        {
+          id: "earlier-book-test",
+          title,
+          scenes: [
+            { id: "z-old", title: "Zenith", draftContent: "The first lantern glowed." },
+            { id: "a-old", title: "Aster", draftContent: "A skiff passed the headland." },
+            { id: "z-old", title: "Morrow", draftContent: "The tide fell before dawn." }
+          ]
+        }
+      ]
+    });
+
+    const first = await importLegacyBackup(library, rawBackup);
+    expect(first.imported).toBe(1);
+    expect(first.books).toHaveLength(1);
+    expect(first.books[0]?.chapters).toBe(3);
+    expect(first.recognised).toEqual([]);
+    const summaries = await library.listBooks();
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]?.title).toBe(title);
+    const bookId = summaries[0]!.id;
+
+    const chaptersDir = join(library.root, "books", bookId, "chapters");
+    const entries = await readdir(chaptersDir, { withFileTypes: true });
+    expect(entries).toHaveLength(3);
+    const stored = [];
+    for (const entry of entries) {
+      expect(entry.isFile()).toBe(true);
+      expect(entry.name).toMatch(/\.md$/);
+      const raw = await chapterFileBytes(library, bookId, entry.name);
+      const openingFence = "---\n";
+      expect(raw.startsWith(openingFence)).toBe(true);
+      const body = chapterBodyBytes(raw);
+      const yaml = raw.slice(openingFence.length, raw.indexOf("\n---\n\n") + 1);
+      const { id, order, title } = parseYaml(yaml) as { id: string; order: number; title: string };
+      expect(id).toMatch(/^ch_[a-f0-9]{16}$/);
+      stored.push({ id, order, title, body });
+    }
+    stored.sort((a, b) => a.order - b.order);
+    expect(stored.map(({ order, title, body }) => ({ order, title, body }))).toEqual([
+      { order: 1, title: "Zenith", body: "The first lantern glowed.\n" },
+      { order: 2, title: "Aster", body: "A skiff passed the headland.\n" },
+      { order: 3, title: "Morrow", body: "The tide fell before dawn.\n" }
+    ]);
+    const storedIds = stored.map(({ id }) => id);
+    expect(new Set(storedIds).size).toBe(3);
+    expect(storedIds).not.toContain("z-old");
+    expect(storedIds).not.toContain("a-old");
+    const detail = await library.readBook(bookId);
+    expect(detail.chapters.map(({ id }) => id)).toEqual(storedIds);
+
+    const before = await treeFingerprint(library.root);
+    const second = await importLegacyBackup(library, rawBackup);
+    expect(second.imported).toBe(0);
+    expect(second.books).toEqual([]);
+    expect(second.recognised).toEqual([{ bookId, title }]);
+    expect(await treeFingerprint(library.root)).toEqual(before);
   });
 
   test("an export with an added book imports only the new one", async () => {

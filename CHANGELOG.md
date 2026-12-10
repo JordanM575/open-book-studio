@@ -7,6 +7,11 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+
+### Legacy import duplicate scene IDs (003 T039, partial evidence)
+
+- Add a temporary-library regression for interleaved duplicate scene IDs. Three chapters retain source order, distinct generated IDs and exact bodies with a final newline. Importing the same JSON text again recognises the original destination book and leaves the library files unchanged.
+
 ### Support summary copy status
 - Announce repeated clipboard outcomes and preserve the latest attempt's result when an earlier attempt settles late (Spec 009 T029).
 - Announce the latest copy result from the newer-schema recovery dialog while keyboard focus stays on Copy summary (Spec 009 T029).
