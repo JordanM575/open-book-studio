@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, type LucideIcon } from "lucide-react";
 import type {
   BookDetail,
@@ -102,6 +102,53 @@ interface Props {
 }
 
 const EMPTY_STATUS: SaveStatus = { kind: "saved", at: Date.now() };
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]"
+].join(",");
+
+/** True when the element is actually painted, so a breakpoint-hidden copy never traps the keyboard. */
+function isRendered(element: HTMLElement): boolean {
+  if (element.hidden) return false;
+  const check = (element as HTMLElement & { checkVisibility?: (options?: { checkVisibilityCSS?: boolean }) => boolean }).checkVisibility;
+  if (typeof check !== "function") return true;
+  try {
+    return check.call(element, { checkVisibilityCSS: true });
+  } catch {
+    return true;
+  }
+}
+
+/** Native tab stops inside one container, in DOM order; nothing outside it is considered. */
+function focusableControls(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) => element.tabIndex >= 0 && element.getAttribute("aria-hidden") !== "true" && isRendered(element)
+  );
+}
+
+/**
+ * A modal drawer keeps focus on a real control. A pointer on its heading, padding or empty rail
+ * must not drop the keyboard to the body. The pointer's native default still runs, so scrolling,
+ * selection and drag behave normally; only a body result is repaired on the next task.
+ */
+function keepDrawerPointerFocus(event: ReactMouseEvent<HTMLDivElement>): void {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  if (target.matches(FOCUSABLE_SELECTOR) || target.closest('[draggable="true"]')) return;
+  const overlay = event.currentTarget;
+  window.setTimeout(() => {
+    if (!overlay.isConnected) return;
+    if (document.querySelector('[role="dialog"]:not([data-compact-rail="true"])')) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && overlay.contains(active)) return;
+    (overlay.querySelector<HTMLElement>('button[aria-label="Close chapters"]') ?? overlay).focus();
+  }, 0);
+}
 
 /** Static note for the shipped profile set; the dialog stays silent unless the host passes it. */
 const PROFILE_SET_NOTE = "All three tasks share the same requirements in this version, so they may show the same matches.";
@@ -270,6 +317,9 @@ export function WorkspaceView({
   const chatWasOpen = useRef(chatOpen);
   const [agentOpen, setAgentOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
+  const railOverlay = useRef<HTMLDivElement>(null);
+  const railLauncher = useRef<HTMLElement | null>(null);
+  const railRestoreAfterDelete = useRef(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -390,6 +440,11 @@ export function WorkspaceView({
   const openSettings = useCallback((next?: SettingsSection) => {
     setSettingsSection(next);
     setSettingsOpen(true);
+  }, []);
+
+  const openRail = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
+    railLauncher.current = event.currentTarget;
+    setRailOpen(true);
   }, []);
 
   const openModelPicker = useCallback((mode: "book" | "turn" = "book") => {
@@ -901,13 +956,84 @@ export function WorkspaceView({
       if (!selected || busy) return;
       if (!(event.metaKey || event.ctrlKey) || !event.altKey) return;
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-      if (document.querySelector('[role="dialog"]')) return;
+      // The compact chapter drawer is not a blocking dialog for the rail's own advertised shortcut;
+      // a confirmation or any other dialog on top is.
+      if (document.querySelector('[role="dialog"]:not([data-compact-rail="true"])')) return;
       event.preventDefault();
       void moveChapter(selected, event.key === "ArrowUp" ? "up" : "down");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selected, busy, moveChapter]);
+
+  // The compact chapter drawer closes if the viewport crosses back to the wide rail, so a hidden
+  // copy can never keep the dialog role or the trap.
+  useEffect(() => {
+    if (!railOpen) return;
+    const media = window.matchMedia?.("(min-width: 700px)");
+    if (!media) return;
+    const leaveCompact = (): void => {
+      if (media.matches) setRailOpen(false);
+    };
+    media.addEventListener?.("change", leaveCompact);
+    return () => media.removeEventListener?.("change", leaveCompact);
+  }, [railOpen]);
+
+  // The compact chapter drawer is a modal surface: focus enters it, native Tab and Shift+Tab wrap
+  // inside it, and every close path returns focus to the launcher that opened it.
+  useLayoutEffect(() => {
+    if (!railOpen) return;
+    const overlay = railOverlay.current;
+    if (!overlay) return;
+    const launcher = railLauncher.current;
+    overlay.querySelector<HTMLElement>('[data-testid="chapter-rail"] button[aria-label="Close chapters"]')?.focus();
+    const onKeyDown = (event: KeyboardEvent): void => {
+      // A confirmation or other dialog on top owns the keyboard until it closes: its events do not
+      // target this overlay, and it may already have handled Escape and dropped focus to the body.
+      if (event.defaultPrevented) return;
+      if (!isRendered(overlay)) return;
+      const active = document.activeElement;
+      const bodyHasFocus = active === null || active === document.body;
+      const targetInside = event.target instanceof Node && overlay.contains(event.target);
+      if (!targetInside && !bodyHasFocus) return;
+      if (!targetInside && document.querySelector('[role="dialog"]:not([data-compact-rail="true"])')) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setRailOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const controls = focusableControls(overlay);
+      if (controls.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const index = active instanceof HTMLElement ? controls.indexOf(active) : -1;
+      if (event.shiftKey) {
+        if (index <= 0) {
+          event.preventDefault();
+          controls[controls.length - 1]?.focus();
+        }
+      } else if (index === -1 || index === controls.length - 1) {
+        event.preventDefault();
+        controls[0]?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      // Crossing to the wide rail hides the launcher; focusing a hidden control would be a no-op
+      // that strands the caret, so restore focus only while the launcher is still painted.
+      const restoreLauncher = (): void => {
+        if (railOverlay.current) return;
+        if (launcher?.isConnected && isRendered(launcher)) launcher.focus();
+      };
+      restoreLauncher();
+      // React restores the commit-time focus target after this cleanup. When that target was the
+      // page body (a pointer press on non-focusable drawer chrome), it would override the restore.
+      queueMicrotask(restoreLauncher);
+    };
+  }, [railOpen]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: each book view invalidates its prior export UI, including A → B → A
   useEffect(() => {
@@ -1111,6 +1237,12 @@ export function WorkspaceView({
       setDetail((current) => (current ? { ...current, chapters: remaining } : current));
       if (selectedId === pendingDelete.id) setSelectedId(remaining[0]?.id ?? null);
       setPendingDelete(null);
+      // The confirmation's opener leaves with the row, so close the compact drawer. Its close
+      // auto-focus puts focus back on the launcher, which is a stable target below 700 px.
+      if (railOpen) {
+        railRestoreAfterDelete.current = true;
+        setRailOpen(false);
+      }
       // Another chapter leaves this visit in place. A synthetic saved status would hide a dirty,
       // saving, conflict, or failed editor. Ending the open visit may still clear the status.
       if (selectedId === pendingDelete.id) setStatus(EMPTY_STATUS);
@@ -1823,9 +1955,19 @@ export function WorkspaceView({
         </div>
 
         {railOpen ? (
-          <div className="fixed inset-0 z-30 flex min-[700px]:hidden">
+          <div
+            ref={railOverlay}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Chapters"
+            data-compact-rail="true"
+            tabIndex={-1}
+            className="fixed inset-0 z-30 flex min-[700px]:hidden"
+            onMouseDown={keepDrawerPointerFocus}
+          >
             <button
               type="button"
+              tabIndex={-1}
               className="absolute inset-0 bg-black/25 backdrop-blur-[2px]"
               aria-label="Close chapters"
               onClick={() => setRailOpen(false)}
@@ -2019,7 +2161,7 @@ export function WorkspaceView({
         className="glass mx-3 mb-3 flex items-center justify-around gap-2 rounded-[var(--corner-xl)] px-1.5 py-1.5 min-[700px]:hidden"
         aria-label="Workspace actions"
       >
-        <MobileTab icon={List} label="Chapters" testid="mobile-chapters" onClick={() => setRailOpen(true)} />
+        <MobileTab icon={List} label="Chapters" testid="mobile-chapters" onClick={openRail} />
         <MobileTab icon={Search} label="Search" testid="mobile-search" onClick={() => setSearchOpen(true)} />
         <MobileTab icon={MessageSquare} label="Agent" testid="mobile-agent" active={chatOpen} onClick={() => setChatOpen((open) => !open)} />
         <MobileTab icon={MoreHorizontal} label="More" testid="mobile-more" onClick={() => setMoreOpen(true)} />
@@ -2373,6 +2515,14 @@ export function WorkspaceView({
         <DialogContent
           title="Delete this chapter?"
           description="The chapter file moves to the library's trash folder. You can bring it back by moving it into the chapters folder again."
+          onCloseAutoFocus={(event) => {
+            const launcher = railLauncher.current;
+            if (!railRestoreAfterDelete.current) return;
+            railRestoreAfterDelete.current = false;
+            if (!launcher?.isConnected || !isRendered(launcher)) return;
+            event.preventDefault();
+            launcher.focus();
+          }}
         >
           <p className="rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size)">
             {pendingDelete?.title || "Untitled chapter"}
@@ -2401,7 +2551,7 @@ function MobileTab({
 }: {
   icon: LucideIcon;
   label: string;
-  onClick: () => void;
+  onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   active?: boolean;
   testid?: string;
 }) {
