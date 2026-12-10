@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Approval target in the writing agent
+- Name the affected chapter in a pending approval card and include it in the computed description of Allow and Deny. The card never shows the internal chapter id.
 ### Keyboard focus after reading ends
 
 - Move focus from the disappearing Pause reading or Resume reading button to Say where you are, or the agent-actions toggle when the first button is unavailable. Focus stays where the author moved it and the handoff performs no action.
