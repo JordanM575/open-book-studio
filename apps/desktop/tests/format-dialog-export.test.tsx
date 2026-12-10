@@ -141,14 +141,17 @@ function mockWorkspace(setup: Setup = {}) {
 }
 
 async function openFormat() {
-  const view = testing.within(document.body);
-  await testing.waitFor(() => {
-    expect(view.getByTestId("manuscript-text")).toBeTruthy();
-  });
+  const view = await openWorkspace();
   testing.fireEvent.click(view.getByTestId("format-book"));
   await testing.waitFor(() => {
     expect(view.getByTestId("format-preview")).toBeTruthy();
   });
+  return view;
+}
+
+async function openWorkspace() {
+  const view = testing.within(document.body);
+  await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy());
   return view;
 }
 
@@ -674,6 +677,128 @@ describe("format dialog export", () => {
     expect(view.queryAllByText(/Cancellation arrived/)).toHaveLength(0);
     expect(view.getByRole("region", { name: "Export receipt" })).toBe(receipt);
   });
+
+  const cancelledMessage = "The export was cancelled before it was published. Nothing was written.";
+  const cancelled: Answer = { ok: true, data: { status: "cancelled", message: cancelledMessage } };
+  const published: Answer = { ok: true, data: { path: "/synthetic/published.docx", warnings: ["Synthetic export warning."] } };
+  const exportRefused: Answer = { ok: false, error: { code: "io", message: "Synthetic export refusal." } };
+  const cancelRefused = { ok: false, error: { code: "io", message: "Synthetic delayed cancel transport failure." } };
+  const tooLate = (attemptId: string) => ({ ok: true, data: { status: "too-late", attemptId } });
+  const finishingMessage = /The export is finishing/;
+
+  for (const [surface, open, trigger, cancel] of [
+    ["Format", openFormat, "format-export", "format-export-cancel"],
+    ["workspace header", openWorkspace, "export-docx", "workspace-export-cancel"]
+  ] as const) {
+    describe(`${surface} cancel reply ownership`, () => {
+      async function start(view: ReturnType<typeof testing.within>) {
+        testing.fireEvent.click(view.getByTestId(trigger));
+        await testing.waitFor(() => expect(view.getByTestId(cancel)).toBeTruthy());
+      }
+
+      function holdReplies() {
+        const exportReply = Promise.withResolvers<Answer>();
+        const nextExportReply = Promise.withResolvers<Answer>();
+        const cancelReply = Promise.withResolvers<unknown>();
+        const exportDocx = mock(() => nextExportReply.promise).mockImplementationOnce(() => exportReply.promise);
+        const setup = mockWorkspace({ answers: { exportDocx }, cancel: () => cancelReply.promise });
+        return { ...setup, exportReply, nextExportReply, cancelReply };
+      }
+
+      for (const [outcome, terminal] of [
+        [cancelled, cancelledMessage],
+        [published, "Saved published.docx"],
+        [exportRefused, exportRefused.error.message]
+      ] as const) {
+        test(`preserves ${terminal} after a delayed cancel reply`, async () => {
+          const { exportDocx, exportCancel, exportReply, cancelReply, onNotice } = holdReplies();
+          const view = await open();
+          await start(view);
+          const attemptId = exportDocx.mock.calls[0]![1];
+          testing.fireEvent.click(view.getByTestId(cancel));
+          expect(exportCancel).toHaveBeenCalledWith({ bookId: BOOK, attemptId });
+
+          const assertTerminal = () => {
+            if (outcome === exportRefused && surface === "workspace header") {
+              expect(onNotice).toHaveBeenCalledTimes(1);
+              expect(onNotice).toHaveBeenCalledWith(new Error(terminal));
+              expect(view.queryAllByTestId("workspace-export-note").length).toBe(0);
+            } else {
+              expect(view.getByText(terminal, { exact: true })).toBeTruthy();
+            }
+            expect(view.queryByTestId(cancel)).toBeNull();
+          };
+          await testing.act(async () => exportReply.resolve(outcome));
+          assertTerminal();
+          await testing.act(async () => cancelReply.resolve(outcome === published ? tooLate(attemptId) : cancelRefused));
+          assertTerminal();
+          expect(view.queryAllByText(cancelRefused.error.message).length).toBe(0);
+          expect(view.queryAllByText(finishingMessage).length).toBe(0);
+        });
+      }
+
+      test("clears a pending cancellation refusal when the picker is dismissed", async () => {
+        const { exportDocx, exportCancel, exportReply, cancelReply } = holdReplies();
+        const view = await open();
+        await start(view);
+        testing.fireEvent.click(view.getByTestId(cancel));
+        expect(exportCancel).toHaveBeenCalledWith({ bookId: BOOK, attemptId: exportDocx.mock.calls[0]![1] });
+        await testing.act(async () => cancelReply.resolve(cancelRefused));
+        expect(view.getByText(cancelRefused.error.message, { exact: true })).toBeTruthy();
+
+        await testing.act(async () => exportReply.resolve({ ok: true, data: null }));
+
+        expect(view.queryAllByText(cancelRefused.error.message, { exact: true })).toHaveLength(0);
+        expect(view.queryAllByTestId(cancel)).toHaveLength(0);
+        expect((view.getByTestId(trigger) as HTMLButtonElement).disabled).toBe(false);
+      });
+
+      test("reports too-late while the current export is pending", async () => {
+        const { exportDocx, exportReply, cancelReply } = holdReplies();
+        const view = await open();
+        await start(view);
+        testing.fireEvent.click(view.getByTestId(cancel));
+        await testing.act(async () => cancelReply.resolve(tooLate(exportDocx.mock.calls[0]![1])));
+        expect(view.getByText(finishingMessage)).toBeTruthy();
+        await testing.act(async () => exportReply.resolve(published));
+        expect(view.queryAllByText(finishingMessage).length).toBe(0);
+        expect(view.getByText("Saved published.docx")).toBeTruthy();
+      });
+
+      for (const visit of ["same visit", "return visit"] as const) {
+        test(`ignores an older cancel reply during a new attempt on the ${visit}`, async () => {
+          const setup = holdReplies();
+          const view = await open();
+          await start(view);
+          testing.fireEvent.click(view.getByTestId(cancel));
+          await testing.act(async () => setup.exportReply.resolve(cancelled));
+          expect(view.getByText(cancelledMessage)).toBeTruthy();
+
+          if (visit === "return visit") {
+            if (surface === "Format") {
+              testing.fireEvent.keyDown(document, { key: "Escape" });
+              await testing.waitFor(() => expect(view.queryByTestId("format-preview")).toBeNull());
+            } else {
+              setup.mounted.rerender(setup.component(OTHER_BOOK));
+              await testing.waitFor(() => expect(view.getByRole("heading", { name: "Other export book" })).toBeTruthy());
+              setup.mounted.rerender(setup.component(BOOK));
+              await testing.waitFor(() => expect(view.getByRole("heading", { name: "Exported" })).toBeTruthy());
+            }
+            await open();
+          }
+
+          await start(view);
+          expect(setup.exportDocx.mock.calls[1]![1]).not.toBe(setup.exportDocx.mock.calls[0]![1]);
+          await testing.act(async () => setup.cancelReply.resolve(tooLate(setup.exportDocx.mock.calls[0]![1])));
+          expect(view.queryAllByText(finishingMessage).length).toBe(0);
+          expect((view.getByTestId(cancel) as HTMLButtonElement).disabled).toBe(false);
+          await testing.act(async () => setup.nextExportReply.resolve(published));
+          expect(view.getByText("Saved published.docx")).toBeTruthy();
+        });
+      }
+    });
+  }
+
 
   test("the Markdown folder target keeps its own cancel control only", async () => {
     mockWorkspace();
