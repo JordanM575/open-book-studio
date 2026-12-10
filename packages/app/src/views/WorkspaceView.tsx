@@ -320,6 +320,10 @@ export function WorkspaceView({
   const railOverlay = useRef<HTMLDivElement>(null);
   const railLauncher = useRef<HTMLElement | null>(null);
   const railRestoreAfterDelete = useRef(false);
+  // Which delete attempt currently owns the confirmation. Opening or dismissing a confirmation starts
+  // a new attempt, so a delete that settles after its confirmation was dismissed cannot arm the
+  // launcher restore that a later confirmation cancel would consume.
+  const deleteAttempt = useRef(0);
   const [moreOpen, setMoreOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1225,8 +1229,27 @@ export function WorkspaceView({
     return next;
   };
 
+  // A restore armed for a completed delete belongs to that attempt only. Opening or dismissing the
+  // confirmation bumps the generation and clears the flag, so an attempt whose confirmation closed
+  // first can never hand focus to the launcher from a later confirmation.
+  const resetDeleteFocusRestore = (): void => {
+    deleteAttempt.current += 1;
+    railRestoreAfterDelete.current = false;
+  };
+
+  const openDeleteConfirmation = (chapter: Chapter): void => {
+    resetDeleteFocusRestore();
+    setPendingDelete(chapter);
+  };
+
+  const dismissDeleteConfirmation = (): void => {
+    resetDeleteFocusRestore();
+    setPendingDelete(null);
+  };
+
   const confirmDelete = async (): Promise<void> => {
     if (!pendingDelete || busy) return;
+    const attempt = deleteAttempt.current;
     invalidateReview();
     setBusy(true);
     try {
@@ -1238,9 +1261,11 @@ export function WorkspaceView({
       if (selectedId === pendingDelete.id) setSelectedId(remaining[0]?.id ?? null);
       setPendingDelete(null);
       // The confirmation's opener leaves with the row, so close the compact drawer. Its close
-      // auto-focus puts focus back on the launcher, which is a stable target below 700 px.
+      // auto-focus puts focus back on the launcher, which is a stable target below 700 px. A
+      // confirmation dismissed while the request ran must not arm that restore: nothing is left to
+      // consume it, and a later confirmation cancel would move focus behind the still-open drawer.
       if (railOpen) {
-        railRestoreAfterDelete.current = true;
+        if (deleteAttempt.current === attempt) railRestoreAfterDelete.current = true;
         setRailOpen(false);
       }
       // Another chapter leaves this visit in place. A synthetic saved status would hide a dirty,
@@ -1950,7 +1975,7 @@ export function WorkspaceView({
             onAdd={addChapter}
             onMove={moveChapter}
             onMoveTo={moveChapterTo}
-            onDelete={setPendingDelete}
+            onDelete={openDeleteConfirmation}
           />
         </div>
 
@@ -1984,7 +2009,7 @@ export function WorkspaceView({
               onAdd={addChapter}
               onMove={moveChapter}
               onMoveTo={moveChapterTo}
-              onDelete={setPendingDelete}
+              onDelete={openDeleteConfirmation}
               onClose={() => setRailOpen(false)}
             />
           </div>
@@ -2511,7 +2536,7 @@ export function WorkspaceView({
         />
       )}
 
-      <Dialog open={pendingDelete !== null} onOpenChange={(open) => (open ? undefined : setPendingDelete(null))}>
+      <Dialog open={pendingDelete !== null} onOpenChange={(open) => (open ? undefined : dismissDeleteConfirmation())}>
         <DialogContent
           title="Delete this chapter?"
           description="The chapter file moves to the library's trash folder. You can bring it back by moving it into the chapters folder again."
@@ -2529,7 +2554,7 @@ export function WorkspaceView({
             <span className="tabular text-muted-foreground"> · {formatWords(pendingDelete?.wordCount ?? 0)}</span>
           </p>
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setPendingDelete(null)}>
+            <Button variant="ghost" onClick={dismissDeleteConfirmation}>
               Keep chapter
             </Button>
             <Button variant="danger" disabled={busy} onClick={() => void confirmDelete()}>
