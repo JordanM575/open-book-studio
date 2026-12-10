@@ -58,7 +58,7 @@ below stays open until its gate owners close it.
   cancellation and actual host publication. Research/refusal tasks do not make formats available.
 - [ ] **RF-08 · Ordinary folder output and publishing — 002/035, L11, W06.** The ordered Markdown
   folder export with matter/assets and safe destination recovery is merged and usable on desktop;
-  T014 stays open pending T016/T017/T019. Complete own-page
+  T014 stays open pending T017/T019. Complete own-page
   illustrations/companion image assets, named versioned physical profiles, trim/pagination/font/
   accessibility measurements and independent print/eReader conformance. Existing copyright/disclaimer
   templates remain; specify further template families explicitly. The file exporters and the folder
