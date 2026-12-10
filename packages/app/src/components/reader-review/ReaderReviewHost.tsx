@@ -9,8 +9,10 @@ import {
 } from "./contracts";
 import { ReaderReviewPanel } from "./ReaderReviewPanel";
 import { reviewActionClass } from "./ReviewDisclosure";
+import type { ReviewPersistence } from "./SaveReviewControl";
 
 const LOAD_FAILED = "The saved chapters could not be read. Close and reopen the review to try again. No provider request started.";
+const BINDING_FAILED = "Saving is unavailable because this review could not be bound to the open library.";
 const unavailableNavigation: ReaderReviewProps["onNavigate"] = async () => "unavailable";
 
 export interface ReaderReviewHostProps {
@@ -21,6 +23,8 @@ export interface ReaderReviewHostProps {
   loadBook?: (bookId: string) => Promise<BookDetail>;
   /** The workspace's existing editor selection seam; absent hosts cannot navigate. */
   onNavigate?: ReaderReviewProps["onNavigate"] | undefined;
+  /** Injected in focused tests; the workspace uses the preload `reviewRecords` surface. */
+  reviewRecords?: ReviewPersistence["api"] | undefined;
 }
 
 type Surface = "closed" | "checking" | "ready" | "unsupported" | "error";
@@ -46,8 +50,14 @@ export function ReaderReviewHost(props: ReaderReviewHostProps) {
   const opener = useRef<HTMLButtonElement>(null);
   const pendingPrepare = useRef<string | null>(null);
   const hasOpened = useRef(false);
+  const [persistence, setPersistence] = useState<ReviewPersistence | undefined>(undefined);
+  const [bindingPending, setBindingPending] = useState(false);
+  const [bindingFailed, setBindingFailed] = useState(false);
+  const [bindingAttempt, setBindingAttempt] = useState(0);
+  const bindingRef = useRef<{ viewKey: string; attempt: number; promise: ReturnType<ReviewPersistence["api"]["open"]> } | null>(null);
 
   const api = props.api ?? (typeof window !== "undefined" ? window.studio.readerReview : undefined);
+  const reviewRecords = props.reviewRecords ?? (typeof window !== "undefined" ? window.studio?.reviewRecords : undefined);
   const loadBook = props.loadBook ?? (async (bookId: string) => {
     if (typeof window === "undefined") throw new Error("No book reader");
     const result = await window.studio.books.open(bookId);
@@ -56,8 +66,56 @@ export function ReaderReviewHost(props: ReaderReviewHostProps) {
   });
   const apiRef = useRef(api);
   const loadRef = useRef(loadBook);
+  const recordsRef = useRef(reviewRecords);
   apiRef.current = api;
   loadRef.current = loadBook;
+  recordsRef.current = reviewRecords;
+
+  useEffect(() => {
+    if (!open) {
+      bindingRef.current = null;
+      setPersistence(undefined);
+      setBindingPending(false);
+      setBindingFailed(false);
+      return;
+    }
+    const client = recordsRef.current;
+    if (!client) {
+      bindingRef.current = null;
+      setPersistence(undefined);
+      setBindingPending(false);
+      setBindingFailed(false);
+      return;
+    }
+    let live = true;
+    const attempt = bindingAttempt;
+    const capturedView = viewKey;
+    const inFlight = bindingRef.current;
+    const promise = inFlight && inFlight.viewKey === capturedView && inFlight.attempt === attempt
+      ? inFlight.promise
+      : client.open(props.bookId, capturedView);
+    bindingRef.current = { viewKey: capturedView, attempt, promise };
+    setPersistence(undefined);
+    setBindingPending(true);
+    void promise.then((opened) => {
+      if (!live || bindingRef.current?.viewKey !== capturedView || bindingRef.current?.attempt !== attempt) return;
+      if (!opened.ok || opened.data.bookId !== props.bookId || opened.data.viewId !== capturedView) {
+        setPersistence(undefined);
+        setBindingPending(false);
+        setBindingFailed(true);
+        return;
+      }
+      setPersistence({ api: client, scope: opened.data });
+      setBindingPending(false);
+      setBindingFailed(false);
+    }, () => {
+      if (!live || bindingRef.current?.viewKey !== capturedView || bindingRef.current?.attempt !== attempt) return;
+      setPersistence(undefined);
+      setBindingPending(false);
+      setBindingFailed(true);
+    });
+    return () => { live = false; };
+  }, [open, props.bookId, viewKey, bindingAttempt]);
 
   useEffect(() => {
     if (!open) {
@@ -123,6 +181,14 @@ export function ReaderReviewHost(props: ReaderReviewHostProps) {
     setSurface("closed");
     setDetail(null);
   }
+
+  function retryBinding() {
+    if (bindingPending) return;
+    setBindingAttempt((previous) => previous + 1);
+  }
+
+  const boundPersistence = persistence && persistence.scope.bookId === props.bookId && persistence.scope.viewId === viewKey
+    ? persistence : undefined;
 
   function toggleChapter(chapterId: string) {
     setSelected((previous) => previous.includes(chapterId)
@@ -206,7 +272,12 @@ export function ReaderReviewHost(props: ReaderReviewHostProps) {
       <p className="mt-1 text-muted-foreground">Suggestion-only feedback from a fictional reader lens, using only the saved chapters you select. Nothing starts automatically.</p>
       <Button ref={opener} className={`${reviewActionClass} mt-3`} aria-expanded={false} aria-controls={contentId} onClick={openReview}>Open reader review</Button>
     </> : <div id={contentId} className="mt-3 space-y-4">
+      {bindingFailed ? <div role="status" className="space-y-2">
+        <p>{BINDING_FAILED}</p>
+        <Button variant="secondary" disabled={bindingPending} onClick={retryBinding}>Retry binding</Button>
+      </div> : null}
       {surface === "unsupported" ? <ReaderReviewPanel open bookId={props.bookId} viewKey={viewKey} disclosureRevision={disclosureRevision}
+        {...(boundPersistence ? { persistence: boundPersistence } : {})}
         supported={false} prepareDisabled onPrepare={prepare} onStart={(input) => startReview(input.envelope)}
         onStop={(input) => stopReview(input.requestId)} onNavigate={navigate} onCheckSources={checkSources} onClose={closeReview} /> : null}
       {surface === "error" ? <p role="status" className="text-muted-foreground">{LOAD_FAILED}</p> : null}
@@ -233,6 +304,7 @@ export function ReaderReviewHost(props: ReaderReviewHostProps) {
           <span className="block text-muted-foreground">This text is sent with the selected chapters. It cannot change the selected scope or tools.</span>
         </label>
         <ReaderReviewPanel open bookId={props.bookId} viewKey={viewKey} disclosureRevision={disclosureRevision}
+          {...(boundPersistence ? { persistence: boundPersistence } : {})}
           supported={!busy} prepareDisabled={busy || selected.length === 0}
           onPrepare={prepare} onStart={(input) => startReview(input.envelope)} onStop={(input) => stopReview(input.requestId)}
           onNavigate={navigate} onCheckSources={checkSources} onClose={closeReview} />
