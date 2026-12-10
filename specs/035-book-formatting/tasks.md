@@ -141,6 +141,9 @@ manuscripts, credentials, live providers, paid services or devices.
   Markdown text and the printed HTML with goldens rendered by the exporters at 3a234cc.
   `apps/desktop/tests/export-matter.test.ts` covers the matter in each format, empty matter and
   unreadable matter. Legacy values are never exported and the dialog lists them until converted.
+  Word fills the Contents slot from effective matter and the saved switch. Coverage checks generated
+  run text, typography, page transitions and zero entries alongside the historical layouts.
+  The single-file Markdown Contents decision remains open.
 - [ ] **T014** Implement Markdown folder export from the frozen saved-source bundle under the D-202
   contract recorded in [DECISIONS.md](../../docs/DECISIONS.md#d-202--markdown-folder-export-pure-planner-contract-and-saved-source-bundle),
   [FORMAT.md](../../docs/FORMAT.md#markdown-folder-export) and
@@ -248,6 +251,14 @@ manuscripts, credentials, live providers, paid services or devices.
   it independently. Keep the repeat-export and exact-base landing holds and the publisher,
   packaged, physical-target, live-provider and author acceptance gates.
 
+### Word Contents (D-169)
+
+- [x] T013 slice. Render the requested heading and static entries from eligible saved matter.
+  Preserve historical Word output on ineligible or disabled inputs and explain the gate in Format.
+- [ ] T017 mounted review. Verify saved on and off settings, the legacy-only preview discrepancy,
+  and a held Word export that retains its captured switch and chapter text across two checked saves.
+  Verify a fresh attempt uses the newer saved values. Native picker and Replace acceptance and full
+  T017 remain open.
 ## Phase 5 — Public format and acceptance record
 
 - [ ] **T018** Update `docs/FORMAT.md`, the public decision record and any required ADRs for accepted
@@ -262,5 +273,5 @@ manuscripts, credentials, live providers, paid services or devices.
   Markdown scope, ordered matter, canonical typography, approximate-preview disclosure, saved-source
   safety and image-store ownership. Record remaining gaps without claiming publisher readiness.
   The public status now agrees that the desktop local-folder target is implemented and exposed.
-  Replacement, other destination classes, the DOCX contents page, FR-020's full completion notice and
+  Replacement, other destination classes, single-file Markdown Contents, FR-020's full completion notice and
   FR-054 remain open. No publisher, measurement or device readiness is claimed.

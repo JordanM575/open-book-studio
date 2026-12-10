@@ -237,21 +237,8 @@
   }
 }
 
-/* Hover reveals the move and delete actions on a mouse; a touch device has no hover, so they
-   move into the row instead of sitting invisibly over the chapter. */
-/* The mobile drawer has no hover, and a touch tablet has no hover either. */
-@media (max-width: 699px), (pointer: coarse) {
-  .chapter-actions {
-    opacity: 0.65;
-  }
-
-  .chapter-actions:focus-within,
-  .chapter-actions:active {
-    opacity: 1;
-  }
-}
-
-@media (pointer: coarse) {
+/* Give chapter selection and its actions separate hit areas in the compact drawer and on touch. */
+@media (width < 700px), (pointer: coarse) {
   .chapter-rail-item {
     display: flex;
     align-items: flex-start;
@@ -267,6 +254,17 @@
   .chapter-actions {
     position: static;
     flex: 0 0 auto;
+    opacity: 0.65;
+  }
+
+  .chapter-actions:focus-within,
+  .chapter-actions:active {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse) {
+  .chapter-actions {
     opacity: 1;
   }
 }
