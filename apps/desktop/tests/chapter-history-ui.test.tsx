@@ -1286,7 +1286,7 @@ describe("chapter history restore dialog result states", () => {
     expect(result.getByRole("heading", { name: "Undo result" })).toBeDefined();
     expect(result.getByText(message)).toBeDefined();
     expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
-    expect(host.view.queryByRole("button", { name: "Review recovery" })).toBeNull();
+    expect(result.queryByRole("button", { name: "Review recovery" })).toBeNull();
     expect(host.view.queryByText(/canceled/i)).toBeNull();
     await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(3));
     expect(undo).toHaveBeenCalledTimes(1);
@@ -1391,9 +1391,19 @@ describe("chapter history restore dialog result states", () => {
     host.click("Restore snapshot");
     await testing.waitFor(() => expect(host.view.getByText("The host did not answer.")).toBeDefined());
     await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(restore).toHaveBeenCalledWith(target, {
+      bookId: target.bookId,
+      chapterId: target.chapterId,
+      source: { status: "saved", version: 8, hash: "b".repeat(64) },
+      selected: { fileName: "first.md", id: "hist_first000", hash: "c".repeat(64) }
+    });
+    expect(host.view.queryByRole("button", { name: "Undo restore" })).toBeNull();
     // Bound automatically: the outcome offers Review recovery for the one new intent, and the
     // intent row offers its own. The last one in the page is the outcome's.
     await testing.waitFor(() => expect(host.view.getAllByRole("button", { name: "Review recovery" })).toHaveLength(2));
+    const outcome = testing.within(host.view.getByRole("region", { name: "Restore outcome" }));
+    expect(outcome.getAllByRole("button", { name: "Review recovery" })).toHaveLength(1);
     const reviews = host.view.getAllByRole("button", { name: "Review recovery" });
     testing.fireEvent.click(required(reviews.at(-1)));
     await testing.waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
