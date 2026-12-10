@@ -743,7 +743,7 @@ describe("chat composer", () => {
     expect(testing.within(gate).getByText("Replace a chapter's text?")).toBeDefined();
     expect(
       testing.within(gate).getByText(
-        'Chapter 2: "The Painted Door". The agent will wait for your answer before changing anything.'
+        'Chapter 1: "The Painted Door". The agent will wait for your answer before changing anything.'
       )
     ).toBeDefined();
     expect(gate.textContent).not.toContain(CHAPTER);

@@ -8,7 +8,7 @@ Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
 ### Approval target in the writing agent
-- Name the affected chapter in a pending approval card and include it in the computed description of Allow and Deny. The card never shows the internal chapter id.
+- Name the affected chapter in a pending approval card and include it in the computed description of Allow and Deny. The card uses the chapter's visible position, names both chapters of a merge approval, and never shows the internal chapter id.
 ### PDF and EPUB mounted read-back (035 T017, D-209)
 - Record the mounted read-back for PDF and EPUB on GitHub main
   `c15f0b7a53e1bbb362d40bd04babd80137ef5e5e`, tree `8ee9cb8c6c67e7c32e3c83589c25841e3bf76c39`.
