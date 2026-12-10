@@ -350,6 +350,119 @@ describe("chapter tools", () => {
     expect(changes).toEqual([]);
   });
 
+  test("settles a line-ending-only overwrite as already matching", async () => {
+    const { library, book, chapter } = await fixture("The arrival.\nThe quay.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-crlf", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    const tools = createChapterTools(library, book.id, undefined, proposed);
+    const result = await runCall(
+      tools,
+      "overwrite_chapter",
+      { chapterId: chapter.id, content: "The arrival.\r\nThe quay.\r\n" },
+      "call-crlf"
+    );
+    expect(result.ok).toBe(true);
+    expect(result.alreadyMatched).toBe(true);
+    expect(String(result.message)).not.toContain("Replaced");
+    expect((await library.readChapter(book.id, chapter.id)).version).toBe(chapter.version);
+  });
+
+  test("settles a second identical overwrite truthfully", async () => {
+    const { library, book, chapter } = await fixture("The arrival.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-repeat", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    const tools = createChapterTools(library, book.id, undefined, proposed);
+    const first = await runCall(tools, "overwrite_chapter", { chapterId: chapter.id, content: "The arrival.\n" }, "call-repeat");
+    const second = await runCall(tools, "overwrite_chapter", { chapterId: chapter.id, content: "The arrival.\n" }, "call-repeat");
+    expect(first.alreadyMatched).toBe(true);
+    expect(second.alreadyMatched).toBe(true);
+    expect(String(second.message)).not.toContain("Replaced");
+    expect((await library.readChapter(book.id, chapter.id)).version).toBe(chapter.version);
+  });
+
+  test("checks a word limit without claiming a write when the body already matches", async () => {
+    const { library, book, chapter } = await fixture("The arrival.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-words", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    const tools = createChapterTools(library, book.id, undefined, proposed);
+    const result = await runCall(
+      tools,
+      "overwrite_chapter",
+      { chapterId: chapter.id, content: "The arrival.\n", maxWords: 5 },
+      "call-words"
+    );
+    expect(result.ok).toBe(true);
+    expect(result.alreadyMatched).toBe(true);
+    expect(String(result.message)).toContain("within the 5-word limit");
+    expect(String(result.message)).not.toContain("now");
+  });
+
+  test("refuses a split when its chapter was unavailable when proposed", async () => {
+    const { root, library, book, chapter } = await fixture("One.\nTwo.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-split-late", name: "split_chapter", input: { chapterId: chapter.id } });
+    await rename(held, file);
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(tools, "split_chapter", { chapterId: chapter.id, line: 2 }, "call-split-late");
+    expect(result.ok).toBe(false);
+    expect((await library.readBook(book.id)).chapters.map((entry) => entry.title)).toEqual(["The Door"]);
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\nTwo.\n");
+    expect(changes).toEqual([]);
+  });
+
+  test("refuses a line deletion when its chapter was unavailable when proposed", async () => {
+    const { root, library, book, chapter } = await fixture("One.\nTwo.\nThree.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-delete-late", name: "delete_lines_in_chapter", input: { chapterId: chapter.id } });
+    await rename(held, file);
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(
+      tools,
+      "delete_lines_in_chapter",
+      { chapterId: chapter.id, startLine: 2, endLine: 2 },
+      "call-delete-late"
+    );
+    expect(result.ok).toBe(false);
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\nTwo.\nThree.\n");
+    expect(changes).toEqual([]);
+  });
+
+  test("refuses a merge and keeps both chapters when one was unavailable when proposed", async () => {
+    const { root, library, book, chapter } = await fixture("One.\n");
+    const second = await library.createChapter(book.id, { title: "Two", content: "Two.\n" });
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({
+      toolCallId: "call-merge-late",
+      name: "merge_chapters",
+      input: { firstChapterId: chapter.id, secondChapterId: second.id }
+    });
+    await rename(held, file);
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(
+      tools,
+      "merge_chapters",
+      { firstChapterId: chapter.id, secondChapterId: second.id },
+      "call-merge-late"
+    );
+    expect(result.ok).toBe(false);
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\n");
+    expect((await library.readChapter(book.id, second.id)).content).toBe("Two.\n");
+    expect((await library.readBook(book.id)).chapters).toHaveLength(2);
+    expect(changes).toEqual([]);
+  });
+
   test("appends text at the end with a blank line", async () => {
     const { tools, chapter, library, book } = await fixture();
     const result = await run(tools, "append_to_chapter", { chapterId: chapter.id, text: "A new ending." });

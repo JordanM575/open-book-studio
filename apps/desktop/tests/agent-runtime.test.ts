@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APICallError, ToolLoopAgent, isStepCount, simulateReadableStream } from "ai";
@@ -873,6 +873,58 @@ describe("agent runtime contract", () => {
     expect(thread!.messages.at(-1)!.parts.find((part) => part.type === "approval")).toMatchObject({
       status: "denied"
     });
+  });
+
+  test("refuses before approval when a named chapter was unavailable when proposed", async () => {
+    // The author is not asked to approve a destructive call whose source cannot be bound. The
+    // arrived file stays untouched, the refusal settles the step, and no card is stored.
+    const chapter = await createChapter("The arrival.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const events: AgentEvent[] = [];
+    const runtime = new AgentRuntime(
+      studioFor(),
+      providersFor(),
+      (event) => events.push(event),
+      () =>
+        approvalModel("I did not change the chapter because it was not available.", "overwrite_chapter", {
+          chapterId: chapter.id,
+          content: "The quay.\n"
+        })
+    );
+
+    const started = await runtime.start({ mode: "edit", bookId: book.id, prompt: "Rewrite the arrival." });
+    const finished = await new Promise<Extract<AgentEvent, { type: "done" }>>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("The refused turn did not finish without an approval card.")),
+        2_000
+      );
+      const check = () => {
+        const done = events.find((event) => event.type === "done");
+        if (done) {
+          clearTimeout(timer);
+          resolve(done as Extract<AgentEvent, { type: "done" }>);
+          return;
+        }
+        setTimeout(check, 10);
+      };
+      check();
+    });
+
+    expect(events.some((event) => event.type === "approval")).toBe(false);
+    expect(finished.text).toBe("I did not change the chapter because it was not available.");
+    expect(await library.readChapter(book.id, chapter.id).catch(() => null)).toBeNull();
+    const thread = await library.threads.read(book.id, started.threadId);
+    const message = thread!.messages.at(-1)!;
+    expect(message.parts.find((part) => part.type === "approval")).toBeUndefined();
+    const refusal = message.parts.find((part) => part.type === "tool-result");
+    expect(refusal).toMatchObject({ type: "tool-result", id: "call-approval", isError: true });
+    expect(String((refusal as { output?: { message?: string } }).output?.message)).toMatch(
+      /no longer available|nothing was approved/i
+    );
+    expect(thread!.checkpointTurns).toEqual([]);
+    await rename(held, file);
   });
 
   test("an approved resume resends the conversation before the call and its approval", async () => {
