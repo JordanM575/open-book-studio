@@ -27,7 +27,7 @@ they are not replacement implementations. Linked numbers below open their princi
 | REQ-REVIEW-002 | [037] | [011]/[022]/[024]/[025]; exact outgoing scope, zero-send cancel and read-only execution | L05 |
 | REQ-REVIEW-003 | [039] (new) | [034]/[037] evidence and review boundaries; optional [030] planning sources; quote/profile/rerun attribution | L09 |
 | REQ-VOICE-001 | [017] | Integrated [038] owns preferences; recording visibility, truthful fallback/refusal, no implied always-on listening | L12 |
-| REQ-FORMAT-001 | [035] | [019] assets; immutable saved snapshot; folder export merged and usable on desktop, T016/T017/T019 acceptance remains | L11 |
+| REQ-FORMAT-001 | [035] | [019] assets; immutable saved snapshot; folder export merged and usable on desktop; T018 public record complete; T016/T017/T019 acceptance remains | L11 |
 | REQ-PUBLISH-001 | [035] | Named/versioned print and eBook rules, measurable inputs and unknowns; no implied KDP acceptance | L11 |
 | REQ-ANDROID-001 | [040] (new) | [010]/[013]/[014]/[016]/[029]; Android-specific save, lifecycle, credentials and supported-target matrix | L18 |
 | REQ-COVER-001 | [041] (new) | [019]/[035]; distinct book-level composition, original asset preservation and target geometry | L10 |

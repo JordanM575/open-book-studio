@@ -1,7 +1,7 @@
 # Plan: book formatting and export
 
 **Spec:** [spec.md](spec.md) · **Tasks:** [tasks.md](tasks.md)
-**Status:** In progress. Phase 1, the D-108 renderers and ordered matter (T007–T013, D-169 and D-170 accepted 2026-11-04) are implemented; the Markdown folder contract is recorded by D-202 (2026-11-09), its pure planner is implemented and accepted, its host protocol and production policy are specified by D-203 (T014-Q0), and capture, publication and the journey are implemented on the desktop local-folder target; T014 remains open pending T016/T017/T019, and replacement, other targets and the rest of Phase 4 remain open.
+**Status:** In progress. Phase 1, the D-108 renderers and ordered matter (T007–T013, D-169 and D-170 accepted 2026-11-04) are implemented; the Markdown folder contract is recorded by D-202 (2026-11-09), its pure planner is implemented and accepted, its host protocol and production policy are specified by D-203 (T014-Q0), and capture, publication and the journey are implemented on the desktop local-folder target. The public record for the accepted schema and renderer decisions is complete (T018), and the corrected non-held T019 evidence record was accepted by two consecutive independent rounds at `d907a193`; T019 stays unchecked for the recorded holds. T014 remains open pending T016/T017/T019, and replacement, other targets and the rest of Phase 4 remain open.
 
 ## Constraints
 
