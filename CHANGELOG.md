@@ -9,6 +9,44 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Saved reader review host binding
 - Bind an explicit saved-review scope when Reader review opens, enabling Save review for a completed result. A failed or foreign binding keeps the result volatile, shows exact retry copy, and ignores late replies after close and reopen. Reopening Saved reviews reloads its current page so a newly saved report appears (Spec 039 FR-008/T014–T015).
+### Chapter read-aloud status
+- Show the title of the chapter being read aloud once playback starts. The polite status keeps the title while paused or after opening another chapter, and clears when playback ends or is stopped. Other speech has no chapter label.
+
+### Markdown folder export cancellation
+- Format keeps Continue and Export unavailable while the collection's Cancel request settles. Closing and reopening Format lets you review a fresh collection without an earlier Cancel reply clearing it.
+- Format retires the collection after the app accepts cancellation of a Markdown folder export. Whether the pending picker closes or returns a destination, Format reports cancellation and offers a fresh collection. Closing only the picker still allows you to continue with the same collection.
+### Format export
+- When a folder denies staging a single-file export, tell the author that the attempt wrote nothing to the destination and how to retry in a writable folder. A cleanup failure names any remaining temporary file.
+
+### Reading speed pointer target
+- Make the native Reading speed slider in Ambient actions 24 CSS pixels tall in desktop layouts. The compact and touch layouts use a 44 CSS pixel target. The built UI audit checks both sizes.
+- Wait for the native slider in Read-aloud options during the built UI audit and report missing, unusable, and undersized pointer targets.
+- Sample the centered minimum Reading speed target at 1 CSS pixel intervals in the built UI audit to catch obstructions between the previous center and corner probes.
+### Compact workspace keyboard focus
+- Show the full keyboard focus outline on compact workspace More items, including Export Word document, Export Markdown and Format book (002 FR-070, 035 T017).
+
+### Library import summary
+- Keep the full import summary, including the picture count, visible below the title bar while the Library is scrolled at widths of 700 px and up. Long results wrap and can be scrolled with the keyboard when space is tight.
+- Keep keyboard focus visible when a focused Library result becomes shorter. Once you move away, Tab and Shift+Tab skip results that fit without scrolling.
+
+### Chapter history delete confirmation focus
+- Focus Cancel delete when its confirmation opens and return to Delete record on cancel. After a confirmed move, focus the nearest unchanged record or Refresh history when no unchanged neighbor remains. Keep the author's focus on Refresh history through the reload and show a refusal beside the affected row's confirmation controls.
+- When focus leaves Refresh history during that reload, disable the button until loading finishes so a click cannot bring focus back to it.
+
+
+### Visible Chapter History Restore result (032 T010)
+
+- Show the Restore result and its focused Undo restore button above the history records. Both stay in view while the list and saved-text comparison refresh. The automatic refresh respects a later focus move.
+- Reveal the Restore progress message when the confirmation closes. Long snapshot labels wrap in Chapter History so the full result stays readable beside its Undo action.
+
+
+### Word export Contents
+
+- Word adds a Contents heading when **Table of contents** is saved on and the book has saved matter.
+  A saved section, a saved title-page Author or Subtitle, or turning off **Title page** qualifies.
+  The heading lists chapters and back sections in order and appears alone when there are no entries.
+  Format explains how older front matter and the approximate preview affect what appears in Word.
+
 
 ### Workspace export receipt
 - Hand off workspace export progress and cancellation to the confirmed receipt through the same live status. Keep the full destination readable in the receipt while announcing a brief completion for long paths.
@@ -49,8 +87,16 @@ Update the `Unreleased` section before every commit.
 
 ### IndexedDB native transaction contract proof (010 T023/T026, test-only)
 - Add an executable, Chromium-checked proof in `apps/web/check/transaction-contract.ts`, run by `apps/web/check/main.ts`, that the browser storage contract must resolve on the IndexedDB transaction's terminal `complete` event, never on request success: a normal put records request success before `complete` but settles only on `complete`; a put, a same-value put and a delete whose request succeeded and whose transaction then aborts reject on the terminal event and leave the prior value or key unchanged; the original `ConstraintError` and a synchronous `DataCloneError` are preserved unchanged; and a fresh transaction commits immediately after an abort. The proof uses a dedicated `ai-book-studio-contract-proof` database with unique synthetic keys and removes it so the harness repeats in one profile. The contract helper stays local to the check harness, and the production adapter with all activation and archive callers remains held.
+### Single-file export cancellation feedback
+- Preserve the final export result in Format and the workspace header when a delayed cancellation reply arrives. Only the pending export in the current view can show cancellation feedback. Dismissing the Save picker clears any cancellation refusal shown for that attempt (035 FR-019, T017).
+
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
+### Compact More keyboard navigation
+- Reveal the focused action in the compact workspace More dialog when keyboard navigation wraps to it. Keep the actions readable and reachable at high desktop zoom (002 FR-070, SC-014).
+- Size the More action list from the available width and height so labels and focus stay visible as a zoomed window is resized. Check the 204 × 242 CSS viewport in the built accessibility runner (012 T016).
+- Keep the currently focused action visible when the window resizes with More open (002 FR-070, SC-014).
+
 ### Notice Dismiss target (012 T016)
 
 - Give Notice’s Dismiss button a 24 × 24 CSS pixel target on desktop and keep the existing 44 × 44 minimum on compact and touch layouts.

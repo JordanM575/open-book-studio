@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Download, Trash2 } from "lucide-react";
 import type {
   ManuscriptExportOutcome,
+  MarkdownFolderCancelResult,
   MarkdownFolderCaptureResult,
   MarkdownFolderWarningView,
   Result
@@ -54,7 +55,10 @@ const TARGETS: FormatTarget[] = ["DOCX", "PDF", "EPUB", "Markdown", "Markdown fo
 
 /** What each target is called on its Export button, and what it does with the settings below. */
 const TARGET_COPY: Record<FormatTarget, { name: string; note: string }> = {
-  DOCX: { name: "Word document", note: "Uses the typography below. Word export does not add a table of contents yet." },
+  DOCX: {
+    name: "Word document",
+    note: "Uses the typography below. With Table of contents on, Word adds a Contents heading if you’ve saved a section under Front and back matter, saved a title-page Author or Subtitle, or turned off Title page. It lists chapters and back sections as plain text. If there are no entries, only the heading appears. Older front matter counts once you save it in the current sections or title-page fields. Without a saved section, title-page Author or Subtitle, or Title page turned off, Word leaves out Contents even if the preview shows it."
+  },
   PDF: { name: "PDF", note: "A4 pages with a title page and each chapter on a new page, in the typography below." },
   EPUB: { name: "EPUB", note: "An EPUB 3 e-book with one file per chapter. E-readers may change the font and size." },
   Markdown: { name: "Markdown", note: "Plain text with chapter headings. The typography below does not apply." },
@@ -77,6 +81,12 @@ const EXPORTS: Record<
 };
 
 type ReadyFolderCapture = Extract<MarkdownFolderCaptureResult, { status: "ready" }>;
+
+type FolderPublication = {
+  attemptId: string;
+  cancellation: Promise<MarkdownFolderCancelResult["status"] | null> | null;
+};
+const FOLDER_CANCELLED = "The Markdown folder export was cancelled. Nothing was published.";
 
 type FolderPhase =
   | { kind: "idle" }
@@ -223,6 +233,7 @@ export function FormatDialog({
   const [note, setNote] = useState<ExportNote | null>(null);
   const [folder, setFolder] = useState<FolderPhase>({ kind: "idle" });
   const folderPending = useRef<string | null>(null);
+  const folderPublication = useRef<FolderPublication | null>(null);
   const [folderCancelling, setFolderCancelling] = useState(false);
   const [folderName, setFolderName] = useState("");
   const [folderNotice, setFolderNotice] = useState<string | null>(null);
@@ -263,6 +274,7 @@ export function FormatDialog({
     setNote(null);
     setFolder({ kind: "idle" });
     folderPending.current = null;
+    folderPublication.current = null;
     setFolderCancelling(false);
     setFolderName("");
     setFolderNotice(null);
@@ -488,7 +500,7 @@ export function FormatDialog({
 
   /** Publish the consented collection. A cancelled picker returns to the same consent with nothing written. */
   const publishFolder = async (capture: ReadyFolderCapture): Promise<void> => {
-    if (exportPending.current || !open) return;
+    if (exportPending.current || !open || folderPending.current !== capture.attemptId) return;
     const validated = validateMarkdownFolderName(folderName.trim() ? folderName : capture.suggestedFolderName);
     if (!validated.ok) {
       setFolderNotice(validated.message);
@@ -502,21 +514,39 @@ export function FormatDialog({
     setExporting(true);
     setFolderCancelling(false);
     setFolderNotice(null);
+    const publication: FolderPublication = { attemptId: capture.attemptId, cancellation: null };
+    folderPublication.current = publication;
     setFolder({ kind: "publishing", capture });
     try {
-      const outcome = await must(
-        window.studio.books.exportMarkdownFolderPublish({
-          bookId,
-          attemptId: capture.attemptId,
-          folderName: validated.name
-        })
-      );
+      const reply = await window.studio.books.exportMarkdownFolderPublish({
+        bookId,
+        attemptId: capture.attemptId,
+        folderName: validated.name
+      });
       if (!currentExport()) return;
-      if (outcome === null) {
-        setFolder({ kind: "consent", capture, superseded: false });
+      if (!reply.ok) {
+        const { code, message } = reply.error;
+        if (code === "attempt-cancelled") {
+          folderPending.current = null;
+          setFolder({ kind: "cancelled", message });
+        } else {
+          setFolder({ kind: "error", message });
+        }
         return;
       }
-      if (outcome.status === "published") {
+      const outcome = reply.data;
+      if (outcome === null || outcome.status === "name-conflict" || outcome.status === "name-invalid") {
+        // A cancel reply can follow the picker reply. Wait before offering Continue again.
+        const cancellation = publication.cancellation && await publication.cancellation;
+        if (!currentExport()) return;
+        if (cancellation === "accepted") {
+          folderPending.current = null;
+          setFolder({ kind: "cancelled", message: FOLDER_CANCELLED });
+        } else {
+          setFolderNotice(outcome?.message ?? null);
+          setFolder({ kind: "consent", capture, superseded: false });
+        }
+      } else if (outcome.status === "published") {
         folderPending.current = null;
         setFolder({
           kind: "published",
@@ -529,9 +559,6 @@ export function FormatDialog({
       } else if (outcome.status === "cancelled") {
         folderPending.current = null;
         setFolder({ kind: "cancelled", message: outcome.message });
-      } else if (outcome.status === "name-conflict" || outcome.status === "name-invalid") {
-        setFolderNotice(outcome.message);
-        setFolder({ kind: "consent", capture, superseded: false });
       } else {
         folderPending.current = null;
         setFolder({ kind: "unknown", message: outcome.message, destinationPath: outcome.destinationPath });
@@ -540,7 +567,9 @@ export function FormatDialog({
       if (currentExport()) setFolder({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     } finally {
       if (currentExport()) {
+        folderPublication.current = null;
         exportPending.current = false;
+        setFolderCancelling(false);
         setExporting(false);
       }
     }
@@ -548,8 +577,17 @@ export function FormatDialog({
 
   /** Cancel the consented collection before any destination is chosen. Nothing is published. */
   const cancelFolderConsent = async (capture: ReadyFolderCapture): Promise<void> => {
+    if (exportPending.current || !open || folderPending.current !== capture.attemptId) return;
+    const generation = ++exportGeneration.current;
+    const currentExport = () => exportGeneration.current === generation && isOpen.current && shownBookId.current === bookId;
+    exportPending.current = true;
+    setFolderCancelling(true);
     try {
       const result = await must(window.studio.books.exportMarkdownFolderCancel({ bookId, attemptId: capture.attemptId }));
+      if (!currentExport()) return;
+      if (result.attemptId !== capture.attemptId) {
+        throw new Error("Cancellation could not be confirmed. Collect the book again before exporting.");
+      }
       folderPending.current = null;
       if (result.status === "too-late") {
         setFolder({
@@ -560,24 +598,37 @@ export function FormatDialog({
         });
         return;
       }
-      setFolder({ kind: "cancelled", message: "The Markdown folder export was cancelled. Nothing was published." });
+      setFolder({ kind: "cancelled", message: FOLDER_CANCELLED });
     } catch (error) {
-      setFolder({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+      if (currentExport()) setFolder({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      if (currentExport()) {
+        exportPending.current = false;
+        setFolderCancelling(false);
+      }
     }
   };
 
   /** Ask to stop a publishing folder before its commit begins. The publish reply settles the outcome. */
   const cancelFolderPublishing = async (capture: ReadyFolderCapture): Promise<void> => {
+    const publication = folderPublication.current;
+    if (!publication || publication.attemptId !== capture.attemptId || publication.cancellation) return;
     setFolderCancelling(true);
     try {
-      const reply = await must(window.studio.books.exportMarkdownFolderCancel({ bookId, attemptId: capture.attemptId }));
-      if (reply.status === "too-late") {
+      publication.cancellation = window.studio.books.exportMarkdownFolderCancel({ bookId, attemptId: publication.attemptId })
+        .then(
+          (reply) => reply.ok && reply.data.attemptId === publication.attemptId ? reply.data.status : null,
+          () => null
+        );
+      const status = await publication.cancellation;
+      if (status === "too-late" && folderPublication.current === publication && isOpen.current && shownBookId.current === bookId) {
         setFolderNotice(
           "Cancellation arrived after publication began. The export is finishing; it will report whether the folder was published."
         );
       }
     } catch {
-      // The publish reply that is still in flight reports the real settlement.
+      // The bridge refused the request before returning a promise.
+      if (folderPublication.current === publication) setFolderCancelling(false);
     }
   };
 
@@ -618,6 +669,7 @@ export function FormatDialog({
       const receipt = exportReceipt(outcome);
       // A cancelled picker or a declined replacement wrote nothing, so there is nothing to say.
       if (receipt) setNote({ kind: "saved", message: `Saved ${receipt.path.split(/[\\/]/).pop() ?? receipt.path}`, ...receipt, target: TARGET_COPY[target].name });
+      else setNote(null);
     } catch (error) {
       if (currentExport()) setNote({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -635,9 +687,14 @@ export function FormatDialog({
   const cancelSingleExport = async (): Promise<void> => {
     const attemptId = singleAttemptId.current;
     if (!attemptId || exportCancelling) return;
+    const generation = exportGeneration.current;
+    // Settlement clears the attempt ID, even when the dialog stays on the same visit.
+    const current = () => singleAttemptId.current === attemptId && exportGeneration.current === generation &&
+      isOpen.current && shownBookId.current === bookId;
     setExportCancelling(true);
     try {
       const reply = await must(window.studio.books.exportCancel({ bookId, attemptId }));
+      if (!current()) return;
       if (reply.status === "too-late") {
         setNote({
           kind: "status",
@@ -646,6 +703,7 @@ export function FormatDialog({
         });
       }
     } catch (error) {
+      if (!current()) return;
       // A failed cancel request claims nothing; the export reply settles the real outcome.
       setNote({ kind: "status", message: error instanceof Error ? error.message : String(error) });
     }
@@ -741,7 +799,7 @@ export function FormatDialog({
                 variant="primary"
                 className="shrink-0"
                 onClick={() => void runExport()}
-                disabled={!canExport || exporting}
+                disabled={!canExport || exporting || folderCancelling}
                 data-testid="format-export"
               >
                 <Download size={15} />
@@ -752,7 +810,7 @@ export function FormatDialog({
         }
       >
         <div className="space-y-6">
-          <fieldset disabled={exporting}>
+          <fieldset disabled={exporting || folderCancelling}>
             <legend className={LEGEND}>Target</legend>
             <div className="mt-2 flex flex-wrap gap-4" role="radiogroup" aria-label="Output target">
               {TARGETS.map((option) => (
@@ -762,7 +820,7 @@ export function FormatDialog({
                     name="format-target"
                     value={option}
                     checked={target === option}
-                    disabled={exporting}
+                    disabled={exporting || folderCancelling}
                     onChange={() => setTarget(option)}
                   />
                   {option}
@@ -807,11 +865,17 @@ export function FormatDialog({
                       {folderNotice}
                     </p>
                   ) : null}
+                  {folderCancelling ? (
+                    <p role="status" data-testid="markdown-folder-consent-cancelling" className={SMALL}>
+                      Cancelling the Markdown folder export…
+                    </p>
+                  ) : null}
                   <label className={LABEL}>
                     Folder name
                     <input
                       className={FIELD}
                       value={folderName}
+                      disabled={folderCancelling}
                       onChange={(event) => setFolderName(event.target.value)}
                       data-testid="markdown-folder-name"
                     />
@@ -854,12 +918,16 @@ export function FormatDialog({
                     <Button
                       variant="primary"
                       data-testid="markdown-folder-continue"
-                      disabled={folderNameCheck ? !folderNameCheck.ok : false}
+                      disabled={folderCancelling || folderNameCheck?.ok === false}
                       onClick={() => void publishFolder(folder.capture)}
                     >
                       {folder.capture.excludedLegacy.length > 0 ? "Continue without them" : "Continue"}
                     </Button>
-                    <Button data-testid="markdown-folder-cancel" onClick={() => void cancelFolderConsent(folder.capture)}>
+                    <Button
+                      data-testid="markdown-folder-cancel"
+                      disabled={folderCancelling}
+                      onClick={() => void cancelFolderConsent(folder.capture)}
+                    >
                       Cancel
                     </Button>
                   </div>

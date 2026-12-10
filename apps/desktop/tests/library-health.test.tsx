@@ -364,3 +364,50 @@ describe("library location health line", () => {
     });
   });
 });
+
+test("a settled Legacy import result keeps its keyboard visit when it stops scrolling", async () => {
+  const mocks = stubStudio(() => Promise.resolve({ ok: true, data: READY }));
+  window.studio.platform = "linux";
+  let tall = true;
+  let imported = 0;
+  window.studio.library.importLegacy = mock(async () => ({
+    ok: true as const,
+    data: { imported: ++imported, books: [], recognised: [], warnings: [], notImported: [], oldModelId: null }
+  }));
+  const view = renderLibrary(mocks);
+  const importButton = view.getByRole("button", { name: "Import backup" });
+  const newBook = view.getAllByRole("button", { name: "New book" })[0]!;
+
+  testing.fireEvent.click(importButton);
+  const result = await view.findByRole("region", { name: "Library operation result" });
+  // Supply only the two sizes happy-dom cannot measure for the rendered result.
+  Object.defineProperties(result, {
+    clientHeight: { value: 80 },
+    scrollHeight: { get: () => tall ? 200 : 80 }
+  });
+
+  testing.fireEvent.click(importButton);
+  await testing.waitFor(() => expect(result.tabIndex).toBe(0));
+  result.focus();
+  expect(document.activeElement).toBe(result);
+  result.scrollTop = 120;
+
+  tall = false;
+  testing.fireEvent.click(importButton);
+  await testing.waitFor(() => expect(result.getAttribute("tabindex")).toBe("-1"));
+  expect(result.textContent).toBe("Imported 3 books and 0 chapters.");
+  expect(document.activeElement).toBe(result);
+  expect(result.scrollTop).toBe(0);
+
+  newBook.focus();
+  tall = true;
+  testing.fireEvent.click(importButton);
+  await testing.waitFor(() => expect(result.tabIndex).toBe(0));
+  expect(document.activeElement).toBe(newBook);
+  tall = false;
+  testing.fireEvent.click(importButton);
+  await testing.waitFor(() => expect(result.getAttribute("tabindex")).toBe("-1"));
+  expect(result.textContent).toBe("Imported 5 books and 0 chapters.");
+  expect(document.activeElement).toBe(newBook);
+  expect(mocks.onNotice).not.toHaveBeenCalled();
+});
