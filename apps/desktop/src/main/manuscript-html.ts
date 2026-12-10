@@ -39,7 +39,7 @@ const XML_INVALID = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
 /** Half of a surrogate pair on its own, which no encoder can write. It becomes U+FFFD. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
-function sanitizeText(text: string): string {
+export function sanitizeXmlText(text: string): string {
   return text.replace(LONE_SURROGATE, "�").replace(XML_INVALID, "");
 }
 
@@ -54,7 +54,7 @@ function escapeMarkup(text: string): string {
 
 /** Author text, safe inside an element or a quoted attribute in HTML and XHTML. */
 export function escapeText(text: string): string {
-  return escapeMarkup(sanitizeText(text));
+  return escapeMarkup(sanitizeXmlText(text));
 }
 
 export function readingOrder(detail: BookDetail): Chapter[] {
@@ -154,7 +154,7 @@ export function chapterBody(content: string, chapterRank: 1 | 2, preserveLineBre
     const heading = /^(\\*)(#{1,6})[ \t]+([^\n]*)$/.exec(line);
     if (!heading) return paragraph(line);
     const [, escapes, hashes = "", rawLabel = ""] = heading;
-    const label = sanitizeText(rawLabel).replace(/^[ \t]+|[ \t]+$/g, "");
+    const label = sanitizeXmlText(rawLabel).replace(/^[ \t]+|[ \t]+$/g, "");
     if (!label) return paragraph(line);
     if (escapes) return paragraph(line.slice(1));
 

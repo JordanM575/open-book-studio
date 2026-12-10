@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { strFromU8, unzipSync } from "fflate";
-import { XMLValidator } from "fast-xml-parser";
+import { XMLParser, XMLValidator } from "fast-xml-parser";
 import { NO_MATTER, newMatterSection, type BookMatter } from "@ai-book-studio/core/matter";
 import { bookSchema, chapterMetaSchema, type BookDetail, type Chapter } from "@ai-book-studio/core/schema";
 import { buildEpub } from "../src/main/epub";
@@ -86,11 +87,62 @@ const ORDER = [
   "Ana lives by the sea."
 ];
 
+interface WordRun {
+  "w:t"?: { "#text": string };
+  "w:rPr"?: Record<string, Record<string, string>>;
+}
+
+interface WordParagraph {
+  "w:pPr"?: Record<string, Record<string, string>>;
+  "w:r"?: WordRun[];
+  "w:hyperlink"?: unknown;
+}
+
+function parseWord(xml: string): { "w:p"?: WordParagraph[]; "w:sectPr": unknown } {
+  // The structural validator accepts some literal characters that XML 1.0 forbids.
+  assert(!/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.test(xml),
+    "Word XML contains a forbidden literal character");
+  expect(XMLValidator.validate(xml)).toBe(true);
+  return new XMLParser({
+    ignoreAttributes: false,
+    parseTagValue: false,
+    trimValues: false,
+    isArray: (name) => name === "w:p" || name === "w:r"
+  }).parse(xml)["w:document"]["w:body"];
+}
+
+async function wordXml(source: BookDetail): Promise<string> {
+  const xml = unzipSync(new Uint8Array(await buildDocx(source)))["word/document.xml"];
+  assert(xml);
+  return strFromU8(xml);
+}
+
+function paragraphText(paragraph: WordParagraph): string {
+  return paragraph["w:r"]?.map((run) => run["w:t"]?.["#text"] ?? "").join("") ?? "";
+}
+
 describe("Word", () => {
+  test("the valid fixture parser rejects forbidden literals anywhere in the document", async () => {
+    const xml = await wordXml(detail(MATTER));
+    const chapterText = "The hall was cold.";
+    expect(xml).toContain(chapterText);
+    for (const literal of ["\u0007", "\uFFFF"]) {
+      const malformed = xml.replace(chapterText, `${chapterText}${literal}`);
+      expect(() => parseWord(malformed)).toThrow("Word XML contains a forbidden literal character");
+    }
+  });
+
   test("the title page is its own centred section, and every section starts a page in order", async () => {
     const zip = unzipSync(new Uint8Array(await buildDocx(detail(MATTER))));
     const document = strFromU8(zip["word/document.xml"] ?? new Uint8Array());
-    inOrder(document, ORDER);
+    const paragraphs = parseWord(document)["w:p"] ?? [];
+    expect(paragraphs.map(paragraphText).filter(Boolean)).toEqual([
+      "The Salt Road", "A tidewater tale", "Ana Reyes", "Copyright © 2026 Ana Reyes", "All rights reserved.",
+      "For those who wait.", "The sea is patient & <deep>.", "Foreword", "Read slowly.",
+      "Contents", "The Door", "The Gate", "Acknowledgements", "About the author",
+      "The Door", "The hall was cold.", "The Gate", "Morning came.", "Acknowledgements", "Thanks to the keepers.",
+      "About the author", "Ana lives by the sea."
+    ]);
     expect(document).not.toContain("A premise that stays off");
     expect(document).not.toContain("The old record");
     // The title page ends its own section, which Word centres on the page.
@@ -98,8 +150,8 @@ describe("Word", () => {
     expect(sections).toHaveLength(2);
     expect(sections[0]).toContain('<w:vAlign w:val="center"/>');
     expect(sections[1]).not.toContain("w:vAlign");
-    // Five page starts after the first front section: four more sections and two chapters, then two back sections.
-    expect(document.match(/<w:pageBreakBefore\/>/g)?.length).toBe(3 + 1 + 1 + 2);
+    // After the first front section: three more front sections, Contents, two chapters and two back sections.
+    expect(document.match(/<w:pageBreakBefore\/>/g)?.length).toBe(8);
     // A dedication is centred and unindented.
     const dedication = document.slice(document.lastIndexOf("<w:p>", document.indexOf("For those who wait.")), document.indexOf("For those who wait."));
     expect(dedication).toContain('<w:jc w:val="center"/>');
@@ -116,7 +168,7 @@ describe("Word", () => {
   });
 
   test("a title page with nothing after it is the whole document", async () => {
-    const bare = { ...detail({ ...NO_MATTER, author: "Ana Reyes" }), chapters: [] };
+    const bare = { ...detail({ ...NO_MATTER, author: "Ana Reyes" }, false), chapters: [] };
     const document = strFromU8(unzipSync(new Uint8Array(await buildDocx(bare)))["word/document.xml"] ?? new Uint8Array());
     expect(document).toContain("Ana Reyes");
     const sections = document.match(/<w:sectPr[\s\S]*?<\/w:sectPr>/g) ?? [];
@@ -125,10 +177,115 @@ describe("Word", () => {
   });
 
   test("back matter after no chapters does not leave a blank page", async () => {
-    const empty = { ...detail({ ...NO_MATTER, titlePage: false, sections: [MATTER.sections[5]] }), chapters: [] };
+    const empty = { ...detail({ ...NO_MATTER, titlePage: false, sections: [MATTER.sections[5]] }, false), chapters: [] };
     const document = strFromU8(unzipSync(new Uint8Array(await buildDocx(empty)))["word/document.xml"] ?? new Uint8Array());
     expect(document).toContain("Ana lives by the sea.");
     expect(document).not.toContain("<w:pageBreakBefore/>");
+  });
+
+  test("Contents uses saved chapter and back-section order, plain runs and manuscript typography", async () => {
+    const source = detail({
+      ...NO_MATTER,
+      sections: [
+        { ...MATTER.sections[4], title: " Back \t\u2028 Notes \u0085 東京 " },
+        { ...MATTER.sections[3], text: "Front marker." },
+        { ...MATTER.sections[5], title: "" },
+        { ...MATTER.sections[4], id: "mat_exp00007", title: "Contents", text: "Back Contents marker." }
+      ]
+    });
+    Object.assign(source.book.settings.manuscript, {
+      bodyFont: "Georgia", bodyFontSize: 13, chapterTitleAlignment: "Center", lineSpacing: "1.5", firstLineIndent: 0.25
+    });
+    source.chapters = [
+      chapter("ch_word00004", "Contents", 4, "Chapter Contents marker."),
+      chapter("ch_word00003", "  ", 3, "Blank title marker."),
+      chapter("ch_word00002", "Café & <星> 🐚", 2, "Duplicate marker."),
+      chapter("ch_word00001", " Café\t \r\n&  <星>\u2029 🐚 ", 1, "First chapter marker.")
+    ];
+    const xml = await wordXml(source);
+    const paragraphs = parseWord(xml)["w:p"] ?? [];
+    const texts = paragraphs.map(paragraphText);
+    const start = texts.indexOf("Front marker.") + 1;
+    const firstBody = texts.indexOf("First chapter marker.");
+    expect(start).toBeGreaterThan(0);
+    const block = paragraphs.slice(start, firstBody - 1);
+    expect(block.map(paragraphText)).toEqual([
+      "Contents", "Café & <星> 🐚", "Café & <星> 🐚", "Chapter 3", "Contents",
+      "Back Notes 東京", "About the author", "Contents"
+    ]);
+    const [heading, ...entries] = block;
+    assert(heading);
+    expect(heading["w:pPr"]).toMatchObject({
+      "w:pStyle": { "@_w:val": "Heading1" }, "w:jc": { "@_w:val": "center" },
+      "w:spacing": { "@_w:after": "240" }
+    });
+    expect(heading["w:pPr"]).toHaveProperty("w:keepNext");
+    expect(heading["w:pPr"]).toHaveProperty("w:pageBreakBefore");
+    const headingRun = heading["w:r"]?.[0]?.["w:rPr"];
+    expect(headingRun).toMatchObject({
+      "w:rFonts": { "@_w:ascii": "Georgia" }, "w:sz": { "@_w:val": "36" }
+    });
+    expect(headingRun).toEqual(paragraphs[firstBody - 1]?.["w:r"]?.[0]?.["w:rPr"]);
+    for (const entry of entries) {
+      expect(entry["w:pPr"]).toEqual({
+        "w:jc": { "@_w:val": "left" },
+        "w:spacing": { "@_w:line": "360", "@_w:lineRule": "auto", "@_w:after": "0" },
+        "w:ind": { "@_w:firstLine": "0" }
+      });
+      expect(entry["w:r"]).toHaveLength(1);
+      expect(Object.keys(entry["w:r"]?.[0] ?? {}).sort()).toEqual(["w:rPr", "w:t"]);
+      expect(entry["w:r"]?.[0]?.["w:rPr"]).toMatchObject({
+        "w:rFonts": { "@_w:ascii": "Georgia" }, "w:sz": { "@_w:val": "26" }
+      });
+      expect(entry["w:hyperlink"]).toBeUndefined();
+    }
+    expect(xml).not.toMatch(/<w:(?:hyperlink|fldSimple|fldChar|instrText)\b/);
+    expect(paragraphs[firstBody - 1]?.["w:pPr"]).toHaveProperty("w:pageBreakBefore");
+    expect(texts.slice(firstBody)).toContain("Chapter Contents marker.");
+    expect(texts.slice(firstBody)).toContain("Back Contents marker.");
+  });
+
+  test.each([
+    ["title and chapters", { ...NO_MATTER, author: "Ana" }, true, ["The Salt Road", "Ana", "Contents", "The Door", "The Gate"], 2, false, true],
+    ["chapters only", { ...NO_MATTER, titlePage: false }, true, ["Contents", "The Door", "The Gate"], 0, false, true],
+    ["only back matter", { ...NO_MATTER, titlePage: false, sections: [MATTER.sections[5]] }, false, ["Contents", "About the author"], 0, false, true],
+    ["front matter only", { ...NO_MATTER, titlePage: false, sections: [MATTER.sections[3]] }, false, ["Foreword", "Read slowly.", "Contents"], 2, true, false],
+    ["only title page", { ...NO_MATTER, author: "Ana" }, false, ["The Salt Road", "Ana", "Contents"], 2, false, false],
+    ["no title page or entries", { ...NO_MATTER, titlePage: false }, false, ["Contents"], 0, false, false]
+  ] as const)("%s places the requested heading and preserves the disabled layout", async (_name, matter, withChapters, prefix, headingIndex, pageBreak, keepNext) => {
+    const enabled = detail(matter);
+    if (!withChapters) enabled.chapters = [];
+    const xml = await wordXml(enabled);
+    const paragraphs = parseWord(xml)["w:p"] ?? [];
+    expect(paragraphs.map(paragraphText).filter(Boolean).slice(0, prefix.length)).toEqual([...prefix]);
+    const heading = paragraphs.filter((p) => paragraphText(p) !== "")[headingIndex];
+    assert(heading);
+    expect(heading["w:pPr"]).toMatchObject({ "w:pStyle": { "@_w:val": "Heading1" } });
+    expect(Object.hasOwn(heading["w:pPr"] ?? {}, "w:pageBreakBefore")).toBe(pageBreak);
+    expect(Object.hasOwn(heading["w:pPr"] ?? {}, "w:keepNext")).toBe(keepNext);
+    expect(xml).not.toContain("<w:br");
+    if (headingIndex === 0) expect(paragraphs[0]).toBe(heading);
+    const nextBody = paragraphs[paragraphs.indexOf(heading) + prefix.length - headingIndex];
+    if (keepNext) expect(nextBody?.["w:pPr"]).toHaveProperty("w:pageBreakBefore");
+    else expect(nextBody).toBeUndefined();
+    const disabled = { ...enabled, book: detail(matter, false).book };
+    expect((parseWord(await wordXml(disabled))["w:p"] ?? []).map(paragraphText)).not.toContain("Contents");
+  });
+
+  test("generated labels replace lone surrogates and fall back after filtering forbidden XML characters", async () => {
+    const source = detail({ ...NO_MATTER, titlePage: false, sections: [
+      { ...MATTER.sections[5], title: "\u0007" },
+      { ...MATTER.sections[4], title: "Back \udc00 🐚" }
+    ] });
+    source.chapters = [
+      chapter("ch_word00001", "Chapter \ud800 🐚", 1, "Body A."),
+      chapter("ch_word00002", "\u0007", 2, "Body B.")
+    ];
+    const xml = await wordXml(source);
+    const beforeBody = xml.slice(xml.indexOf("<w:body>"), xml.indexOf("Body A."));
+    const generated = [...beforeBody.matchAll(/<w:t xml:space="preserve">([^<]*)<\/w:t>/g)]
+      .slice(0, 5).map((match) => match[1]);
+    expect(generated).toEqual(["Contents", "Chapter � 🐚", "Chapter 2", "About the author", "Back � 🐚"]);
   });
 });
 
