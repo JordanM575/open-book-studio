@@ -9,6 +9,8 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Saved continuation check-in Enter
 - Submit the workspace continuation check-in through one native form, so Enter in the campaign identity field performs the same explicit saved-record read as Load check-in. The existing trimmed-input and busy guards, loading status focus, refusal copy and loaded results are unchanged.
+### Compact chapter drawer focus
+- Treat the compact Chapters drawer as one labeled modal overlay: opening moves focus inside, native Tab and Shift+Tab wrap within it, and Escape, the backdrop and Close return focus to the Chapters launcher. Selection, pointer behavior and the wide rail are unchanged.
 ### Preview models beside the mode row
 - Move the optional **Preview models** action out of the composer footer and into a wrapping row
   beside the visible mode label and select, so it stays readable and reachable while a warning card

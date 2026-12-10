@@ -103,6 +103,22 @@ interface Props {
 
 const EMPTY_STATUS: SaveStatus = { kind: "saved", at: Date.now() };
 
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]"
+].join(",");
+
+/** Native tab stops inside one container, in DOM order; nothing outside it is considered. */
+function focusableControls(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (element) => element.tabIndex >= 0 && element.getAttribute("aria-hidden") !== "true"
+  );
+}
+
 /** Static note for the shipped profile set; the dialog stays silent unless the host passes it. */
 const PROFILE_SET_NOTE = "All three tasks share the same requirements in this version, so they may show the same matches.";
 
@@ -270,6 +286,8 @@ export function WorkspaceView({
   const chatWasOpen = useRef(chatOpen);
   const [agentOpen, setAgentOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
+  const railOverlay = useRef<HTMLDivElement>(null);
+  const railLauncher = useRef<HTMLElement | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -390,6 +408,11 @@ export function WorkspaceView({
   const openSettings = useCallback((next?: SettingsSection) => {
     setSettingsSection(next);
     setSettingsOpen(true);
+  }, []);
+
+  const openRail = useCallback(() => {
+    railLauncher.current = document.querySelector<HTMLElement>('[data-testid="mobile-chapters"]');
+    setRailOpen(true);
   }, []);
 
   const openModelPicker = useCallback((mode: "book" | "turn" = "book") => {
@@ -908,6 +931,47 @@ export function WorkspaceView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selected, busy, moveChapter]);
+
+  // The compact chapter drawer is a modal surface: focus enters it, native Tab and Shift+Tab wrap
+  // inside it, and every close path returns focus to the launcher that opened it.
+  useLayoutEffect(() => {
+    if (!railOpen) return;
+    const overlay = railOverlay.current;
+    if (!overlay) return;
+    const launcher = railLauncher.current;
+    overlay.querySelector<HTMLElement>('[data-testid="chapter-rail"] button[aria-label="Close chapters"]')?.focus();
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const active = document.activeElement;
+      // A confirmation or other dialog on top owns the keyboard until it closes.
+      if (active && active !== document.body && !overlay.contains(active)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setRailOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const controls = focusableControls(overlay);
+      if (controls.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const index = active instanceof HTMLElement ? controls.indexOf(active) : -1;
+      if (event.shiftKey) {
+        if (index <= 0) {
+          event.preventDefault();
+          controls[controls.length - 1]?.focus();
+        }
+      } else if (index === -1 || index === controls.length - 1) {
+        event.preventDefault();
+        controls[0]?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (launcher?.isConnected) launcher.focus();
+    };
+  }, [railOpen]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: each book view invalidates its prior export UI, including A → B → A
   useEffect(() => {
@@ -1823,7 +1887,13 @@ export function WorkspaceView({
         </div>
 
         {railOpen ? (
-          <div className="fixed inset-0 z-30 flex min-[700px]:hidden">
+          <div
+            ref={railOverlay}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Chapters"
+            className="fixed inset-0 z-30 flex min-[700px]:hidden"
+          >
             <button
               type="button"
               className="absolute inset-0 bg-black/25 backdrop-blur-[2px]"
@@ -2019,7 +2089,7 @@ export function WorkspaceView({
         className="glass mx-3 mb-3 flex items-center justify-around gap-2 rounded-[var(--corner-xl)] px-1.5 py-1.5 min-[700px]:hidden"
         aria-label="Workspace actions"
       >
-        <MobileTab icon={List} label="Chapters" testid="mobile-chapters" onClick={() => setRailOpen(true)} />
+        <MobileTab icon={List} label="Chapters" testid="mobile-chapters" onClick={openRail} />
         <MobileTab icon={Search} label="Search" testid="mobile-search" onClick={() => setSearchOpen(true)} />
         <MobileTab icon={MessageSquare} label="Agent" testid="mobile-agent" active={chatOpen} onClick={() => setChatOpen((open) => !open)} />
         <MobileTab icon={MoreHorizontal} label="More" testid="mobile-more" onClick={() => setMoreOpen(true)} />
