@@ -1938,7 +1938,8 @@ export function ChatPanel({
         <ConversationScrollButton />
       </Conversation>
 
-      <div className="border-t border-[var(--glass-outline)] p-3">
+      <div className="flex min-h-0 flex-col border-t border-[var(--glass-outline)] max-h-[calc(100%-16rem)]">
+        <div className="min-h-0 flex-1 overflow-y-auto p-3 pb-0">
         <div className="mb-2 space-y-2 text-xs text-muted-foreground">
           <label className="flex items-center gap-2">
             Mode for next turn
@@ -2017,13 +2018,15 @@ export function ChatPanel({
             disabled={running}
           />
         ) : null}
+        </div>
+        <div className="shrink-0 px-3 pb-3">
         <PromptInput onSubmit={(event) => void send(event)} groupClassName="rounded-[var(--corner-lg)]">
           <PromptInputTextarea
             ref={inputRef}
             value={input}
             onChange={(event) => setInput(event.target.value)}
             rows={4}
-            className="min-h-24 px-3.5 py-3"
+            className="min-h-24 px-3.5 py-3 [@media(max-height:760px)]:h-12 [@media(max-height:760px)]:max-h-12 [@media(max-height:760px)]:min-h-12"
             placeholder={mode === "discuss" ? "What would you like to discuss?" : "What should change?"}
             aria-label="Message the writing agent"
             data-testid="chat-input"
@@ -2092,6 +2095,7 @@ export function ChatPanel({
             Enter sends · Shift Enter adds a line
           </InputGroupAddon>
         </PromptInput>
+        </div>
       </div>
 
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>

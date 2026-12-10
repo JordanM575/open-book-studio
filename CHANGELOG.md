@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Compact writing agent transcript
+- Keep the message transcript visible when the writing panel is short: the prompt controls scroll inside a bounded region and the composer stays visible at 1024 × 672, while the wide layout is unchanged.
 ### Approval target in the writing agent
 - Name the affected chapter in a pending approval card and include it in the computed description of Allow and Deny. The card uses the chapter's visible position, names both chapters of a merge approval, and never shows the internal chapter id.
 ### PDF and EPUB mounted read-back (035 T017, D-209)
