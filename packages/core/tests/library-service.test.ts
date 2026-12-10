@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { LibraryService } from "../src/library/service";
 import { LibraryError, LibraryPortError } from "../src/library/errors";
-import { chapterPath, checkpointsPath } from "../src/library/paths";
+import { bookFilePath, chapterPath, chaptersPath, checkpointsPath } from "../src/library/paths";
 import { libraryPathFromArchivePath, toLibraryPath } from "../src/library/path";
 import type { LibraryPort } from "../src/library/port";
 import { serializeChapter } from "../src/markdown";
@@ -100,6 +100,53 @@ describe("LibraryService over the in-memory port", () => {
     expect(JSON.parse(text(catalog?.bytes)).books).toEqual([
       expect.objectContaining({ id: book.id, chapterCount: 3, wordCount: 10 })
     ]);
+  });
+
+  test.each([
+    {
+      scenario: "orders timezone offsets by instant",
+      timestamps: ["2026-11-08T10:30:00+02:00", "2026-11-08T09:00:00Z", "2026-11-07T23:30:00.123-10:00"],
+      order: [2, 1, 0]
+    },
+    {
+      scenario: "distinguishes fractions beyond milliseconds",
+      timestamps: ["2026-11-08T09:00:00.1234Z", "2026-11-08T09:00:00.1234000000000000000001Z"],
+      order: [1, 0]
+    },
+    {
+      scenario: "keeps source order for equal instants",
+      timestamps: [
+        "2026-11-08T09:00:00Z",
+        "2026-11-08T09:00:00.000000Z",
+        "2026-11-08T11:00:00+02:00",
+        "2026-11-08T09:00:01.1Z",
+        "2026-11-08T11:00:01.10000+02:00"
+      ],
+      order: [3, 4, 0, 1, 2]
+    }
+  ])("book listing $scenario without changing stored bytes", async ({ timestamps, order }) => {
+    const { port, service } = await openLibrary();
+    const fixtures = timestamps.map((updatedAt, index) => ({
+      schemaVersion: 1,
+      id: `book_fixture-${index}`,
+      title: `Book ${index + 1}`,
+      createdAt: "2026-11-01T00:00:00Z",
+      updatedAt
+    }));
+    for (const book of fixtures) {
+      await port.ensureDirectory(chaptersPath(book.id));
+      const result = await port.commitFile(bookFilePath(book.id), bytes(JSON.stringify(book)), { kind: "absent" });
+      expect(result.status).toBe("written");
+    }
+    const before = await snapshotLibraryFiles(port);
+
+    const { books, bookReadIssues } = await service.listBooksWithIssues();
+
+    expect(await snapshotLibraryFiles(port)).toEqual(before);
+    expect(bookReadIssues).toEqual([]);
+    expect(books.map(({ id, updatedAt }) => ({ id, updatedAt }))).toEqual(
+      order.map((index) => ({ id: `book_fixture-${index}`, updatedAt: timestamps[index] }))
+    );
   });
 
   test("book reads preserve per-file failures without writing or changing any library bytes", async () => {
