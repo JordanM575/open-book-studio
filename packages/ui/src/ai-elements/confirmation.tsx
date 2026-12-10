@@ -36,13 +36,14 @@ export function Confirmation({
 export function ConfirmationTitle({
   className,
   description,
+  descriptionId,
   children,
   ...props
-}: ComponentProps<typeof ItemContent> & { description?: ReactNode }) {
+}: ComponentProps<typeof ItemContent> & { description?: ReactNode; descriptionId?: string }) {
   return (
     <ItemContent className={cn("min-w-40", className)} {...props}>
       <ItemTitle>{children}</ItemTitle>
-      {description ? <ItemDescription>{description}</ItemDescription> : null}
+      {description ? <ItemDescription id={descriptionId}>{description}</ItemDescription> : null}
     </ItemContent>
   );
 }

@@ -27,6 +27,7 @@ afterEach(() => testing.cleanup());
 const AT = "2026-01-01T00:00:00.000Z";
 const BOOK = "book_cmp000001";
 const CHAPTER = "ch_cmp000001";
+const CHAPTERS = [{ id: CHAPTER, title: "The Painted Door", order: 2 }];
 
 interface ComposerMocks {
   start: ReturnType<typeof mock>;
@@ -128,6 +129,7 @@ function renderComposer(
   const panel = React.createElement(ChatPanel, {
     bookId: BOOK,
     chapterId: CHAPTER,
+    chapters: CHAPTERS,
     onClose: () => {},
     onBeforeSend: async () => {},
     onChanged,
@@ -739,7 +741,16 @@ describe("chat composer", () => {
     });
     const gate = await testing.waitFor(() => view.getByTestId("agent-approval"));
     expect(testing.within(gate).getByText("Replace a chapter's text?")).toBeDefined();
-    expect(testing.within(gate).getByText("The agent will wait for your answer before changing anything.")).toBeDefined();
+    expect(
+      testing.within(gate).getByText(
+        'Chapter 2: "The Painted Door". The agent will wait for your answer before changing anything.'
+      )
+    ).toBeDefined();
+    expect(gate.textContent).not.toContain(CHAPTER);
+    const description = gate.querySelector('[id^="approval-target-"]');
+    expect(description?.getAttribute("id")).toBe("approval-target-approval_cmp000001");
+    expect(view.getByTestId("agent-approve").getAttribute("aria-describedby")).toBe(description?.getAttribute("id"));
+    expect(view.getByTestId("agent-deny").getAttribute("aria-describedby")).toBe(description?.getAttribute("id"));
     expect(view.getByText("Waiting for your approval.")).toBeDefined();
 
     await testing.act(async () => {
@@ -751,10 +762,23 @@ describe("chat composer", () => {
     expect(view.queryByTestId("agent-deny")).toBeNull();
   });
 
+  test("an approval whose chapter is not loaded keeps the generic card", async () => {
+    const { start, fire } = renderComposer();
+    const { view, gate } = await pauseForApproval(fire, start, "ch_missing");
+    expect(
+      testing.within(gate).getByText("The agent will wait for your answer before changing anything.")
+    ).toBeDefined();
+    expect(gate.textContent).not.toContain("Chapter ");
+    expect(gate.querySelector('[id^="approval-target-"]')).toBeNull();
+    expect(view.getByTestId("agent-approve").getAttribute("aria-describedby")).toBeNull();
+    expect(view.getByTestId("agent-deny").getAttribute("aria-describedby")).toBeNull();
+  });
+
   /** Send a prompt and let the turn pause on a destructive tool. Returns the waiting card. */
   async function pauseForApproval(
     fire: (event: AgentEvent) => void,
-    start: ReturnType<typeof mock>
+    start: ReturnType<typeof mock>,
+    approvalChapterId: string = CHAPTER
   ): Promise<{ view: ReturnType<typeof testing.within>; gate: HTMLElement }> {
     const { input, view } = composer();
     testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
@@ -771,7 +795,7 @@ describe("chat composer", () => {
         turnId: "turn_cmp000001",
         approvalId: "approval_cmp000001",
         name: "overwrite_chapter",
-        input: { chapterId: CHAPTER }
+        input: { chapterId: approvalChapterId }
       });
     });
     return { view, gate: await testing.waitFor(() => view.getByTestId("agent-approval")) };
