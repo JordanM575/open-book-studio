@@ -18,7 +18,7 @@ import type { Studio } from "../src/main/studio";
 import { Library } from "../src/main/library/store";
 import { AgentRuntime } from "../src/main/agent/runtime";
 import { CheckpointStore } from "../src/main/agent/checkpoints";
-import { PLAN_STATE_ERROR_MESSAGE } from "../src/main/agent/plan-tools";
+import { PlanProgress, PLAN_STATE_ERROR_MESSAGE } from "../src/main/agent/plan-tools";
 
 /*
  * T018's cross-slice failure matrix. Every row drives a whole synthetic plan turn through the
@@ -588,8 +588,19 @@ describe("plan failure acceptance", () => {
       }
     });
     const { runtime, events } = runtimeFor(model);
-    const { terminal } = await startPlan(runtime, threadId);
-    await rename(held, file);
+    const originalRecordResult = PlanProgress.prototype.recordResult;
+    const observations: Array<{ name: string; output: unknown }> = [];
+    PlanProgress.prototype.recordResult = async function (name, output) {
+      observations.push({ name, output });
+      return originalRecordResult.call(this, name, output);
+    };
+    let terminal: Terminal;
+    try {
+      ({ terminal } = await startPlan(runtime, threadId));
+    } finally {
+      PlanProgress.prototype.recordResult = originalRecordResult;
+      await rename(held, file);
+    }
 
     expect(terminal.type).toBe("done");
     expect(events.some((event) => event.type === "approval")).toBe(false);
@@ -597,6 +608,94 @@ describe("plan failure acceptance", () => {
     const plan = await planOf(threadId);
     expect(plan?.status).toBe("failed");
     expect(states(plan!)).toEqual(["not-completed"]);
+    expect((await library.readChapter(bookId, chapterB)).content).toBe(CHAPTER_B);
+    const refusalObservations = observations.filter((entry) =>
+      entry.name === "overwrite_chapter" &&
+      typeof entry.output === "object" &&
+      entry.output !== null &&
+      (entry.output as { unavailable?: boolean }).unavailable === true
+    );
+    expect(refusalObservations).toHaveLength(1);
+  });
+
+  test("M10: an unbound call after every step is complete completes the plan without a wait or card", async () => {
+    const threadId = await seedPlan(["Replace the door"]);
+    let plan = (await planOf(threadId))!;
+    await library.threads.applyPlanEvent(bookId, threadId, PLAN_ID, {
+      type: "start",
+      revision: plan.revision
+    });
+    plan = (await planOf(threadId))!;
+    await library.threads.applyPlanEvent(bookId, threadId, PLAN_ID, {
+      type: "step",
+      revision: plan.revision,
+      index: 0,
+      state: "in-progress"
+    });
+    plan = (await planOf(threadId))!;
+    await library.threads.applyPlanEvent(bookId, threadId, PLAN_ID, {
+      type: "step",
+      revision: plan.revision,
+      index: 0,
+      state: "completed"
+    });
+    plan = (await planOf(threadId))!;
+    await library.threads.applyPlanEvent(bookId, threadId, PLAN_ID, { type: "request-pause" });
+    plan = (await planOf(threadId))!;
+    await library.threads.applyPlanEvent(bookId, threadId, PLAN_ID, { type: "confirm-pause" });
+    plan = (await planOf(threadId))!;
+    expect(plan.status).toBe("paused");
+    expect(states(plan)).toEqual(["completed"]);
+
+    const chapter = await library.readChapter(bookId, chapterB);
+    const file = join(root, "books", bookId, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const streams = [
+      toolStream([overwriteB("The new door.")]),
+      replyStream("I did not change the door because it was not available.")
+    ];
+    let calls = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        calls++;
+        const entry = streams[calls - 1];
+        if (!entry) throw new Error("Synthetic stream exhausted");
+        return entry;
+      }
+    });
+    const { runtime, events } = runtimeFor(model);
+    const originalRecordResult = PlanProgress.prototype.recordResult;
+    const observations: Array<{ name: string; output: unknown }> = [];
+    PlanProgress.prototype.recordResult = async function (name, output) {
+      observations.push({ name, output });
+      return originalRecordResult.call(this, name, output);
+    };
+    let terminal: Terminal;
+    try {
+      ({ terminal } = await startPlan(runtime, threadId, {
+        plan: { id: PLAN_ID, revision: plan.revision, action: "resume" }
+      }));
+    } finally {
+      PlanProgress.prototype.recordResult = originalRecordResult;
+      await rename(held, file);
+    }
+
+    expect(terminal.type).toBe("done");
+    expect(events.some((event) => event.type === "approval")).toBe(false);
+    expect(planChanges(events)).not.toContain("request-approval");
+    expect(planChanges(events)).not.toContain("approval-settled");
+    expect(planChanges(events)).toContain("complete");
+    const finished = await planOf(threadId);
+    expect(finished?.status).toBe("completed");
+    expect(states(finished!)).toEqual(["completed"]);
+    const refusalObservations = observations.filter((entry) =>
+      entry.name === "overwrite_chapter" &&
+      typeof entry.output === "object" &&
+      entry.output !== null &&
+      (entry.output as { unavailable?: boolean }).unavailable === true
+    );
+    expect(refusalObservations).toHaveLength(1);
     expect((await library.readChapter(bookId, chapterB)).content).toBe(CHAPTER_B);
   });
 });

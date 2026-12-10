@@ -410,9 +410,32 @@ describe("chapter tools", () => {
     const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
     const result = await runCall(tools, "split_chapter", { chapterId: chapter.id, line: 2 }, "call-split-late");
     expect(result.ok).toBe(false);
+    expect(result.savedAs).toBeUndefined();
     expect((await library.readBook(book.id)).chapters.map((entry) => entry.title)).toEqual(["The Door"]);
     expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\nTwo.\n");
     expect(changes).toEqual([]);
+  });
+
+  test("refuses a split whose chapter changed after it was proposed, without a conflict copy", async () => {
+    const { root, library, book, chapter } = await fixture("One.\nTwo.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-split-paused", name: "split_chapter", input: { chapterId: chapter.id } });
+    const saved = await library.saveChapter(book.id, chapter.id, "One.\nMoved.\n", {
+      baseVersion: chapter.version,
+      baseHash: chapter.hash
+    });
+    expect(saved.status).toBe("saved");
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(tools, "split_chapter", { chapterId: chapter.id, line: 2 }, "call-split-paused");
+    expect(result.ok).toBe(false);
+    expect(result.changedSinceRead).toBe(true);
+    expect(String(result.message)).toContain("changed since you read it");
+    expect(result.savedAs).toBeUndefined();
+    expect(changes).toEqual([]);
+    expect((await library.readBook(book.id)).chapters).toHaveLength(1);
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\nMoved.\n");
+    expect(await readdir(join(root, "books", book.id, "conflicts")).catch(() => [])).toEqual([]);
   });
 
   test("refuses a line deletion when its chapter was unavailable when proposed", async () => {
@@ -432,8 +455,35 @@ describe("chapter tools", () => {
       "call-delete-late"
     );
     expect(result.ok).toBe(false);
+    expect(result.savedAs).toBeUndefined();
     expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\nTwo.\nThree.\n");
     expect(changes).toEqual([]);
+  });
+
+  test("refuses a line deletion whose chapter changed after it was proposed, without a conflict copy", async () => {
+    const { root, library, book, chapter } = await fixture("One.\nTwo.\nThree.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-delete-paused", name: "delete_lines_in_chapter", input: { chapterId: chapter.id } });
+    const saved = await library.saveChapter(book.id, chapter.id, "One.\nTwo.\nMoved.\n", {
+      baseVersion: chapter.version,
+      baseHash: chapter.hash
+    });
+    expect(saved.status).toBe("saved");
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(
+      tools,
+      "delete_lines_in_chapter",
+      { chapterId: chapter.id, startLine: 2, endLine: 2 },
+      "call-delete-paused"
+    );
+    expect(result.ok).toBe(false);
+    expect(result.changedSinceRead).toBe(true);
+    expect(String(result.message)).toContain("changed since you read it");
+    expect(result.savedAs).toBeUndefined();
+    expect(changes).toEqual([]);
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\nTwo.\nMoved.\n");
+    expect(await readdir(join(root, "books", book.id, "conflicts")).catch(() => [])).toEqual([]);
   });
 
   test("refuses a merge and keeps both chapters when one was unavailable when proposed", async () => {
@@ -458,10 +508,44 @@ describe("chapter tools", () => {
       "call-merge-late"
     );
     expect(result.ok).toBe(false);
-    expect((await library.readChapter(book.id, chapter.id)).content).toBe("One.\n");
-    expect((await library.readChapter(book.id, second.id)).content).toBe("Two.\n");
-    expect((await library.readBook(book.id)).chapters).toHaveLength(2);
+    expect(result.savedAs).toBeUndefined();
+    const detail = await library.readBook(book.id);
+    expect(detail.chapters.map((entry) => entry.title)).toEqual(["The Door", "Two"]);
+    expect(detail.chapters.map((entry) => entry.content)).toEqual(["One.\n", "Two.\n"]);
     expect(changes).toEqual([]);
+  });
+
+  test("refuses a merge whose second chapter changed after it was proposed, without a conflict copy", async () => {
+    const { root, library, book, chapter } = await fixture("One.\n");
+    const second = await library.createChapter(book.id, { title: "Two", content: "Two.\n" });
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({
+      toolCallId: "call-merge-paused",
+      name: "merge_chapters",
+      input: { firstChapterId: chapter.id, secondChapterId: second.id }
+    });
+    const saved = await library.saveChapter(book.id, second.id, "Two, moved.\n", {
+      baseVersion: second.version,
+      baseHash: second.hash
+    });
+    expect(saved.status).toBe("saved");
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(
+      tools,
+      "merge_chapters",
+      { firstChapterId: chapter.id, secondChapterId: second.id },
+      "call-merge-paused"
+    );
+    expect(result.ok).toBe(false);
+    expect(result.changedSinceRead).toBe(true);
+    expect(String(result.message)).toContain("changed since you read it");
+    expect(result.savedAs).toBeUndefined();
+    expect(changes).toEqual([]);
+    const detail = await library.readBook(book.id);
+    expect(detail.chapters.map((entry) => entry.title)).toEqual(["The Door", "Two"]);
+    expect(detail.chapters.map((entry) => entry.content)).toEqual(["One.\n", "Two, moved.\n"]);
+    expect(await readdir(join(root, "books", book.id, "conflicts")).catch(() => [])).toEqual([]);
   });
 
   test("appends text at the end with a blank line", async () => {
