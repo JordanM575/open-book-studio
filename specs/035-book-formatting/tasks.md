@@ -150,9 +150,9 @@ manuscripts, credentials, live providers, paid services or devices.
   [the folder format](../../docs/formats/markdown-folder.md). Write ordinary ordered Markdown files
   and copy verified attached image files to the export destination without changing the 019 source
   files. Test with synthetic text and image fixtures. The subordinate gates below own acceptance;
-  this task stays unchecked until they and T016/T017/T019 close. Capture, publication and the mounted
-  journey are implemented on the desktop local-folder target. The task stays unchecked until T016,
-  T017 and T019 close; replacing an existing folder and other destination classes remain successor
+  this task stays unchecked until they and T017/T019 close. Capture, publication and the mounted
+  journey are implemented on the desktop local-folder target. The task stays unchecked until T017
+  and T019 close; replacing an existing folder and other destination classes remain successor
   work.
   - [x] **T014-C** Independent review of the recorded D-202 packet against its exact head. Owner:
     independent reviewer. Evidence: scoped review accepting or revising the decision, format, spec,
@@ -201,7 +201,7 @@ manuscripts, credentials, live providers, paid services or devices.
   and attached images: settings, escaping, reading order, page breaks, illustrations in the Word
   export's order, stored `mimetype`, OPF, navigation, well-formed XHTML and byte-identical EPUBs.
   `export-matter.test.ts` validates ordered matter in the PDF HTML and the EPUB (T013).
-- [ ] **T016** Apply one safe-publication contract to every implemented target: snapshot after successful
+- [x] **T016** Apply one safe-publication contract to every implemented target: snapshot after successful
   flush, source immutability, destination validation and recheck, replacement consent, cancellation,
   staged publication, cleanup reporting and prior-output preservation. Exercise each failure boundary
   against isolated temporary destinations.
@@ -219,8 +219,18 @@ manuscripts, credentials, live providers, paid services or devices.
   identity at commit-started. Replacement consent is met by the single-file targets; the Markdown
   folder is new-folder-only under D-202's retained successor gate, and no existing folder is deleted,
   merged or renamed. Post-publication staging cleanup is a published warning with the exact leftover
-  path, not an unknown settlement. Independent integrated review and full verification are still
-  required.
+  path, not an unknown settlement.
+  Closed 2026-12-10: independent integrated reviews R1 and R2 both qualified
+  **0 Blocker / 0 Major / 0 Minor / 2 Nit** at main
+  `646f932f7e37934efbe10b69521e0a55ecd56d71` / tree `64b6f96e5efab196991d8e703556e5640e2f4044`.
+  The focused 15-file export/publication suite passed 486/0, `bun run verify` passed 6,171/0/1 with
+  `dirty:false`, coverage passed 95.27 % functions / 97.09 % lines over 383 files, and the built
+  smoke passed 53/53 with 7 macOS-only skips. The two Nits are the test-only `deps.writeFile` seam,
+  which no production caller supplies, and retained settled Markdown-folder attempts assigned to
+  the T014-Q resource owner; neither affects FR-013–FR-020. Main advanced to `e8a7f27` during the
+  review only in `apps/desktop/src/main/smoke.ts`; every T016 product and test file is byte-identical.
+  T014, T015, T017 and T019 remain open, as do the native-picker, replacement, packaged/publisher,
+  print-measurement, live-provider, physical-device and author gates.
 - [ ] **T017** Complete synthetic end-to-end journeys for DOCX, PDF, EPUB and Markdown as each renderer
   becomes available. Verify the author-visible destination/status, source hashes, matter order,
   optional-image warning, save conflict, cancel and failure behavior. Unsupported targets must remain

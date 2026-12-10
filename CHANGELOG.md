@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Spec 035 T016 safe-publication acceptance
+- Record the one safe-publication contract across DOCX, PDF, EPUB, single-file Markdown and the desktop Markdown folder as accepted after two consecutive independent qualifying reviews (0 Blocker / 0 Major / 0 Minor / 2 Nit) at main `646f932f7e37`. The focused 15-file suite passed 486/0, `verify` passed 6,171/0/1 with `dirty:false`, coverage passed 95.27 %/97.09 % over 383 files, and the built smoke passed 53/53. The two Nits are a test-only `deps.writeFile` seam with no production caller and retained settled folder attempts assigned to T014-Q. Main later advanced only in `smoke.ts`; no product behavior changed and T014/T015/T017/T019 stay open.
 ### Chapter history restore interruption boundaries (032 T013 partial)
 - Pin the isolated dialog boundary with synthetic fixtures for an interrupted undo, a permission-loss restore and a storage-full undo: the exact core message, no false canceled claim, no Undo re-offer, and one terminal re-list. The interrupted restore cell was already pinned by the existing code-less throw test; these additions are test-only and T013 stays open.
 ### Spec 037 workflow authority boundary (T018 partial)

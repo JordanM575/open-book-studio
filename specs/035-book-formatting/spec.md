@@ -1,6 +1,6 @@
 # Book formatting and export
 
-**Status:** In progress — Phase 1 (T001–T005: Format journey design, approximate-preview surface, UI contract tests, the DOCX journey and its publication boundary) is implemented; D-108 is accepted, and the Format dialog exports DOCX, PDF, EPUB and Markdown (T015–T017 in part). D-169 and D-170 are accepted (2026-11-04): ordered front and back matter (T007–T013) is edited in the Format dialog, previewed in order and exported by all four targets, and format settings persist per book. The Markdown folder export contract is recorded by D-202 (2026-11-09); its pure planner is implemented and accepted, its host protocol and production policy are specified by D-203 (T014-Q0), and capture, publication and the mounted journey are implemented on the desktop local-folder target. The public record for the accepted D-169/D-170/D-202/D-203/D-209 schema and renderer decisions is complete (T018), and the corrected non-held T019 evidence record was accepted by two consecutive independent rounds at `d907a193`; T019 stays unchecked for the recorded holds. T014 stays open pending T016, T017 and T019; replacing an existing folder and other destination classes remain open.
+**Status:** In progress — Phase 1 (T001–T005: Format journey design, approximate-preview surface, UI contract tests, the DOCX journey and its publication boundary) is implemented; D-108 is accepted, and the Format dialog exports DOCX, PDF, EPUB and Markdown (T015–T017 in part). D-169 and D-170 are accepted (2026-11-04): ordered front and back matter (T007–T013) is edited in the Format dialog, previewed in order and exported by all four targets, and format settings persist per book. The Markdown folder export contract is recorded by D-202 (2026-11-09); its pure planner is implemented and accepted, its host protocol and production policy are specified by D-203 (T014-Q0), and capture, publication and the mounted journey are implemented on the desktop local-folder target. The public record for the accepted D-169/D-170/D-202/D-203/D-209 schema and renderer decisions is complete (T018), and the corrected non-held T019 evidence record was accepted by two consecutive independent rounds at `d907a193`; T019 stays unchecked for the recorded holds. T016 safe-publication acceptance was closed on 2026-12-10 by two consecutive independent qualifying rounds (R1 and R2, 0 Blocker / 0 Major / 0 Minor / 2 Nit at `646f932f7e37`); T014 stays open pending T017 and T019, and replacing an existing folder and other destination classes remain open.
 **Number:** 035
 **Depends on:** [002 — AI Book Studio v1](../002-studio-v1/spec.md), [019 — Illustrations](../019-illustrations/spec.md), and the public file-format contract in [`docs/FORMAT.md`](../../docs/FORMAT.md).
 
@@ -272,16 +272,16 @@ unresolved with D-108; this spec makes no claim about actual pagination.
   and [the folder format](../../docs/formats/markdown-folder.md). The pure planner is implemented and
   accepted; recording the output contract itself implemented and qualified nothing. Capture,
   publication and the mounted journey are implemented on the desktop local-folder target; replacing an
-  existing folder, other destination classes and independent integrated review remain open, so T014,
-  T016, T017 and T019 stay unchecked.
+  existing folder and other destination classes remain open. T016 safe-publication was accepted on
+  2026-12-10; T014, T017 and T019 stay unchecked.
 - **Markdown folder host protocol — D-203 Accepted for recording (2026-11-09, T014-Q0).** Enumeration
   and observation for building the frozen bundle from a real library, the trusted-construction
   handoff, `Q0 production policy v1` and the per-target capability matrix (the desktop local-folder
   target claims the implemented journey; no other target claims it) are specified in
   [the host contract](../../docs/formats/markdown-folder-host.md). Capture and publication are
-  implemented on the desktop local-folder target; replacement, other targets and independent
-  integrated review remain open. T014, T016, T017 and T019 stay unchecked; T014-Q0 remains closed at
-  `81b474e`.
+  implemented on the desktop local-folder target; replacement, other targets and T017/T019
+  acceptance remain open. T016 safe-publication was accepted on 2026-12-10; T014, T017 and T019 stay
+  unchecked; T014-Q0 remains closed at `81b474e`.
 - **D-115 is about release signing and updates, not export.** It neither approves a renderer nor gates
   this export feature.
 
