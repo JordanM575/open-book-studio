@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Markdown folder export cancellation
+- Format keeps Continue and Export unavailable while the collection's Cancel request settles. Closing and reopening Format lets you review a fresh collection without an earlier Cancel reply clearing it.
+- Format retires the collection after the app accepts cancellation of a Markdown folder export. Whether the pending picker closes or returns a destination, Format reports cancellation and offers a fresh collection. Closing only the picker still allows you to continue with the same collection.
 ### Format export
 - When a folder denies staging a single-file export, tell the author that the attempt wrote nothing to the destination and how to retry in a writable folder. A cleanup failure names any remaining temporary file.
 
