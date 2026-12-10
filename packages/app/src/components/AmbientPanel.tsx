@@ -487,7 +487,7 @@ export function AmbientPanel({
                 onChange={(event) => speech.setSpeed(Number(event.target.value))}
                 aria-label="Reading speed"
                 data-testid="ambient-reading-speed"
-                className="min-w-0 flex-1 accent-[var(--primary)]"
+                className="h-6 min-w-0 flex-1 accent-[var(--primary)]"
               />
               <span>{speech.speed}×</span>
             </label>

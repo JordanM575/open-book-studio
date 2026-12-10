@@ -55,7 +55,10 @@ const TARGETS: FormatTarget[] = ["DOCX", "PDF", "EPUB", "Markdown", "Markdown fo
 
 /** What each target is called on its Export button, and what it does with the settings below. */
 const TARGET_COPY: Record<FormatTarget, { name: string; note: string }> = {
-  DOCX: { name: "Word document", note: "Uses the typography below. Word export does not add a table of contents yet." },
+  DOCX: {
+    name: "Word document",
+    note: "Uses the typography below. With Table of contents on, Word adds a Contents heading if you’ve saved a section under Front and back matter, saved a title-page Author or Subtitle, or turned off Title page. It lists chapters and back sections as plain text. If there are no entries, only the heading appears. Older front matter counts once you save it in the current sections or title-page fields. Without a saved section, title-page Author or Subtitle, or Title page turned off, Word leaves out Contents even if the preview shows it."
+  },
   PDF: { name: "PDF", note: "A4 pages with a title page and each chapter on a new page, in the typography below." },
   EPUB: { name: "EPUB", note: "An EPUB 3 e-book with one file per chapter. E-readers may change the font and size." },
   Markdown: { name: "Markdown", note: "Plain text with chapter headings. The typography below does not apply." },

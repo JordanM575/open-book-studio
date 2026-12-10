@@ -3,6 +3,7 @@ import type { LibraryInfo } from "@ai-book-studio/core/ipc";
 import type { DriftEntry, DriftReport } from "@ai-book-studio/core/sync/types";
 import { must } from "./lib/utils";
 import { useTheme } from "./hooks/use-theme";
+import { useLibraryArchive } from "./hooks/use-library-archive";
 import { LibraryView } from "./views/LibraryView";
 import { WorkspaceView, type ChapterRequest, type ConversationRequest } from "./views/WorkspaceView";
 import { WelcomeView } from "./views/WelcomeView";
@@ -24,6 +25,7 @@ export default function App() {
 
 function Studio() {
   const [planningNavigation] = useState(() => new PlanningNavigation());
+  const libraryArchive = useLibraryArchive();
   const theme = useTheme();
   const [library, setLibrary] = useState<LibraryInfo | null | undefined>(undefined);
   const [screen, setScreen] = useState<Screen>({ kind: "library" });
@@ -274,6 +276,7 @@ function Studio() {
       ) : (
         <LibraryView
           library={library}
+          archive={libraryArchive}
           theme={theme}
           onOpenBook={(bookId) => setScreen({ kind: "workspace", bookId })}
           onChooseLibrary={chooseLibrary}
