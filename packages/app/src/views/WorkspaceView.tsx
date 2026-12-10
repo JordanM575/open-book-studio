@@ -1985,6 +1985,7 @@ export function WorkspaceView({
             className="chat-sheet"
             bookId={bookId}
             chapterId={selectedId}
+            chapters={detail?.chapters ?? []}
             openThreadId={chatThreadId}
             onClose={() => setChatOpen(false)}
             onBeforeSend={async () => {

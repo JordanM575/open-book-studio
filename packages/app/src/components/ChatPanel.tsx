@@ -60,6 +60,7 @@ import {
 } from "./PlanProgress";
 import {
   approvalLabel,
+  approvalTarget,
   keptNote,
   toChatMessage,
   toolDetailText,
@@ -68,12 +69,15 @@ import {
   usageNote,
   waitWords,
   type Approval,
+  type ApprovalChapter,
   type Message
 } from "../lib/chat-view";
 
 interface Props {
   bookId: string;
   chapterId: string | null;
+  /** The loaded book's chapters, so an approval can name the chapter it will change. */
+  chapters?: ReadonlyArray<ApprovalChapter> | undefined;
   /** Open this conversation instead of the newest, as a window reopened after a background turn does. */
   openThreadId?: string | null | undefined;
   onClose: () => void;
@@ -174,6 +178,7 @@ function ToolDot({ status }: { status: ReturnType<typeof toolStatus> }) {
 export function ChatPanel({
   bookId,
   chapterId,
+  chapters,
   openThreadId,
   onClose,
   onBeforeSend,
@@ -1742,42 +1747,48 @@ export function ChatPanel({
                         ) : null}
                         {/* With the tool steps and before the reply: the turn reads in the order it
                             happened, and the answered card never trails the words that came after it. */}
-                        {message.approvals?.map((approval) => (
-                          <Confirmation
-                            key={approval.id}
-                            state={approval.status}
-                            tabIndex={-1}
-                            className="my-2"
-                            data-testid="agent-approval"
-                          >
-                            <ConfirmationTitle
-                              description={
-                                approval.status === "pending"
-                                  ? "The agent will wait for your answer before changing anything."
-                                  : APPROVAL_STATUS[approval.status]
-                              }
+                        {message.approvals?.map((approval) => {
+                          const target = approval.status === "pending" ? approvalTarget(approval, chapters) : null;
+                          const wait =
+                            approval.status === "pending"
+                              ? "The agent will wait for your answer before changing anything."
+                              : APPROVAL_STATUS[approval.status];
+                          return (
+                            <Confirmation
+                              key={approval.id}
+                              state={approval.status}
+                              tabIndex={-1}
+                              className="my-2"
+                              data-testid="agent-approval"
                             >
-                              {approvalLabel(approval.name)}
-                            </ConfirmationTitle>
-                            <ConfirmationRequest>
-                              <ConfirmationActions>
-                                <ConfirmationAction
-                                  onClick={(event) => void approve(message, approval, true, event.currentTarget)}
-                                  data-testid="agent-approve"
-                                >
-                                  Allow
-                                </ConfirmationAction>
-                                <ConfirmationAction
-                                  variant="outline"
-                                  onClick={(event) => void approve(message, approval, false, event.currentTarget)}
-                                  data-testid="agent-deny"
-                                >
-                                  Deny
-                                </ConfirmationAction>
-                              </ConfirmationActions>
-                            </ConfirmationRequest>
-                          </Confirmation>
-                        ))}
+                              <ConfirmationTitle
+                                description={target ? `${target.text}. ${wait}` : wait}
+                                {...(target ? { descriptionId: target.id } : {})}
+                              >
+                                {approvalLabel(approval.name)}
+                              </ConfirmationTitle>
+                              <ConfirmationRequest>
+                                <ConfirmationActions>
+                                  <ConfirmationAction
+                                    aria-describedby={target?.id}
+                                    onClick={(event) => void approve(message, approval, true, event.currentTarget)}
+                                    data-testid="agent-approve"
+                                  >
+                                    Allow
+                                  </ConfirmationAction>
+                                  <ConfirmationAction
+                                    aria-describedby={target?.id}
+                                    variant="outline"
+                                    onClick={(event) => void approve(message, approval, false, event.currentTarget)}
+                                    data-testid="agent-deny"
+                                  >
+                                    Deny
+                                  </ConfirmationAction>
+                                </ConfirmationActions>
+                              </ConfirmationRequest>
+                            </Confirmation>
+                          );
+                        })}
                         {message.text ? (
                           <p className="whitespace-pre-wrap text-(length:--text-body-size) leading-[var(--text-body-leading)]">
                             {message.text}

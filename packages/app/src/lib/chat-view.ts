@@ -26,6 +26,53 @@ export interface Approval {
   status: "pending" | "approved" | "denied" | "expired";
 }
 
+/** The chapter identity the approval card may name, as the workspace already holds it. */
+export interface ApprovalChapter {
+  id: string;
+  title: string;
+  order: number;
+  isPrologue?: boolean | undefined;
+}
+
+/**
+ * The visible target of a destructive approval, when its input and the loaded book name one.
+ * The sentence is authored text only: the internal chapter id never reaches the card. Returns
+ * null for approvals that do not address a loaded chapter, so the card keeps its generic form.
+ *
+ * The number is the chapter's visible position in the loaded, order-sorted list (the same number
+ * the chapter rail shows), not the stored `order`: deleting a chapter leaves gaps in `order`, so
+ * the stored value can disagree with what the author sees. A prologue is named by its rail label.
+ */
+export function approvalTarget(
+  approval: Approval,
+  chapters: ReadonlyArray<ApprovalChapter> | undefined
+): { id: string; text: string } | null {
+  if (!chapters || chapters.length === 0 || !approval.input || typeof approval.input !== "object") {
+    return null;
+  }
+  const input = approval.input as Record<string, unknown>;
+  const ids = [
+    input.chapterId,
+    input.targetChapterId,
+    input.toChapterId,
+    input.firstChapterId,
+    input.secondChapterId
+  ].filter(
+    (value): value is string => typeof value === "string" && value.length > 0
+  );
+  if (ids.length === 0) return null;
+  const targets = chapters.filter((chapter) => ids.includes(chapter.id));
+  if (targets.length === 0) return null;
+  const text = targets
+    .map((chapter) => {
+      const position = chapters.findIndex((candidate) => candidate.id === chapter.id) + 1;
+      const label = chapter.isPrologue ? "Prologue" : `Chapter ${position}`;
+      return `${label}: "${chapter.title.trim()}"`;
+    })
+    .join(" and ");
+  return { id: `approval-target-${approval.id}`, text };
+}
+
 export interface TurnUsage {
   inputTokens: number;
   outputTokens: number;
