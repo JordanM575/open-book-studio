@@ -8,14 +8,39 @@ import type { Chapter } from "@ai-book-studio/core/schema";
 let testing!: typeof import("@testing-library/react/pure");
 let WorkspaceView!: typeof import("@ai-book-studio/app/views/WorkspaceView").WorkspaceView;
 
+// The product closes the compact drawer when the 700 px breakpoint is crossed. Happy DOM has no
+// layout, so the test owns that media signal and can flip it for the resize case.
+let mediaMatches = false;
+const mediaListeners = new Set<() => void>();
+let originalMatchMedia: typeof window.matchMedia;
+
 beforeAll(async () => {
   testing = await mountDom();
   ({ WorkspaceView } = await import("@ai-book-studio/app/views/WorkspaceView"));
+  originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) => {
+    if (!query.includes("min-width: 700px")) return originalMatchMedia.call(window, query);
+    return {
+      get matches() { return mediaMatches; },
+      media: query,
+      onchange: null,
+      addEventListener: (_type: string, listener: () => void) => { mediaListeners.add(listener); },
+      removeEventListener: (_type: string, listener: () => void) => { mediaListeners.delete(listener); },
+      addListener: (listener: () => void) => { mediaListeners.add(listener); },
+      removeListener: (listener: () => void) => { mediaListeners.delete(listener); },
+      dispatchEvent: () => true
+    } as unknown as MediaQueryList;
+  }) as typeof window.matchMedia;
 });
 afterAll(async () => {
+  window.matchMedia = originalMatchMedia;
   await unmountDom();
 });
-afterEach(() => testing.cleanup());
+afterEach(() => {
+  mediaMatches = false;
+  mediaListeners.clear();
+  testing.cleanup();
+});
 
 /**
  * The compact chapter drawer is a modal surface below 700 CSS px. Its synthetic bridge answers
@@ -105,21 +130,39 @@ function openDrawer(view: ReturnType<typeof renderWorkspace>): HTMLElement {
   return view.getByRole("dialog", { name: "Chapters" });
 }
 
-function focusableControls(overlay: HTMLElement): HTMLElement[] {
-  return Array.from(overlay.querySelectorAll<HTMLElement>(
-    "a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]"
-  )).filter((element) => element.tabIndex >= 0 && element.getAttribute("aria-hidden") !== "true");
+const TABBABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]"
+].join(",");
+
+/** The document's own tab order, including everything behind the drawer. */
+function documentTabbables(): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).filter((element) => {
+    if (element.tabIndex < 0 || element.getAttribute("aria-hidden") === "true" || element.hidden) return false;
+    const check = (element as HTMLElement & { checkVisibility?: () => boolean }).checkVisibility;
+    return typeof check !== "function" || check.call(element) !== false;
+  });
 }
 
-/** Dispatch the Tab the browser receives, and move focus the way native Tab would inside the rail. */
-function pressTab(overlay: HTMLElement, shiftKey: boolean): void {
+/**
+ * Dispatch the Tab the browser receives and, only when the app did not prevent it, move focus the
+ * way native Tab would through the whole document. If the drawer's trap is removed, focus therefore
+ * walks out to the background controls and the containment assertions fail.
+ */
+function pressTab(shiftKey: boolean): void {
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
   (active ?? document.body).dispatchEvent(event);
   if (event.defaultPrevented) return;
-  const controls = focusableControls(overlay);
+  const controls = documentTabbables();
   const index = active ? controls.indexOf(active) : -1;
-  controls[index + (shiftKey ? -1 : 1)]?.focus();
+  const next = shiftKey ? controls[index - 1] : controls[index + 1];
+  if (next) next.focus();
+  else active?.blur();
 }
 
 function expectInside(overlay: HTMLElement): void {
@@ -156,6 +199,22 @@ describe("compact chapter drawer focus", () => {
     expect(rail?.contains(document.activeElement)).toBe(true);
   });
 
+  test("the backdrop is not a tab stop", async () => {
+    studio();
+    const view = renderWorkspace();
+    await openBook(view);
+
+    const overlay = openDrawer(view);
+    const backdrop = overlay.querySelector<HTMLElement>("button[aria-label='Close chapters']");
+    expect(backdrop).toBeTruthy();
+    expect(backdrop?.tabIndex).toBe(-1);
+    for (let index = 0; index < 16; index += 1) {
+      pressTab(false);
+      expect(document.activeElement).not.toBe(backdrop);
+      expectInside(overlay);
+    }
+  });
+
   test("forward Tab never leaves the overlay", async () => {
     studio();
     const view = renderWorkspace();
@@ -163,7 +222,7 @@ describe("compact chapter drawer focus", () => {
 
     const overlay = openDrawer(view);
     for (let index = 0; index < 16; index += 1) {
-      pressTab(overlay, false);
+      pressTab(false);
       expectInside(overlay);
     }
   });
@@ -175,9 +234,69 @@ describe("compact chapter drawer focus", () => {
 
     const overlay = openDrawer(view);
     for (let index = 0; index < 12; index += 1) {
-      pressTab(overlay, true);
+      pressTab(true);
       expectInside(overlay);
     }
+  });
+
+  test("Escape in a confirmation on top owns the key and leaves the drawer open", async () => {
+    studio();
+    const view = renderWorkspace();
+    await openBook(view);
+
+    openDrawer(view);
+    const confirmation = document.createElement("div");
+    confirmation.setAttribute("role", "dialog");
+    confirmation.setAttribute("aria-label", "Delete this chapter?");
+    const confirmButton = document.createElement("button");
+    confirmButton.textContent = "Delete";
+    confirmation.append(confirmButton);
+    confirmation.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      confirmation.remove();
+    });
+    document.body.append(confirmation);
+    confirmButton.focus();
+
+    testing.fireEvent.keyDown(confirmButton, { key: "Escape" });
+    await testing.act(async () => {});
+
+    expect(confirmation.isConnected).toBe(false);
+    expect(view.queryByRole("dialog", { name: "Chapters" })).toBeTruthy();
+    confirmation.remove();
+  });
+
+  test("crossing to the wide breakpoint closes the drawer and releases the keyboard", async () => {
+    studio();
+    const view = renderWorkspace();
+    await openBook(view);
+
+    openDrawer(view);
+    mediaMatches = true;
+    await testing.act(async () => {
+      for (const listener of [...mediaListeners]) listener();
+    });
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull());
+
+    const before = document.activeElement;
+    pressTab(false);
+    expect(document.activeElement).not.toBe(before);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  test("the advertised move shortcut still runs with the compact drawer open", async () => {
+    const mocks = studio();
+    const view = renderWorkspace();
+    await openBook(view);
+
+    openDrawer(view);
+    testing.fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "ArrowUp",
+      ctrlKey: true,
+      altKey: true
+    });
+    await testing.waitFor(() => expect(mocks.reorder).toHaveBeenCalled());
   });
 
   test("Escape closes the drawer and returns focus to Chapters", async () => {

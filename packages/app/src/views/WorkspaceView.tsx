@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, type LucideIcon } from "lucide-react";
 import type {
   BookDetail,
@@ -112,10 +112,22 @@ const FOCUSABLE_SELECTOR = [
   "[tabindex]"
 ].join(",");
 
+/** True when the element is actually painted, so a breakpoint-hidden copy never traps the keyboard. */
+function isRendered(element: HTMLElement): boolean {
+  if (element.hidden) return false;
+  const check = (element as HTMLElement & { checkVisibility?: (options?: { checkVisibilityCSS?: boolean }) => boolean }).checkVisibility;
+  if (typeof check !== "function") return true;
+  try {
+    return check.call(element, { checkVisibilityCSS: true });
+  } catch {
+    return true;
+  }
+}
+
 /** Native tab stops inside one container, in DOM order; nothing outside it is considered. */
 function focusableControls(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (element) => element.tabIndex >= 0 && element.getAttribute("aria-hidden") !== "true"
+    (element) => element.tabIndex >= 0 && element.getAttribute("aria-hidden") !== "true" && isRendered(element)
   );
 }
 
@@ -410,8 +422,8 @@ export function WorkspaceView({
     setSettingsOpen(true);
   }, []);
 
-  const openRail = useCallback(() => {
-    railLauncher.current = document.querySelector<HTMLElement>('[data-testid="mobile-chapters"]');
+  const openRail = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
+    railLauncher.current = event.currentTarget;
     setRailOpen(true);
   }, []);
 
@@ -924,13 +936,28 @@ export function WorkspaceView({
       if (!selected || busy) return;
       if (!(event.metaKey || event.ctrlKey) || !event.altKey) return;
       if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-      if (document.querySelector('[role="dialog"]')) return;
+      // The compact chapter drawer is not a blocking dialog for the rail's own advertised shortcut;
+      // a confirmation or any other dialog on top is.
+      if (document.querySelector('[role="dialog"]:not([data-compact-rail="true"])')) return;
       event.preventDefault();
       void moveChapter(selected, event.key === "ArrowUp" ? "up" : "down");
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selected, busy, moveChapter]);
+
+  // The compact chapter drawer closes if the viewport crosses back to the wide rail, so a hidden
+  // copy can never keep the dialog role or the trap.
+  useEffect(() => {
+    if (!railOpen) return;
+    const media = window.matchMedia?.("(min-width: 700px)");
+    if (!media) return;
+    const leaveCompact = (): void => {
+      if (media.matches) setRailOpen(false);
+    };
+    media.addEventListener?.("change", leaveCompact);
+    return () => media.removeEventListener?.("change", leaveCompact);
+  }, [railOpen]);
 
   // The compact chapter drawer is a modal surface: focus enters it, native Tab and Shift+Tab wrap
   // inside it, and every close path returns focus to the launcher that opened it.
@@ -941,9 +968,12 @@ export function WorkspaceView({
     const launcher = railLauncher.current;
     overlay.querySelector<HTMLElement>('[data-testid="chapter-rail"] button[aria-label="Close chapters"]')?.focus();
     const onKeyDown = (event: KeyboardEvent): void => {
+      // A confirmation or other dialog on top owns the keyboard until it closes: its events do not
+      // target this overlay, and it may already have handled Escape and dropped focus to the body.
+      if (event.defaultPrevented) return;
+      if (!(event.target instanceof Node) || !overlay.contains(event.target)) return;
+      if (!isRendered(overlay)) return;
       const active = document.activeElement;
-      // A confirmation or other dialog on top owns the keyboard until it closes.
-      if (active && active !== document.body && !overlay.contains(active)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setRailOpen(false);
@@ -969,7 +999,9 @@ export function WorkspaceView({
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      if (launcher?.isConnected) launcher.focus();
+      // Crossing to the wide rail hides the launcher; focusing a hidden control would be a no-op
+      // that strands the caret, so restore focus only while the launcher is still painted.
+      if (launcher?.isConnected && isRendered(launcher)) launcher.focus();
     };
   }, [railOpen]);
 
@@ -1892,10 +1924,12 @@ export function WorkspaceView({
             role="dialog"
             aria-modal="true"
             aria-label="Chapters"
+            data-compact-rail="true"
             className="fixed inset-0 z-30 flex min-[700px]:hidden"
           >
             <button
               type="button"
+              tabIndex={-1}
               className="absolute inset-0 bg-black/25 backdrop-blur-[2px]"
               aria-label="Close chapters"
               onClick={() => setRailOpen(false)}
@@ -2471,7 +2505,7 @@ function MobileTab({
 }: {
   icon: LucideIcon;
   label: string;
-  onClick: () => void;
+  onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   active?: boolean;
   testid?: string;
 }) {
