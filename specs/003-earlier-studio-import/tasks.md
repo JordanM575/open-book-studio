@@ -37,7 +37,22 @@ Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is
 - [ ] T023 Mark the old cover page as the book cover including include-in-export — blocked on D-181 [FR-023].
 - [ ] T024 Report a referenced-but-absent or unreadable picture and keep the book without dropping it [FR-024]. **Partial:** the test "missing and unreadable pictures warn and keep the book" proves only that the book survives zero pictures; it does not keep the page. Preserving a page with no picture is deferred work under [D-181], which needs a page model, so FR-024 stays Partial/Blocked. The flat-record subset in T020 is complete.
 - [ ] T024a Preserve the page that referenced a missing or unreadable picture as an explicit no-image page, without dropping the book — blocked on [D-181] [FR-024].
-- [ ] T025 Store an old conversation as a read-only archive in the book folder; never replay it as agent history [FR-025]. **Note:** discovery in `parseLegacyExport` (`packages/core/src/legacy.ts`), archive write with export-conversation fingerprint and pre-T025 fallback recognition plus report lines in `apps/desktop/src/main/legacy-import.ts`, covered in `packages/core/tests/legacy.test.ts`, `apps/desktop/tests/legacy-import.test.ts` and `apps/desktop/tests/legacy-import-archive-fault.test.ts`. Cohort gap: books imported before this change are recognised on re-run via primary or fallback and gain no archive (FR-030's no-rewrite rule takes precedence); an export whose conversation was removed or changed re-imports as a new book. The renderer warnings display remains the named follow-up; T025 stays unchecked pending integrated acceptance.
+- [ ] T025 Store an old conversation as a read-only archive in the book folder; never replay it as agent history [FR-025]. **Note:** discovery in `parseLegacyExport` (`packages/core/src/legacy.ts`), archive write with export-conversation fingerprint and pre-T025 fallback recognition plus report lines in `apps/desktop/src/main/legacy-import.ts`, covered in `packages/core/tests/legacy.test.ts`, `apps/desktop/tests/legacy-import.test.ts` and `apps/desktop/tests/legacy-import-archive-fault.test.ts`. Cohort gap: books imported before this change are recognised on re-run via primary or fallback and gain no archive (FR-030's no-rewrite rule takes precedence); an export whose conversation was removed or changed re-imports as a new book.
+
+  The 2026-12-07 unpackaged Linux Electron baseline used a synthetic backup and a private profile.
+  It tested `f279fe9cd3b902ea52883bbc55f44d3ed2f5e431`, which differs from the pinned base
+  `c15f0b7a53e1bbb362d40bd04babd80137ef5e5e` only in `CHANGELOG.md` and this task file. The
+  **Import backup** handler received a scripted picker reply and wrote the exact parsed conversation
+  to the provenance envelope at `books/<bookId>/legacy/conversation.json`. A follow-up on the
+  unchanged runtime inputs captured the Writing agent transcript before opening the **Conversation
+  history** dialog by keyboard, both before quit and after restart. The archive marker was absent
+  from both surfaces on each visit and the dialog listed zero conversations. Recognised re-import
+  preserved the archive, manuscript and `.studio/migrations.json` bytes.
+
+  The accessible Library success result omitted the archive warning returned by the import handler.
+  T025 stays unchecked until the result shows that warning and is scoped to the initiating destination
+  library visit. General report persistence, itemised reporting and report history remain under
+  T032, T036 and T037.
 - [x] T026 Refuse to import checkpoints, undo records, tour progress, storage relief markers and provider keys, and name each category in the report as not imported [FR-026]. **Evidence:** `packages/core/src/legacy.ts` `unsupportedLegacyData` and `packages/core/tests/legacy-unsupported.test.ts`; test "names unsupported old data and never adopts the old model" in `apps/desktop/tests/legacy-import.test.ts`. Categories present in the source are named in plain words in `LegacyImportReport.notImported`; none is written to the book.
 - [x] T027 Report the old model id without adopting it or calling it [FR-027]. **Evidence:** `LegacyImportReport.oldModelId`; the same desktop test asserts the imported book's `defaultModelId`, `defaultProvider` and `defaultConnectionId` stay null and the serialized book holds neither the old model id nor a provider-key value.
 
@@ -61,6 +76,8 @@ Status is reconciled against public `main` at `9a34210d` on 2026-11-29. A box is
 ## Phase 6 — Verification and acceptance
 
 - [ ] T039 Add synthetic fixtures for a hostile title, a `---` chapter line, duplicate ids, a damaged book, a missing picture and an oversized file; assert no library write on refusal.
+  **Partial evidence (duplicate scene IDs).** The test "keeps interleaved duplicate scene ids in source order and recognises an exact repeat" uses marked JSON text and a temporary library. It checks all three chapter directory entries, generated IDs and order in YAML, literal bodies through the final LF, and matching IDs in library reading order (FR-013, FR-014). Re-importing the same text recognises the exact destination book with zero imports. All non-directory paths, file bytes and symlink targets under the library root, including `.studio`, match before and after the repeat (SC-002).
+  The sealed Linux replays in wave 156 (`legacy-chapter-id.sha256` and `t039-interleaved-built/evidence.sha256`) used synthetic backups, the unpackaged Electron build and scripted picker replies through the production IPC handler. The interleaved replay checked literal bodies with their final LF, visible order, and repeat recognition. The destination inventory matched through normal quit. Replay source `34adfe27` and base `c15f0b7a` have identical production files. Native picker, packaged platform, connected provider and author qualification remain pending. T039 and T019 remain open, and D-180 remains Proposed.
 - [ ] T040 Add fault-injection tests at the staging and publish boundaries: cancellation, full library, read-only library and a mid-run kill; assert zero partial books visible and no leftover staging folder.
 - [ ] T041 Extend the hidden desktop smoke run with a synthetic export: picker → preflight → selection → confirmed import → report → removal, reading the result from disk. No real backup or author library.
 - [ ] T042 Record exact-head results for `bun run verify` and `bun run coverage`, naming pass/fail/skip and any budget failure honestly. Do not mark a gate green from a partial run or an earlier head.
@@ -96,7 +113,7 @@ Statuses: **Done** = behaviour and named test on current main; **Partial** = som
 | FR-022 | T022 | Blocked | Anchors need D-181 and chapter id rebinding. |
 | FR-023 | T023 | Blocked | Cover flag and include-in-export need D-181. |
 | FR-024 | T020/T024/T024a | Partial — blocked on D-181 | Flat image records and warnings land; book kept, page preservation open. |
-| FR-025 | T025 | Partial | Archive write, fingerprint fallback and report lines implemented with tests; T025 unchecked pending integrated acceptance. |
+| FR-025 | T025 | Partial | Source tests cover the archive write, fingerprint fallback and report lines. The synthetic Linux run used a scripted picker reply and verified the exact archive, empty Conversation history before quit and after restart, and byte preservation on recognised re-import. The accessible result omitted the handler's archive warning. T025 remains open for warning display scoped to the destination library visit. |
 | FR-026 | T026 | Done | Unsupported categories present in the source named as not imported. `notImported` also carries T025's unmatched-conversation line. |
 | FR-027 | T027 | Done | Old model id reported, never adopted or called. |
 | FR-028 | T006 | Partial | Source is read-only in code; no before/after assertion. |
