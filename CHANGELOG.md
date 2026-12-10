@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Reading speed pointer target
+- Make the native Reading speed slider in Ambient actions 24 CSS pixels tall in desktop layouts. The compact and touch layouts use a 44 CSS pixel target. The built UI audit checks both sizes.
+- Wait for the native slider in Read-aloud options during the built UI audit and report missing, unusable, and undersized pointer targets.
+- Sample the centered minimum Reading speed target at 1 CSS pixel intervals in the built UI audit to catch obstructions between the previous center and corner probes.
 ### Compact workspace keyboard focus
 - Show the full keyboard focus outline on compact workspace More items, including Export Word document, Export Markdown and Format book (002 FR-070, 035 T017).
 
