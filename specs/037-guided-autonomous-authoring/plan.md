@@ -96,6 +96,34 @@ Only actual host integration and exact-candidate tests qualify execution; unmoun
 partial evidence. The complete synthetic journey must generate through the real pipeline into
 verified saved text, including independent overlapping transports, revisions, questions and restart.
 
+### Desktop workflow authority boundary (T018 partial)
+
+The accepted T018 authority boundary is documented in the spec and in D-214. It is a documentation
+hold, not a host-permission implementation: no producer, storage location, path, writer, executable
+helper, IPC route, launcher branch, renderer surface, acknowledgement, test bypass or host-resume
+contract is added, and no scheduler, provider call, publication or execution is authorized. The
+schema-1 descriptor and its pure codec remain the only present host-permission format surface.
+
+Implementation order for any future reader:
+
+1. Accept the host identity anchor and installation/profile binding, including the platform and the
+   legitimate update, profile-reopen, transplant, same-installation rollback and forced-death
+   controls.
+2. Accept the durable Library platform-qualified physical-root registration, the alias/replacement
+   policy and the scoped main-host workflow selection that supplies the book/run.
+3. Accept the persistent permission generation, author-agreement/policy digest and exact-byte
+   custody, including commit acknowledgement and rollback/fencing evidence.
+4. Specify the caller capture/recheck matrix and the qualified clock before any descriptor read.
+5. Only then mount an observer at an explicit main-owned location outside the Library, including
+   aliases, with bounded nonblocking refusal, the bounded identity read,
+   inventory-preserving no-repair/no-write custody and the exact-source built acceptance described
+   in the spec. Ordinary Library open and writing never depend on host authority, and a refusal is
+   local and fail-closed.
+
+T018 and T022 stay unchecked until the remaining wire schemas, checked writers, host storage, real
+streaming and independent review exist. This subsection records the boundary and its prerequisites;
+it does not claim that the product reads a descriptor or resumes a workflow.
+
 ## Verification approach
 
 ### W10 pure-core implementation slice (2026-11-07)

@@ -797,6 +797,19 @@ A copied descriptor is not execution permission. Decoding one does not grant it.
 `packages/core/src/authoring/host-permission.ts`. It performs no I/O, reads no clock, and writes no
 file. No writer, path, or host resume is specified here.
 
+### Boundary and hold
+
+This section specifies a format, not an authority path. No host-permission producer, storage
+location, path, writer, executable helper, launcher branch, IPC route, renderer surface,
+acknowledgement, test bypass or host-resume implementation is specified here or by the accepted
+Spec 037 desktop workflow authority boundary. A future Electron
+main host must separately accept and evidence installation/profile identity, the selected Library's
+physical-root registration, the scoped book/run selection, the persistent permission generation,
+the exact-byte custody and the caller capture/recheck matrix before any descriptor read. Until those
+decisions exist, no trusted expected host facts exist and a caller refuses locally. Ordinary Library
+open and writing are never gated by host authority. A descriptor, a successful decode or a matched
+observation supplies no scheduling decision, admission token, provider call or publication.
+
 ### Record
 
 The descriptor is a closed object. Extra keys are refused, including inside `owner`. There is no

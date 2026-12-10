@@ -1173,6 +1173,57 @@ settings entry or library file can set it. The named file goes through the uncha
 and importer. Capture runs inherit the shell environment with `STUDIO_TEST=1`, so a set variable
 is honored there too, under the same gate.
 
+### D-214 · Desktop workflow host authority is a fail-closed boundary, not an implementation
+
+Accepted December 10 under the 2026-11-07 delivery authority, after two consecutive Goldfish
+design-review rounds with no blockers or majors (R3 0/0/1/2; R4 0/0/0/0). The reviewed design has
+SHA-256 `e479c3a33b4fdc94577ad6e5d656dd6e24109894f92de1db4d806937ef995f93`.
+
+The accepted T018 boundary is documentation-only. It adds no wire key, producer, storage location,
+path, writer, executable helper, IPC route, launcher branch, renderer surface, acknowledgement,
+test bypass or host-resume contract, and it authorizes no scheduler, provider call, publication or
+execution. The schema-1 host-permission descriptor and its pure codec are unchanged. This entry
+records prerequisites, not their satisfaction, and claims no existing decision record as their
+substitute at the pin.
+
+Before any future descriptor read or workflow start, all of the following must be separately
+accepted and evidenced:
+
+- installation and selected-profile identity, anchored by a local source that cannot be replayed by
+  copying the profile or Library; ordinary saved path, provider vault and device ID are not that
+  source. The descriptor's opaque `hostId` is compared with the host-local registration. A profile
+  copy, transplant or same-installation rollback yields no trusted host, and the caller refuses
+  before decode rather than relying on a descriptor error code;
+- the selected live Library's durable, platform-qualified physical-root registration and monotonic
+  process-local visit, with aliases, same-path replacement, nested roots and absent registration
+  refused, plus an explicit scoped main-host book/run selection. Archive IDs, renderer arguments
+  and descriptor fields do not establish selection;
+- the approved policy digest, persistent permission generation, exact committed descriptor-byte
+  digest, qualified clock and author-agreement/admission ownership. A match supplies no scheduling
+  decision, admission token or execution authority;
+- a reviewed durable fence and custody model for an explicit main-owned location outside the
+  Library, including aliases: anchored directory/regular-file handles, owner/private ACLs,
+  hard-link and parent/leaf link or Windows reparse exclusions, replacement resistance, bounded
+  nonblocking refusal, bounded nonblocking 4,096-byte identity read, exact raw digest verification,
+  refusal of unsupported platforms before file reading and preservation of all existing bytes and
+  artifact inventory on refusal, with no repair, chmod, migration, probe lock, scavenging or
+  fallback write. Restored
+  unexpired bytes cannot establish same-host restart permission until that fence exists, including
+  when a failed revoke left old bytes and their exact pin unchanged. Expiry is recognized at
+  equality, and a prepared or uncertain attempt or publication is never inferred safe to replay.
+
+The caller captures the Library instance, physical registration, book/run, visit and
+withdrawal/quit generation before an await and rechecks them for both success and refusal; an
+A→B→A selection, concurrent open/import, changed run or quit refuses. Workflow attribution stays
+internal, and identifiers, paths and raw bytes are not exported to the renderer by default.
+
+Missing authority, revocation uncertainty, an unsupported clock or unavailable custody refuse
+locally before any descriptor read. Ordinary Library open and writing are never gated by host
+authority. Book and archive copies never carry host grant state. T018 stays open for the remaining
+wire schemas, checked writers, host storage, real streaming and independent review. T022 stays open
+for host permission storage, durable finite admission/reservations, unknown-charge handling and
+adapter qualification. This entry claims no producer, reader or host-resume behavior at the pin.
+
 ## Resolved browser decisions
 
 ### D-104 · OpenRouter OAuth redirect on desktop and web

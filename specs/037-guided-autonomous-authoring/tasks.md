@@ -90,6 +90,15 @@ with an explicit 037 exception. Earlier open/Proposed phrasing above is the hist
   invoking getters and preserves canonical bytes for valid owners. A copied descriptor conveys no
   execution permission. Shared thread semantics and migration, checked writers, host-permission
   storage, real streaming and independent review remain. T018 stays open.
+  **Partial (authority boundary, 2026-12-10):** the accepted desktop workflow authority boundary is
+  recorded in the spec, plan and D-214. It adds no producer, storage location, path, writer,
+  executable helper, IPC route, launcher branch, renderer surface, acknowledgement, test bypass or
+  host-resume contract and authorizes no scheduler, provider call, publication or execution. A
+  future reader requires separately accepted host
+  identity/profile binding, durable Library physical-root registration and scoped selection,
+  persistent permission generation, exact-byte custody and a caller capture/recheck matrix before
+  any descriptor read. Ordinary Library open and writing are never gated. T018 stays open for the
+  remaining wire schemas, checked writers, host storage, real streaming and independent review.
 - [ ] T019 Implement checked/lossless shared threads, explicit migration, recoverable deletion and all callers.
   **Partial (2026-11-08):** v1 conversation storage now writes through the Library's per-book queue and
   journal-aware checked raw-hash commit, verifies readback, keeps stale intended documents as
@@ -114,6 +123,9 @@ with an explicit 037 exception. Earlier open/Proposed phrasing above is the hist
   - Pure portion only: finite reservation/accounting decisions, injected clock/account facts, strict
     qualified-maximum versus bounded-operation cost modes, and generation changes preserving budget
     history. Host permission, durable storage and adapter qualification remain required.
+  - The accepted T018 authority boundary and its prerequisites are recorded in the spec, plan and
+    D-214. The boundary adds no producer, path, writer or host-resume contract; T022 still owns the
+    host storage, durable finite admission/reservations and adapter evidence.
 - [ ] T023 Implement immutable artifact/context and checked run/task/attempt/effect/question storage.
   **Partial (2026-11-08):** `LibraryService.workflowRecords` now owns the T023 storage slice. Checked
   `run`, `task`, `attempt`, `effect` and `question` records commit canonical schema-1 bytes with the

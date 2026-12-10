@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Spec 037 workflow authority boundary (T018 partial)
+- Record the accepted desktop host-permission authority boundary and its fail-closed prerequisites in the Spec 037 spec, plan and tasks, the schema-1 host-permission section of `docs/FORMAT.md` and a new decision record (D-214). No wire key, producer, storage location, path, writer, executable helper, IPC route, launcher branch, renderer surface, acknowledgement, test bypass or host-resume implementation is added; ordinary Library open and writing are never gated. T018 and T022 stay open.
 ### Saved continuation check-in Enter
 - Submit the workspace continuation check-in through one native form, so Enter in the campaign identity field performs the same explicit saved-record read as Load check-in. The existing trimmed-input and busy guards, loading status focus, refusal copy and loaded results are unchanged.
 ### Compact chapter drawer focus
