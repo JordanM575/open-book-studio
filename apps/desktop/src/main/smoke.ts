@@ -30,6 +30,14 @@ interface Check {
   skipped?: true;
 }
 
+/** Thrown when a check cannot run on this machine, so it is reported as skipped instead of passed. */
+class SmokeSkip extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "SmokeSkip";
+  }
+}
+
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -158,6 +166,11 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       checks.push({ name, ok: true, ...(detail ? { detail } : {}) });
       console.log(`[smoke] ok    ${name}${detail ? ` — ${detail}` : ""}`);
     } catch (error) {
+      if (error instanceof SmokeSkip) {
+        checks.push({ name, ok: true, skipped: true, detail: error.message });
+        console.log(`[smoke] skip  ${name} — ${error.message}`);
+        return;
+      }
       const detail = error instanceof Error ? error.message : String(error);
       checks.push({ name, ok: false, detail });
       console.error(`[smoke] FAIL  ${name} — ${detail}`);
@@ -2629,7 +2642,9 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       };
       /**
        * Reads the first position of each marker in order, or throws naming the text that was out of
-       * place. The markers are body text, not headings, so a Contents list cannot satisfy them.
+       * place. The preview, Word, EPUB and PDF calls pass body sentences, which a Contents list
+       * (titles and section names, never body text) cannot satisfy. The Markdown call also passes
+       * headings: that export has no Contents list, so its headings and text are the reading order.
        */
       const ordered = (text: string, markers: string[], where: string): void => {
         const positions = markers.map((marker) => text.indexOf(marker));
@@ -2721,10 +2736,16 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         const epubEntries = unzip(await readFile(epub), inflateRawSync);
         const opf = epubEntries.get("EPUB/package.opf")?.toString("utf8") ?? "";
         const spine = [...opf.matchAll(/<itemref idref="([^"]+)"\/>/g)].map((match) => match[1] ?? "");
+        const chapterOne = spine.indexOf("chapter-001");
         const lastChapter = spine.lastIndexOf("chapter-002");
+        if (chapterOne < 0 || lastChapter < 0 || chapterOne >= lastChapter) {
+          throw new Error(`chapter order: ${spine.join(", ")}`);
+        }
         const back = spine.filter((idref) => idref.startsWith("back-"));
-        if (lastChapter < 0 || back.length !== 2) throw new Error(`spine read: ${spine.join(", ")}`);
-        if (spine.indexOf(back[0] ?? "") < lastChapter || spine.indexOf(back[1] ?? "") < spine.indexOf(back[0] ?? "")) {
+        if (back.length !== 2) throw new Error(`back matter count: ${spine.join(", ")}`);
+        const backOne = spine.indexOf(back[0] ?? "");
+        const backTwo = spine.indexOf(back[1] ?? "");
+        if (backOne <= lastChapter || backTwo <= backOne) {
           throw new Error(`back matter is not after the chapters: ${spine.join(", ")}`);
         }
         ordered(
@@ -2739,25 +2760,30 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         ordered(await readFile(markdown, "utf8"), ["## The Door", "## Copyright", "## Acknowledgements", "Thanks to the keepers."], "the Markdown file");
         result.push(markdown.split("/").pop() ?? "markdown");
 
-        // PDF: the printed page text, read with the development machine's poppler tools when present.
+        // PDF: the printed page text, read with poppler's pdftotext. A host without the tool is a
+        // skip, not a pass, and a tool that fails is a failure: either way this check cannot claim
+        // the fourth format without reading the printed PDF.
         const pdf = await exportFromFormat("PDF", "pdf");
         const pdfBytes = await readFile(pdf);
         if (pdfBytes.subarray(0, 5).toString("latin1") !== "%PDF-") throw new Error("the file is not a PDF");
-        const printed = await (async (): Promise<string | null> => {
-          try {
-            const { spawnSync } = await import("node:child_process");
-            const read = spawnSync("pdftotext", ["-layout", pdf, "-"], { encoding: "utf8", timeout: 30_000 });
-            return read.error || read.status !== 0 ? null : read.stdout;
-          } catch {
-            return null;
+        const { spawnSync } = await import("node:child_process");
+        const read = spawnSync("pdftotext", ["-layout", pdf, "-"], { encoding: "utf8", timeout: 30_000 });
+        if (read.error) {
+          const code = (read.error as NodeJS.ErrnoException).code;
+          if (code === "ENOENT") {
+            throw new SmokeSkip(
+              `pdftotext is not installed, so the printed PDF order was not read; the other legs passed (${result.join(" · ")})`
+            );
           }
-        })();
-        if (printed === null) {
-          result.push("PDF text not read (pdftotext absent)");
-        } else {
-          ordered(printed, body, "the printed PDF");
-          result.push("printed PDF");
+          if (code === "ETIMEDOUT") throw new Error("pdftotext timed out after 30s while reading the printed PDF");
+          throw new Error(`pdftotext could not run (${code ?? read.error.message})`);
         }
+        if (read.status !== 0) {
+          const diagnostic = String(read.stderr ?? "").trim();
+          throw new Error(`pdftotext exited ${read.status}${diagnostic ? `: ${diagnostic}` : ""}`);
+        }
+        ordered(read.stdout, body, "the printed PDF");
+        result.push("printed PDF");
       } finally {
         await close();
       }
