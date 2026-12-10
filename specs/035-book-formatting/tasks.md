@@ -278,10 +278,21 @@ manuscripts, credentials, live providers, paid services or devices.
 
 - [x] T013 slice. Render the requested heading and static entries from eligible saved matter.
   Preserve historical Word output on ineligible or disabled inputs and explain the gate in Format.
-- [ ] T017 mounted review. Verify saved on and off settings, the legacy-only preview discrepancy,
+- [x] T017 mounted review. Verify saved on and off settings, the legacy-only preview discrepancy,
   and a held Word export that retains its captured switch and chapter text across two checked saves.
   Verify a fresh attempt uses the newer saved values. Native picker and Replace acceptance and full
   T017 remain open.
+  Closed 2026-12-10: two consecutive independent built reviews qualified **0 Blocker / 0 Major /
+  0 Minor / 0 Nit** at main `e8a7f27c7203e966fec751300c7752e99bfb271e` / tree
+  `3576a846f51211a6dae647e91f3b69bdbd2b086b`: R1 SHA-256 `60fd9aa3…` and R2 SHA-256
+  `dd5bb1eb…`. R2 independently reproduced saved on/off, the legacy-only control, the held export
+  retaining its captured switch and chapter text across two checked saves, the fresh newer-value
+  attempt, picker cancel, Replace cancel and read-only destination failure. Mounted assertions
+  **61/61**, focused **250/0**, `bun run verify` **6,171/0/1** and built smoke **53/53** with 7
+  macOS-only skips. This closes only the mounted Word Contents review slice; full T017 and the
+  native-picker, Replace-acceptance, packaged/publisher, print-measurement, live-provider,
+  physical-device and author gates remain open.
+
 ## Phase 5 — Public format and acceptance record
 
 - [x] **T018** Update `docs/FORMAT.md`, the public decision record and any required ADRs for accepted
