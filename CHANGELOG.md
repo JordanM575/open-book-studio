@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Spec 032 task summary
+- Correct the Spec 032 open-task summary after the T010 and T012 closeouts so it no longer lists T010 as open and records both closeouts.
 ### PDF and EPUB mounted read-back (035 T017, D-209)
 - Record the mounted read-back for PDF and EPUB on GitHub main
   `c15f0b7a53e1bbb362d40bd04babd80137ef5e5e`, tree `8ee9cb8c6c67e7c32e3c83589c25841e3bf76c39`.
