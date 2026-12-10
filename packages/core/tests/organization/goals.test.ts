@@ -1,13 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { bookFilePath, chapterPath, chaptersPath } from "../../src/library/paths";
 import { toLibraryPath, libraryPathFromArchivePath } from "../../src/library/path";
+import { parseOrderFromFileName, serializeChapter } from "../../src/markdown";
 import { GoalService } from "../../src/organization/goals";
 import { SidecarWriteError } from "../../src/planning/checked-sidecar";
 import { countWords } from "../../src/words";
 import { envelope, fixture } from "../planning/fixture";
+import { snapshotLibraryFiles } from "../support/library-snapshot";
 
 describe("checked goals and verified saved progress", () => {
-  test("invalid source UTF-8 is unavailable, while a real replacement character remains countable", async () => {
+  test("invalid source UTF-8 is incomplete with an unreadable chapter, while a real replacement character remains countable", async () => {
     const f = await fixture();
     const chapter = await f.library.createChapter(f.book.id, { title: "Saved", content: "One two �" });
     const path = chapterPath(f.book.id, chapter.path);
@@ -16,8 +18,88 @@ describe("checked goals and verified saved progress", () => {
     expect(await f.goals.progress(f.book.id)).toMatchObject({ status: "complete", savedWords: 3 });
     const invalid = new Uint8Array([...before.bytes, 0x20, 0xff]);
     await f.port.commitFile(path, invalid, { kind: "any" });
-    expect(await f.goals.progress(f.book.id)).toMatchObject({ status: "unavailable", reason: "unreadable" });
+    expect(await f.goals.progress(f.book.id)).toEqual({
+      status: "incomplete", bookId: f.book.id, targetWords: null, unreadableChapters: 1
+    });
     expect((await f.port.readFile(path))?.bytes).toEqual(invalid);
+    expect(f.commits).toHaveLength(0);
+  });
+
+  test("a malformed primary yields incomplete progress without counting replacement text", async () => {
+    const f = await fixture();
+    await f.library.createChapter(f.book.id, { title: "Readable", content: "Two words" });
+    const malformed = await f.library.createChapter(f.book.id, { title: "Malformed", content: "Four words in here" });
+    const path = chapterPath(f.book.id, malformed.path);
+    const before = await f.port.readFile(path);
+    if (!before) throw new Error("Missing source");
+    const invalid = new Uint8Array([...before.bytes, 0x20, 0xff, 0xfe]);
+    await f.port.commitFile(path, invalid, { kind: "any" });
+    const snapshot = await snapshotLibraryFiles(f.port);
+
+    expect(await f.goals.progress(f.book.id)).toEqual({
+      status: "incomplete", bookId: f.book.id, targetWords: null, unreadableChapters: 1
+    });
+    expect((await f.port.readFile(path))?.bytes).toEqual(invalid);
+    expect(await snapshotLibraryFiles(f.port)).toEqual(snapshot);
+    expect(f.commits).toHaveLength(0);
+  });
+
+  test("an all-malformed saved book is incomplete with one unreadable chapter per file", async () => {
+    const f = await fixture();
+    const first = await f.library.createChapter(f.book.id, { title: "First", content: "First words here" });
+    const second = await f.library.createChapter(f.book.id, { title: "Second", content: "Second words here" });
+    for (const chapter of [first, second]) {
+      const path = chapterPath(f.book.id, chapter.path);
+      const before = await f.port.readFile(path);
+      if (!before) throw new Error("Missing source");
+      await f.port.commitFile(path, new Uint8Array([...before.bytes, 0x20, 0xff]), { kind: "any" });
+    }
+    const snapshot = await snapshotLibraryFiles(f.port);
+
+    expect(await f.goals.progress(f.book.id)).toEqual({
+      status: "incomplete", bookId: f.book.id, targetWords: null, unreadableChapters: 2
+    });
+    expect(await snapshotLibraryFiles(f.port)).toEqual(snapshot);
+    expect(f.commits).toHaveLength(0);
+  });
+
+  test("a malformed lower-ranked duplicate keeps the established incomplete state (control)", async () => {
+    const f = await fixture();
+    // The planning fixture reads through readBook; the production GoalHost also maps conflict copies
+    // to invalid-format issues. Reproduce that mapping so this control exercises the production state.
+    f.host.readSavedBook = async (id) => {
+      const detail = await f.library.readBook(id);
+      const copies = await f.library.listConflicts(id);
+      return {
+        ...detail,
+        chapterReadIssues: [
+          ...detail.chapterReadIssues,
+          ...copies.map((copy) => ({
+            fileName: copy.savedAs.split("/").at(-1) ?? copy.savedAs,
+            order: parseOrderFromFileName(copy.savedAs.split("/").at(-1) ?? ""),
+            reason: "invalid-format" as const
+          }))
+        ]
+      };
+    };
+    const primary = await f.library.createChapter(f.book.id, { title: "Primary", content: "Two words" });
+    const meta = {
+      id: primary.id, title: primary.title, order: primary.order,
+      version: primary.version, createdAt: primary.createdAt, updatedAt: primary.updatedAt
+    };
+    const duplicate = new Uint8Array([
+      ...new TextEncoder().encode(serializeChapter({ ...meta, title: "Duplicate" }, "Duplicate body.\n")),
+      0x20, 0xe2, 0x28, 0xa1
+    ]);
+    const duplicatePath = toLibraryPath([...chaptersPath(f.book.id), "0002-duplicate.md"]);
+    await f.port.commitFile(duplicatePath, duplicate, { kind: "absent" });
+    const snapshot = await snapshotLibraryFiles(f.port);
+
+    expect(await f.goals.progress(f.book.id)).toEqual({
+      status: "incomplete", bookId: f.book.id, targetWords: null, unreadableChapters: 1
+    });
+    expect((await f.port.readFile(duplicatePath))?.bytes).toEqual(duplicate);
+    expect(await snapshotLibraryFiles(f.port)).toEqual(snapshot);
     expect(f.commits).toHaveLength(0);
   });
 

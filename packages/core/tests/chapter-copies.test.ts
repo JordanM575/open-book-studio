@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { chapterFileName, compareChapterFileNames, isConflictCopyName, serializeChapter } from "../src/markdown";
+import { LibraryError } from "../src/library/errors";
 import { LibraryService } from "../src/library/service";
 import { chapterPath } from "../src/library/paths";
+import { libraryPathFromArchivePath } from "../src/library/path";
 import { chapterMetaSchema } from "../src/schema";
 import { scanLibrary } from "../src/sync/scan";
 import { detectDrift } from "../src/sync/detector";
 import { InMemoryLibraryPort } from "./support/in-memory-port";
+import { snapshotLibraryFiles } from "./support/library-snapshot";
 
 /**
  * QA D1: which file names are a sync tool's copy, and which file is a chapter's own when several
@@ -126,5 +129,105 @@ describe("copies over the in-memory port", () => {
     expect(report.entries.filter((entry) => entry.kind === "conflict-copy").map((entry) => entry.path)).toEqual([
       `books/${book.id}/chapters/0001-the-door 2.md`
     ]);
+  });
+});
+
+describe("duplicate chapter ids after a saved UTF-8 refusal", () => {
+  const meta = chapterMetaSchema.parse({
+    id: "ch_utf8copy00001",
+    title: "A",
+    order: 1,
+    version: 1,
+    createdAt: "2026-11-04T08:00:00.000Z",
+    updatedAt: "2026-11-04T08:00:00.000Z"
+  });
+
+  function chapterBytes(malformed: boolean, title: string): Uint8Array {
+    const text = serializeChapter({ ...meta, title }, malformed ? "Malformed body.\n" : "Readable body.\n");
+    return malformed
+      ? new Uint8Array([...encoder.encode(text), 0x20, 0xe2, 0x28, 0xa1])
+      : encoder.encode(text);
+  }
+
+  async function duplicateFixture(malformedName: string, readableName: string) {
+    const port = new InMemoryLibraryPort();
+    const service = await LibraryService.open({ storage: port, runtime: port });
+    const book = await service.createBook({ title: "Duplicate UTF-8" });
+    const malformedBytes = chapterBytes(true, malformedName.startsWith("0001") ? "A" : "B");
+    const readableBytes = chapterBytes(false, readableName.startsWith("0001") ? "A" : "B");
+    expect((await port.commitFile(chapterPath(book.id, malformedName), malformedBytes, { kind: "absent" })).status).toBe("written");
+    expect((await port.commitFile(chapterPath(book.id, readableName), readableBytes, { kind: "absent" })).status).toBe("written");
+    return { port, service, book, malformedName, readableName, malformedBytes, readableBytes };
+  }
+
+  test("a malformed higher-ranked file becomes an issue and the readable duplicate is promoted", async () => {
+    const fixture = await duplicateFixture("0001-a.md", "0002-b.md");
+    const before = await snapshotLibraryFiles(fixture.port);
+
+    const detail = await fixture.service.readBook(fixture.book.id);
+
+    expect(detail.chapters.map(({ path, title, content }) => ({ path, title, content }))).toEqual([
+      { path: "0002-b.md", title: "B", content: "Readable body.\n" }
+    ]);
+    expect(detail.chapterReadIssues).toEqual([
+      { fileName: "0001-a.md", order: 1, reason: "invalid-format" }
+    ]);
+    expect(await fixture.service.listConflicts(fixture.book.id)).toEqual([]);
+    expect(await snapshotLibraryFiles(fixture.port)).toEqual(before);
+  });
+
+  test("a malformed lower-ranked duplicate is an issue, not a conflict copy", async () => {
+    const fixture = await duplicateFixture("0002-b.md", "0001-a.md");
+    const before = await snapshotLibraryFiles(fixture.port);
+
+    const detail = await fixture.service.readBook(fixture.book.id);
+
+    expect(detail.chapters.map(({ path, title, content }) => ({ path, title, content }))).toEqual([
+      { path: "0001-a.md", title: "A", content: "Readable body.\n" }
+    ]);
+    expect(detail.chapterReadIssues).toEqual([
+      { fileName: "0002-b.md", order: 2, reason: "invalid-format" }
+    ]);
+    expect(await fixture.service.listConflicts(fixture.book.id)).toEqual([]);
+    expect(await snapshotLibraryFiles(fixture.port)).toEqual(before);
+  });
+
+  test("residual: write paths still target the malformed file and stay byte-safe", async () => {
+    const fixture = await duplicateFixture("0001-a.md", "0002-b.md");
+    const chapterId = meta.id;
+    const readable = (await fixture.service.readBook(fixture.book.id)).chapters[0];
+    if (!readable) throw new Error("Missing promoted readable chapter");
+
+    // readChapter still finds the malformed higher-ranked file by id.
+    const located = await fixture.service.readChapter(fixture.book.id, chapterId);
+    expect(located.path).toBe("0001-a.md");
+    expect(located.content).toContain("\uFFFD");
+
+    // A save against the roster's readable base conflicts safely instead of overwriting either file.
+    const saved = await fixture.service.saveChapter(fixture.book.id, chapterId, "Author intent.\n", {
+      baseVersion: readable.version,
+      baseHash: readable.hash
+    });
+    expect(saved.status).toBe("conflict");
+    if (saved.status !== "conflict") throw new Error("Expected the malformed target to conflict");
+    expect(saved.conflict).toMatchObject({ reason: "external-edit", chapterTitle: "A" });
+    expect((await fixture.port.readFile(chapterPath(fixture.book.id, "0001-a.md")))?.bytes).toEqual(fixture.malformedBytes);
+    expect((await fixture.port.readFile(chapterPath(fixture.book.id, "0002-b.md")))?.bytes).toEqual(fixture.readableBytes);
+    const copy = await fixture.port.readFile(libraryPathFromArchivePath(saved.conflict.savedAs));
+    expect(decoder.decode(copy?.bytes)).toContain("Author intent.\n");
+
+    // Delete moves the skipped file to trash; the promoted readable chapter stays the visible chapter.
+    const deleted = await fixture.service.deleteChapter(fixture.book.id, chapterId);
+    const trashed = await fixture.port.readFile(libraryPathFromArchivePath(deleted.trashedAt));
+    expect(trashed?.bytes).toEqual(fixture.malformedBytes);
+    expect((await fixture.port.readFile(chapterPath(fixture.book.id, "0002-b.md")))?.bytes).toEqual(fixture.readableBytes);
+    const afterDelete = await fixture.service.readBook(fixture.book.id);
+    expect(afterDelete.chapters.map((chapter) => chapter.path)).toEqual(["0002-b.md"]);
+    expect(afterDelete.chapterReadIssues).toEqual([]);
+
+    // Restore fails safely because the readable duplicate still owns the id; the trash keeps the bytes.
+    await expect(fixture.service.restoreChapter(fixture.book.id, chapterId, deleted.trashedAt))
+      .rejects.toBeInstanceOf(LibraryError);
+    expect((await fixture.port.readFile(libraryPathFromArchivePath(deleted.trashedAt)))?.bytes).toEqual(fixture.malformedBytes);
   });
 });

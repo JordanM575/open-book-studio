@@ -15,6 +15,7 @@ import {
 import type { ReviewRunView } from "@ai-book-studio/app/components/ReviewReportDialog";
 import type { ReviewWorkerReply, ReviewWorkerRequest } from "@ai-book-studio/app/lib/review-worker-protocol";
 import { matchesRepetitionEvidence } from "@ai-book-studio/core/review/repetition";
+import { realUtf8Library } from "./support/utf8-library";
 
 let testing!: typeof import("@testing-library/react/pure");
 // Loaded in beforeAll, once the DOM exists.
@@ -1878,5 +1879,96 @@ describe("workspace review entry to report", () => {
     await testing.act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
     });
+  });
+});
+
+describe("saved UTF-8 read boundary through the real library read", () => {
+  test("a malformed saved file is skipped in coverage and offers no replacement-text evidence", async () => {
+    const library = await realUtf8Library([repeatedBody]);
+    const malformedFile = at(library.malformedFiles, 0);
+    const before = await library.inventory();
+    const fixture = workerWorkspaceFixture(library.detail);
+    fixture.props.bookId = library.detail.book.id;
+    const control = controlledReviewWorkers();
+    try {
+      testing.render(React.createElement(WorkspaceView, fixture.props));
+      const queries = testing.within(document.body);
+      await testing.waitFor(() => expect(queries.getByTestId("manuscript-editor")).toBeTruthy());
+      const editor = queries.getByTestId("manuscript-text") as HTMLTextAreaElement;
+      expect(editor.value).toBe(at(library.detail.chapters, 0).content);
+      expect(editor.value).not.toContain("\uFFFD");
+
+      testing.fireEvent.click(queries.getByTestId("review-manuscript"));
+      await testing.waitFor(() => expect(control.workers[0]?.request).toBeTruthy());
+      await testing.act(async () => { control.workers[0]?.complete(); });
+      await testing.waitFor(() => expect(queries.getByTestId("review-report")).toBeTruthy());
+      await testing.waitFor(() => expect(queries.getByTestId("review-coverage").textContent ?? "").toContain("1 skipped"));
+
+      const reportText = queries.getByTestId("review-report").textContent ?? "";
+      expect(reportText).not.toContain("\uFFFD");
+      expect(reportText).not.toContain("Replacement body");
+      const coverage = queries.getByTestId("review-coverage").textContent ?? "";
+      expect(coverage).toContain(malformedFile);
+      expect(coverage).toContain("Skipped · The chapter file could not be read as a valid chapter. · unverified coverage");
+      const validRow = queries.getByTestId("review-coverage-row-1").textContent ?? "";
+      expect(validRow).toContain("Readable 1 · Chapter 2");
+      expect(validRow).toContain("words · unverified");
+
+      // Findings and occurrence controls come only from the readable chapter.
+      const findings = queries.getByTestId("review-findings").textContent ?? "";
+      expect(findings).not.toContain(malformedFile);
+      await testing.waitFor(() => expect(Boolean(queries.queryByTestId("review-checking"))).toBe(false));
+      const controls = queries.getAllByTestId("review-evidence");
+      expect(controls.length).toBeGreaterThan(0);
+      for (const controlButton of controls) expect(controlButton.textContent).toBe("Show in chapter");
+
+      // Every occurrence control is enabled for the readable chapter; none names the malformed file.
+      expect(controls.every((controlButton) => !(controlButton as HTMLButtonElement).disabled)).toBe(true);
+      expect(fixture.forbidden).not.toHaveBeenCalled();
+      expect(fixture.props.onNotice).not.toHaveBeenCalled();
+      expect(await library.inventory()).toEqual(before);
+    } finally {
+      testing.cleanup();
+      control.restore();
+      await library.cleanup();
+    }
+  });
+
+  test("an all-malformed real read names every skipped file and starts no findings or navigation", async () => {
+    const library = await realUtf8Library([], 2);
+    const before = await library.inventory();
+    const fixture = workerWorkspaceFixture(library.detail);
+    fixture.props.bookId = library.detail.book.id;
+    const control = controlledReviewWorkers();
+    try {
+      testing.render(React.createElement(WorkspaceView, fixture.props));
+      const queries = testing.within(document.body);
+      await testing.waitFor(() => expect(queries.getByTestId("workspace-view")).toBeTruthy());
+
+      testing.fireEvent.click(queries.getByTestId("review-manuscript"));
+      await testing.waitFor(() => expect(control.workers[0]?.request).toBeTruthy());
+      await testing.act(async () => { control.workers[0]?.complete(); });
+      await testing.waitFor(() =>
+        expect(queries.getByTestId("review-status").textContent ?? "").toContain("No saved chapter text could be verified"));
+
+      expect(queries.getByTestId("review-failure-coverage")).toBeTruthy();
+      const rows = library.malformedFiles.map((_, index) => queries.getByTestId(`review-failure-row-${index}`).textContent ?? "");
+      expect(rows).toHaveLength(2);
+      for (const [index, file] of library.malformedFiles.entries()) {
+        expect(rows[index]).toContain(file);
+        expect(rows[index]).toContain("Source-read issue · The chapter file could not be read as a valid chapter.");
+      }
+      expect(queries.queryByTestId("review-findings")).toBeNull();
+      expect(queries.queryByTestId("review-evidence")).toBeNull();
+      expect(queries.queryByRole("button", { name: "Show in chapter" })).toBeNull();
+      expect(queries.getByTestId("review-report").textContent ?? "").not.toContain("\uFFFD");
+      expect(fixture.forbidden).not.toHaveBeenCalled();
+      expect(fixture.props.onNotice).not.toHaveBeenCalled();
+      expect(await library.inventory()).toEqual(before);
+    } finally {
+      testing.cleanup();
+      control.restore();
+      await library.cleanup();
+    }
   });
 });
