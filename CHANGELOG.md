@@ -9,6 +9,8 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Writing agent approval sources
 - Refuse a destructive rewrite before its approval card when a named chapter was unavailable when proposed, apply the same unbound-source guard to overwrite, delete-lines, split and merge, and report an overwrite whose body already matches truthfully without claiming a replacement.
+### Compact writing agent status lines
+- Show the full two-line read-only status at rest in the bounded prompt region at 1024 × 672; the mode row, guidance and hands-free controls stay reachable and the wide layout is unchanged.
 ### Compact writing agent transcript
 - Keep the message transcript visible when the writing panel is short: the prompt controls scroll inside a bounded region and the composer stays visible at 1024 × 672, while the wide layout is unchanged.
 ### Spec 032 task summary
