@@ -669,6 +669,7 @@ export function FormatDialog({
       const receipt = exportReceipt(outcome);
       // A cancelled picker or a declined replacement wrote nothing, so there is nothing to say.
       if (receipt) setNote({ kind: "saved", message: `Saved ${receipt.path.split(/[\\/]/).pop() ?? receipt.path}`, ...receipt, target: TARGET_COPY[target].name });
+      else setNote(null);
     } catch (error) {
       if (currentExport()) setNote({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     } finally {
@@ -686,9 +687,14 @@ export function FormatDialog({
   const cancelSingleExport = async (): Promise<void> => {
     const attemptId = singleAttemptId.current;
     if (!attemptId || exportCancelling) return;
+    const generation = exportGeneration.current;
+    // Settlement clears the attempt ID, even when the dialog stays on the same visit.
+    const current = () => singleAttemptId.current === attemptId && exportGeneration.current === generation &&
+      isOpen.current && shownBookId.current === bookId;
     setExportCancelling(true);
     try {
       const reply = await must(window.studio.books.exportCancel({ bookId, attemptId }));
+      if (!current()) return;
       if (reply.status === "too-late") {
         setNote({
           kind: "status",
@@ -697,6 +703,7 @@ export function FormatDialog({
         });
       }
     } catch (error) {
+      if (!current()) return;
       // A failed cancel request claims nothing; the export reply settles the real outcome.
       setNote({ kind: "status", message: error instanceof Error ? error.message : String(error) });
     }
