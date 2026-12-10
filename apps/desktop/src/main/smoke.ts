@@ -2148,9 +2148,14 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
     /**
      * Chooses a target in the open Format dialog, exports it and returns the file the note names,
      * once that file is on disk. The hook sends the file to STUDIO_EXPORT_PATH instead of a save
-     * dialog.
+     * dialog. `label` is the target's name in the dialog, which differs from the radio value for
+     * Word ("Word document").
      */
-    const exportFromFormat = async (target: "PDF" | "EPUB", extension: string): Promise<string> => {
+    const exportFromFormat = async (
+      target: "DOCX" | "PDF" | "EPUB" | "Markdown",
+      extension: string,
+      label: string = target
+    ): Promise<string> => {
       const folder = process.env.STUDIO_EXPORT_PATH;
       if (!folder) throw new Error("STUDIO_EXPORT_PATH is not set");
       const chosen = await evaluate<boolean>(
@@ -2162,9 +2167,9 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         () =>
           evaluate<boolean>(
             win,
-            inPage(`document.querySelector('[data-testid="format-export"]').innerText.trim() === "Export ${target}"`)
+            inPage(`document.querySelector('[data-testid="format-export"]').innerText.trim() === ${JSON.stringify(`Export ${label}`)}`)
           ),
-        `the Export ${target} action`
+        `the Export ${label} action`
       );
       await evaluate(win, `document.querySelector('[data-testid="format-export"]').click()`);
       // Rendering a PDF in its own hidden window takes longer than a click. The note may still
@@ -2184,7 +2189,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           saved = join(folder, name);
           return true;
         },
-        `the ${target} export note`,
+        `the ${label} export note`,
         90_000
       );
       if (refusal) throw new Error(`the dialog said: ${JSON.stringify(refusal)}`);
@@ -2603,6 +2608,160 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       } finally {
         await close();
       }
+    });
+
+    await check("front and back matter keyboard reorder reaches all four formats in order", async () => {
+      const folder = process.env.STUDIO_EXPORT_PATH;
+      if (!folder) throw new Error("STUDIO_EXPORT_PATH is not set");
+      const book = (await studio.requireLibrary().listBooks())[0];
+      if (!book) throw new Error("the smoke book disappeared");
+      // A hidden run cannot answer the native replace question, so earlier exports move aside.
+      for (const name of await readdir(folder)) {
+        if (/\.(docx|pdf|epub|md)$/.test(name)) await rename(join(folder, name), join(folder, `before-four-format-${name}`));
+      }
+      const open = async (): Promise<void> => {
+        await evaluate(win, `document.querySelector('[data-testid="format-book"]').click()`);
+        await waitUntil(() => evaluate<boolean>(win, inPage(`!!document.querySelector('[data-testid="format-matter"]')`)), "the matter section");
+      };
+      const close = async (): Promise<void> => {
+        await evaluate(win, `document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }))`);
+        await waitUntil(() => evaluate<boolean>(win, inPage(`!document.querySelector('[data-testid="format-preview"]')`)), "the format dialog to close");
+      };
+      /**
+       * Reads the first position of each marker in order, or throws naming the text that was out of
+       * place. The markers are body text, not headings, so a Contents list cannot satisfy them.
+       */
+      const ordered = (text: string, markers: string[], where: string): void => {
+        const positions = markers.map((marker) => text.indexOf(marker));
+        if (!positions.every((position) => position >= 0)) {
+          throw new Error(`${where} is missing ${JSON.stringify(markers.filter((_, index) => (positions[index] ?? -1) < 0))}`);
+        }
+        if (!positions.every((position, index) => index === 0 || position > (positions[index - 1] ?? -1))) {
+          throw new Error(`${where} order: ${JSON.stringify(positions)}`);
+        }
+      };
+      const body = ["The door opened onto a colder corridor.", "All rights reserved.", "Thanks to the keepers."];
+      const result: string[] = [];
+      await open();
+      try {
+        // The New section select offers every kind; acknowledgements is back matter.
+        const picked = await evaluate<boolean>(
+          win,
+          `(() => {
+            const select = document.querySelector('[data-testid="format-matter"] select');
+            if (!select) return false;
+            const option = [...select.options].find((item) => item.textContent === "Acknowledgements");
+            if (!option) return false;
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, option.value);
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+            return true;
+          })()`
+        );
+        if (!picked) throw new Error("the acknowledgements kind was not offered");
+        await delay(150);
+        const added = await evaluate<boolean>(
+          win,
+          `(() => { const add = [...document.querySelectorAll("button")].find((button) => button.textContent === "Add section"); add?.click(); return !!add; })()`
+        );
+        if (!added) throw new Error("the Add section action was not on screen");
+        await waitUntil(
+          () =>
+            evaluate<boolean>(
+              win,
+              inPage(
+                `[...document.querySelectorAll('section[aria-label="Back matter"] li')].some((item) => (item.textContent ?? "").includes("Acknowledgements"))`
+              )
+            ),
+          "the acknowledgements section in the back matter"
+        );
+        const typed = await evaluate<boolean>(
+          win,
+          `(() => {
+            const item = [...document.querySelectorAll('section[aria-label="Back matter"] li')].find((entry) => (entry.textContent ?? "").includes("Acknowledgements"));
+            const textarea = item?.querySelector("textarea");
+            if (!textarea) return false;
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(textarea, "Thanks to the keepers.");
+            textarea.dispatchEvent(new Event("input", { bubbles: true }));
+            return true;
+          })()`
+        );
+        if (!typed) throw new Error("the acknowledgements text was not on screen");
+        // The keyboard control moves the copyright section across into the back matter, after the chapters.
+        const moved = await evaluate<boolean>(
+          win,
+          `(() => { const down = document.querySelector('[aria-label="Move Copyright down"]'); down?.click(); return !!down; })()`
+        );
+        if (!moved) throw new Error("the Copyright move-down control was not on screen");
+        await waitUntil(
+          () =>
+            evaluate<boolean>(
+              win,
+              inPage(
+                `!document.querySelector('section[aria-label="Front matter"]') && [...document.querySelectorAll('section[aria-label="Back matter"] li')].some((item) => (item.textContent ?? "").includes("Copyright"))`
+              )
+            ),
+          "the copyright page to move into the back matter"
+        );
+        ordered(
+          await evaluate<string>(win, `document.querySelector('[data-testid="format-preview"]')?.textContent ?? ""`),
+          body,
+          "the preview"
+        );
+        result.push("preview");
+
+        // Word: the document body text, in the saved order.
+        const word = await exportFromFormat("DOCX", "docx", "Word document");
+        const { inflateRawSync } = await import("node:zlib");
+        const wordEntries = unzip(await readFile(word), inflateRawSync);
+        ordered(wordEntries.get("word/document.xml")?.toString("utf8") ?? "", body, "the Word document");
+        result.push(word.split("/").pop() ?? "word");
+
+        // EPUB: the last chapter precedes the two back sections, and each carries its own text.
+        const epub = await exportFromFormat("EPUB", "epub");
+        const epubEntries = unzip(await readFile(epub), inflateRawSync);
+        const opf = epubEntries.get("EPUB/package.opf")?.toString("utf8") ?? "";
+        const spine = [...opf.matchAll(/<itemref idref="([^"]+)"\/>/g)].map((match) => match[1] ?? "");
+        const lastChapter = spine.lastIndexOf("chapter-002");
+        const back = spine.filter((idref) => idref.startsWith("back-"));
+        if (lastChapter < 0 || back.length !== 2) throw new Error(`spine read: ${spine.join(", ")}`);
+        if (spine.indexOf(back[0] ?? "") < lastChapter || spine.indexOf(back[1] ?? "") < spine.indexOf(back[0] ?? "")) {
+          throw new Error(`back matter is not after the chapters: ${spine.join(", ")}`);
+        }
+        ordered(
+          [epubEntries.get(`EPUB/${back[0]}.xhtml`), epubEntries.get(`EPUB/${back[1]}.xhtml`)].map((bytes) => bytes?.toString("utf8") ?? "").join("\n"),
+          ["All rights reserved.", "Thanks to the keepers."],
+          "the e-book"
+        );
+        result.push(`spine ${spine.join(" → ")}`);
+
+        // Markdown: the reading order is the file's headings and text.
+        const markdown = await exportFromFormat("Markdown", "md");
+        ordered(await readFile(markdown, "utf8"), ["## The Door", "## Copyright", "## Acknowledgements", "Thanks to the keepers."], "the Markdown file");
+        result.push(markdown.split("/").pop() ?? "markdown");
+
+        // PDF: the printed page text, read with the development machine's poppler tools when present.
+        const pdf = await exportFromFormat("PDF", "pdf");
+        const pdfBytes = await readFile(pdf);
+        if (pdfBytes.subarray(0, 5).toString("latin1") !== "%PDF-") throw new Error("the file is not a PDF");
+        const printed = await (async (): Promise<string | null> => {
+          try {
+            const { spawnSync } = await import("node:child_process");
+            const read = spawnSync("pdftotext", ["-layout", pdf, "-"], { encoding: "utf8", timeout: 30_000 });
+            return read.error || read.status !== 0 ? null : read.stdout;
+          } catch {
+            return null;
+          }
+        })();
+        if (printed === null) {
+          result.push("PDF text not read (pdftotext absent)");
+        } else {
+          ordered(printed, body, "the printed PDF");
+          result.push("printed PDF");
+        }
+      } finally {
+        await close();
+      }
+      return result.join(" · ");
     });
 
     await check("the whole library exports as an archive", async () => {
