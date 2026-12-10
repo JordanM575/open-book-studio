@@ -1,7 +1,6 @@
 import {
   APICallError,
   ToolLoopAgent,
-  isStepCount,
   type LanguageModel,
   type ModelMessage,
   type ToolApprovalResponse,
@@ -193,6 +192,8 @@ interface CheckpointProgress {
  * raising it or continuing a plan across turns is later lifecycle work, not a completion claim.
  */
 const MAX_STEPS = 20;
+const STEP_LIMIT_MESSAGE =
+  "The writing agent reached its step limit for this turn. Nothing was changed; review the conversation before starting a new turn.";
 
 // Fixed, public-safe warnings. Multiple failed writes must not replace one another, and repeated
 // attempts to save the same outcome must not grow its warning without bound.
@@ -895,7 +896,9 @@ export class AgentRuntime {
         // A failed request is the author's to retry, not the loop's: the SDK must not hide a
         // rate limit behind its own backoff and replays.
         maxRetries: 0,
-        stopWhen: isStepCount(MAX_STEPS)
+        // The turn's budget is cumulative across the automatic resumes after a refusal, not per
+        // stream. A stream gets only the steps the turn has left.
+        stopWhen: ({ steps }) => state.steps + steps.length >= MAX_STEPS
       });
 
       this.assertNotStopping(input.bookId);
@@ -1544,6 +1547,12 @@ export class AgentRuntime {
             unboundChapterIds: unbound
           });
           controller.signal.throwIfAborted();
+          // An automatic resume is still a provider request. When the turn's cumulative step
+          // budget is spent, do not start another stream: the refusal is recorded and the turn
+          // ends with the fixed limit message instead of exceeding the cap.
+          if (state.steps >= MAX_STEPS) {
+            throw new ProviderError("invalid-request", STEP_LIMIT_MESSAGE);
+          }
           const responses: ToolApprovalResponse[] = [
             {
               type: "tool-approval-response",

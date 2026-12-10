@@ -925,6 +925,70 @@ describe("agent runtime contract", () => {
     await rename(held, file);
   });
 
+  test("stops automatically resuming an unbound refusal at the turn step budget", async () => {
+    // A model that keeps proposing the same unavailable rewrite must not get a fresh per-stream
+    // budget. The turn's cumulative cap stops the automatic resume and ends with the fixed limit.
+    const chapter = await createChapter("The arrival.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    let calls = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        calls += 1;
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: "stream-start" as const, warnings: [] },
+              {
+                type: "tool-call" as const,
+                toolCallId: `call-refuse-${calls}`,
+                toolName: "overwrite_chapter",
+                input: JSON.stringify({ chapterId: chapter.id, content: "The quay.\n" })
+              },
+              {
+                type: "finish" as const,
+                finishReason: { unified: "tool-calls" as const, raw: undefined },
+                usage: USAGE
+              }
+            ]
+          })
+        };
+      }
+    });
+    const events: AgentEvent[] = [];
+    const runtime = new AgentRuntime(
+      studioFor(),
+      providersFor(),
+      (event) => events.push(event),
+      () => model
+    );
+
+    const started = await runtime.start({ mode: "edit", bookId: book.id, prompt: "Rewrite the arrival." });
+    const finished = await new Promise<Extract<AgentEvent, { type: "error" }>>((resolve, reject) => {
+      deadline(reject, "The budget-limited turn did not finish.");
+      const check = () => {
+        const error = events.find(
+          (event) => event.type === "error" && event.turnId === started.turnId
+        );
+        if (error) {
+          resolve(error as Extract<AgentEvent, { type: "error" }>);
+          return;
+        }
+        setTimeout(check, 10);
+      };
+      check();
+    });
+
+    expect(calls).toBe(20);
+    expect(finished.message).toBe(
+      "The writing agent reached its step limit for this turn. Nothing was changed; review the conversation before starting a new turn."
+    );
+    expect(events.some((event) => event.type === "approval")).toBe(false);
+    expect(await library.readChapter(book.id, chapter.id).catch(() => null)).toBeNull();
+    await rename(held, file);
+  });
+
   test("a later ordinary call still asks for approval after a refused turn", async () => {
     const chapter = await createChapter("The arrival.\n");
     const file = join(root, "books", book.id, "chapters", chapter.path);
