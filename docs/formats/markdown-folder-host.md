@@ -242,8 +242,10 @@ Per admitted capture, the protocol of §2 performs, for C chapters and S selecte
 closing sample (image closing reads compare hashes of the same files), plus 6 listing operations
 (chapter list, chapter inspection and image-directory list, twice). Planning then retrieves each
 planned file once for publication: `regularFileCount` retrievals totalling `totalOutputBytes`.
-These are protocol-step counts for a fixture's shape, not observations of a host that does not exist
-yet; T014-Q must report the implemented counts against them.
+These are protocol-step counts for a fixture's shape, not observations of a production host run: the
+desktop author-chosen local folder host implements the protocol with synthetic evidence only, while
+every other host and target remains no-claim, and no production, real-library or packaged evidence
+is claimed.
 
 ### 4.2 Measured synthetic evidence
 
