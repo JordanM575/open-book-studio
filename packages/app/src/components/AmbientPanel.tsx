@@ -210,7 +210,7 @@ export function AmbientPanel({
       return;
     }
     setNote("");
-    void speech.speak(`${chapterTitle}. ${text}`);
+    void speech.speak(`${chapterTitle}. ${text}`, chapterTitle);
   }, [chapterContent, chapterTitle, speech]);
 
   // Asked out loud, the answer is read fresh, so it is never a line from before the last change.
@@ -298,6 +298,14 @@ export function AmbientPanel({
             data-testid="ambient-line"
           >
             {status?.say ?? "Looking at your book…"}
+          </p>
+          <p
+            className="mt-1 wrap-anywhere text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground empty:mt-0"
+            role="status"
+            aria-live="polite"
+            data-testid="ambient-reading-source"
+          >
+            {speech.readingChapterTitle === null ? null : `Reading from “${speech.readingChapterTitle}”`}
           </p>
           {reply ? (
             <p
