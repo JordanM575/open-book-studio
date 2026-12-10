@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Compact writing agent transcript
+- Keep the message transcript visible when the writing panel is short: the prompt controls scroll inside a bounded region and the composer stays visible at 1024 × 672, while the wide layout is unchanged.
 ### Spec 032 task summary
 - Correct the Spec 032 open-task summary after the T010 and T012 closeouts so it no longer lists T010 as open and records both closeouts.
 ### Approval target in the writing agent
