@@ -185,8 +185,9 @@ points. T018 and T022 stay open.
   evidence, no trusted expected facts exist.
 - **Library selection and visit identity.** The future desktop Library selection owner supplies the
   current live Library instance and a monotonic process-local visit identity. A separate host-local
-  registration producer binds that instance's observed physical root before any descriptor read.
-  Unresolved aliases, same-path replacement, nested roots and absent registration refuse. The
+  registration producer binds that instance's observed physical root to a durable registration
+  before any descriptor read. Unresolved aliases, same-path replacement, nested roots and absent
+  registration refuse. The
   selected book and run must come from an explicit scoped main-host workflow selection checked
   against that Library; archive IDs, arbitrary renderer arguments and descriptor fields do not
   establish it.
@@ -211,14 +212,22 @@ points. T018 and T022 stay open.
   restored unexpired bytes cannot establish same-host restart permission, including when a failed
   revoke left old bytes and their exact pin unchanged. Expiry is recognized at equality. A prepared
   or uncertain attempt or publication is not inferred to be safe to replay. Book and archive copies
-  never carry host grant state. A future observer location outside the Library, anchored
-  directory/regular-file handle security, owner/private ACL semantics, hard-link and parent/leaf
-  link or Windows reparse exclusions, replacement resistance, bounded nonblocking 4,096-byte
-  identity read, exact raw digest verification, refusal of unsupported platforms before file
-  reading, preservation of all existing bytes and artifact inventory on refusal, and
-  no-repair/no-write behavior require their own approved design; the current lexical path checks,
-  bounded-read open and best-effort directory sync
+  never carry host grant state. A future observer requires an explicit main-owned location outside
+  the Library, including aliases, anchored directory/regular-file handle security, owner/private ACL
+  semantics, hard-link and parent/leaf link or Windows reparse exclusions, replacement resistance,
+  bounded nonblocking refusal, bounded nonblocking 4,096-byte identity read, exact raw digest
+  verification, refusal of unsupported platforms before file reading, preservation of all existing
+  bytes and artifact inventory on refusal, and no-repair/no-write behavior; each requires its own
+  approved design. The current lexical path checks, bounded-read open and best-effort directory sync
   alone do not establish custody or crash durability.
+- **Acceptance for a future reader.** A future mounted observer requires exact-source built
+  acceptance and isolated startup and restart through exit, with independent
+  attempted-send/reservation/adoption/protected-write/capture observers before settings load and
+  offline network isolation. Its controls include one fully matched positive case with
+  independently supplied owner, host, policy, generation and exact-byte digest, plus caller-level
+  refusal cases that call the future caller rather than only `decodeHostPermission`. No uncertain
+  operation is replayed, and no control implies automatic capture, eligibility, admission or
+  product-facing success.
 
 ## Acceptance scenarios for Phase 1
 

@@ -95,9 +95,9 @@ with an explicit 037 exception. Earlier open/Proposed phrasing above is the hist
   executable helper, IPC route, launcher branch, renderer surface, acknowledgement, test bypass or
   host-resume contract and authorizes no scheduler, provider call, publication or execution. A
   future reader requires separately accepted host
-  identity/profile binding, Library physical-root registration and scoped selection, persistent
-  permission generation, exact-byte custody and a caller capture/recheck matrix before any
-  descriptor read. Ordinary Library open and writing are never gated. T018 stays open for the
+  identity/profile binding, durable Library physical-root registration and scoped selection,
+  persistent permission generation, exact-byte custody and a caller capture/recheck matrix before
+  any descriptor read. Ordinary Library open and writing are never gated. T018 stays open for the
   remaining wire schemas, checked writers, host storage, real streaming and independent review.
 - [ ] T019 Implement checked/lossless shared threads, explicit migration, recoverable deletion and all callers.
   **Partial (2026-11-08):** v1 conversation storage now writes through the Library's per-book queue and

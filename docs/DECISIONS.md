@@ -1194,19 +1194,20 @@ accepted and evidenced:
   source. The descriptor's opaque `hostId` is compared with the host-local registration. A profile
   copy, transplant or same-installation rollback yields no trusted host, and the caller refuses
   before decode rather than relying on a descriptor error code;
-- the selected live Library's platform-qualified physical-root registration and monotonic
+- the selected live Library's durable, platform-qualified physical-root registration and monotonic
   process-local visit, with aliases, same-path replacement, nested roots and absent registration
   refused, plus an explicit scoped main-host book/run selection. Archive IDs, renderer arguments
   and descriptor fields do not establish selection;
 - the approved policy digest, persistent permission generation, exact committed descriptor-byte
   digest, qualified clock and author-agreement/admission ownership. A match supplies no scheduling
   decision, admission token or execution authority;
-- a reviewed durable fence and custody model for a location outside the Library: anchored
-  directory/regular-file handles, owner/private ACLs, hard-link and parent/leaf link or Windows
-  reparse exclusions, replacement resistance, bounded 4,096-byte identity read, exact raw digest
-  verification, refusal of unsupported platforms before file reading and preservation of all
-  existing bytes and artifact inventory on refusal, with no repair, chmod, migration, probe lock,
-  scavenging or fallback write. Restored
+- a reviewed durable fence and custody model for an explicit main-owned location outside the
+  Library, including aliases: anchored directory/regular-file handles, owner/private ACLs,
+  hard-link and parent/leaf link or Windows reparse exclusions, replacement resistance, bounded
+  nonblocking refusal, bounded nonblocking 4,096-byte identity read, exact raw digest verification,
+  refusal of unsupported platforms before file reading and preservation of all existing bytes and
+  artifact inventory on refusal, with no repair, chmod, migration, probe lock, scavenging or
+  fallback write. Restored
   unexpired bytes cannot establish same-host restart permission until that fence exists, including
   when a failed revoke left old bytes and their exact pin unchanged. Expiry is recognized at
   equality, and a prepared or uncertain attempt or publication is never inferred safe to replay.
