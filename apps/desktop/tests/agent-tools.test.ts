@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encode } from "gpt-tokenizer";
@@ -31,10 +31,14 @@ async function fixture(content = "The door was open.\n\nShe stepped through.\n\n
 }
 
 async function run(tools: ReturnType<typeof createChapterTools>, name: keyof typeof tools, input: unknown) {
+  return runCall(tools, name, input, "test-call");
+}
+
+async function runCall(tools: ReturnType<typeof createChapterTools>, name: keyof typeof tools, input: unknown, toolCallId: string) {
   const definition = tools[name] as unknown as {
     execute: (input: unknown, options: { toolCallId: string; messages: [] }) => Promise<Record<string, unknown>>;
   };
-  return definition.execute(input, { toolCallId: "test-call", messages: [] });
+  return definition.execute(input, { toolCallId, messages: [] });
 }
 
 describe("chapter tools", () => {
@@ -311,6 +315,39 @@ describe("chapter tools", () => {
     const result = await run(tools, "overwrite_chapter", { chapterId: chapter.id, content: "New.\n" });
     expect(result.ok).toBe(true);
     expect((await library.readChapter(book.id, chapter.id)).content).toBe("New.\n");
+  });
+
+  test("refuses an approved overwrite when its chapter was unavailable when proposed", async () => {
+    // The author was asked about a chapter that could not be read. The file then arrived at the
+    // same path before Allow. Nothing approved that arrival, so the call must not write over it.
+    const { root, library, book, chapter } = await fixture("The arrival.\n");
+    const file = join(root, "books", book.id, "chapters", chapter.path);
+    const held = `${file}.held`;
+    await rename(file, held);
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-late", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    await rename(held, file);
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(tools, "overwrite_chapter", { chapterId: chapter.id, content: "The quay.\n" }, "call-late");
+    expect((await library.readChapter(book.id, chapter.id)).content).toBe("The arrival.\n");
+    expect(result.ok).toBe(false);
+    expect(String(result.message)).toMatch(/no longer available|nothing was approved|nothing was overwritten/i);
+    expect(changes).toEqual([]);
+  });
+
+  test("settles an approved overwrite that already matches without writing", async () => {
+    const { library, book, chapter } = await fixture("The arrival.\n");
+    const proposed = new ProposedBases(library, book.id);
+    await proposed.note({ toolCallId: "call-same", name: "overwrite_chapter", input: { chapterId: chapter.id } });
+    const changes: unknown[] = [];
+    const tools = createChapterTools(library, book.id, (change) => { changes.push(change); }, proposed);
+    const result = await runCall(tools, "overwrite_chapter", { chapterId: chapter.id, content: "The arrival.\n" }, "call-same");
+    expect(result.ok).toBe(true);
+    expect(result.alreadyMatched).toBe(true);
+    expect(String(result.message)).not.toContain("Replaced");
+    expect((await library.readChapter(book.id, chapter.id)).version).toBe(chapter.version);
+    expect(changes).toEqual([]);
   });
 
   test("appends text at the end with a blank line", async () => {
