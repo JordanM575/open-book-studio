@@ -362,4 +362,25 @@ describe("compact chapter drawer focus", () => {
     expect(mocks.move).not.toHaveBeenCalled();
     expect(mocks.delete).not.toHaveBeenCalled();
   });
+
+  test("completing a delete from the open drawer closes it and restores launcher focus", async () => {
+    const mocks = studio();
+    const view = renderWorkspace();
+    await openBook(view);
+
+    const overlay = openDrawer(view);
+    testing.fireEvent.click(testing.within(overlay).getByRole("button", { name: "Delete First" }));
+    await testing.waitFor(() => expect(view.getByRole("button", { name: "Delete chapter" })).toBeTruthy());
+    testing.fireEvent.click(view.getByRole("button", { name: "Delete chapter" }));
+
+    await until(() => mocks.delete.mock.calls.length === 1, "the delete to finish");
+    await until(
+      () => document.querySelector("[data-compact-rail='true']") === null,
+      "the drawer to close after the delete"
+    );
+    expect(mocks.delete).toHaveBeenCalledTimes(1);
+    expect(view.queryByRole("button", { name: "Delete First" })).toBeNull();
+    expect(document.querySelectorAll("[role='dialog']")).toHaveLength(0);
+    expect(document.activeElement).toBe(view.getByTestId("mobile-chapters"));
+  });
 });

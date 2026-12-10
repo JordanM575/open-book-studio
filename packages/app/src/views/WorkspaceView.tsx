@@ -300,6 +300,7 @@ export function WorkspaceView({
   const [railOpen, setRailOpen] = useState(false);
   const railOverlay = useRef<HTMLDivElement>(null);
   const railLauncher = useRef<HTMLElement | null>(null);
+  const railRestoreAfterDelete = useRef(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1207,6 +1208,12 @@ export function WorkspaceView({
       setDetail((current) => (current ? { ...current, chapters: remaining } : current));
       if (selectedId === pendingDelete.id) setSelectedId(remaining[0]?.id ?? null);
       setPendingDelete(null);
+      // The confirmation's opener leaves with the row, so close the compact drawer. Its close
+      // auto-focus puts focus back on the launcher, which is a stable target below 700 px.
+      if (railOpen) {
+        railRestoreAfterDelete.current = true;
+        setRailOpen(false);
+      }
       // Another chapter leaves this visit in place. A synthetic saved status would hide a dirty,
       // saving, conflict, or failed editor. Ending the open visit may still clear the status.
       if (selectedId === pendingDelete.id) setStatus(EMPTY_STATUS);
@@ -2477,6 +2484,14 @@ export function WorkspaceView({
         <DialogContent
           title="Delete this chapter?"
           description="The chapter file moves to the library's trash folder. You can bring it back by moving it into the chapters folder again."
+          onCloseAutoFocus={(event) => {
+            const launcher = railLauncher.current;
+            if (!railRestoreAfterDelete.current) return;
+            railRestoreAfterDelete.current = false;
+            if (!launcher?.isConnected || !isRendered(launcher)) return;
+            event.preventDefault();
+            launcher.focus();
+          }}
         >
           <p className="rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size)">
             {pendingDelete?.title || "Untitled chapter"}
