@@ -126,8 +126,10 @@ let speakFails = false;
 let speakGate: { promise: Promise<void>; resolve: () => void } | null = null;
 /** When false, utterances stay open until a test ends them, which makes pausing observable. */
 let utteranceAutoEnd = true;
+let holdUtteranceStart = false;
 let deviceStartFailure: "constructor" | "speak" | null = null;
 let pendingEnds: Array<() => void> = [];
+let pendingStarts: Array<() => void> = [];
 let pendingErrors: Array<() => void> = [];
 
 /** A host operation view for the fixture, filled in per test. */
@@ -282,8 +284,10 @@ beforeEach(() => {
   speakGate = null;
   operationListenersSet = [];
   utteranceAutoEnd = true;
+  holdUtteranceStart = false;
   deviceStartFailure = null;
   pendingEnds = [];
+  pendingStarts = [];
   pendingErrors = [];
   synthesisPauseCalls = 0;
   synthesisResumeCalls = 0;
@@ -296,6 +300,7 @@ beforeEach(() => {
   // unless a test holds the ending back, which is what makes pausing observable.
   (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = class {
     lang = "en-US";
+    onstart: (() => void) | null = null;
     onend: (() => void) | null = null;
     onerror: (() => void) | null = null;
     constructor(readonly text: string) {
@@ -304,7 +309,7 @@ beforeEach(() => {
   };
   Object.defineProperty(window, "speechSynthesis", {
     value: {
-      speak: (utterance: { text: string; onend?: (() => void) | null; onerror?: (() => void) | null }) => {
+      speak: (utterance: { text: string; onstart?: (() => void) | null; onend?: (() => void) | null; onerror?: (() => void) | null }) => {
         if (!utteranceAutoEnd) {
           const { onend, onerror } = utterance;
           pendingEnds.push(() => onend?.());
@@ -312,6 +317,9 @@ beforeEach(() => {
         }
         if (deviceStartFailure === "speak") throw new Error("private device startup detail");
         spoken.push(utterance.text);
+        const { onstart } = utterance;
+        if (holdUtteranceStart) pendingStarts.push(() => onstart?.());
+        else onstart?.();
         if (utteranceAutoEnd) utterance.onend?.();
       },
       cancel: () => {},
@@ -352,7 +360,7 @@ function render(voiceStatusRevision = 0) {
   const onChanged = mock(() => {});
   const props = {
     bookId: BOOK,
-    chapterId: null,
+    chapterId: null as string | null,
     chapterTitle: "The Light",
     chapterContent: "The storm came in low.",
     onNextChapter: () => {},
@@ -362,7 +370,9 @@ function render(voiceStatusRevision = 0) {
   const view = testing.render(React.createElement(AmbientPanel, { ...props, voiceStatusRevision }));
   const reviseVoiceStatus = (revision: number) =>
     view.rerender(React.createElement(AmbientPanel, { ...props, voiceStatusRevision: revision }));
-  return { view, onNotice, onChanged, reviseVoiceStatus };
+  const openChapter = (chapterId: string, chapterTitle: string, chapterContent: string) =>
+    view.rerender(React.createElement(AmbientPanel, { ...props, voiceStatusRevision, chapterId, chapterTitle, chapterContent }));
+  return { view, onNotice, onChanged, reviseVoiceStatus, openChapter };
 }
 
 function installFakeAudio() {
@@ -375,13 +385,13 @@ function installFakeAudio() {
 async function openProviderRead() {
   speakersAvailable = true;
   installFakeAudio();
-  const { view } = render();
+  const { view, openChapter } = render();
   await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toContain("Chapter One"));
   await testing.fireEvent.click(view.getByTestId("ambient-toggle"));
   await testing.act(async () => { await testing.fireEvent.click(view.getByTestId("ambient-action-read_aloud")); });
   await testing.waitFor(() => expect(FakeAudio.instances).toHaveLength(1));
   await testing.waitFor(() => expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Pause reading"));
-  return { view, reply: FakeAudio.instances[0] as FakeAudio };
+  return { view, openChapter, reply: FakeAudio.instances[0] as FakeAudio };
 }
 
 describe("the status line", () => {
@@ -1061,6 +1071,65 @@ describe("reading the prose", () => {
     expect(unexpectedFocus).not.toHaveBeenCalled();
   });
 
+  test("keeps the requested chapter title through navigation, pause and rename", async () => {
+    utteranceAutoEnd = false;
+    const { view, openChapter } = render();
+    const { agent } = (window as unknown as { studio: ReturnType<typeof studio> }).studio;
+    const source = view.getByTestId("ambient-reading-source");
+    expect(source.getAttribute("role")).toBe("status");
+    expect(source.getAttribute("aria-live")).toBe("polite");
+    expect(source.textContent).toBe("");
+    await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toBe(status.say));
+    await testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+    const read = view.getByTestId("ambient-action-read_aloud");
+    read.focus();
+    await testing.fireEvent.click(read);
+    await testing.waitFor(() => expect(source.textContent).toBe("Reading from “The Light”"));
+    expect(document.activeElement).toBe(read);
+
+    agent.ambient = async () => ({ ok: true, data: { ...status, say: "You're in Chapter Two, The Light." } });
+    openChapter("ch_amb00000002", "The Light", "A new boat reached shore.");
+    await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toContain("Chapter Two"));
+    expect(source.textContent).toBe("Reading from “The Light”");
+    expect(spoken).toEqual(["The Light. The storm came in low."]);
+    const pause = view.getByTestId("ambient-pause");
+    await testing.fireEvent.click(pause);
+    expect(pause.getAttribute("aria-label")).toBe("Resume reading");
+    expect(source.textContent).toBe("Reading from “The Light”");
+    await testing.fireEvent.click(pause);
+    expect(pause.getAttribute("aria-label")).toBe("Pause reading");
+    expect(source.textContent).toBe("Reading from “The Light”");
+
+    await testing.fireEvent.click(view.getByTestId("ambient-stop-speaking"));
+    expect(source.textContent).toBe("");
+    await testing.fireEvent.click(read);
+    await testing.waitFor(() => expect(spoken).toEqual([
+      "The Light. The storm came in low.", "The Light. A new boat reached shore."
+    ]));
+    openChapter("ch_amb00000002", "Second harbor", "A new boat reached shore.");
+    expect(source.textContent).toBe("Reading from “The Light”");
+    await testing.fireEvent.click(read);
+    await testing.waitFor(() => expect(source.textContent).toBe("Reading from “Second harbor”"));
+    await testing.act(async () => { pendingEnds[0]?.(); pendingErrors[1]?.(); });
+    expect(source.textContent).toBe("Reading from “Second harbor”");
+    expect(view.queryByTestId("ambient-note")).toBeNull();
+
+    await testing.fireEvent.click(view.getByTestId("ambient-where"));
+    await testing.waitFor(() => expect(spoken).toEqual([
+      "The Light. The storm came in low.", "The Light. A new boat reached shore.",
+      "Second harbor. A new boat reached shore.", "You're in Chapter Two, The Light."
+    ]));
+    expect(view.getByTestId("ambient-stop-speaking")).toBeDefined();
+    expect(source.textContent).toBe("");
+    await testing.act(async () => { pendingEnds[2]?.(); });
+    expect(view.getByTestId("ambient-stop-speaking")).toBeDefined();
+    await testing.act(async () => { pendingEnds[3]?.(); });
+    expect(view.queryByTestId("ambient-stop-speaking")).toBeNull();
+    expect(view.getByTestId("ambient-reading-source")).toBe(source);
+    expect(source.textContent).toBe("");
+    expect(voiceSpoken).toEqual([]);
+  });
+
   test("a fresh read starts unpaused after a held one", async () => {
     utteranceAutoEnd = false;
     const { view } = render();
@@ -1087,6 +1156,28 @@ describe("reading the prose", () => {
     );
     expect(synthesisPauseCalls).toBe(1);
   });
+
+test("announces a queued device chapter only when its own utterance starts", async () => {
+  holdUtteranceStart = true;
+  utteranceAutoEnd = false;
+  const { view, openChapter } = render();
+  await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toContain("Chapter One"));
+  await testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+  const read = view.getByTestId("ambient-action-read_aloud");
+  const source = view.getByTestId("ambient-reading-source");
+  await testing.fireEvent.click(read);
+  await testing.waitFor(() => expect(pendingStarts).toHaveLength(1));
+  expect(source.textContent).toBe("");
+  openChapter("ch_amb00000002", "Second harbor", "A new boat reached shore.");
+  await testing.fireEvent.click(read);
+  await testing.waitFor(() => expect(pendingStarts).toHaveLength(2));
+  await testing.act(async () => { pendingStarts[0]?.(); });
+  expect(source.textContent).toBe("");
+  await testing.act(async () => { pendingStarts[1]?.(); });
+  expect(source.textContent).toBe("Reading from “Second harbor”");
+  await testing.act(async () => { pendingStarts[0]?.(); });
+  expect(source.textContent).toBe("Reading from “Second harbor”");
+});
 
   for (const outcome of ["resolve", "reject"] as const) {
     test(`an old resume ${outcome} cannot change a newer paused provider utterance`, async () => {
@@ -1149,7 +1240,10 @@ describe("reading the prose", () => {
       const pending = deferredPlay();
       FakeAudio.nextInitialPlay = pending.promise;
       const { view, reply } = await openProviderRead();
+    const source = view.getByTestId("ambient-reading-source");
+    expect(source.textContent).toBe("");
       await testing.fireEvent.click(view.getByTestId("ambient-pause"));
+    expect(source.textContent).toBe("");
       if (!rejectAfterResume) {
         await testing.act(async () => { pending.reject(new Error("play interrupted by pause")); });
         expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Resume reading");
@@ -1157,6 +1251,7 @@ describe("reading the prose", () => {
       await testing.fireEvent.click(view.getByTestId("ambient-pause"));
       await testing.waitFor(() => expect(reply.playedCount).toBe(2));
       await testing.waitFor(() => expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Pause reading"));
+    expect(source.textContent).toBe("Reading from “The Light”");
       if (rejectAfterResume) {
         await testing.act(async () => { pending.reject(new Error("play interrupted by pause")); });
         expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Pause reading");
@@ -1165,21 +1260,51 @@ describe("reading the prose", () => {
     });
   }
 
+test("a replaced provider play cannot announce its title while the new play is pending", async () => {
+  const first = deferredPlay();
+  FakeAudio.nextInitialPlay = first.promise;
+  const { view, openChapter } = await openProviderRead();
+  const source = view.getByTestId("ambient-reading-source");
+  expect(source.textContent).toBe("");
+  openChapter("ch_amb00000002", "Second harbor", "A new boat reached shore.");
+  const second = deferredPlay();
+  FakeAudio.nextInitialPlay = second.promise;
+  await testing.fireEvent.click(view.getByTestId("ambient-action-read_aloud"));
+  await testing.waitFor(() => expect(FakeAudio.instances).toHaveLength(2));
+  await testing.act(async () => { first.resolve(); });
+  expect(source.textContent).toBe("");
+  await testing.act(async () => { second.reject(new Error("blocked playback")); });
+  expect(source.textContent).toBe("");
+  expect(view.getByTestId("ambient-note").textContent).toContain("playback was blocked");
+});
+
   for (const event of ["end", "fail"] as const) {
     test(`an old provider ${event} callback cannot change a newer utterance`, async () => {
-      const { view, reply } = await openProviderRead();
+      const { view, openChapter, reply } = await openProviderRead();
+      const source = view.getByTestId("ambient-reading-source");
+      expect(source.textContent).toBe("Reading from “The Light”");
+      openChapter("ch_amb00000002", "Second harbor", "A new boat reached shore.");
+      expect(source.textContent).toBe("Reading from “The Light”");
+      const { voice } = (window as unknown as { studio: ReturnType<typeof studio> }).studio;
+      const speak = mock(voice.speak);
+      voice.speak = speak;
       await testing.fireEvent.click(view.getByTestId("ambient-action-read_aloud"));
       await testing.waitFor(() => expect(FakeAudio.instances).toHaveLength(2));
       const newer = FakeAudio.instances[1] as FakeAudio;
       await testing.waitFor(() => expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Pause reading"));
+      expect(speak.mock.calls).toEqual([[{ text: "Second harbor. A new boat reached shore." }]]);
+      expect(view.getByTestId("ambient-voice-receipt").textContent).toBe("Provider-reported cost: $1.25.");
       await testing.fireEvent.click(view.getByTestId("ambient-pause"));
       await testing.act(async () => { reply[event](); });
       expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Resume reading");
+      expect(source.textContent).toBe("Reading from “Second harbor”");
       expect(view.queryByTestId("ambient-note")).toBeNull();
       await testing.fireEvent.click(view.getByTestId("ambient-pause"));
       await testing.waitFor(() => expect(newer.playedCount).toBe(2));
       await testing.act(async () => { newer.end(); });
       await testing.waitFor(() => expect(view.queryByTestId("ambient-pause")).toBeNull());
+      expect(source.textContent).toBe("");
+      expect(view.getByTestId("ambient-voice-receipt").textContent).toBe("Provider-reported cost: $1.25.");
     });
   }
 
@@ -1251,6 +1376,7 @@ describe("reading the prose", () => {
     await testing.waitFor(() => expect(view.getByTestId("ambient-note").textContent)
       .toBe("The selected speaking service returned audio that could not be played."));
     expect(view.queryByTestId("ambient-pause")).toBeNull();
+    expect(view.getByTestId("ambient-reading-source").textContent).toBe("");
     expect(spoken).toEqual([]);
   });
 
@@ -1265,6 +1391,7 @@ describe("reading the prose", () => {
     await testing.waitFor(() => expect(view.getByTestId("ambient-note").textContent)
       .toBe("This device could not play the speech. Try reading again."));
     expect(view.queryByTestId("ambient-pause")).toBeNull();
+    expect(view.getByTestId("ambient-reading-source").textContent).toBe("");
     expect(voiceSpoken).toEqual([]);
   });
 
@@ -1411,6 +1538,7 @@ describe("the voice receipt line", () => {
     await testing.act(async () => {
       emitVoice(voiceView({ kind: "tts", operationId: 42, viewRevision: 1, phase: "starting" }));
     });
+    expect(view.getByTestId("ambient-reading-source").textContent).toBe("");
     const stop = view.getByTestId("ambient-stop-speaking");
     await testing.act(async () => {
       await testing.fireEvent.click(stop);
@@ -1423,6 +1551,7 @@ describe("the voice receipt line", () => {
       await gate.promise;
     });
     expect(FakeAudio.instances.length).toBe(0);
+    expect(view.getByTestId("ambient-reading-source").textContent).toBe("");
     await testing.act(async () => {
       emitVoice(voiceView({ kind: "tts", operationId: 42, viewRevision: 2, phase: "settled", status: "cancellation", cancelled: true, charge: { state: "unknown" }, dispatchedChunks: 1, settledChunks: 1 }));
     });
@@ -1448,6 +1577,7 @@ describe("the voice receipt line", () => {
     });
     expect(cancelMock).not.toHaveBeenCalled();
     expect(reply.pausedCount).toBe(1);
+    expect(view.getByTestId("ambient-reading-source").textContent).toBe("");
     expect(view.getByTestId("ambient-voice-receipt").textContent).toBe("Stopped playing. No further provider request was made. Provider-reported cost: $1.25.");
   });
 
