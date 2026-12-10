@@ -163,6 +163,63 @@ storage/runtime boundaries precede enabling their writers/dispatch. Pure reducer
   release evidence MUST be recorded separately. A preseeded novel or short demo cannot close the
   integrated brief-to-book journey.
 
+### Desktop workflow authority boundary (T018 partial, implementation held)
+
+This subsection records the accepted authority boundary for any future host-permission reader under
+D-194–D-196 / ADR 0019. It adds no wire key, producer, storage location, path, writer, executable
+helper, IPC route, launcher branch, renderer surface, acknowledgement, test bypass or host-resume
+contract, and it authorizes no scheduler, provider call, publication or execution. A stored
+descriptor supplies no startup authority and never changes an idle book into a workflow; ordinary
+New book, Discuss, and idle or unavailable Continuation continue through their existing entry
+points. T018 and T022 stay open.
+
+- **Expected facts and ownership.** A future Electron main host supplies installation and selected
+  profile identity, anchored by a separately qualified local source that cannot be replayed merely
+  by copying the profile or the Library. The ordinary saved path, provider vault and device ID are
+  not that source. The qualified host source binds installation and selected profile identity into
+  the host-local registration; the descriptor's single opaque `hostId` is compared against that
+  binding. The legitimate update and profile-reopen path must be qualified alongside another
+  profile, transplant, same-installation rollback and forced death. A profile copy, transplant or
+  rollback yields no trusted host, and the caller refuses before decode instead of relying on a
+  descriptor error code. Until the producer and its supported platforms have an accepted design and
+  evidence, no trusted expected facts exist.
+- **Library selection and visit identity.** The future desktop Library selection owner supplies the
+  current live Library instance and a monotonic process-local visit identity. A separate host-local
+  registration producer binds that instance's observed physical root before any descriptor read.
+  Unresolved aliases, same-path replacement, nested roots and absent registration refuse. The
+  selected book and run must come from an explicit scoped main-host workflow selection checked
+  against that Library; archive IDs, arbitrary renderer arguments and descriptor fields do not
+  establish it.
+- **Agreement, admission and exact bytes.** Main-process author-agreement and admission ownership
+  would supply the approved policy digest and current persistent permission generation.
+  Separately authorized grant persistence would supply an independently committed expected SHA-256
+  of the exact descriptor bytes. A future matched observation requires every owner field, host,
+  policy and generation to match independently, plus the exact byte digest, unexpired time from the
+  qualified clock and a still-current visit. A match still supplies no scheduling decision,
+  admission token or execution authority. The schema-1 encoder and decoder remain unchanged; their
+  optional digest and descriptive classifier outcomes remain pure format behavior.
+- **Caller capture and recheck.** The future caller starts only after main has committed the Library
+  and the explicit known run selection. It captures the instance, physical registration, book/run,
+  monotonic visit and withdrawal/quit generation before an await, and rechecks them when consuming
+  either success or refusal. An A→B→A selection, concurrent open or import, changed run and quit
+  refuse. Workflow attribution stays internal; identifiers, paths and raw bytes are not exported to
+  the renderer by default. The persistent permission generation and the process-local visit
+  generation measure distinct lifetimes.
+- **Recovery and custody.** Before any descriptor read or workflow start, missing authority,
+  revocation uncertainty, an unsupported clock or unavailable custody refuse locally. Ordinary
+  Library open and writing are never gated by that refusal. Until a reviewed durable fence exists,
+  restored unexpired bytes cannot establish same-host restart permission, including when a failed
+  revoke left old bytes and their exact pin unchanged. Expiry is recognized at equality. A prepared
+  or uncertain attempt or publication is not inferred to be safe to replay. Book and archive copies
+  never carry host grant state. A future observer location outside the Library, anchored
+  directory/regular-file handle security, owner/private ACL semantics, hard-link and parent/leaf
+  link or Windows reparse exclusions, replacement resistance, bounded nonblocking 4,096-byte
+  identity read, exact raw digest verification, refusal of unsupported platforms before file
+  reading, preservation of all existing bytes and artifact inventory on refusal, and
+  no-repair/no-write behavior require their own approved design; the current lexical path checks,
+  bounded-read open and best-effort directory sync
+  alone do not establish custody or crash durability.
+
 ## Acceptance scenarios for Phase 1
 
 1. **Disclosed request.** With a synthetic book and mocked provider transport, the author selects one
