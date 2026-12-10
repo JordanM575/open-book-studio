@@ -270,9 +270,25 @@ manuscripts, credentials, live providers, paid services or devices.
   and file bytes matched through normal quit. The earlier candidate's verify, coverage and smoke
   runs remain tied to `3f2204976c10ad91bfc7606790db82c662bee6a0`.
   [PR #211](https://github.com/JordanM575/open-book-studio/pull/211)
-- [ ] T019 slice. Bind the D-209 evidence to the base, candidate and integration tree and review
+- [x] T019 slice. Bind the D-209 evidence to the base, candidate and integration tree and review
   it independently. Keep the repeat-export and exact-base landing holds and the native-picker,
   publisher, packaged-build, physical-target, live-provider and author acceptance gates.
+  Closed 2026-12-10: the D-209 evidence is bound to main `af7509a`/tree `32ed9b4` in
+  `wave168/035-t019-d209-binding/d209-bind-af7509a.log` (SHA-256 `5683c6e4…`), recording the
+  evidence base `c15f0b7`, candidate `3f220497`, merge `26bfd6b`, the prior reviewed bind at
+  `d907a193`, and the docs/test-only drift; every D-209 source and test file is byte-identical.
+  This closeout lands on `d49f6fe`, which adds only PR #317's T017 record docs; the D-209
+  source/test bytes are unchanged.
+  Two consecutive independent evidence reviews qualified the unchanged binding: R1
+  **0 Blocker / 0 Major / 0 Minor / 2 Nit** (SHA-256 `59f3333e…`) and R2 **0 Blocker / 0 Major /
+  0 Minor / 2 Nit** (SHA-256 `9e9a0470…`). The repeat-export evidence is the reviewed packet's
+  two same-session PDFs (`30009`/`30009` bytes with the illustration); the occupied-destination
+  and replacement hold remains explicit.
+  The two Nits are editorial: the bind log omits the byte-identical
+  `apps/desktop/tests/export-safety.test.ts` and loses the "to a distinct destination" repeat
+  qualifier. Replacement of an occupied destination, native picker, publisher, packaged build,
+  physical target, live provider and author acceptance remain open, and T019 itself stays
+  unchecked.
 
 ### Word Contents (D-169)
 
@@ -312,7 +328,8 @@ manuscripts, credentials, live providers, paid services or devices.
   safety and image-store ownership. Record remaining gaps without claiming publisher readiness.
   The public status now agrees that the desktop local-folder target is implemented and exposed.
   The corrected non-held evidence record was accepted by independent R2 (`0B/0M/0m/2n`) and R3
-  (`0B/0M/0m/0n`) at `d907a193`/tree `e34b4a6`; the D-209 mounted heading read-back and the full
-  built four-format keyboard-reorder journey remain explicit evidence holds. Replacement, other
-  destination classes, single-file Markdown Contents, FR-020's full completion notice and FR-054
-  remain open. No publisher, measurement or device readiness is claimed.
+  (`0B/0M/0m/0n`) at `d907a193`/tree `e34b4a6`; the D-209 slice is now bound and independently
+  reviewed at `af7509a`/tree `32ed9b4`, and the full built four-format keyboard-reorder journey
+  closed with PR #312. Replacement, other destination classes, single-file Markdown Contents,
+  FR-020's full completion notice and FR-054 remain open. No publisher, measurement or device
+  readiness is claimed.
