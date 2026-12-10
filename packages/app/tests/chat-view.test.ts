@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { agentMessageSchema, type AgentMessage, type AgentPart } from "@ai-book-studio/core/agent/messages";
-import { approvalLabel, toolDetailText, toolLabel, toChatMessage, waitWords } from "../src/lib/chat-view";
+import { approvalLabel, approvalTarget, toolDetailText, toolLabel, toChatMessage, waitWords } from "../src/lib/chat-view";
 
 const AT = "2026-01-01T00:00:00.000Z";
 
@@ -221,5 +221,70 @@ describe("chat view", () => {
     expect(detail.endsWith("…")).toBe(true);
     expect(toolLabel("remove_memory")).toBe("Asked to remove a memory");
     expect(approvalLabel("remove_memory")).toBe("Remove a saved memory?");
+  });
+
+  test("names a loaded approval target without exposing its id", () => {
+    const approval = {
+      id: "approval_test0001",
+      turnId: "turn_test0001",
+      name: "overwrite_chapter",
+      input: { chapterId: "ch_test0001" },
+      status: "pending" as const
+    };
+    const chapters = [
+      { id: "ch_test0000", title: "First", order: 1 },
+      { id: "ch_test0001", title: "The Painted Door", order: 2 }
+    ];
+    expect(approvalTarget(approval, chapters)).toEqual({
+      id: "approval-target-approval_test0001",
+      text: 'Chapter 2: "The Painted Door"'
+    });
+    expect(approvalTarget(approval, [{ id: "ch_other", title: "Other", order: 1 }])).toBeNull();
+    expect(approvalTarget(approval, [])).toBeNull();
+    expect(approvalTarget({ ...approval, input: null }, chapters)).toBeNull();
+    expect(approvalTarget({ ...approval, input: { content: "No chapter" } }, chapters)).toBeNull();
+  });
+
+  test("uses the visible chapter position, not stored order gaps", () => {
+    const approval = {
+      id: "approval_gap0001",
+      turnId: "turn_gap0001",
+      name: "overwrite_chapter",
+      input: { chapterId: "ch_gap0003" },
+      status: "pending" as const
+    };
+    expect(
+      approvalTarget(approval, [
+        { id: "ch_gap0001", title: "First", order: 1 },
+        { id: "ch_gap0003", title: "Third", order: 3 }
+      ])
+    ).toEqual({ id: "approval-target-approval_gap0001", text: 'Chapter 2: "Third"' });
+  });
+
+  test("names a prologue by its rail label and both merge chapters", () => {
+    const prologue = {
+      id: "approval_pro0001",
+      turnId: "turn_pro0001",
+      name: "overwrite_chapter",
+      input: { chapterId: "ch_pro0001" },
+      status: "pending" as const
+    };
+    expect(
+      approvalTarget(prologue, [{ id: "ch_pro0001", title: "Before", order: 0, isPrologue: true }])
+    ).toEqual({ id: "approval-target-approval_pro0001", text: 'Prologue: "Before"' });
+
+    const merge = {
+      id: "approval_mrg0001",
+      turnId: "turn_mrg0001",
+      name: "merge_chapters",
+      input: { firstChapterId: "ch_mrg0002", secondChapterId: "ch_mrg0001" },
+      status: "pending" as const
+    };
+    expect(
+      approvalTarget(merge, [
+        { id: "ch_mrg0001", title: "One", order: 1 },
+        { id: "ch_mrg0002", title: "Two", order: 2 }
+      ])
+    ).toEqual({ id: "approval-target-approval_mrg0001", text: 'Chapter 1: "One" and Chapter 2: "Two"' });
   });
 });
