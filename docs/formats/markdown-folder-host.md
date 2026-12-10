@@ -5,9 +5,12 @@ output contract in [the folder format](markdown-folder.md) under
 [D-202](../DECISIONS.md#d-202--markdown-folder-export-pure-planner-contract-and-saved-source-bundle).
 This document specifies how a host builds the frozen saved-source bundle from a real library, how it
 hands that bundle to the accepted pure planner, which production limits it passes, and which target
-capabilities exist today. It **implements nothing and captures nothing from a real library**: no
-capture, publisher or journey exists yet, and no task closes. Implementation remains
-[T014-Q](../../specs/035-book-formatting/tasks.md) and the mounted journey remains T014-U in
+capabilities exist today. **The contract itself added no capability when it was accepted**: at
+2026-11-09 no capture, publisher or journey existed and no task closed. The desktop author-chosen
+local folder target has since implemented capture, verification, planning, staging, no-replace
+commit, cancel/settle and the mounted Format journey with synthetic evidence only (§5). Every other
+target, and existing-folder replacement, still claims nothing. The remaining targets and full
+production qualification remain [T014-Q](../../specs/035-book-formatting/tasks.md) and T014-U in
 [spec 035](../../specs/035-book-formatting/spec.md).
 
 The planner this protocol feeds is the pure module `packages/core/src/markdown-folder/`
@@ -320,9 +323,10 @@ target is exposed before its column of §5 is qualified end to end.
 
 ## 7. Limits
 
-This contract implements nothing, captures nothing from a real library, publishes nothing and exposes
-no journey. It does not advance typography, pagination, paged-target illustration placement, the
-all-images action, the portable archive, image-generation validation or word-processor captions,
-which keep their existing owners. Production values above bound the first host implementation; they
-are policy the planner receives, so revising them needs a decision update and new measurements, not
-a planner change.
+This contract by itself adds no implementation: the accepted protocol captures nothing and publishes
+nothing, and only the desktop author-chosen local folder target has implemented it (§5), with
+synthetic evidence only. The other targets expose no journey. It does not advance typography,
+pagination, paged-target illustration placement, the all-images action, the portable archive,
+image-generation validation or word-processor captions, which keep their existing owners. Production
+values above bound the first host implementation; they are policy the planner receives, so revising
+them needs a decision update and new measurements, not a planner change.

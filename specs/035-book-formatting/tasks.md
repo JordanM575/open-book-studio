@@ -279,8 +279,9 @@ manuscripts, credentials, live providers, paid services or devices.
   implementation change, not in this spec-authoring task.
   D-202, the FORMAT folder section, the folder format and the changelog entry are recorded with this
   packet. The task stayed unchecked until the implementation changes completed the remaining format
-  and decision updates and T019 reviewed them. This slice updates FORMAT.md, the host capability matrix
-  and the spec, plan and task status. Closed 2026-12-10: the public record is complete for the
+  and decision updates and T019 reviewed them. Earlier slices updated FORMAT.md and the host capability
+  matrix; this closeout updates the spec, plan, task, index, DAG and product-completion status. Closed
+  2026-12-10: the public record is complete for the
   accepted D-169/D-170/D-202/D-203/D-209 schema and renderer decisions, and the corrected non-held
   T019 evidence record was accepted by two consecutive independent rounds (R2 0B/0M/0m/2n and R3
   0B/0M/0m/0n) at `d907a193`/tree `e34b4a6`. The record keeps every hold explicit; T019 itself stays
