@@ -9,8 +9,95 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Legacy backup preservation at desktop import (003 T006)
 - Exercise the registered desktop import handler with a successful import, truncated and structurally invalid backups, and a cancelled picker that returns a valid backup path. The tests compare the original file's identity where available, exact bytes, size, historical modification time and source directory entries. They also check that refusal and cancellation leave the destination library intact. T006 remains open pending built-app verification and independent review.
+### Chapter read-aloud status
+- Show the title of the chapter being read aloud once playback starts. The polite status keeps the title while paused or after opening another chapter, and clears when playback ends or is stopped. Other speech has no chapter label.
+
+### Markdown folder export cancellation
+- Format keeps Continue and Export unavailable while the collection's Cancel request settles. Closing and reopening Format lets you review a fresh collection without an earlier Cancel reply clearing it.
+- Format retires the collection after the app accepts cancellation of a Markdown folder export. Whether the pending picker closes or returns a destination, Format reports cancellation and offers a fresh collection. Closing only the picker still allows you to continue with the same collection.
+### Format export
+- When a folder denies staging a single-file export, tell the author that the attempt wrote nothing to the destination and how to retry in a writable folder. A cleanup failure names any remaining temporary file.
+
+### Reading speed pointer target
+- Make the native Reading speed slider in Ambient actions 24 CSS pixels tall in desktop layouts. The compact and touch layouts use a 44 CSS pixel target. The built UI audit checks both sizes.
+- Wait for the native slider in Read-aloud options during the built UI audit and report missing, unusable, and undersized pointer targets.
+- Sample the centered minimum Reading speed target at 1 CSS pixel intervals in the built UI audit to catch obstructions between the previous center and corner probes.
+### Compact workspace keyboard focus
+- Show the full keyboard focus outline on compact workspace More items, including Export Word document, Export Markdown and Format book (002 FR-070, 035 T017).
+
+### Library import summary
+- Keep the full import summary, including the picture count, visible below the title bar while the Library is scrolled at widths of 700 px and up. Long results wrap and can be scrolled with the keyboard when space is tight.
+- Keep keyboard focus visible when a focused Library result becomes shorter. Once you move away, Tab and Shift+Tab skip results that fit without scrolling.
+
+### Chapter history delete confirmation focus
+- Focus Cancel delete when its confirmation opens and return to Delete record on cancel. After a confirmed move, focus the nearest unchanged record or Refresh history when no unchanged neighbor remains. Keep the author's focus on Refresh history through the reload and show a refusal beside the affected row's confirmation controls.
+- When focus leaves Refresh history during that reload, disable the button until loading finishes so a click cannot bring focus back to it.
+
+
+### Visible Chapter History Restore result (032 T010)
+
+- Show the Restore result and its focused Undo restore button above the history records. Both stay in view while the list and saved-text comparison refresh. The automatic refresh respects a later focus move.
+- Reveal the Restore progress message when the confirmation closes. Long snapshot labels wrap in Chapter History so the full result stays readable beside its Undo action.
+
+
+### Word export Contents
+
+- Word adds a Contents heading when **Table of contents** is saved on and the book has saved matter.
+  A saved section, a saved title-page Author or Subtitle, or turning off **Title page** qualifies.
+  The heading lists chapters and back sections in order and appears alone when there are no entries.
+  Format explains how older front matter and the approximate preview affect what appears in Word.
+
+
+### Workspace export receipt
+- Hand off workspace export progress and cancellation to the confirmed receipt through the same live status. Keep the full destination readable in the receipt while announcing a brief completion for long paths.
+- Announce successful exports with very long destinations and keep the exact destination in a named receipt for keyboard reading. Show filenames using the host’s path separators.
+- Show the saved Word and Markdown export receipt below the workspace header at compact and desktop widths. The filename, full destination, saved-source explanation and warnings wrap within the workspace, leaving the toolbar controls reachable. Keep the completion announcement available to screen readers and preserve spaces in the destination path (035 FR-020/T017, 002 FR-070).
+
+
+### Workspace export controls
+- Make workspace export progress and cancellation feedback readable by assistive navigation from the first render, with one live announcement for each stage that stays on screen.
+- Announce Word and Markdown export progress, cancelling, and the full cancellation outcome through one persistent workspace status.
+- Check that the built tablet workspace keeps the book title and count visible within the header without horizontal overflow.
+- Let workspace controls wrap below the book title, counts and save status at tablet widths and high zoom so they stay clear of export feedback.
+- Keep Word and Markdown export progress, Cancel export, and cancellation feedback visible and keyboard-reachable in compact and wide workspaces (035 FR-019/T017, 002 FR-070).
+- Keep keyboard focus in the workspace when an export control disables or disappears, and announce the cancellation response as soon as it arrives.
+- Keep export focus visible at tablet widths and high zoom. Ignore cancellation replies after the attempt has finished so a newer export keeps its own progress.
+- Draw the Cancel export focus outline inside its button and bring cancellation feedback into view when the workspace is horizontally scrolled.
+
+### Compact chapter selection
+- Keep move and delete controls beside the chapter button in the compact drawer so clicking the center selects the chapter.
+
+### Notice pointer access
+
+- Keep exposed workspace controls usable while a notice is visible. The notice card, its actions and Dismiss receive pointer input outside modal dialogs. An open modal retains pointer input where it overlaps a notice.
+### Story Bible memory controls
+- Give each memory's importance selector and remove button accessible names that match its numbered text field. In the mounted Story Bible test, check that edits preserve the names and that adding or removing a row updates the numbering.
+
+### Library archive result focus and announcement
+- Confirm a completed archive import or export through a polite live status. Focus moves to the named result after import and returns to the initiating control after export, refusal or cancellation, while a later author focus choice is preserved. A library change clears the result and any pending focus return so a previous library's outcome is never announced in the new one (Spec 002 FR-070, Spec 012 T016).
+### Library archive keyboard focus
+- Keep keyboard focus on the archive action while it runs. Block repeat requests to either archive action and preserve the author's later focus choice through completion (Spec 002 FR-070, Spec 012 T016).
+- Keep an archive request pending when you open a book and return to Library. Tab skips both unavailable archive controls once you move focus away (Spec 002 FR-070, Spec 012 T016).
+
+### Settings Add connection contrast
+- Use the night label color on the Settings **Add connection** primary action in dark mode when a key is present, so the normal-size label reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
+
+### Chapter History lifecycle evidence (032 T012)
+- Close Spec 032 T012 under D-175 on two independent readiness reviews of the 2026-12-08 synthetic evidence at `c15f0b7a`. The evidence covers stable chapter identity through title, order, and filename changes, recoverable chapter and book trash, and byte-preserving portable archives in built Linux Electron and Chromium. The archive controls listed all three History records and opened the named snapshot read-only. A separate 40-test transport run verified prepared-intent, unknown-field, and future-schema preservation. [Acceptance evidence](specs/032-chapter-history/tasks.md#phase-4--retention-lifecycle-and-integration)
+
+### IndexedDB native transaction contract proof (010 T023/T026, test-only)
+- Add an executable, Chromium-checked proof in `apps/web/check/transaction-contract.ts`, run by `apps/web/check/main.ts`, that the browser storage contract must resolve on the IndexedDB transaction's terminal `complete` event, never on request success: a normal put records request success before `complete` but settles only on `complete`; a put, a same-value put and a delete whose request succeeded and whose transaction then aborts reject on the terminal event and leave the prior value or key unchanged; the original `ConstraintError` and a synchronous `DataCloneError` are preserved unchanged; and a fresh transaction commits immediately after an abort. The proof uses a dedicated `ai-book-studio-contract-proof` database with unique synthetic keys and removes it so the harness repeats in one profile. The contract helper stays local to the check harness, and the production adapter with all activation and archive callers remains held.
 ### Legacy import hostile chapter titles (003 T018, closed on evidence)
 - Close Spec 003 T018 on evidence with no source or behavior change: hostile chapter titles (`../../escape`, `/etc/manifest`, all-punctuation and a duplicate) import as distinct safe `NNNN-slug.md` chapter files with the titles themselves preserved exactly, pinned in `apps/desktop/tests/legacy-import.test.ts` ("keeps hostile titles as titles while writing safe unique chapter file names") including the path-traversal negative control, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Slug contents stay unpinned outside the letter.
+### Compact More keyboard navigation
+- Reveal the focused action in the compact workspace More dialog when keyboard navigation wraps to it. Keep the actions readable and reachable at high desktop zoom (002 FR-070, SC-014).
+- Size the More action list from the available width and height so labels and focus stay visible as a zoomed window is resized. Check the 204 × 242 CSS viewport in the built accessibility runner (012 T016).
+- Keep the currently focused action visible when the window resizes with More open (002 FR-070, SC-014).
+
+### Notice Dismiss target (012 T016)
+
+- Give Notice’s Dismiss button a 24 × 24 CSS pixel target on desktop and keep the existing 44 × 44 minimum on compact and touch layouts.
+
 ### Legacy import chapter text fidelity (003 T014, closed on evidence)
 - Close Spec 003 T014 on evidence with no source or behavior change: chapter text survives the documented newline normalisation exactly across verse blanks, leading spaces, CRLF/CR, a `---` line and a combined case, pinned in `apps/desktop/tests/legacy-import.test.ts` against hand-written literals read back from the chapter files on disk, and two consecutive independent evidence reviews at 2c3f99d5 confirmed the closure. Trailing spaces and tabs stay unpinned outside the letter.
 ### Legacy import missing-draft chapter (003 T017, closed on evidence)
@@ -196,6 +283,16 @@ Update the `Unreleased` section before every commit.
 
 ### Planning accessibility
 - Screen readers can announce whether World details is expanded or collapsed. Both planning buttons report the same state when either one is used.
+
+### Library New book contrast
+- Improve dark-mode label contrast on the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
+- Improve light-mode label contrast while hovering over the Library header and empty-state New book buttons. Spec 002 FR-070 and Spec 012 T016/T017.
+
+### Dark primary action contrast
+- Use the night label color on the Story Bible and checked-draft primary Save changes buttons in dark mode so each normal-size action reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
+
+### Settings connection action contrast
+- Use the night label color on the Settings **Connect** primary action in dark mode so the normal-size label reaches WCAG AA contrast. Spec 002 FR-070 and Spec 012 T016/T017.
 
 ### Model picker prices
 
