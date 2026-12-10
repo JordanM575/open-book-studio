@@ -206,10 +206,10 @@ integration, cleanup and end-to-end acceptance remain open.
   [Core suite](../../packages/core/tests/chapter-history.test.ts) · [Format](../../docs/FORMAT.md#chapter-history) ·
   [Archive contract](../010-web-target/contracts/archive-v1.md)
 
-  T005–T011 and T013–T015 remain open, including T010 integrated acceptance and its
-  [PR #260](https://github.com/JordanM575/open-book-studio/pull/260) dependency. Installed targets,
-  native pickers, physical input, live providers, screen-reader output, and author release
-  acceptance still require their own evidence.
+  T005–T009, T011 and T013–T015 remain open. T010 closed on reviewed evidence in
+  [PR #260](https://github.com/JordanM575/open-book-studio/pull/260), and T012 closed on the
+  lifecycle evidence above. Installed targets, native pickers, physical input, live providers,
+  screen-reader output, and author release acceptance still require their own evidence.
 - [ ] T013 [P] Cover storage-full, permission-loss, corrupt record, wrong identity, cancellation,
   interrupted response, and stale restore/undo paths at library boundaries. Use only the existing
   checked library writer, synthetic fixtures, the in-memory port, and isolated temporary
