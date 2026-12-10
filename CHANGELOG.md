@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Format export
+- When a folder denies staging a single-file export, tell the author that the attempt wrote nothing to the destination and how to retry in a writable folder. A cleanup failure names any remaining temporary file.
+
 ### Reading speed pointer target
 - Make the native Reading speed slider in Ambient actions 24 CSS pixels tall in desktop layouts. The compact and touch layouts use a 44 CSS pixel target. The built UI audit checks both sizes.
 - Wait for the native slider in Read-aloud options during the built UI audit and report missing, unusable, and undersized pointer targets.
