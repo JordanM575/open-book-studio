@@ -7,6 +7,12 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Fresh-proposal plan Start
+- Keep the reviewed plan available to Start after a confirmed plan notice. Plan changes now map the
+  synchronous plan list and publish it through one writer instead of mutating it inside a React
+  state updater, so a render React discards cannot clear the plan the Start button is showing.
+  Verified through the built Linux Electron 1024 × 672 acceptance: Start reaches native IPC once,
+  then the destructive overwrite approval, and cancel/reload keep the terminal record with no replay.
 ### Writing agent approval sources
 - Refuse a destructive rewrite before its approval card when a named chapter was unavailable when proposed, apply the same unbound-source guard to overwrite, delete-lines, split and merge, and report an overwrite whose body already matches truthfully without claiming a replacement.
 ### Compact writing agent status lines
