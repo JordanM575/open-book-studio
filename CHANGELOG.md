@@ -7,6 +7,12 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+
+### Library book order
+
+- Show books newest first by their recorded update time across timezone offsets. The Library keeps
+  source order for equal instants, compares fractions beyond milliseconds, and leaves book files
+  byte-identical when listing them.
 ### Chapter read-aloud status
 - Show the title of the chapter being read aloud once playback starts. The polite status keeps the title while paused or after opening another chapter, and clears when playback ends or is stopped. Other speech has no chapter label.
 
