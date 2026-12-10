@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Chapter history restore interruption boundaries (032 T013 partial)
+- Pin the isolated dialog boundary with synthetic fixtures for an interrupted undo, a permission-loss restore and a storage-full undo: the exact core message, no false canceled claim, no Undo re-offer, and one terminal re-list. The interrupted restore cell was already pinned by the existing code-less throw test; these additions are test-only and T013 stays open.
 ### Spec 037 workflow authority boundary (T018 partial)
 - Record the accepted desktop host-permission authority boundary and its fail-closed prerequisites in the Spec 037 spec, plan and tasks, the schema-1 host-permission section of `docs/FORMAT.md` and a new decision record (D-214). No wire key, producer, storage location, path, writer, executable helper, IPC route, launcher branch, renderer surface, acknowledgement, test bypass or host-resume implementation is added; ordinary Library open and writing are never gated. T018 and T022 stay open.
 ### Saved continuation check-in Enter
