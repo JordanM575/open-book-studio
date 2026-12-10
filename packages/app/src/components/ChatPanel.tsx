@@ -321,6 +321,15 @@ export function ChatPanel({
     setPlans(next);
   }, []);
 
+  /**
+   * Apply one confirmed plan change to the synchronous view and the screen together. Reading the
+   * ref here, rather than inside a state updater, keeps a render that React discards from moving
+   * the ref ahead of the committed plan list.
+   */
+  const updatePlans = useCallback((update: (current: AgentPlan[]) => AgentPlan[]) => {
+    applyPlans(update(plansRef.current));
+  }, [applyPlans]);
+
   /** Keep the synchronous guard and the visible action state together. */
   const setPlanActionState = useCallback((next: "propose" | "start" | "resume" | "cancel" | "refresh" | null) => {
     planActionRef.current = next;
@@ -432,8 +441,7 @@ export function ChatPanel({
     setThreadId(null);
     setMessages([]);
     setCheckpointTurns([]);
-    setPlans([]);
-    plansRef.current = [];
+    applyPlans([]);
     clearPlanTurnView();
     resetPlanProposalAnnouncement();
     setPlanActionState(null);
@@ -712,13 +720,9 @@ export function ChatPanel({
           confirmation.turnId === event.turnId && confirmation.planId === livePlanRef.current;
         if (cancelledStop && cancelConfirmation) {
           const planId = cancelConfirmation.planId;
-          setPlans((current) => {
-            const next = current.map((plan) =>
-              plan.id === planId ? { ...plan, status: "cancelled" as const } : plan
-            );
-            plansRef.current = next;
-            return next;
-          });
+          updatePlans((current) => current.map((plan) =>
+            plan.id === planId ? { ...plan, status: "cancelled" as const } : plan
+          ));
           setCancelSummary({
             planId,
             changed: event.changed ?? 0,
@@ -726,13 +730,9 @@ export function ChatPanel({
           });
         } else if (pausedHere) {
           const planId = confirmation.planId;
-          setPlans((current) => {
-            const next = current.map((plan) =>
-              plan.id === planId ? { ...plan, status: "paused" as const } : plan
-            );
-            plansRef.current = next;
-            return next;
-          });
+          updatePlans((current) => current.map((plan) =>
+            plan.id === planId ? { ...plan, status: "paused" as const } : plan
+          ));
           setPauseSummary({
             planId,
             changed: event.changed ?? 0,
@@ -825,15 +825,11 @@ export function ChatPanel({
         setPlanNotice(null);
         // Status and revision here are a confirmed store write. Purpose and steps still come
         // from the thread read below, so a terminal change can close later steps honestly.
-        setPlans((current) => {
-          const next = current.map((plan) =>
-            plan.id === event.planId
-              ? { ...plan, revision: event.revision, status: event.status }
-              : plan
-          );
-          plansRef.current = next;
-          return next;
-        });
+        updatePlans((current) => current.map((plan) =>
+          plan.id === event.planId
+            ? { ...plan, revision: event.revision, status: event.status }
+            : plan
+        ));
         if (event.change !== "proposed") setPlanProposalAnnouncement("");
         if (event.change === "proposed") {
           // The proposal is stored. The composer returns to its new-turn Discuss default;
@@ -886,22 +882,18 @@ export function ChatPanel({
         setPlanActionState(null);
         setPlanNotice(null);
         setPlanProposalAnnouncement("");
-        setPlans((current) => {
-          const next = current.map((plan) =>
-            plan.id === event.planId
-              ? {
-                  ...plan,
-                  revision: event.revision,
-                  status: event.status,
-                  steps: plan.steps.map((step, index) =>
-                    index === event.index ? { ...step, state: event.state } : step
-                  )
-                }
-              : plan
-          );
-          plansRef.current = next;
-          return next;
-        });
+        updatePlans((current) => current.map((plan) =>
+          plan.id === event.planId
+            ? {
+                ...plan,
+                revision: event.revision,
+                status: event.status,
+                steps: plan.steps.map((step, index) =>
+                  index === event.index ? { ...step, state: event.state } : step
+                )
+              }
+            : plan
+        ));
       } else if (event.type === "plan-error") {
         // No state changed. Keep the last confirmed plan and show the fixed sentence.
         if (event.change === "confirm-pause") pauseConfirmedRef.current = null;
@@ -991,7 +983,7 @@ export function ChatPanel({
       }
     });
     return unsubscribe;
-  }, [onChanged, onConflictCopy, patchAssistant, refreshStoredPlans, setPlanActionState]);
+  }, [onChanged, onConflictCopy, patchAssistant, refreshStoredPlans, setPlanActionState, updatePlans]);
 
   /**
    * The one checked turn-start path. A typed message and a confirmed hands-free turn both come
@@ -1159,15 +1151,11 @@ export function ChatPanel({
     if (outcome.plan) {
       // The only running signal is the confirmed turn-start acknowledgement; Start emits no notice.
       const acknowledged = outcome.plan;
-      setPlans((current) => {
-        const next = current.map((plan) =>
-          plan.id === acknowledged.id
-            ? { ...plan, revision: acknowledged.revision, status: acknowledged.status }
-            : plan
-        );
-        plansRef.current = next;
-        return next;
-      });
+      updatePlans((current) => current.map((plan) =>
+        plan.id === acknowledged.id
+          ? { ...plan, revision: acknowledged.revision, status: acknowledged.status }
+          : plan
+      ));
       livePlanRef.current = acknowledged.id;
       setLivePlanId(acknowledged.id);
       setPauseSummary(null);
@@ -1216,15 +1204,11 @@ export function ChatPanel({
     }
     if (outcome.plan) {
       const acknowledged = outcome.plan;
-      setPlans((current) => {
-        const next = current.map((plan) =>
-          plan.id === acknowledged.id
-            ? { ...plan, revision: acknowledged.revision, status: acknowledged.status }
-            : plan
-        );
-        plansRef.current = next;
-        return next;
-      });
+      updatePlans((current) => current.map((plan) =>
+        plan.id === acknowledged.id
+          ? { ...plan, revision: acknowledged.revision, status: acknowledged.status }
+          : plan
+      ));
       livePlanRef.current = acknowledged.id;
       setLivePlanId(acknowledged.id);
       setPauseSummary(null);
@@ -1264,11 +1248,7 @@ export function ChatPanel({
       if (!answer.ok) throw new Error(answer.error.message);
       const result = answer.data;
       const replacePlan = (plan: AgentPlan): void => {
-        setPlans((current) => {
-          const next = current.map((entry) => entry.id === plan.id ? plan : entry);
-          plansRef.current = next;
-          return next;
-        });
+        updatePlans((current) => current.map((entry) => entry.id === plan.id ? plan : entry));
       };
       if (result.outcome === "live") {
         setPlanActionState(null);
@@ -1391,11 +1371,7 @@ export function ChatPanel({
       });
       if (!answer.ok) throw new Error(answer.error.message);
       const confirmed = answer.data;
-      setPlans((current) => {
-        const next = current.map((entry) => entry.id === confirmed.id ? confirmed : entry);
-        plansRef.current = next;
-        return next;
-      });
+      updatePlans((current) => current.map((entry) => entry.id === confirmed.id ? confirmed : entry));
       return { ok: true, plan: confirmed };
     } catch (error) {
       // One display read of the stored winner, never a retry of the refresh.
