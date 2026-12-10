@@ -131,6 +131,25 @@ function focusableControls(container: HTMLElement): HTMLElement[] {
   );
 }
 
+/**
+ * A modal drawer keeps focus on a real control. A pointer on its heading, padding or empty rail
+ * must not drop the keyboard to the body. The pointer's native default still runs, so scrolling,
+ * selection and drag behave normally; only a body result is repaired on the next task.
+ */
+function keepDrawerPointerFocus(event: ReactMouseEvent<HTMLDivElement>): void {
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  if (target.matches(FOCUSABLE_SELECTOR) || target.closest('[draggable="true"]')) return;
+  const overlay = event.currentTarget;
+  window.setTimeout(() => {
+    if (!overlay.isConnected) return;
+    if (document.querySelector('[role="dialog"]:not([data-compact-rail="true"])')) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && overlay.contains(active)) return;
+    (overlay.querySelector<HTMLElement>('button[aria-label="Close chapters"]') ?? overlay).focus();
+  }, 0);
+}
+
 /** Static note for the shipped profile set; the dialog stays silent unless the host passes it. */
 const PROFILE_SET_NOTE = "All three tasks share the same requirements in this version, so they may show the same matches.";
 
@@ -972,9 +991,12 @@ export function WorkspaceView({
       // A confirmation or other dialog on top owns the keyboard until it closes: its events do not
       // target this overlay, and it may already have handled Escape and dropped focus to the body.
       if (event.defaultPrevented) return;
-      if (!(event.target instanceof Node) || !overlay.contains(event.target)) return;
       if (!isRendered(overlay)) return;
       const active = document.activeElement;
+      const bodyHasFocus = active === null || active === document.body;
+      const targetInside = event.target instanceof Node && overlay.contains(event.target);
+      if (!targetInside && !bodyHasFocus) return;
+      if (!targetInside && document.querySelector('[role="dialog"]:not([data-compact-rail="true"])')) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setRailOpen(false);
@@ -1002,7 +1024,14 @@ export function WorkspaceView({
       document.removeEventListener("keydown", onKeyDown);
       // Crossing to the wide rail hides the launcher; focusing a hidden control would be a no-op
       // that strands the caret, so restore focus only while the launcher is still painted.
-      if (launcher?.isConnected && isRendered(launcher)) launcher.focus();
+      const restoreLauncher = (): void => {
+        if (railOverlay.current) return;
+        if (launcher?.isConnected && isRendered(launcher)) launcher.focus();
+      };
+      restoreLauncher();
+      // React restores the commit-time focus target after this cleanup. When that target was the
+      // page body (a pointer press on non-focusable drawer chrome), it would override the restore.
+      queueMicrotask(restoreLauncher);
     };
   }, [railOpen]);
 
@@ -1932,7 +1961,9 @@ export function WorkspaceView({
             aria-modal="true"
             aria-label="Chapters"
             data-compact-rail="true"
+            tabIndex={-1}
             className="fixed inset-0 z-30 flex min-[700px]:hidden"
+            onMouseDown={keepDrawerPointerFocus}
           >
             <button
               type="button"

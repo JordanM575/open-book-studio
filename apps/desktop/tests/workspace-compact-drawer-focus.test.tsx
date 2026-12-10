@@ -227,6 +227,40 @@ describe("compact chapter drawer focus", () => {
     }
   });
 
+  test("pointer on non-focusable drawer chrome keeps the keyboard inside", async () => {
+    studio();
+    const view = renderWorkspace();
+    await openBook(view);
+
+    const overlay = openDrawer(view);
+    const heading = overlay.querySelector("h2");
+    expect(heading?.textContent).toBe("Chapters");
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    heading?.dispatchEvent(down);
+    // The browser's pointer default can land on the body; the drawer repairs that on the next task.
+    document.body.focus();
+    await testing.act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+    expectInside(overlay);
+  });
+
+  test("body focus cannot let Escape or Shift+Tab escape the open drawer", async () => {
+    studio();
+    const view = renderWorkspace();
+    await openBook(view);
+
+    const overlay = openDrawer(view);
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    pressTab(true);
+    expectInside(overlay);
+
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    testing.fireEvent.keyDown(document.body, { key: "Escape" });
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull());
+    await testing.waitFor(() => expect(document.activeElement).toBe(view.getByTestId("mobile-chapters")));
+  });
+
   test("Shift+Tab never leaves the overlay", async () => {
     studio();
     const view = renderWorkspace();
