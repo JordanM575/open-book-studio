@@ -7,8 +7,8 @@ beside `SavedReviewsPanel` and `PlanningPanel`, the closest mounted
 book-scoped read surfaces in the same scroll column.
 
 Opening the panel reads nothing. The author enters a campaign identity and
-presses Load check-in; only then does the panel call the injected reader
-(the 6b client by default). A loaded payload is shown by
+presses Load check-in or presses Enter in the field; only then does the panel
+call the injected reader (the 6b client by default). A loaded payload is shown by
 `ContinuationCheckinResults` exactly as the checked campaign record carries
 it: campaign and book identity, revision, segment and stage tallies,
 checkpoint receipt tallies, and report tallies. Scalar and byte tallies keep

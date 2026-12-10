@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Saved continuation check-in Enter
+- Submit the workspace continuation check-in through one native form, so Enter in the campaign identity field performs the same explicit saved-record read as Load check-in. The existing trimmed-input and busy guards, loading status focus, refusal copy and loaded results are unchanged.
 ### Preview models beside the mode row
 - Move the optional **Preview models** action out of the composer footer and into a wrapping row
   beside the visible mode label and select, so it stays readable and reachable while a warning card

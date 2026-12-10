@@ -254,7 +254,8 @@ T001 was reconciled and recorded 2026-11-20.
     box is completed by this slice; T018 stays unchecked.
   - Partial evidence (seam 6c, presenter surface only): the workspace mounts a continuation
     check-in panel (`packages/app/src/components/continuation-checkin/`) beside the saved
-    reviews and planning panels. The author names a campaign and presses Load check-in; the
+    reviews and planning panels. The author names a campaign and presses Load check-in or
+    Enter in the named field, which submits the same read; the
     panel shows only the counted inputs from the checked campaign record through the seam 6b
     client (identity, revision, segment/stage tallies, checkpoint receipt tallies, report
     tallies), counts nothing itself, and implies no live generation. Each typed refusal keeps
