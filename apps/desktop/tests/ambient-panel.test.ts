@@ -993,6 +993,84 @@ describe("reading the prose", () => {
     await testing.waitFor(() => expect(view.queryByTestId("ambient-pause")).toBeNull());
   });
 
+  for (const [paused, whereAvailable] of [[false, true], [true, true], [false, false]] as const) {
+    test(`moves focus from ${paused ? "Resume reading" : "Pause reading"} to ${whereAvailable ? "Say where you are" : "the agent-actions toggle"} on completion`, async () => {
+      utteranceAutoEnd = false;
+      const { view } = render();
+      const toggle = await view.findByRole("button", { name: "Show the agent's actions" });
+      await testing.fireEvent.click(toggle);
+      await testing.fireEvent.click(await view.findByRole("button", { name: "Read it aloud" }));
+      const pause = await view.findByRole("button", { name: "Pause reading" });
+      const where = view.getByRole("button", { name: "Say where you are" }) as HTMLButtonElement;
+      // Exercise an unavailable destination at the point where focus is handed off.
+      where.disabled = !whereAvailable;
+      pause.focus();
+      if (paused) await testing.fireEvent.click(pause);
+      expect(view.getByRole("button", { name: paused ? "Resume reading" : "Pause reading" })).toBe(pause);
+      expect(document.activeElement).toBe(pause);
+
+      await testing.act(async () => { pendingEnds[0]?.(); });
+
+      expect(view.queryByTestId("ambient-pause")).toBeNull();
+      expect(document.activeElement === (whereAvailable ? where : toggle)).toBe(true);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(spoken).toEqual(["The Light. The storm came in low."]);
+    });
+  }
+
+  test("leaves focus where the author moved it and never restores it on a later playback", async () => {
+    utteranceAutoEnd = false;
+    const { view } = render();
+    const outside = testing.render(React.createElement("button", { type: "button" }, "Another chapter"))
+      .getByRole("button", { name: "Another chapter" });
+    const toggle = view.getByRole("button", { name: "Show the agent's actions" });
+    await testing.fireEvent.click(toggle);
+    const read = await view.findByRole("button", { name: "Read it aloud" });
+    await testing.fireEvent.click(read);
+    const pause = await view.findByRole("button", { name: "Pause reading" });
+    const where = view.getByRole("button", { name: "Say where you are" });
+    const unexpectedFocus = mock(() => {});
+    where.addEventListener("focus", unexpectedFocus);
+    toggle.addEventListener("focus", unexpectedFocus);
+    pause.focus();
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+
+    await testing.act(async () => { pendingEnds[0]?.(); });
+    expect(view.queryByTestId("ambient-pause")).toBeNull();
+    expect(document.activeElement).toBe(outside);
+    outside.blur();
+    expect(document.activeElement === document.body).toBe(true);
+
+    await testing.fireEvent.click(read);
+    await view.findByRole("button", { name: "Pause reading" });
+    await testing.act(async () => { pendingEnds[1]?.(); });
+    expect(view.queryByTestId("ambient-pause")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(unexpectedFocus).not.toHaveBeenCalled();
+  });
+
+  test("does not restore reading focus when the agent region unmounts", async () => {
+    utteranceAutoEnd = false;
+    const { view } = render();
+    const toggle = view.getByRole("button", { name: "Show the agent's actions" });
+    await testing.fireEvent.click(toggle);
+    await testing.fireEvent.click(await view.findByRole("button", { name: "Read it aloud" }));
+    const pause = await view.findByRole("button", { name: "Pause reading" });
+    const where = view.getByRole("button", { name: "Say where you are" });
+    const unexpectedFocus = mock(() => {});
+    where.addEventListener("focus", unexpectedFocus);
+    toggle.addEventListener("focus", unexpectedFocus);
+    pause.focus();
+    expect(document.activeElement).toBe(pause);
+
+    view.unmount();
+    await testing.act(async () => { pendingEnds[0]?.(); });
+
+    expect(document.activeElement).toBe(document.body);
+    expect(unexpectedFocus).not.toHaveBeenCalled();
+  });
+
   test("keeps the requested chapter title through navigation, pause and rename", async () => {
     utteranceAutoEnd = false;
     const { view, openChapter } = render();
@@ -1240,9 +1318,15 @@ test("a replaced provider play cannot announce its title while the new play is p
       await testing.waitFor(() => expect(pendingEnds).toHaveLength(1));
       await testing.fireEvent.click(view.getByTestId("ambient-action-read_aloud"));
       await testing.waitFor(() => expect(pendingEnds).toHaveLength(2));
-      await testing.fireEvent.click(view.getByTestId("ambient-pause"));
+      const pause = view.getByRole("button", { name: "Pause reading" });
+      pause.focus();
+      await testing.fireEvent.click(pause);
+      const focusDeparted = mock(() => {});
+      pause.addEventListener("blur", focusDeparted);
       await testing.act(async () => { (event === "end" ? pendingEnds[0] : pendingErrors[0])?.(); });
-      expect(view.getByTestId("ambient-pause").getAttribute("aria-label")).toBe("Resume reading");
+      expect(view.getByRole("button", { name: "Resume reading" })).toBe(pause);
+      expect(document.activeElement).toBe(pause);
+      expect(focusDeparted).not.toHaveBeenCalled();
       expect(view.queryByTestId("ambient-note")).toBeNull();
       await testing.fireEvent.click(view.getByTestId("ambient-pause"));
       expect(synthesisResumeCalls).toBe(1);
