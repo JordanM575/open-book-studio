@@ -9,6 +9,15 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Legacy backup preservation at desktop import (003 T006)
 - Exercise the registered desktop import handler with a successful import, truncated and structurally invalid backups, and a cancelled picker that returns a valid backup path. The tests compare the original file's identity where available, exact bytes, size, historical modification time and source directory entries. They also check that refusal and cancellation leave the destination library intact. T006 remains open pending built-app verification and independent review.
+### Support summary copy status
+- Announce repeated clipboard outcomes and preserve the latest attempt's result when an earlier attempt settles late (Spec 009 T029).
+- Announce the latest copy result from the newer-schema recovery dialog while keyboard focus stays on Copy summary (Spec 009 T029).
+
+### Library book order
+
+- Show books newest first by their recorded update time across timezone offsets. The Library keeps
+  source order for equal instants, compares fractions beyond milliseconds, and leaves book files
+  byte-identical when listing them.
 ### Chapter read-aloud status
 - Show the title of the chapter being read aloud once playback starts. The polite status keeps the title while paused or after opening another chapter, and clears when playback ends or is stopped. Other speech has no chapter label.
 
