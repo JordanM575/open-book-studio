@@ -135,6 +135,88 @@ export async function readerRun(bookId: string, runId = "run_00000001", profileO
   });
 }
 
+/**
+ * Test-only companion to `readerRun`: saves a real synthetic chapter through the Library, then
+ * builds the envelope, citation and run from that chapter's actual version, hash and body. A saved
+ * report made from this run can name a chapter that actually exists in the fresh `books.open`.
+ */
+export async function savedChapterReviewRun(library: LibraryService, bookId: string, runId = "run_00000001") {
+  const chapter = await seedChapter(library, bookId);
+  const start = chapter.content.indexOf("Selected");
+  const end = chapter.content.indexOf("\nADJACENT_AFTER");
+  if (start < 0 || end <= start) throw new Error("Synthetic chapter lost its selected marker");
+  const identity = { bookId, chapterId: chapter.id, version: chapter.version, hash: chapter.hash };
+  const citation = { kind: "chapter" as const, sourceId: "source-1", identity, start, end,
+    quote: chapter.content.slice(start, end) };
+  const profile = await builtinReaderProfile("alpha");
+  const envelope = await buildReviewEnvelope({
+    contractVersion: 1,
+    kind: "reader-review",
+    requestId: runId,
+    capturedAt: stamp,
+    destination: {
+      connectionId: "connection-1",
+      provider: "Synthetic provider",
+      model: "synthetic/model",
+      endpointIdentity: "endpoint-revision-1"
+    },
+    environment: {
+      hostId: "synthetic-host",
+      hostSupported: true,
+      connectionAvailable: true,
+      modelSupported: true,
+      capabilityRevision: "capability-1",
+      estimatedCostUsd: null,
+      priceAsOf: null,
+      catalogContextTokens: null,
+      catalogAsOf: null,
+      contextFit: "unknown"
+    },
+    books: [{
+      bookId,
+      title: "Synthetic book",
+      consentSatisfied: true,
+      consentRevision: "consent-1",
+      termsRevision: "terms-1",
+      enabledTools: [...reviewToolNameSchema.options]
+    }],
+    prompt: "Review the selected passage.",
+    profile,
+    priorFeedback: [],
+    sources: [captureChapterSource({
+      sourceId: "source-1",
+      saved: { ...identity, body: chapter.content },
+      bookTitle: "Synthetic book",
+      title: chapter.title,
+      position: chapter.order,
+      capturedAt: stamp,
+      ranges: [{ start, end }]
+    })]
+  });
+  const run = await buildReaderRun({
+    runId,
+    startedAt: stamp,
+    completedAt: afterRun,
+    envelope,
+    output: JSON.stringify({
+      runId,
+      readerId: profile.id,
+      readerVersion: profile.version,
+      findings: [{
+        findingId: "finding-1",
+        category: "clarity",
+        readerId: profile.id,
+        readerVersion: profile.version,
+        runId,
+        interpretation: "This passage seems clear to this fictional lens.",
+        claim: "observation",
+        evidence: [citation]
+      }]
+    })
+  });
+  return { run, chapter, citation };
+}
+
 export const authorContent: ProfileContent = {
   name: "Synthetic beta lens",
   purpose: "A fictional editorial lens for synthetic tests",
@@ -149,8 +231,8 @@ export async function authorProfile(id = "author-lens-1") {
 export async function seedChapter(library: LibraryService, bookId: string) {
   const created = await library.createChapter(bookId, { title: "Synthetic chapter" });
   const result: SaveChapterResult = await library.saveChapter(bookId, created.id, body, {
-    baseVersion: 0,
-    baseHash: ""
+    baseVersion: created.version,
+    baseHash: created.hash
   });
   if (result.status !== "saved") throw new Error("Synthetic chapter did not save");
   return result.chapter;
