@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Compact Format availability notice
+- Let the browser-only "Exporting is available in the desktop app." status wrap in the Format dialog footer so the full sentence stays visible at compact widths, while a saved export note keeps its single-line truncation and full-path title. No export, storage, IPC or desktop availability behavior changes.
 ### Spec 035 T016 safe-publication acceptance
 - Record the one safe-publication contract across DOCX, PDF, EPUB, single-file Markdown and the desktop Markdown folder as accepted after two consecutive independent qualifying reviews (0 Blocker / 0 Major / 0 Minor / 2 Nit) at main `646f932f7e37`. The focused 15-file suite passed 486/0, `verify` passed 6,171/0/1 with `dirty:false`, coverage passed 95.27 %/97.09 % over 383 files, and the built smoke passed 53/53. The two Nits are a test-only `deps.writeFile` seam with no production caller and retained settled folder attempts assigned to T014-Q. Main later advanced only in `smoke.ts`; no product behavior changed and T014/T015/T017/T019 stay open.
 ### Chapter history restore interruption boundaries (032 T013 partial)

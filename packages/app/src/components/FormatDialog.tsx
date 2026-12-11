@@ -757,7 +757,12 @@ export function FormatDialog({
         footer={
           <DialogFooter className="mt-0 justify-between gap-3">
             <div className="min-w-0 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)]">
-              <p role="status" data-testid="format-export-note" className="truncate" title={note?.kind === "saved" ? note.path : undefined}>
+              <p
+                role="status"
+                data-testid="format-export-note"
+                className={canExport ? "truncate" : "break-words whitespace-normal"}
+                title={note?.kind === "saved" ? note.path : undefined}
+              >
                 {canExport ? (note?.kind === "saved" ? note.message : "") : "Exporting is available in the desktop app."}
               </p>
               {note?.kind === "saved" ? (
