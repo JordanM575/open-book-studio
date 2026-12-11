@@ -74,6 +74,85 @@ function ratio(theme: string): number {
   );
 }
 
+const uiComponents = join(root, "packages/ui/src/components");
+const buttonSource = readFileSync(join(uiComponents, "button.tsx"), "utf8");
+const noticeSource = readFileSync(join(uiComponents, "notice.tsx"), "utf8");
+
+/**
+ * The reviewed Library header hover: light darkens the mix instead of brightening the whole
+ * control (brightness(1.05) on white-over-primary drops to 4.309:1), and dark keeps the brightness
+ * lift only after the wave169 night-950 text token. The weight is captured so the ratio below is
+ * computed from the class that actually ships, not a copy of the number.
+ */
+const themeAwareHover = /not-dark:hover:bg-\[color-mix\(in_srgb,var\(--primary\)_(\d+)%,var\(--neutral-1000\)\)\]/;
+
+/** The first class string carrying `bg-primary`: the shared primary action in each file. */
+function primaryClass(source: string, file: string): string {
+  const match = /"([^"]*bg-primary[^"]*)"/.exec(source);
+  if (!match?.[1]) throw new Error(`${file} has no primary class string`);
+  return match[1];
+}
+
+function mix(foreground: string, background: string, weight: number): string {
+  const front = parseHex(foreground);
+  const back = parseHex(background);
+  const channels = front.map((channel, index) =>
+    Math.round(channel * weight + (back[index] ?? 0) * (1 - weight))
+  );
+  return `#${channels.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function brighten(hex: string, factor: number): string {
+  return `#${parseHex(hex)
+    .map((channel) => Math.min(255, Math.round(channel * factor)).toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
+describe("primary action hover contrast", () => {
+  for (const [file, source] of [["button.tsx", buttonSource], ["notice.tsx", noticeSource]] as const) {
+    test(`${file} primary hover is theme-aware, not an unconditional filter`, () => {
+      const classes = primaryClass(source, file);
+      expect(classes).toContain("bg-primary");
+      expect(classes).toContain("text-primary-foreground");
+      expect(classes).toContain("hover:brightness-100");
+      expect(classes).toContain("dark:hover:brightness-105");
+      expect(themeAwareHover.test(classes)).toBe(true);
+      expect(/(?<!dark:)hover:brightness-105/.test(classes)).toBe(false);
+    });
+  }
+
+  test("light primary hover darkening keeps white above AA", () => {
+    const classes = primaryClass(buttonSource, "button.tsx");
+    const weightText = themeAwareHover.exec(classes)?.[1];
+    if (!weightText) throw new Error("button primary hover lost the color-mix");
+    const hover = mix(
+      resolveThemeToken("light", "primary"),
+      resolveThemeToken("light", "neutral-1000"),
+      Number(weightText) / 100
+    );
+    expect(hover).toBe("#0068d1");
+    expect(hover).not.toBe(resolveThemeToken("light", "primary"));
+    expect(contrast("#ffffff", hover)).toBeCloseTo(5.383, 2);
+    expect(contrast("#ffffff", hover)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test("dark primary hover brightening keeps night-950 above AA", () => {
+    const classes = primaryClass(buttonSource, "button.tsx");
+    expect(classes).toContain("dark:hover:brightness-105");
+    const hoverForeground = brighten(resolveThemeToken("dark", "primary-foreground"), 1.05);
+    const hoverBackground = brighten(resolveThemeToken("dark", "primary"), 1.05);
+    expect(contrast(hoverForeground, hoverBackground)).toBeCloseTo(5.699, 2);
+    expect(contrast(hoverForeground, hoverBackground)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test("danger keeps its unconditional hover filter", () => {
+    const danger = /const danger = "([^"]+)"/.exec(buttonSource)?.[1];
+    if (!danger) throw new Error("button.tsx has no danger variant");
+    expect(danger).toContain("hover:brightness-105");
+    expect(danger).not.toContain("dark:hover:brightness-105");
+  });
+});
+
 describe("primary action text contrast", () => {
   test("light primary keeps white on #0071e3 at 4.697:1", () => {
     expect(resolveThemeToken("light", "primary")).toBe("#0071e3");
