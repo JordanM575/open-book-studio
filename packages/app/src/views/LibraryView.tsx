@@ -65,8 +65,15 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
   const keepExportFocus = archiving === "export" && archiveFocus === "export";
   const keepImportFocus = archiving === "import" && archiveFocus === "import";
   const [importNote, setImportNote] = useState<string | null>(null);
+  const [importWarnings, setImportWarnings] = useState<Array<{ id: number; text: string }>>([]);
+  const nextImportWarningId = useRef(0);
   const [importNoteOverflows, setImportNoteOverflows] = useState(false);
   const importNoteScroll = useRef<HTMLElement>(null);
+  // The library root a settled legacy import result belongs to. Its own refresh keeps
+  // the result; a change to any other root clears it before it can be read there.
+  const importResultRoot = useRef<string | null>(null);
+  const currentLibraryRoot = useRef(library.root);
+  currentLibraryRoot.current = library.root;
   const [archiveNote, setArchiveNote] = useState<string | null>(null);
   const [archiveNoteSequence, setArchiveNoteSequence] = useState(0);
   const archiveStatus = useRef<HTMLParagraphElement | null>(null);
@@ -124,6 +131,22 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
     setArchiveNoteSequence((sequence) => sequence + 1);
   };
 
+  const settleImport = (note: string, warnings: string[] = []): void => {
+    setImportNote(note);
+    setImportWarnings(
+      warnings.map((text) => {
+        nextImportWarningId.current += 1;
+        return { id: nextImportWarningId.current, text };
+      })
+    );
+  };
+
+  const clearImportResult = (): void => {
+    setImportNote(null);
+    setImportWarnings([]);
+    importResultRoot.current = null;
+  };
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: archiveNote and books are commit triggers so the fresh status or list is mounted before focus moves; the handler stores the target in a ref
   useEffect(() => {
     if (archiving !== null) return;
@@ -155,10 +178,16 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
       archiveFocusTarget.current = null;
       archiveInitiatorFocused.current = false;
     }
+    // A legacy import result belongs to the root that was open when it settled.
+    // Its own refresh keeps the same root; any other library clears the result.
+    if (importResultRoot.current !== null && importResultRoot.current !== library.root) {
+      clearImportResult();
+    }
     void refresh();
     void refreshHealth();
   }, [library.root, refresh, refreshHealth]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a changed warning list changes the measured height even when the summary repeats
   useLayoutEffect(() => {
     if (!importNote) return;
     const pane = importNoteScroll.current;
@@ -172,27 +201,34 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
     observer.observe(pane);
     observer.observe(text);
     return () => observer.disconnect();
-  }, [importNote]);
+  }, [importNote, importWarnings]);
 
   const importBackup = async (): Promise<void> => {
     if (importing) return;
+    const destinationRoot = library.root;
     setImporting(true);
+    // A new import never leaves the previous visit's result on screen.
+    clearImportResult();
     try {
       const report = await must(window.studio.library.importLegacy());
-      if (!report) return;
+      // The author moved to another library while the import resolved; its result
+      // belongs to the visit that started it, so it is never shown here.
+      if (!report || currentLibraryRoot.current !== destinationRoot) return;
       const chapters = report.books.reduce((sum, book) => sum + book.chapters, 0);
+      let summary: string;
       if (report.imported === 0 && report.recognised.length > 0) {
         const known = report.recognised.length;
-        setImportNote(`Already imported ${known} ${known === 1 ? "book" : "books"}. Nothing was added.`);
+        summary = `Already imported ${known} ${known === 1 ? "book" : "books"}. Nothing was added.`;
       } else {
         const pictures = report.books.reduce((sum, book) => sum + book.images, 0);
         const picturePart = pictures > 0 ? ` with ${pictures} ${pictures === 1 ? "picture" : "pictures"}` : "";
-        setImportNote(
-          `Imported ${report.imported} ${report.imported === 1 ? "book" : "books"} and ${chapters} ${chapters === 1 ? "chapter" : "chapters"}${picturePart}.`
-        );
+        summary = `Imported ${report.imported} ${report.imported === 1 ? "book" : "books"} and ${chapters} ${chapters === 1 ? "chapter" : "chapters"}${picturePart}.`;
       }
+      settleImport(summary, report.warnings);
+      importResultRoot.current = destinationRoot;
       await refresh();
     } catch (error) {
+      clearImportResult();
       onNotice(error);
     } finally {
       setImporting(false);
@@ -230,7 +266,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
     preview: ImportPreview
   ): Promise<void> => {
     setManuscript({ stage: "publishing", mapping, preview });
-    setImportNote("Importing…");
+    settleImport("Importing…");
     try {
       const detail = await must(window.studio.books.importManuscript(mapping));
       const report = buildImportReport({
@@ -251,10 +287,10 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
       });
       setManuscript({ stage: "result", report });
       const chapters = report.chapters.length;
-      setImportNote(`Imported ${report.bookTitle} with ${chapters} ${chapters === 1 ? "chapter" : "chapters"}.`);
+      settleImport(`Imported ${report.bookTitle} with ${chapters} ${chapters === 1 ? "chapter" : "chapters"}.`);
       await refresh();
     } catch (error) {
-      setImportNote(null);
+      clearImportResult();
       onNotice(error);
       setManuscript({ stage: "idle" });
     }
@@ -262,7 +298,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
 
   const dismissManuscriptPreview = (cancelled: boolean): void => {
     setManuscript({ stage: "idle" });
-    if (cancelled) setImportNote("Import cancelled. Nothing was added.");
+    if (cancelled) settleImport("Import cancelled. Nothing was added.");
   };
 
   const releaseArchiveFocus = (event: FocusEvent<HTMLButtonElement>): void => {
@@ -407,18 +443,34 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
         </div>
       </header>
 
-      {importNote ? (
+      {importing || importNote ? (
         <div className="hidden shrink-0 px-6 pb-2 min-[700px]:block">
           <section
             ref={importNoteScroll}
             aria-label="Library operation result"
+            aria-live="polite"
+            aria-atomic="true"
             // Keep the current focus when the result fits, while taking it out of the tab order.
             tabIndex={importNoteOverflows ? 0 : -1}
             className="thin-scroll mx-auto max-h-[25dvh] w-full max-w-[1080px] overflow-y-auto focus-visible:-outline-offset-2"
           >
-            <p className="py-1 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] wrap-anywhere text-muted-foreground">
-              {importNote}
-            </p>
+            {importNote ? (
+              <p className="py-1 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] wrap-anywhere text-muted-foreground">
+                {importNote}
+              </p>
+            ) : null}
+            {importNote && importWarnings.length > 0 ? (
+              <ul
+                aria-label="Import warnings"
+                className="list-disc space-y-1 py-1 pl-5 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground"
+              >
+                {importWarnings.map((warning) => (
+                  <li key={warning.id} className="wrap-anywhere">
+                    {warning.text}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </section>
         </div>
       ) : null}

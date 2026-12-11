@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Legacy backup import warnings
+- Show every warning the Legacy backup import handler returns, including the archived-conversation notice, in the named **Library operation result** as a list announced politely. The result stays with the library that produced it, clears when a new import starts or fails, and never carries over to a different library.
 ### Compact Format availability notice
 - Let the browser-only "Exporting is available in the desktop app." status wrap in the Format dialog footer so the full sentence stays visible at compact widths, while a saved export note keeps its single-line truncation and full-path title. No export, storage, IPC or desktop availability behavior changes.
 ### Spec 035 T016 safe-publication acceptance
