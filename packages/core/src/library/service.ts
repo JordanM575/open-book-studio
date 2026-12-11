@@ -1678,7 +1678,7 @@ export class LibraryService {
     for (const fileName of await this.chapterFileNames(bookId, complete)) {
       let chapter: Chapter;
       try {
-        chapter = await this.readChapterFile(bookId, fileName);
+        chapter = await this.readChapterFile(bookId, fileName, true);
       } catch (error: unknown) {
         const issue = chapterReadIssue(fileName, error);
         chapterReadIssues.push(issue);
@@ -1703,20 +1703,31 @@ export class LibraryService {
     return { chapters, chapterReadIssues, copies };
   }
 
-  private async readChapterFile(bookId: string, fileName: string): Promise<Chapter> {
+  private async readChapterFile(bookId: string, fileName: string, strict = false): Promise<Chapter> {
     const snapshot = await this.env.storage.readFile(chapterPath(bookId, fileName));
     if (!snapshot) throw new LibraryError("not-found", `The chapter file ${fileName} is missing.`);
-    return this.chapterFromSnapshot(bookId, fileName, snapshot);
+    return this.chapterFromSnapshot(bookId, fileName, snapshot, strict);
   }
 
   private async chapterFromSnapshot(
     bookId: string,
     fileName: string,
-    snapshot: LibraryFileSnapshot | null
+    snapshot: LibraryFileSnapshot | null,
+    strict = false
   ): Promise<Chapter> {
     if (!snapshot) throw new LibraryError("not-found", `The chapter file ${fileName} is missing.`);
-    const raw = textDecoder.decode(snapshot.bytes);
+    // Compute the library-relative path first so a decode refusal never carries a host path.
     const displayPath = chapterDisplayPath(bookId, fileName);
+    let raw: string;
+    if (strict) {
+      try {
+        raw = new TextDecoder("utf-8", { fatal: true }).decode(snapshot.bytes);
+      } catch {
+        throw new FormatError("The chapter file is not valid UTF-8.", displayPath);
+      }
+    } else {
+      raw = textDecoder.decode(snapshot.bytes);
+    }
     const fallback = await this.fallbackMeta(fileName, snapshot.createdAt, snapshot.modifiedAt);
     const parsed = parseChapterFile(raw, displayPath, fallback);
     return chapterFrom(parsed.meta, parsed.content, fileName, snapshot.sha256);

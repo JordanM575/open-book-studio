@@ -14,6 +14,9 @@ import {
   type ReviewSourceSnapshot
 } from "../../src/review";
 import { bookSchema, chapterMetaSchema, type BookDetail } from "../../src/schema";
+import { LibraryService } from "../../src/library/service";
+import { chapterPath } from "../../src/library/paths";
+import { InMemoryLibraryPort } from "../support/in-memory-port";
 
 const source: ReviewSourceSnapshot = {
   scope: { kind: "book", bookId: "book-fixture" },
@@ -45,6 +48,37 @@ const source: ReviewSourceSnapshot = {
     }
   ]
 };
+
+const INVALID_UTF8 = [0xe2, 0x28, 0xa1] as const;
+
+/**
+ * A real strict read of a book whose malformed file was readable before it was corrupted.
+ * `before` is the saved snapshot; `after` is the exact case-1 detail with one `invalid-format` issue.
+ */
+async function savedUtf8Detail(validBodies: readonly string[]): Promise<{
+  before: BookDetail;
+  after: BookDetail;
+  fileName: string;
+}> {
+  const port = new InMemoryLibraryPort();
+  const service = await LibraryService.open({ storage: port, runtime: port });
+  const book = await service.createBook({ title: "Malformed saved UTF-8 fixture" });
+  const malformed = await service.createChapter(book.id, { title: "Malformed", content: "Replacement body.\n" });
+  for (const [index, body] of validBodies.entries()) {
+    await service.createChapter(book.id, { title: `Readable ${index + 1}`, content: body });
+  }
+  const before = await service.readBook(book.id);
+  const path = chapterPath(book.id, malformed.path);
+  const snapshot = await port.readFile(path);
+  if (!snapshot) throw new Error("Missing malformed fixture file");
+  const committed = await port.commitFile(
+    path,
+    new Uint8Array([...snapshot.bytes, ...INVALID_UTF8]),
+    { kind: "sha256", value: snapshot.sha256 }
+  );
+  expect(committed.status).toBe("written");
+  return { before, after: await service.readBook(book.id), fileName: malformed.path };
+}
 
 describe("manuscript review core contracts", () => {
   test("a request carries book scope and the saved source snapshot", () => {
@@ -158,6 +192,56 @@ describe("manuscript review core contracts", () => {
         reason: "The chapter file could not be read as a valid chapter."
       }
     ]);
+  });
+
+  test("the strict saved-read issue becomes a skipped source with exact coverage and stale freshness", async () => {
+    const capturedAt = "2026-12-10T00:00:00.000Z";
+    const mixed = await savedUtf8Detail(["alpha beta gamma"]);
+    const after = reviewSourceSnapshotFromBookDetail(mixed.after, capturedAt);
+    const skipped = after.chapters.find((chapter) => chapter.status === "skipped");
+    expect(skipped).toEqual({
+      status: "skipped",
+      fileName: mixed.fileName,
+      order: 1,
+      reason: "The chapter file could not be read as a valid chapter."
+    });
+    expect(after.chapters.find((chapter) => chapter.status === "saved")).toMatchObject({
+      status: "saved", order: 2, body: "alpha beta gamma\n"
+    });
+
+    const partial = analyzeReviewCoverage(after);
+    expect(partial.status).toBe("partial");
+    expect(partial.coverage).toMatchObject({ inScope: 2, included: 1, empty: 0, skipped: 1 });
+    expect(partial.findings.every((finding) => finding.evidence.every((span) => !span.excerpt.includes("Replacement")))).toBe(true);
+
+    const emptyBook = await savedUtf8Detail([""]);
+    const empty = analyzeReviewCoverage(reviewSourceSnapshotFromBookDetail(emptyBook.after, capturedAt));
+    expect(empty.status).toBe("insufficient-evidence");
+    expect(empty.coverage).toMatchObject({ inScope: 2, included: 0, empty: 1, skipped: 1 });
+
+    const noReadable = await savedUtf8Detail([]);
+    const failed = analyzeReviewCoverage(reviewSourceSnapshotFromBookDetail(noReadable.after, capturedAt));
+    expect(failed.status).toBe("failed");
+    expect(failed.findings).toEqual([]);
+    expect(failed.coverage).toMatchObject({ inScope: 1, included: 0, empty: 0, skipped: 1 });
+
+    // FR-008: a report captured while the file was readable is stale once the file becomes skipped.
+    const before = reviewSourceSnapshotFromBookDetail(mixed.before, capturedAt);
+    const beforeAnalysis = analyzeReviewCoverage(before);
+    if (beforeAnalysis.status === "failed") throw new Error("The readable fixture must analyze.");
+    const report = buildReviewReport(before, beforeAnalysis, {
+      requestedAt: capturedAt, completedAt: capturedAt
+    });
+    const malformedId = mixed.before.chapters.find((chapter) => chapter.path === mixed.fileName)?.id;
+    if (!malformedId) throw new Error("Missing the readable malformed fixture chapter");
+    expect(reviewReportFreshness(report, after)).toEqual({
+      status: "stale",
+      changes: [
+        { kind: "removed", chapterId: malformedId },
+        { kind: "added", fileName: mixed.fileName }
+      ]
+    });
+    expect(reviewReportFreshness(report, reviewSourceSnapshotFromBookDetail(mixed.before, capturedAt))).toEqual({ status: "current" });
   });
 
   test("cancellation before or during analysis returns no partial value", async () => {
