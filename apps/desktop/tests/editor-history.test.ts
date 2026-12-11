@@ -49,4 +49,12 @@ describe("editor history", () => {
     clearEditorHistory("ch_one000001");
     expect(undoHistory("ch_one000001", "Again")).toBeNull();
   });
+  test("an isolated equal-length review replacement starts its own undo step inside a burst", () => {
+    const id = "ch_history00004";
+    pushHistory(id, "A", 1000, false);
+    pushHistory(id, "B", 1100, true);
+    expect(historyFor(id).undo).toEqual(["A", "B"]);
+    expect(undoHistory(id, "C")).toBe("B");
+  });
+
 });

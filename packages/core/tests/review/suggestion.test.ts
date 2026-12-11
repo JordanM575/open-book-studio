@@ -208,4 +208,10 @@ describe("settleSuggestion", () => {
     expect(settleSuggestion(preview, { kind: "model-says-applied" })).toMatchObject({ status: "refused", code: "invalid-outcome", claim: "none" });
     expect(settleSuggestion({ ...preview, after: "different" }, savedOutcome(preview))).toMatchObject({ status: "refused", code: "invalid-outcome", contractCode: "preview-mismatch" });
   });
+  test("refuses a non-JSON or structurally invalid request as invalid-request", () => {
+    expect(prepareSuggestion(null)).toMatchObject({ status: "refused", code: "invalid-request" });
+    expect(prepareSuggestion({ source: {} })).toMatchObject({ status: "refused", code: "invalid-request" });
+    expect(prepareSuggestion([])).toMatchObject({ status: "refused", code: "invalid-request" });
+  });
+
 });

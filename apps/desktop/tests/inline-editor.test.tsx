@@ -340,4 +340,26 @@ describe("isolated exact-current editor", () => {
     expect(f.parent.querySelectorAll(".inline-review-mark[tabindex]")).toHaveLength(0);
     expect(f.changes).toHaveLength(0);
   });
+  test("applyExactReplacement is one isolated review-suggestion unit and refuses moved facts", () => {
+    const f = fixture();
+    const revision = f.editor.getSnapshot().revision;
+    const expected = { body, revision, version: 1, rawHash: "a".repeat(64), viewGeneration: "visit-1", sourceEpoch: 1 };
+    const next = body.replace("cafe\u0301", "CAFE\u0301");
+    expect(f.editor.applyExactReplacement(expected, next)).toBe(true);
+    expect(f.changes.at(-1)).toMatchObject({
+      origin: "review-suggestion", isolated: true, recordHistory: true, previous: body, text: next
+    });
+    // An equal-length replacement inside a typing burst still becomes its own isolated unit.
+    const nextRevision = f.editor.getSnapshot().revision;
+    const equal = next.replace("CAFE\u0301", "cafe\u0301");
+    expect(equal.length).toBe(next.length);
+    expect(f.editor.applyExactReplacement({ ...expected, body: next, revision: nextRevision }, equal)).toBe(true);
+    expect(f.changes.at(-1)?.isolated).toBe(true);
+    expect(f.changes.at(-1)?.origin).toBe("review-suggestion");
+    // Any moved body fact refuses before a write.
+    const changeCount = f.changes.length;
+    expect(f.editor.applyExactReplacement({ ...expected, body: "wrong", revision: nextRevision }, "x")).toBe(false);
+    expect(f.changes).toHaveLength(changeCount);
+  });
+
 });

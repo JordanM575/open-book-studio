@@ -2,9 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   applyDispositionEvent, buildCampaignRecord, buildProfileRecord, buildReviewReport, canonicalRecordText,
-  decodeReviewRecord, encodeReviewRecord, newDispositionsRecord, recordIdSchema,
+  decodeReviewRecord, encodeReviewRecord, newDispositionsRecord, recordIdSchema, REVIEW_RECORD_LIMITS,
   type CampaignDraft, type ReviewDispositions
 } from "../../src/review/record-format";
+import { citationKeyOf } from "../../src/review/citation-key";
+import type { ReaderRun } from "../../src/review/findings";
 import { REVIEW_RECORD_BYTES } from "../../src/review/record-json";
 import { ReviewRecordError } from "../../src/review/record-error";
 import { builtinReaderProfile } from "../../src/review/profiles";
@@ -573,4 +575,92 @@ describe("saved record review corrections", () => {
     expect(refusal(() => decodeReviewRecord(bytesOf(wrong), { kind: "review-campaign", bookId })))
       .toBe("corrupt");
   });
+});
+
+describe("stored suggestion format 1", () => {
+  function suggestionRun(run: ReaderRun, replacements: (string | undefined)[]): ReaderRun {
+    const template = item(run.findings);
+    const citation = template.evidence[0]?.citation;
+    return {
+      ...run,
+      findings: replacements.map((replacement, index) => ({
+        ...template,
+        findingId: `finding-${index + 1}`,
+        ...(replacement === undefined || !citation ? {} : {
+          suggestion: { citationKey: citationKeyOf(citation), replacement }
+        })
+      }))
+    };
+  }
+
+  async function suggestionReport(replacements: (string | undefined)[]) {
+    return buildReviewReport({
+      ownerBookId: bookId,
+      run: suggestionRun(await readerRun(bookId), replacements),
+      savedAt: "2026-11-07T12:15:00.000Z",
+      sha256
+    });
+  }
+
+  test("round-trips one stored suggestion; an old report without the field opens unchanged", async () => {
+    const value = await suggestionReport(["ALPHA replacement"]);
+    const finding = item(value.findings);
+    expect(finding.suggestion?.replacement).toBe("ALPHA replacement");
+    const bytes = encodeReviewRecord("review-report", value);
+    const decoded = decodeReport(bytes);
+    expect(decoded.record.findings[0]?.suggestion).toEqual(finding.suggestion);
+    const old = copy(value) as Record<string, unknown>;
+    delete (item(old.findings as Array<Record<string, unknown>>)).suggestion;
+    const decodedOld = decodeReport(bytesOf(old));
+    expect(decodedOld.record.findings[0]?.suggestion).toBeUndefined();
+    expect(REVIEW_RECORD_LIMITS.suggestionScalars).toBe(2_000);
+    expect(REVIEW_RECORD_LIMITS.suggestionsPerReport).toBe(16);
+    expect(REVIEW_RECORD_LIMITS.suggestionBytes).toBe(32_768);
+    expect(REVIEW_RECORD_LIMITS.citationKeyBytes).toBe(1_024);
+  });
+
+  test("refuses both fields, a zero-match key and non-identical duplicate matches", async () => {
+    const value = await suggestionReport(["ALPHA replacement"]);
+    const raw = copy(value);
+    const findings = raw.findings as Array<Record<string, unknown>>;
+    const finding = item(findings);
+    const suggestion = finding.suggestion as Record<string, unknown>;
+    expect(refusal(() => decodeReport(bytesOf({ ...raw, findings: [{ ...finding, suggestionWithheld: "malformed" }] }))))
+      .toBe("corrupt");
+    expect(refusal(() => decodeReport(bytesOf({ ...raw, findings: [{ ...finding, suggestion: { ...suggestion, citationKey: "[]" } }] }))))
+      .toBe("corrupt");
+    const evidence = finding.evidence as Array<Record<string, unknown>>;
+    const nonIdentical = evidence.map((entry) => ({
+      ...entry,
+      citation: {
+        ...(entry.citation as Record<string, unknown>),
+        quote: String((entry.citation as Record<string, unknown>).quote).replace(/^./, "Z")
+      }
+    }));
+    expect(refusal(() => decodeReport(bytesOf({
+      ...raw, findings: [{ ...finding, evidence: [...evidence, ...nonIdentical] }]
+    })))).toBe("corrupt");
+    // Canonically identical duplicates from an older report remain readable.
+    expect(refusal(() => decodeReport(bytesOf({
+      ...raw, findings: [{ ...finding, evidence: [...evidence, ...evidence] }]
+    })))).toBe("accepted");
+  });
+
+  test("the writer stores the first-N prefix and withholds the rest as report-budget", async () => {
+    const replacement = "😀".repeat(2_000);
+    const value = await suggestionReport(Array.from({ length: 6 }, () => replacement));
+    const stored = value.findings.filter((finding) => finding.suggestion);
+    const withheld = value.findings.filter((finding) => finding.suggestionWithheld === "report-budget");
+    expect(stored.length).toBeGreaterThanOrEqual(1);
+    expect(stored.length + withheld.length).toBe(6);
+    const bytes = stored.reduce((total, finding) => total + new TextEncoder().encode(canonicalRecordText({
+      citationKey: finding.suggestion?.citationKey,
+      replacement: finding.suggestion?.replacement
+    })).length, 0);
+    expect(bytes).toBeLessThanOrEqual(REVIEW_RECORD_LIMITS.suggestionBytes);
+    // The saved report still validates and keeps every finding.
+    expect(() => decodeReport(encodeReviewRecord("review-report", value))).not.toThrow();
+    expect(value.findings).toHaveLength(6);
+  });
+
 });
