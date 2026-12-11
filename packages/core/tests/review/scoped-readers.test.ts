@@ -2,8 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { ReviewContractError, REVIEW_LIMITS, utf8Bytes } from "../../src/review/contract";
 import { buildReviewEnvelope, checkReviewStart, reviewResourceUsage, sourceCurrency, type EnvelopeInput, type ReviewEnvelope } from "../../src/review/envelope";
 import { buildReaderRun, compareReaderRuns, parseReaderOutput, readerCurrentSources, readerSourceState, reviewCitationNavigation, verifyReviewCitation } from "../../src/review/findings";
+import { buildReviewReport, type ReviewReport } from "../../src/review/record-format";
+import { savedCitationNavigation } from "../../src/review/saved-navigation";
 import { builtinReaderProfile, editReaderProfile, validateReaderProfile, type ProfileContent } from "../../src/review/profiles";
-import { captureBibleSource, captureChapterSource } from "../../src/review/sources";
+import { captureBibleSource, captureChapterSource, type SavedIdentity } from "../../src/review/sources";
 import type { BookDetail } from "../../src/schema";
 import { citation, currentFacts, currentSources, hash, input, item, saved, selectedEnd, selectedStart, source, stamp } from "./scoped-fixtures";
 
@@ -346,6 +348,119 @@ describe("explicit current saved-source checks", () => {
     const quote = { kind: "story-bible", sourceId: "bible", bookId: saved.bookId, field: bible.field,
       valueDigest: bible.valueDigest, containingFileHash: hash, start: 0, end: 5, quote: "Known" };
     expect(reviewCitationNavigation(bibleEnvelope, quote, [], editor)).toMatchObject({ status: "unavailable", reason: "kind" });
+  });
+});
+
+describe("saved report citation navigation", () => {
+  const savedAt = "2026-11-07T12:10:00.000Z";
+  const otherBook = "book_654321";
+  async function reportFor(value: ReviewEnvelope, outputValue?: unknown): Promise<ReviewReport> {
+    return buildReviewReport({
+      ownerBookId: saved.bookId, run: await run(value, outputValue), savedAt, sha256: async () => "c".repeat(64)
+    });
+  }
+  function detail(overrides: {
+    content?: string; version?: number; hash?: string; chapters?: unknown[];
+  } = {}): BookDetail {
+    return {
+      book: { id: saved.bookId, title: "Synthetic book" },
+      chapters: overrides.chapters ?? [{
+        id: saved.chapterId, title: "Synthetic chapter", order: 1,
+        content: overrides.content ?? saved.body, version: overrides.version ?? saved.version, hash: overrides.hash ?? hash
+      }],
+      chapterReadIssues: []
+    } as unknown as BookDetail;
+  }
+  function navigate(report: ReviewReport, current: BookDetail, options: {
+    findingId?: string; evidenceIndex?: number; openBookId?: string; editor?: { clean: boolean; identity: SavedIdentity };
+  } = {}) {
+    return savedCitationNavigation({
+      report, findingId: options.findingId ?? "finding-1", evidenceIndex: options.evidenceIndex ?? 0,
+      openBookId: options.openBookId ?? saved.bookId, current,
+      ...(options.editor === undefined ? {} : { editor: options.editor })
+    });
+  }
+
+  test("exact current saved bytes are ready; version or hash changes are stale", async () => {
+    const report = await reportFor(await readerEnvelope());
+    expect(navigate(report, detail())).toEqual({ status: "ready", evidence: { citation: citation(), label: expect.any(String) } });
+    expect(navigate(report, detail({ version: 4 }))).toEqual({ status: "stale", reason: "stale" });
+    expect(navigate(report, detail({ hash: "b".repeat(64) }))).toEqual({ status: "stale", reason: "stale" });
+  });
+
+  test("a changed or shortened exact slice is unavailable and never relocated", async () => {
+    const report = await reportFor(await readerEnvelope());
+    expect(navigate(report, detail({ content: saved.body.replace("Selected", "selected") })))
+      .toEqual({ status: "unavailable", reason: "quote" });
+    expect(navigate(report, detail({ content: "short" }))).toEqual({ status: "unavailable", reason: "quote" });
+    const outside = { ...citation(), start: 0, end: 3, quote: saved.body.slice(0, 3) };
+    const relocated = structuredClone(report) as unknown as ReviewReport;
+    const relocatedEvidence = relocated.findings[0]?.evidence[0];
+    if (!relocatedEvidence) throw new Error("Missing synthetic saved evidence");
+    relocatedEvidence.citation = outside;
+    expect(navigate(relocated, detail())).toEqual({ status: "unavailable", reason: "range" });
+  });
+
+  test("a deleted chapter is missing and duplicate chapter IDs are ambiguous", async () => {
+    const report = await reportFor(await readerEnvelope());
+    expect(navigate(report, detail({ chapters: [] }))).toEqual({ status: "unavailable", reason: "missing" });
+    const duplicate = [
+      { id: saved.chapterId, title: "One", order: 1, content: saved.body, version: saved.version, hash },
+      { id: saved.chapterId, title: "Two", order: 2, content: saved.body, version: saved.version, hash }
+    ];
+    expect(navigate(report, detail({ chapters: duplicate }))).toEqual({ status: "unavailable", reason: "ambiguous" });
+  });
+
+  test("Story Bible citations are readable but refused with kind", async () => {
+    const bible = await captureBibleSource({ sourceId: "bible", bookId: saved.bookId, bookTitle: "Synthetic book",
+      field: { section: "outline" }, label: "Outline", containingFileHash: hash, capturedAt: stamp, text: "Known outline" });
+    const value = await readerEnvelope({ sources: [bible] });
+    const bibleCitation = { kind: "story-bible" as const, sourceId: "bible", bookId: saved.bookId, field: bible.field,
+      valueDigest: bible.valueDigest, containingFileHash: hash, start: 0, end: 5, quote: "Known" };
+    const report = await reportFor(value, output(value, [finding(value, { evidence: [bibleCitation] })]));
+    expect(navigate(report, detail())).toMatchObject({ status: "unavailable", reason: "kind" });
+  });
+
+  test("a citation in another book of a multi-book report is refused without a cross-book read", async () => {
+    const otherSaved = { bookId: otherBook, chapterId: "ch_654321", version: 2, hash: "b".repeat(64), body: "Other selected body" };
+    const otherSource = captureChapterSource({ sourceId: "source-2", saved: otherSaved, bookTitle: "Other book",
+      title: "Other chapter", position: 1, capturedAt: stamp, ranges: [{ start: 0, end: 6 }] });
+    const otherCitation = { kind: "chapter" as const, sourceId: "source-2",
+      identity: { bookId: otherSaved.bookId, chapterId: otherSaved.chapterId, version: otherSaved.version, hash: otherSaved.hash },
+      start: 0, end: 6, quote: otherSaved.body.slice(0, 6) };
+    const base = input();
+    const firstBook = item(base.books);
+    const value = await readerEnvelope({
+      books: [firstBook, { ...firstBook, bookId: otherBook, title: "Other book" }],
+      sources: [structuredClone(source()), otherSource]
+    });
+    const report = await reportFor(value, output(value, [finding(value, { evidence: [citation(), otherCitation] })]));
+    expect(navigate(report, detail(), { evidenceIndex: 1 })).toEqual({ status: "unavailable", reason: "source" });
+    expect(navigate(report, detail(), { openBookId: otherBook })).toEqual({ status: "unavailable", reason: "source" });
+  });
+
+  test("missing finding/evidence, malformed citation or source are unavailable", async () => {
+    const report = await reportFor(await readerEnvelope());
+    expect(navigate(report, detail(), { findingId: "finding-missing" })).toEqual({ status: "unavailable", reason: "shape" });
+    expect(navigate(report, detail(), { evidenceIndex: 7 })).toEqual({ status: "unavailable", reason: "shape" });
+    const malformed = structuredClone(report) as unknown as ReviewReport;
+    const malformedEvidence = malformed.findings[0]?.evidence[0];
+    if (!malformedEvidence) throw new Error("Missing synthetic saved evidence");
+    malformedEvidence.citation = { ...citation(), quote: 42 } as never;
+    expect(navigate(malformed, detail())).toEqual({ status: "unavailable", reason: "shape" });
+    const lostSource = structuredClone(report) as unknown as ReviewReport;
+    lostSource.sources = lostSource.sources.filter((source) => source.sourceId !== "source-1");
+    expect(navigate(lostSource, detail())).toEqual({ status: "unavailable", reason: "source" });
+  });
+
+  test("a dirty or wrong-identity editor is stale; a valid restored source is ready", async () => {
+    const report = await reportFor(await readerEnvelope());
+    const editor = { clean: true, identity: citation().identity };
+    expect(navigate(report, detail(), { editor })).toEqual({ status: "ready", evidence: expect.anything() });
+    expect(navigate(report, detail(), { editor: { ...editor, clean: false } }))
+      .toEqual({ status: "stale", reason: "editor" });
+    expect(navigate(report, detail(), { editor: { clean: true, identity: { ...citation().identity, version: 9 } } }))
+      .toEqual({ status: "stale", reason: "editor" });
   });
 });
 

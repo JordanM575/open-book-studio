@@ -6,19 +6,66 @@ import {
 import { dispositionStateSchema, type DispositionState, type ReviewReport, type ReviewDispositions } from "@ai-book-studio/core/review/record-format";
 import { renderSavedReviewMarkdown } from "@ai-book-studio/core/review/report-markdown";
 import type { ReviewInspection, ReviewTrashList } from "@ai-book-studio/core/review/record-recovery";
+import { sameSavedIdentity, type SavedIdentity } from "@ai-book-studio/core/review/sources";
 import { Button } from "@ai-book-studio/ui/button";
 import { ProfileAttribution, reviewActionClass, reviewTextClass } from "../reader-review/ReviewDisclosure";
 
-interface Props { bookId: string; libraryKey: string; api: ReviewRecordApi | undefined }
+type NavigationResult = "selected" | "stale" | "unavailable";
+type EvidenceCitation = ReviewReport["findings"][number]["evidence"][number]["citation"];
+interface Props {
+  bookId: string;
+  libraryKey: string;
+  api: ReviewRecordApi | undefined;
+  /** Optional host navigation; a host that omits it keeps the panel readable but cannot navigate. */
+  onNavigate?: (input: {
+    report: SavedReview; findingId: string; evidenceIndex: number; signal: AbortSignal;
+  }) => Promise<NavigationResult>;
+  /** Optional pre-click editor fact; the Workspace omits it and refuses at click time instead. */
+  editor?: { clean: boolean; identity: SavedIdentity };
+}
 type Draft = { state: DispositionState; note?: string; baseline: SavedDispositions | null };
 type Inspection = { report: SavedReview; dispositions: SavedDispositions | null; dispositionError: string | null };
+
+/** Disable one control only for facts the retained record (or an explicit host fact) already shows. */
+function evidenceNavigationState(
+  report: ReviewReport,
+  citation: EvidenceCitation,
+  refusal: "stale" | "unavailable" | undefined,
+  hasNavigate: boolean,
+  editor: { clean: boolean; identity: SavedIdentity } | undefined
+): { disabled: boolean; copy: string } {
+  if (citation.kind !== "chapter") {
+    return { disabled: true, copy: "Story Bible quotation · No editor navigation in this view." };
+  }
+  if (citation.identity.bookId !== report.owner.bookId) {
+    return { disabled: true, copy: "Quotation in another book of this review · No cross-book navigation in this view." };
+  }
+  if (!hasNavigate) return { disabled: true, copy: "Exact passage navigation is unavailable on this host." };
+  if (refusal) {
+    return { disabled: true, copy: refusal === "stale"
+      ? "Stale — navigation disabled for this session."
+      : "Unavailable — navigation disabled for this session." };
+  }
+  if (editor && (!editor.clean || !sameSavedIdentity(editor.identity, citation.identity))) {
+    return { disabled: true, copy: "The editor has unsaved changes or is busy · Save or finish editing, then try again." };
+  }
+  return { disabled: false, copy: "Historical quotation · Verified-at-capture" };
+}
+
+function coverageCopy(coverage: ReviewReport["coverage"]): string {
+  const books = `${coverage.books} ${coverage.books === 1 ? "book" : "books"}`;
+  const sources = `${coverage.sources} ${coverage.sources === 1 ? "source" : "sources"}`;
+  const items = `${coverage.items} selected ${coverage.items === 1 ? "range" : "ranges"}`;
+  const bytes = `${coverage.sourceBytes} source ${coverage.sourceBytes === 1 ? "byte" : "bytes"}`;
+  return `Coverage: ${books} · ${sources} · ${items} · ${bytes}`;
+}
 
 /** A new library/book visit owns a fresh lifetime; collapsed content and local drafts stay mounted. */
 export function SavedReviewsPanel(props: Props) {
   return <SavedReviewsSession key={JSON.stringify([props.libraryKey, props.bookId])} {...props} />;
 }
 
-function SavedReviewsSession({ bookId, api }: Props) {
+function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
   const heading = useId();
   const content = useId();
   const [viewId] = useState(() => globalThis.crypto.randomUUID());
@@ -38,6 +85,10 @@ function SavedReviewsSession({ bookId, api }: Props) {
   const [recovery, setRecovery] = useState<ReviewInspection | null>(null);
   const [recoveryReady, setRecoveryReady] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  const [navigationBusy, setNavigationBusy] = useState(false);
+  const [navigationRefusals, setNavigationRefusals] = useState<ReadonlyMap<string, "stale" | "unavailable">>(new Map());
+  const navigationController = useRef<AbortController | null>(null);
+  const status = useRef<HTMLParagraphElement>(null);
   const alive = useRef(false);
   const generation = useRef(0);
   const pending = useRef(false);
@@ -45,12 +96,21 @@ function SavedReviewsSession({ bookId, api }: Props) {
   useLayoutEffect(() => {
     alive.current = true;
     pending.current = false;
+    navigationController.current?.abort();
+    navigationController.current = null;
     setBusy(false);
+    setNavigationBusy(false);
+    setNavigationRefusals(new Map());
     setScope(null);
     setRecoveryReady(false);
     setConfirmed(false);
     setInspection((previous) => previous ? { ...previous, dispositionError: "Inspect this report again on the current host before saving." } : null);
-    return () => { alive.current = false; generation.current++; };
+    return () => {
+      alive.current = false;
+      generation.current++;
+      navigationController.current?.abort();
+      navigationController.current = null;
+    };
   }, [api]);
   const current = (ticket: number) => alive.current && generation.current === ticket;
 
@@ -79,6 +139,11 @@ function SavedReviewsSession({ bookId, api }: Props) {
 
   async function inspect(id: string, hash: string) {
     if (!api || !scope || pending.current) return;
+    // A new inspection owns a fresh session; any in-flight navigation must not land in it.
+    navigationController.current?.abort();
+    navigationController.current = null;
+    setNavigationBusy(false);
+    setNavigationRefusals(new Map());
     const ticket = ++generation.current;
     pending.current = true;
     setBusy(true);
@@ -97,7 +162,7 @@ function SavedReviewsSession({ bookId, api }: Props) {
       if (!current(ticket)) return;
       setInspection((previous) => ({ report, dispositions: dispositions.ok ? dispositions.data : previous?.report.hash === hash ? previous.dispositions : null,
         dispositionError: dispositions.ok ? null : reviewRecordFailureText(dispositions.error) }));
-      setMessage("Review opened · Quotations were verified at capture; current manuscript verification is unavailable here.");
+      setMessage("Review opened · Quotations were verified at capture; use Show exact passage to recheck one quotation against the current saved chapter. The rest of the report stays historical.");
     } catch { if (current(ticket)) setMessage("The selected review could not be verified. Your inspected feedback and local choices are retained."); }
     finally { if (current(ticket)) { pending.current = false; setBusy(false); } }
   }
@@ -122,11 +187,45 @@ function SavedReviewsSession({ bookId, api }: Props) {
         return;
       }
       await clipboard.writeText(markdown);
-      if (current(ticket)) setMessage("Markdown copied · Quotations were verified at capture; current-source verification is unavailable here.");
+      if (current(ticket)) setMessage("Markdown copied · Quotations were verified at capture; current-source verification is not part of this export.");
     } catch {
       if (current(ticket)) setMessage("Markdown could not be copied. The saved report was not changed.");
     } finally {
       if (current(ticket)) { pending.current = false; setBusy(false); }
+    }
+  }
+
+  async function navigate(findingId: string, evidenceIndex: number) {
+    if (!inspection || !onNavigate || navigationController.current) return;
+    const key = JSON.stringify([inspection.report.hash, findingId, evidenceIndex]);
+    if (navigationRefusals.has(key)) return;
+    const controller = new AbortController();
+    navigationController.current = controller;
+    setNavigationBusy(true);
+    setMessage("Checking the current saved source and editor before showing the exact passage…");
+    try {
+      const result = await onNavigate({ report: inspection.report, findingId, evidenceIndex, signal: controller.signal });
+      // A new inspection, API replacement or collapse retires this reply.
+      if (!alive.current || navigationController.current !== controller || controller.signal.aborted) return;
+      if (result !== "selected") {
+        setNavigationRefusals((previous) => new Map(previous).set(key, result === "stale" ? "stale" : "unavailable"));
+        setMessage(result === "stale"
+          ? "The passage is stale or the editor is not ready · Its historical quotation remains here; no replacement passage was selected. Save or finish editing, then try again."
+          : "The passage is unavailable · Its historical quotation remains here; no replacement passage was selected.");
+        status.current?.focus();
+        return;
+      }
+      setMessage("Exact passage selected · This one quotation was rechecked and selected. Other quotations in this report remain historical.");
+    } catch {
+      if (alive.current && navigationController.current === controller && !controller.signal.aborted) {
+        setMessage("The passage could not be opened · Its historical quotation remains here. Try again after checking the source.");
+        status.current?.focus();
+      }
+    } finally {
+      if (navigationController.current === controller) {
+        navigationController.current = null;
+        setNavigationBusy(false);
+      }
     }
   }
 
@@ -220,7 +319,10 @@ function SavedReviewsSession({ bookId, api }: Props) {
     if (open) {
       generation.current++;
       pending.current = false;
+      navigationController.current?.abort();
+      navigationController.current = null;
       setBusy(false);
+      setNavigationBusy(false);
       setRecoveryReady(false);
       setConfirmed(false);
       setOpen(false);
@@ -239,7 +341,7 @@ function SavedReviewsSession({ bookId, api }: Props) {
       <p>Explicitly saved reader feedback · Historical quotations · Local author choices.</p>
       <p className="text-muted-foreground">Structured reader generation is not connected in this workspace yet. Deterministic manuscript indicators are a separate report.</p>
       {!api ? <p role="status">Saved reviews are unavailable on this host. No request was submitted.</p> : <>
-        <p role="status" aria-live="polite">{message}</p>
+        <p ref={status} role="status" aria-live="polite" tabIndex={-1} className="rounded-[var(--corner-md)] focus-visible:outline-2 focus-visible:outline-[var(--ring)]">{message}</p>
         <Button disabled={busy} onClick={() => void load(list?.offset ?? 0, list?.issueOffset ?? 0)}>Refresh saved reviews</Button>
         <label className="block">Filter this page
           <input className="field mt-1 w-full" value={filter} onChange={(event) => setFilter(event.target.value)} />
@@ -269,6 +371,7 @@ function SavedReviewsSession({ bookId, api }: Props) {
         <h3 className="font-semibold">Saved reader review · {report.analyzer.provider} · {report.analyzer.model}</h3>
         <p>Completed {report.run.completedAt} · Saved {report.savedAt} · Report revision {report.revision}</p>
         <ProfileAttribution profile={report.profile} />
+        <p>{coverageCopy(report.coverage)}</p>
         <p>Subjective feedback · Historical quotations verified-at-capture · Not currently verified.</p>
         <Button disabled={busy || !inspection} onClick={() => void copyMarkdown()}>Copy Markdown</Button>
         <details><summary className={reviewActionClass}>Inspect captured source revisions</summary>
@@ -287,16 +390,29 @@ function SavedReviewsSession({ bookId, api }: Props) {
             // A draft started during an unconfirmed write has no inspected current baseline.
             if (inspection.dispositionError) setBlockedDrafts((previous) => new Set(previous).add(key));
           };
+          const labelCounts = new Map<string, number>();
+          for (const item of finding.evidence) labelCounts.set(item.label, (labelCounts.get(item.label) ?? 0) + 1);
           return <section key={finding.findingId} aria-label={`Saved finding ${finding.findingId}`} className="space-y-2 border-t border-[var(--border)] pt-3">
             <h4 className="font-semibold">{finding.category.replaceAll("-", " ")} · Subjective {finding.claim === "contradiction" && finding.evidenceState !== "complete" ? "question" : finding.claim}</h4>
             <p className={reviewTextClass}>{finding.interpretation}</p>
             <p>{finding.evidenceState.replaceAll("-", " ")} · {finding.invalidEvidence.length} unverified quotations withheld</p>
-            {finding.evidence.map((evidence, index) =>
+            {finding.evidence.map((evidence, index) => {
+              const refusalKey = JSON.stringify([inspection.report.hash, finding.findingId, index]);
+              const navigationState = evidenceNavigationState(report, evidence.citation, navigationRefusals.get(refusalKey), Boolean(onNavigate), editor);
+              const duplicateLabel = (labelCounts.get(evidence.label) ?? 0) > 1;
+              const accessibleName = `Show exact passage for ${finding.findingId}, ${evidence.label}${duplicateLabel ? `, evidence ${index + 1}` : ""}`;
               // biome-ignore lint/suspicious/noArrayIndexKey: The report is immutable and preserves repeated citations in captured order.
-              <div key={`${finding.findingId}-${evidence.citation.sourceId}-${index}`}>
-              <blockquote className={reviewTextClass}>{evidence.citation.quote}</blockquote>
-              <p className={reviewTextClass}>{evidence.label} · Historical quotation · Verified-at-capture</p>
-            </div>)}
+              return <div key={`${finding.findingId}-${evidence.citation.sourceId}-${index}`}>
+                <blockquote className={reviewTextClass}>{evidence.citation.quote}</blockquote>
+                <p className={reviewTextClass}>{evidence.label} · {navigationState.copy}</p>
+                <Button
+                  className={reviewActionClass}
+                  aria-label={accessibleName}
+                  disabled={navigationBusy || navigationState.disabled}
+                  onClick={() => void navigate(finding.findingId, index)}
+                >Show exact passage</Button>
+              </div>;
+            })}
             <p>Saved disposition: {inspection.dispositionError ? "Unavailable" : saved?.state.replaceAll("-", " ") ?? "No saved choice"} · {drafts.has(key) ? "Local draft retained" : "No local changes"}</p>
             <label className="block">Local disposition for {finding.findingId}
               <select className="field ml-2" value={draft.state} onChange={(event) => edit({ ...draft, state: dispositionStateSchema.parse(event.target.value) })}>

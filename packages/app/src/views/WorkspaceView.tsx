@@ -54,6 +54,8 @@ import { runAfterReviewSave } from "../lib/review-save-gate";
 import { analyzeReviewInWorker, verifyRepetitionInWorker } from "../lib/review-worker";
 import { REPETITION_VERSION } from "@ai-book-studio/core/review/repetition";
 import { readerCurrentSources, reviewCitationNavigation, type Citation, type ReaderRun } from "@ai-book-studio/core/review/findings";
+import { savedCitationNavigation } from "@ai-book-studio/core/review/saved-navigation";
+import type { SavedReview } from "@ai-book-studio/core/library/review-record-api";
 import { mustCompatible, SchemaRefusalError } from "../lib/schema-refusal";
 import { clearEditorHistory } from "../lib/editor-history";
 import { createChapterHistoryApi, type BoundChapterHistoryApi, type ChapterHistoryClient } from "../lib/chapter-history-host";
@@ -1655,6 +1657,97 @@ export function WorkspaceView({
     [bookId, libraryRoot]
   );
 
+  /**
+   * 034 T019: re-read the exact book once, prove the retained citation still names the same saved
+   * chapter version/raw hash and exact quote, then select that UTF-16 span through the existing
+   * 039 reader-citation seam. A changed source, cross-book citation or dirty editor refuses; this
+   * path never flushes, saves, writes a record or calls a provider.
+   */
+  const navigateToSavedEvidence = useCallback(
+    async ({ report, findingId, evidenceIndex, signal }: {
+      report: SavedReview; findingId: string; evidenceIndex: number; signal: AbortSignal;
+    }): Promise<ReaderNavigationResult> => {
+      if (signal.aborted) return "unavailable";
+      if (report.record.owner.bookId !== bookId) return "unavailable";
+      if (shownBookId.current !== bookId || shownLibraryRoot.current !== libraryRoot) return "unavailable";
+      // Last click wins: retire any in-flight reader navigation and competing 034 selection.
+      settleReaderNavigation("unavailable");
+      setEvidenceSelection(null);
+      setPendingEvidenceSwitch(null);
+      approvedEvidenceSwitch.current = null;
+      const generation = ++readerNavigationGeneration.current;
+      let done = false;
+      let resolve!: (result: ReaderNavigationResult) => void;
+      let abort: (() => void) | null = null;
+      const outcome = new Promise<ReaderNavigationResult>((yes) => { resolve = yes; });
+      const finish = (result: ReaderNavigationResult) => {
+        if (done) return;
+        done = true;
+        if (abort) signal.removeEventListener("abort", abort);
+        if (readerNavigation.current?.finish === finish) readerNavigation.current = null;
+        resolve(result);
+      };
+      readerNavigation.current = { finish };
+      abort = () => {
+        if (generation !== readerNavigationGeneration.current) return;
+        setReaderCitationSelection(null);
+        setPendingReaderCitationSwitch((current) => current?.settle === finish ? null : current);
+        finish("unavailable");
+      };
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+      const isCurrent = () => !signal.aborted && generation === readerNavigationGeneration.current &&
+        shownBookId.current === bookId && shownLibraryRoot.current === libraryRoot;
+      const origin = editorRef.current;
+      const visit = origin?.getEvidenceSnapshot();
+      // Dirty, busy or unmounted editor: refuse without flushing, saving or switching chapters.
+      if (!origin || !visit) { finish("stale"); return outcome; }
+      try {
+        const fresh = await must(window.studio.books.open(bookId));
+        if (!isCurrent()) { finish("unavailable"); return outcome; }
+        const navigation = savedCitationNavigation({
+          report: report.record, findingId, evidenceIndex, openBookId: bookId, current: fresh
+        });
+        if (navigation.status === "stale") { finish("stale"); return outcome; }
+        const evidence = navigation.evidence;
+        if (navigation.status !== "ready" || !evidence || evidence.citation.kind !== "chapter") {
+          finish("unavailable");
+          return outcome;
+        }
+        const citation = evidence.citation;
+        const chapter = fresh.chapters.find((item) => item.id === citation.identity.chapterId);
+        if (!chapter) { finish("unavailable"); return outcome; }
+        if (editorRef.current !== origin || !origin.isEvidenceCurrent(visit)) { finish("stale"); return outcome; }
+        const sameChapter = visit.chapterId === chapter.id;
+        const selection: EditorSelection & { chapterId: string } = {
+          chapterId: chapter.id,
+          start: citation.start,
+          end: citation.end,
+          source: { libraryId: libraryRoot, bookId, chapterId: chapter.id, version: chapter.version,
+            rawHash: chapter.hash, savedBody: chapter.content },
+          ...(sameChapter ? { visit } : {}),
+          isCurrent,
+          onResult: (applied) => {
+            if (!isCurrent()) {
+              setReaderCitationSelection((current) => current === selection ? null : current);
+              finish("unavailable");
+              return;
+            }
+            setReaderCitationSelection(null);
+            finish(applied ? "selected" : "stale");
+          }
+        };
+        if (sameChapter) setReaderCitationSelection(selection);
+        else setPendingReaderCitationSwitch({ origin, visit, chapter, selection, settle: finish });
+        return outcome;
+      } catch {
+        finish("unavailable");
+        return outcome;
+      }
+    },
+    [bookId, libraryRoot, settleReaderNavigation]
+  );
+
   const onSaved = useCallback((saved: Chapter) => {
     noteHistoryTransition();
     setDetail((current) =>
@@ -2017,7 +2110,7 @@ export function WorkspaceView({
 
         <section className="thin-scroll min-w-0 flex-1 overflow-y-auto">
           <ReaderReviewHost bookId={bookId} onNavigate={navigateToReaderEvidence} />
-          <SavedReviewsPanel bookId={bookId} libraryKey={libraryRoot} api={window.studio.reviewRecords} />
+          <SavedReviewsPanel bookId={bookId} libraryKey={libraryRoot} api={window.studio.reviewRecords} onNavigate={navigateToSavedEvidence} />
           {detail?.book.id === bookId && <PlanningPanel bookId={bookId} bookTitle={detail.book.title}
             api={window.studio.planning} navigation={navigation}
             sourceGeneration={JSON.stringify([detail.chapters.map((chapter) => [chapter.id, chapter.path, chapter.version, chapter.hash]), detail.chapterReadIssues, externalChange])}
