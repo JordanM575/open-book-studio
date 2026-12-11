@@ -411,3 +411,114 @@ test("a settled Legacy import result keeps its keyboard visit when it stops scro
   expect(document.activeElement).toBe(newBook);
   expect(mocks.onNotice).not.toHaveBeenCalled();
 });
+
+/**
+ * Spec 003 T025: the accessible Library success result shows every warning the
+ * legacy import handler returns, scoped to the destination library visit.
+ */
+describe("Library legacy import warnings", () => {
+  const archiveWarning = "The old conversation was saved to legacy/conversation.json.";
+  const secondWarning = "The old model “old-model” was reported but not adopted.";
+  const summary = "Imported 1 book and 2 chapters with 1 picture.";
+
+  function legacyReport(warnings: string[]) {
+    return {
+      imported: 1,
+      books: [{ title: "Earlier book", chapters: 2, characters: 120, memories: 1, images: 1 }],
+      recognised: [] as Array<{ title: string; bookId: string }>,
+      warnings,
+      notImported: [] as string[],
+      oldModelId: null
+    };
+  }
+
+  async function renderAndImport(warnings: string[]) {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.platform = "linux";
+    window.studio.library.importLegacy = mock(async () => ({ ok: true as const, data: legacyReport(warnings) }));
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    await testing.act(async () => view.getByRole("button", { name: "Import backup" }).click());
+    return { mocks, view };
+  }
+
+  test("shows every handler warning in the named result", async () => {
+    const { view } = await renderAndImport([archiveWarning, secondWarning]);
+
+    const result = await view.findByRole("region", { name: "Library operation result" });
+    expect(result.getAttribute("aria-live")).toBe("polite");
+    expect(result.textContent).toContain(summary);
+
+    const warnings = view.getByRole("list", { name: "Import warnings" });
+    expect(result.contains(warnings)).toBe(true);
+    expect(testing.within(warnings).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      archiveWarning,
+      secondWarning
+    ]);
+  });
+
+  test("an empty warning list keeps the exact summary and renders no list", async () => {
+    const { view } = await renderAndImport([]);
+
+    const result = await view.findByRole("region", { name: "Library operation result" });
+    expect(result.textContent).toBe(summary);
+    expect(view.queryByRole("list", { name: "Import warnings" })).toBeNull();
+  });
+
+  test("keeps the result for the same library root and clears it for a different root", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    window.studio.platform = "linux";
+    window.studio.library.importLegacy = mock(async () => ({
+      ok: true as const,
+      data: legacyReport([archiveWarning])
+    }));
+    const rendered = testing.render(
+      React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/first-library"))
+    );
+    const view = testing.within(rendered.container);
+    await view.findByTestId("location-health");
+    await testing.act(async () => view.getByRole("button", { name: "Import backup" }).click());
+    expect((await view.findByRole("region", { name: "Library operation result" })).textContent).toContain(
+      archiveWarning
+    );
+
+    rendered.rerender(React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/first-library")));
+    expect(view.getByRole("region", { name: "Library operation result" }).textContent).toContain(archiveWarning);
+
+    rendered.rerender(React.createElement(LibraryVisits, libraryProps(mocks, "/tmp/second-library")));
+    await testing.waitFor(() => {
+      if (view.queryByRole("region", { name: "Library operation result" })) {
+        throw new Error("legacy import result has not cleared after the library change");
+      }
+    });
+  });
+
+  test("clears the prior result as a later import starts and stays clear after cancellation", async () => {
+    const { view } = await renderAndImport([archiveWarning]);
+    const button = view.getByRole("button", { name: "Import backup" });
+    expect(view.getByRole("region", { name: "Library operation result" })).toBeTruthy();
+
+    const reply = Promise.withResolvers<{ ok: true; data: null }>();
+    window.studio.library.importLegacy = mock(() => reply.promise);
+    testing.act(() => button.click());
+    await testing.waitFor(() => {
+      if (view.getByRole("region", { name: "Library operation result" }).textContent !== "") {
+        throw new Error("legacy import result has not cleared as the import started");
+      }
+    });
+    expect(view.queryByRole("list", { name: "Import warnings" })).toBeNull();
+    await testing.act(async () => reply.resolve({ ok: true, data: null }));
+    expect(view.queryByRole("region", { name: "Library operation result" })).toBeNull();
+  });
+
+  test("clears a settled result when a later import fails", async () => {
+    const { mocks, view } = await renderAndImport([archiveWarning]);
+    window.studio.library.importLegacy = mock(async () => ({
+      ok: false as const,
+      error: { code: "io", message: "The backup could not be read." }
+    }));
+    await testing.act(async () => view.getByRole("button", { name: "Import backup" }).click());
+    await testing.waitFor(() => expect(mocks.onNotice).toHaveBeenCalledTimes(1));
+    expect(view.queryByRole("region", { name: "Library operation result" })).toBeNull();
+  });
+});
