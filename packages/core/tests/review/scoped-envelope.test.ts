@@ -281,6 +281,9 @@ describe("reader-review provider request contract", () => {
     expect(system.content).toContain('"findingId"');
     expect(system.content).toContain('"evidence"');
     expect(system.content).toContain('"additionalProperties":false');
+    expect(system.content).toContain("Offer at most one suggestion per finding");
+    expect(system.content).toContain("suggestion rather than invent one");
+    expect(system.content).toContain("Suggestions count toward the output byte budget");
     expect(user.content).toBe(serializeReviewEnvelope(value));
     expect(JSON.parse(user.content)).toEqual(reviewDisclosure(value));
     expect(wire.tools).toEqual([]);

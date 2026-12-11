@@ -86,11 +86,24 @@ export type SuggestionPreview = Immutable<{
 }>;
 
 export type SuggestionRefusalCode =
-  | "invalid-request" | "stale-source" | "target-dirty" | "target-pending"
+  | "invalid-request" | "stale-source" | "target-pending"
   | "target-composing" | "target-held" | "source-limit" | "invalid-span"
   | "quote-mismatch" | "ambiguous-match" | "identity-mismatch" | "report-mismatch"
   | "replacement-limit" | "noncanonical-body" | "no-change" | "duplicate-apply" | "invalid-outcome"
   | "saved-body-mismatch" | "version-mismatch" | "hash-mismatch";
+
+/**
+ * Host-only refusals. `chapter-not-open` and `target-unmounted` are normal chapter-scope refusals;
+ * `report-foreign` and `citation-unavailable` are the defensive pair for a tampered or foreign
+ * report. A legal owner-scoped report cannot produce the defensive pair on the normal path.
+ */
+export type SuggestionHostRefusal =
+  | "report-foreign"
+  | "chapter-not-open"
+  | "target-unmounted"
+  | "citation-unavailable";
+
+export type SuggestionRefusal = SuggestionRefusalCode | SuggestionHostRefusal;
 
 export type SuggestionResult =
   | { readonly status: "prepared"; readonly preview: SuggestionPreview }

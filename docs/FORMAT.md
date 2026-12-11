@@ -871,9 +871,9 @@ recoverable saved review reports. This section specifies the schema-1 records un
 `packages/core/src/review/record-{json,format}.ts`; the only checked writer is
 `packages/core/src/review/record-store.ts`, constructed as `LibraryService.reviewRecords`. No report
 is written unless the author explicitly saves one. The validated desktop/browser API and Workspace
-support inspection, checked dispositions and confirmed recovery. Provider wiring,
-export/archive mounting, campaign execution, suggestion application and
-independent exact-head review remain separate delivery work. T014 and T015 stay unchecked.
+support inspection, checked dispositions, confirmed recovery and one mounted exact suggestion
+preview/apply. Provider wiring, export/archive mounting, campaign execution, durable applied state
+and independent exact-head review remain separate delivery work. T014 and T015 stay unchecked.
 This section and its writer/recovery rules apply to schema 1 only. Schema 2 is a distinct, accepted
 continuation format with partial pure codec leaves, specified [below](#saved-campaign-continuation-manifest-schema-2-segment-and-intent-schema-1).
 
@@ -889,6 +889,14 @@ URL userinfo is redacted. Feedback is bound to the exact report hash and a misma
 export. An output above 2,000,000 UTF-8 bytes is refused, never trimmed. Copying writes no file:
 the Saved reviews panel offers the inspected report through the clipboard and states honestly that
 current-source verification is unavailable there. Quotations stay verified-at-capture, not current.
+The Markdown export does not print suggestions or withheld reasons; suggestions are an editor action,
+not exported prose.
+
+`disclosure.promptDigest` covers the author prompt only. A response-policy- or schema-only change is
+not independently attributed in this slice; resolving that remains T014 / rerun-comparison work. The
+suggestion field is additive inside the existing loose finding and does not change `schemaVersion`.
+An old report without it opens unchanged, an old build preserves the unknown field without rewrite,
+and no migration is required.
 
 ### Layout and kinds
 
@@ -925,7 +933,8 @@ are never active records.
   the author did not save. Report creation is different: `createReport` against a differing
   occupant keeps the intended report as a conflict copy and reports `conflict`.
   An unknown member of a closed
-  semantic union (report kind, claim, category, evidence state, disposition state/action, campaign or
+  semantic union (report kind, claim, category, evidence state, suggestion withheld reason,
+  disposition state/action, campaign or
   stage status, lens origin, tool name) makes the file read-only `unsupported`; it is never
   relabelled or rewritten.
 - **Checked revision.** `review-dispositions`, `reader-profile-record` and `review-campaign` carry
@@ -953,6 +962,10 @@ are never active records.
 | Evidence items per finding / withheld entries | 8 / 8 |
 | Quote scalars per citation | 500 |
 | Interpretation scalars per finding | 2,000 |
+| Suggested replacement scalars per suggestion | 2,000 |
+| Stored suggestions per report | 16 |
+| Stored suggestion canonical bytes per report / per suggestion | 32,768 / 32,768 |
+| Citation key UTF-8 bytes | 1,024 |
 | Disposition findings / events per finding | 50 / 200 |
 | Campaign sources / stages / synthesis entries | 64 / 64 / 64 |
 | Planned spans per campaign source | 1–64 |
@@ -996,6 +1009,31 @@ lies inside a selected range, has `quote.length === end - start`, and that `evid
 what its evidence supports. It cannot re-prove the quoted text itself: a saved report is
 `verified-at-capture`, not a fresh verification. `invalidEvidence` keeps the withheld index and a
 bounded reason (`shape`, `source`, `revision`, `range`, `quote`) and never becomes a quotation.
+When the volatile reader result revalidates an already-admitted run, it withholds a citation that no
+longer verifies, appends its position in that admitted evidence array to `invalidEvidence`, keeps
+the rest of the finding and counts the withheld quotation in the panel. The saved-report gate is
+stricter: it refuses the run instead of storing a report with an unverified citation, so a withheld
+volatile citation is never persisted.
+
+A finding may additionally carry at most one of `suggestion` or `suggestionWithheld`; both absent is
+the normal no-suggestion finding. `suggestion` is a loose object `{ citationKey, replacement }`.
+`citationKey` is the compact, synchronous canonical citation key described below; the nested object
+is loose so an additive unknown member survives a known-field read, and a future build that stores
+one is read back unchanged. `replacement` is at most 2,000 Unicode scalar values; an empty
+replacement is a legal deletion of the exact quotation. `suggestionWithheld` is exactly one of
+`malformed`, `replacement-limit`, `unverified-evidence`, `ambiguous-evidence` or `report-budget`.
+The report schema proves every stored key against this finding's evidence with no digest and with no
+asynchronous decode step, and enforces at most 16 stored suggestions whose canonical
+`{ citationKey, replacement }` bytes sum to at most 32,768. The writer applies the first-N prefix in
+finding order and stores `report-budget` instead of refusing the report. A `citationKey` is
+`canonicalJson` of `[kind, sourceId, start, end, captured identity]`; chapter identity is
+`bookId/chapterId/version/hash`, Story Bible identity is
+`bookId/field/valueDigest/containingFileHash`. It deliberately omits the quote, which is a function of
+the verified revision and span, and it is at most 1,024 UTF-8 bytes. The algorithm is fixed for
+schema 1; changing it requires a new schema version. The schema still allows a key that matches
+several canonically identical citations from an older report, but this writer never produces one:
+ingestion, revalidation and report build withhold every repeated key, including identical
+duplicates.
 
 A report conflict receipt asserts a kept copy only after the store verifies the full intended
 report against its named copy and the handler independently reads that copy through the owning

@@ -9,6 +9,24 @@ Update the `Unreleased` section before every commit.
 ## [Unreleased]
 ### Legacy backup import warnings
 - Show every warning the Legacy backup import handler returns, including the archived-conversation notice, in the named **Library operation result** as a list announced politely. The result stays with the library that produced it, clears when a new import starts or fails, and never carries over to a different library.
+### Spec 039 T016 mounted suggestion Preview/Apply
+- Mount the existing pure suggestion contract on saved reports: one **Preview suggested replacement**
+  action re-reads the report and current chapter, resolves the synchronous compact `citationKey` to
+  one verified quotation, and shows exact before/after text. **Apply replacement** rechecks clean
+  saved source, applies one isolated `review-suggestion` editor unit, saves through the ordinary
+  checked chapter writer, reads the chapter back and reports a truthful receipt only on exact body,
+  forward version and changed hash. Stored suggestions are additive inside the loose finding
+  (`citationKey`, `replacement`, or a total withheld reason), bounded by 16 entries and 32,768
+  canonical bytes; empty replacement is a legal deletion. No durable applied state, durable undo,
+  provider dispatch, IPC channel or second writer is added. T016 stays unchecked pending independent
+  exact-head review and packaged/device/author evidence.
+- Independent implementation review R1 found 4 Majors / 16 Minors. The revision makes a schema-legal
+  over-bound suggestion key reach the writer's `report-budget` withholding instead of refusing the
+  report, documents and tests the split between the volatile result (withholds and counts an
+  unverified citation) and the save gate (refuses the run), invalidates a preview after a chapter or
+  list change, and adds a built four-width accessibility journey for the Saved-reviews panel and
+  dialog. The shared dialog now returns focus to its opener when the closing content is still the
+  active element. T016 still stays unchecked pending the remaining review rounds and external gates.
 ### Compact Format availability notice
 - Let the browser-only "Exporting is available in the desktop app." status wrap in the Format dialog footer so the full sentence stays visible at compact widths, while a saved export note keeps its single-line truncation and full-path title. No export, storage, IPC or desktop availability behavior changes.
 ### Spec 035 T016 safe-publication acceptance

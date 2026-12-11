@@ -93,11 +93,14 @@ export function DialogContent({
           onCloseAutoFocus?.(event);
           if (event.defaultPrevented) return;
           const target = opener.current;
+          const closing = event.currentTarget;
           // Radix returns focus to a DialogTrigger itself. Only when there is none does focus fall to
-          // the page, and only then does it go back to the opener.
+          // the page, and only then does it go back to the opener. A closing dialog can still be the
+          // active element when this callback runs, so treat its own subtree as no landing.
           window.setTimeout(() => {
             const landed = document.activeElement;
-            if (landed !== null && landed !== document.body) return;
+            const insideClosing = closing instanceof Node && landed !== null && closing.contains(landed);
+            if (landed !== null && landed !== document.body && landed.isConnected && !insideClosing) return;
             if (target instanceof HTMLElement && target.isConnected && target !== document.body) target.focus();
           }, 0);
         }}

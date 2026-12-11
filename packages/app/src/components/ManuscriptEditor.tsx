@@ -19,6 +19,8 @@ import type {
   InlineInspection,
   InlineSnapshot,
   InlineSource,
+  ReviewApplyExpectation,
+  ReviewLiveSnapshot,
   TextSelection,
   ValidatedEvidencePort,
   ValidatedInlineLayer
@@ -45,8 +47,18 @@ export interface EditorHandle {
   getStatus: () => SaveStatus;
   /** The hash of the chapter file this editor last loaded or saved. */
   getBaseHash: () => string;
-  /** A live, clean visit token for a later exact evidence-selection check. */
+  /** A live visit token for a later exact evidence-selection check. */
   getEvidenceSnapshot: () => InlineSnapshot | null;
+  /**
+   * Raw live facts for suggestion readiness, including dirty, composing, held, draft and epoch
+   * facts. Unlike `getEvidenceSnapshot` this is never clean-gated; the caller decides.
+   */
+  getReviewSnapshot: () => ReviewLiveSnapshot | null;
+  /**
+   * One exact compare-and-set replacement as a single isolated `review-suggestion` undo unit.
+   * False (and no write) when the live text, revision, saved identity or visit epoch moved.
+   */
+  applyExactReplacement: (expected: ReviewApplyExpectation, resultingBody: string, selection?: TextSelection) => boolean;
   /** Refuse even an ABA edit, composition or hold since the captured visit. */
   isEvidenceCurrent: (snapshot: InlineSnapshot) => boolean;
   /**
@@ -183,6 +195,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const failures = useRef(0);
   /** Saves on their way; a source is only clean when none is, and the buffer matches the base. */
   const savesInFlight = useRef(0);
+  /** A draft/conflict copy is retained for unsaved words, or a draft write is pending. */
+  const draftPresent = useRef(false);
 
   /** Every save-state or saved-base change is a source transition, including A → B → A. */
   const touchSource = useCallback(() => {
@@ -266,6 +280,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   /** Nothing is left to write: drop the pending draft copy, here and in the main process. */
   const dropDraft = useCallback(() => {
+    draftPresent.current = false;
     if (draftTimer.current) {
       clearTimeout(draftTimer.current);
       draftTimer.current = null;
@@ -322,8 +337,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           const conflictStatus = updateStatus({ kind: "conflict", conflict: result.data.conflict });
           kept.current = { text, hash: base.current.hash, status: conflictStatus };
           // The copy holds these words, so no draft of them may be saved again at quit. Words typed
-          // while the copy was written keep their draft until they are saved too.
+          // while the copy was written keep their draft until they are saved too. The conflict copy
+          // itself is a retained reason to refuse review apply until the author settles it.
           if (latest.current === text) dropDraft();
+          draftPresent.current = true;
           return conflictStatus;
         }
 
@@ -389,6 +406,29 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       getStatus: () => statusRef.current,
       getBaseHash: () => base.current.hash,
       getEvidenceSnapshot: evidenceSnapshot,
+      getReviewSnapshot: (): ReviewLiveSnapshot | null => {
+        const snapshot = editorRef.current?.getSnapshot();
+        if (!snapshot) return null;
+        return {
+          identity: {
+            bookId: snapshot.bookId,
+            chapterId: snapshot.chapterId,
+            version: snapshot.version,
+            hash: snapshot.rawHash
+          },
+          clean: snapshot.clean,
+          pending: snapshot.pending,
+          composing: snapshot.composing,
+          held: snapshot.held,
+          draftPresent: draftPresent.current,
+          sourceEpoch: snapshot.sourceEpoch,
+          viewGeneration: snapshot.viewGeneration,
+          body: snapshot.body,
+          revision: snapshot.revision
+        };
+      },
+      applyExactReplacement: (expected: ReviewApplyExpectation, resultingBody: string, selection?: TextSelection) =>
+        editorRef.current?.applyExactReplacement(expected, resultingBody, selection) ?? false,
       isEvidenceCurrent: evidenceCurrent,
       hold: <T,>(write: () => Promise<T>): Promise<T> => {
         const release = editorRef.current?.hold();
@@ -470,6 +510,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const applyText = (next: string): void => {
     setContent(next);
     latest.current = next;
+    draftPresent.current = next !== base.current.content;
     updateStatus({ kind: "dirty" });
 
     if (timer.current) clearTimeout(timer.current);

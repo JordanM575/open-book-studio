@@ -4,7 +4,8 @@ import {
   scalarCount, spanSchema, textSchema, timestampSchema, utf8Bytes, versionSchema, withinScalarLimit
 } from "./contract";
 import { reviewToolNameSchema, validateReviewEnvelope } from "./envelope";
-import type { ReaderFinding, ReaderRun } from "./findings";
+import { suggestionWithheldReasons, type ReaderFinding, type ReaderRun, type SuggestionWithheldReason } from "./findings";
+import { CITATION_KEY_BYTES, citationKeyOf, citationKeySchema } from "./citation-key";
 import { bibleIdentitySchema } from "./sources";
 import { categorySchema, profileSchema, type ReaderProfile } from "./profiles";
 import { citationSchema } from "./wire-schema";
@@ -38,7 +39,11 @@ export const REVIEW_RECORD_LIMITS = Object.freeze({
   campaignStages: 64,
   campaignPlannedSpans: 64,
   campaignSynthesisStages: 64,
-  listPageSize: 200
+  listPageSize: 200,
+  suggestionScalars: 2_000,
+  suggestionsPerReport: 16,
+  suggestionBytes: 32_768,
+  citationKeyBytes: CITATION_KEY_BYTES
 });
 
 /**
@@ -137,6 +142,16 @@ const invalidEvidenceSchema = z.looseObject({
   reason: z.enum(["shape", "source", "revision", "range", "quote"])
 });
 
+/**
+ * One optional stored suggestion. `citationKey` is the compact synchronous key, never a digest.
+ * The nested object is loose so a newer build's unknown members survive a known-field read, but the
+ * report schema still proves the key against this finding's evidence synchronously.
+ */
+export const suggestionSchema = z.looseObject({
+  citationKey: citationKeySchema,
+  replacement: textSchema.refine((value) => withinScalarLimit(value, REVIEW_RECORD_LIMITS.suggestionScalars))
+});
+
 export const reportFindingSchema = z.looseObject({
   findingId: idSchema,
   category: categorySchema,
@@ -148,7 +163,22 @@ export const reportFindingSchema = z.looseObject({
   claim: z.enum(["observation", "question", "contradiction"]),
   evidence: z.array(evidenceSchema).max(REVIEW_RECORD_LIMITS.evidencePerFinding),
   invalidEvidence: z.array(invalidEvidenceSchema).max(REVIEW_RECORD_LIMITS.evidencePerFinding),
-  evidenceState: z.enum(["complete", "incomplete-evidence", "insufficient-evidence"])
+  evidenceState: z.enum(["complete", "incomplete-evidence", "insufficient-evidence"]),
+  suggestion: suggestionSchema.optional(),
+  suggestionWithheld: z.enum(suggestionWithheldReasons).optional()
+});
+
+/**
+ * Admission schema for the run the host is about to build a report from. A schema-legal citation
+ * can produce a key over the stored-report cap; that must reach `buildReviewReport` so the writer
+ * can withhold the suggestion as `report-budget`, not be refused at the save boundary. Every other
+ * field keeps the same bound as the stored report.
+ */
+export const readerRunFindingSchema = reportFindingSchema.extend({
+  suggestion: z.looseObject({
+    citationKey: textSchema.min(1),
+    replacement: textSchema.refine((value) => withinScalarLimit(value, REVIEW_RECORD_LIMITS.suggestionScalars))
+  }).optional()
 });
 
 export const reviewReportSchema = z
@@ -300,7 +330,48 @@ export const reviewReportSchema = z
       if (finding.evidenceState !== expected) {
         issue(context, [...path, "evidenceState"], "The finding's evidence state is not what its evidence supports.");
       }
+      if (finding.suggestion && finding.suggestionWithheld) {
+        issue(context, path, "A finding can store a suggestion or a withheld reason, not both.");
+      }
+      if (finding.suggestion) {
+        const suggestion = finding.suggestion;
+        const matches = finding.evidence.filter((item) => citationKeyOf(item.citation) === suggestion.citationKey);
+        if (matches.length === 0) {
+          issue(context, [...path, "suggestion", "citationKey"], "The suggestion names no quotation in this finding.");
+        } else if (matches.length > 1) {
+          const first = canonicalJson(matches[0]?.citation);
+          if (matches.some((item) => canonicalJson(item.citation) !== first)) {
+            issue(context, [...path, "suggestion", "citationKey"], "The suggestion names more than one distinct quotation.");
+          }
+        }
+        if (utf8Bytes(suggestion.replacement) > REVIEW_LIMITS.contentBytes) {
+          issue(context, [...path, "suggestion", "replacement"], "The suggested replacement exceeds the source byte limit.");
+        }
+      }
     });
+    // The schema proves stored caps; only the writer can apply the first-N prefix because
+    // eligibility is not stored. Every stored suggestion's canonical bytes must fit the shared
+    // unit and the report total must fit the same budget.
+    const storedSuggestions = report.findings.flatMap((finding) =>
+      finding.suggestion ? [{ findingId: finding.findingId, suggestion: finding.suggestion }] : []
+    );
+    if (storedSuggestions.length > REVIEW_RECORD_LIMITS.suggestionsPerReport) {
+      issue(context, ["findings"], "A saved report carries too many stored suggestions.");
+    }
+    let suggestionBytes = 0;
+    for (const entry of storedSuggestions) {
+      const bytes = utf8Bytes(canonicalJson({
+        citationKey: entry.suggestion.citationKey,
+        replacement: entry.suggestion.replacement
+      }));
+      if (bytes > REVIEW_RECORD_LIMITS.suggestionBytes) {
+        issue(context, ["findings"], "A stored suggestion exceeds the suggestion byte budget.");
+      }
+      suggestionBytes += bytes;
+    }
+    if (suggestionBytes > REVIEW_RECORD_LIMITS.suggestionBytes) {
+      issue(context, ["findings"], "The stored suggestions exceed the report suggestion byte budget.");
+    }
   });
 
 export type ReviewReport = z.infer<typeof reviewReportSchema>;
@@ -589,6 +660,7 @@ function assertSupportedSemantics(kind: ReviewRecordKind, raw: Record<string, un
       check(finding.claim, ["observation", "question", "contradiction"], "finding claim");
       check(finding.evidenceState, ["complete", "incomplete-evidence", "insufficient-evidence"], "evidence state");
       check(finding.category, categorySchema.options, "finding category");
+      check(finding.suggestionWithheld, suggestionWithheldReasons, "suggestion withheld reason");
     }
     const sources = Array.isArray(raw.sources) ? raw.sources : [];
     for (const source of sources) {
@@ -818,19 +890,56 @@ export async function buildReviewReport(input: ReportBuildInput): Promise<Review
   const feedbackBytes = envelope.priorFeedback.reduce((total, feedback) => total + utf8Bytes(feedback.text), 0);
   const contentBytes = sourceBytes + utf8Bytes(envelope.prompt) + profileBytes + feedbackBytes;
 
-  const findings = input.run.findings.map((finding: ReaderFinding) => ({
-    findingId: finding.findingId,
-    category: finding.category,
-    readerId: finding.readerId,
-    readerVersion: finding.readerVersion,
-    runId: finding.runId,
-    interpretation: finding.interpretation,
-    subjective: true as const,
-    claim: finding.claim,
-    evidence: finding.evidence.map((entry) => structuredClone({ citation: entry.citation, label: entry.label })),
-    invalidEvidence: finding.invalidEvidence.map((entry) => ({ index: entry.index, reason: entry.reason })),
-    evidenceState: finding.evidenceState
-  }));
+  // Re-derive every suggestion key from the verified evidence and apply the first-N prefix in
+  // finding order. The builder never trusts the run's pre-resolved suggestion, never refuses the
+  // whole report, and withholds the prefix overflow as `report-budget`.
+  const suggestionBudget = { count: 0, bytes: 0 };
+  const findings = input.run.findings.map((finding: ReaderFinding) => {
+    const base = {
+      findingId: finding.findingId,
+      category: finding.category,
+      readerId: finding.readerId,
+      readerVersion: finding.readerVersion,
+      runId: finding.runId,
+      interpretation: finding.interpretation,
+      subjective: true as const,
+      claim: finding.claim,
+      evidence: finding.evidence.map((entry) => structuredClone({ citation: entry.citation, label: entry.label })),
+      invalidEvidence: finding.invalidEvidence.map((entry) => ({ index: entry.index, reason: entry.reason })),
+      evidenceState: finding.evidenceState
+    };
+    let suggestion: { citationKey: string; replacement: string } | undefined;
+    let suggestionWithheld: SuggestionWithheldReason | undefined = finding.suggestionWithheld;
+    const runSuggestion = finding.suggestion;
+    if (runSuggestion) {
+      const matches = finding.evidence.filter(
+        (entry) => citationKeyOf(entry.citation) === runSuggestion.citationKey
+      );
+      const match = matches.length === 1 ? matches[0] : undefined;
+      if (!match) {
+        suggestionWithheld = matches.length === 0 ? "unverified-evidence" : "ambiguous-evidence";
+      } else {
+        const citationKey = citationKeyOf(match.citation);
+        const bytes = utf8Bytes(canonicalJson({ citationKey, replacement: runSuggestion.replacement }));
+        if (utf8Bytes(citationKey) > REVIEW_RECORD_LIMITS.citationKeyBytes ||
+            suggestionBudget.count >= REVIEW_RECORD_LIMITS.suggestionsPerReport ||
+            bytes > REVIEW_RECORD_LIMITS.suggestionBytes ||
+            suggestionBudget.bytes + bytes > REVIEW_RECORD_LIMITS.suggestionBytes) {
+          suggestionWithheld = "report-budget";
+        } else {
+          suggestion = { citationKey, replacement: runSuggestion.replacement };
+          suggestionWithheld = undefined;
+          suggestionBudget.count += 1;
+          suggestionBudget.bytes += bytes;
+        }
+      }
+    }
+    return {
+      ...base,
+      ...(suggestion ? { suggestion } : {}),
+      ...(suggestionWithheld ? { suggestionWithheld } : {})
+    };
+  });
 
   const report = {
     schemaVersion: REVIEW_RECORD_SCHEMA_VERSION,

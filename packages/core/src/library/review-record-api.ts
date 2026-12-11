@@ -1,11 +1,11 @@
 import { z } from "zod";
 import { bookIdSchema, hashSchema, idSchema, timestampSchema } from "../review/contract";
 import { validateReviewEnvelope } from "../review/envelope";
-import { verifyReviewCitation, type ReaderRun } from "../review/findings";
+import { revalidateAdmittedReaderRun, type ReaderFinding, type ReaderRun } from "../review/findings";
 import { ReviewRecordError } from "../review/record-error";
 import {
   buildReviewReport, canonicalRecordText, decodeReviewRecord,
-  recordIdSchema, reportFindingSchema, type ReviewDispositions, type ReviewReport
+  recordIdSchema, readerRunFindingSchema, type ReviewDispositions, type ReviewReport
 } from "../review/record-format";
 import { canonicalJsonText, encodeCanonicalJson, REVIEW_RECORD_BYTES } from "../review/record-json";
 import { validateReaderProfile } from "../review/profiles";
@@ -95,17 +95,11 @@ async function validatedRun(value: unknown): Promise<ReaderRun> {
   encodeCanonicalJson(value, { maxBytes: 1_000_000 });
   const run = z.strictObject({ kind: z.literal("reader-review"), runId: recordIdSchema,
     startedAt: timestampSchema, completedAt: timestampSchema, envelope: z.unknown(),
-    findings: z.array(reportFindingSchema).max(50) }).parse(value);
+    findings: z.array(readerRunFindingSchema).max(50) }).parse(value);
   const envelope = await validateReviewEnvelope(run.envelope);
   if (envelope.kind !== "reader-review" || run.runId !== envelope.requestId) throw new Error("Foreign run.");
-  for (const finding of run.findings) {
-    if (finding.evidence.length + finding.invalidEvidence.length > 8) throw new Error("Evidence overflow.");
-    for (const evidence of finding.evidence) {
-      const verified = verifyReviewCitation(envelope, evidence.citation);
-      if (verified.status !== "verified-captured" || verified.evidence.label !== evidence.label) throw new Error("Unverified quotation.");
-    }
-  }
-  return { ...run, envelope } as ReaderRun;
+  const findings = revalidateAdmittedReaderRun(envelope, run.findings as unknown as ReaderFinding[]);
+  return { ...run, envelope, findings } as ReaderRun;
 }
 function wire(snapshot: ReviewRecordSnapshot<"review-report"> | ReviewRecordSnapshot<"review-dispositions">): WireSnapshot {
   return { hash: snapshot.hash, rawJson: decoder.decode(snapshot.bytes) };
