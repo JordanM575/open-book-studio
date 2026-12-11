@@ -197,6 +197,13 @@ T001 was reconciled and recorded 2026-11-20.
   preview also refuses a success-like settlement without claiming a save. This task stays unchecked
   for mounted Preview/Apply, the clean-source recheck, checked publication evidence, one in-editor
   undo unit, persistence, durable undo, author-facing refusal copy and independent mounted review.
+  Mounted slice implemented at the candidate head: a stored-report **Preview suggested replacement**
+  action re-reads the report and chapter, resolves the synchronous `citationKey` to one verified
+  citation, maps every pure/host refusal through total author copy, and applies through one isolated
+  `review-suggestion` editor unit and the ordinary checked save, settling only on exact body,
+  forward version and changed hash. Durable applied state, durable undo, a live provider run,
+  packaged/device/author acceptance and independent exact-head review remain open, so T016 stays
+  unchecked.
 - [ ] T017 Add a pure all-range campaign planner, versioned source/category union coverage, boundary and
   attributed synthesis stages; test 70k/250k/oversized chapters under all per-request bounds.
   - November 8, W10 v19: new pure `review/campaign-planner.ts` and `campaign-coverage.ts` implement
