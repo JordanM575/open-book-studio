@@ -51,7 +51,35 @@ export interface ValidatedEvidencePort {
 
 export type ReviewResult = "applied" | "stale" | "unavailable" | "superseded";
 export type ReviewCommand = "previous" | "next" | "inspect" | "return";
-export type EditOrigin = "input" | "paste" | "dictation" | "undo" | "redo" | "controlled" | "save-normalization";
+export type EditOrigin = "input" | "paste" | "dictation" | "undo" | "redo" | "controlled" | "save-normalization" | "review-suggestion";
+
+/**
+ * The exact live facts the host projects into the pure suggestion contract. `viewGeneration` here is
+ * the host's integer visit token; the editor's own string `viewGeneration` is separate and is never
+ * compared to it.
+ */
+export interface ReviewApplyExpectation {
+  readonly body: string;
+  readonly revision: number;
+  readonly version: number;
+  readonly rawHash: string;
+  readonly viewGeneration: string;
+  readonly sourceEpoch: number;
+}
+
+/** Raw live facts for refusal projection; deliberately not the clean-gated evidence snapshot. */
+export interface ReviewLiveSnapshot {
+  readonly identity: { readonly bookId: string; readonly chapterId: string; readonly version: number; readonly hash: string };
+  readonly clean: boolean;
+  readonly pending: boolean;
+  readonly composing: boolean;
+  readonly held: boolean;
+  readonly draftPresent: boolean;
+  readonly sourceEpoch: number;
+  readonly viewGeneration: string;
+  readonly body: string;
+  readonly revision: number;
+}
 
 export interface InlineChange {
   readonly previous: string;

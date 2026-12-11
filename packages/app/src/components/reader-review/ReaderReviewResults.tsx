@@ -317,6 +317,7 @@ export function ReaderReviewResults({ runs, attempts, sourceCheck, editor, navig
         <p className="text-muted-foreground">Started {run.startedAt} · Completed {run.completedAt}</p>
         {run.envelope.profile ? <ProfileAttribution profile={run.envelope.profile} /> : null}
         <SaveReviewControl run={run} persistence={persistence} />
+        {run.findings.some((finding) => finding.suggestion) ? <p>This run suggested replacement · Save the review to preview it.</p> : null}
         <p>{runSourceStatus(run, sourceCheck)}</p>
         <details><summary className={reviewActionClass}>Inspect this run's historical scope</summary><SelectedScope envelope={run.envelope} /></details>
         {exactAttribution(attempt)}

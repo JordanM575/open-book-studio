@@ -55,7 +55,14 @@ import { analyzeReviewInWorker, verifyRepetitionInWorker } from "../lib/review-w
 import { REPETITION_VERSION } from "@ai-book-studio/core/review/repetition";
 import { readerCurrentSources, reviewCitationNavigation, type Citation, type ReaderRun } from "@ai-book-studio/core/review/findings";
 import { savedCitationNavigation } from "@ai-book-studio/core/review/saved-navigation";
-import type { SavedReview } from "@ai-book-studio/core/library/review-record-api";
+import { citationKeyOf } from "@ai-book-studio/core/review/citation-key";
+import {
+  prepareSuggestion, settleSuggestion, type SuggestionPreview, type SuggestionRefusal
+} from "@ai-book-studio/core/review/suggestion";
+import { inlineSpanKey } from "@ai-book-studio/core/review/inline/overlap";
+import type { ReviewApplyExpectation } from "../components/inline-editor/contracts";
+import { suggestionRefusalMessage } from "../components/saved-review/suggestion-copy";
+import type { ReviewRecordApi, ReviewRecordScope, SavedReview } from "@ai-book-studio/core/library/review-record-api";
 import { mustCompatible, SchemaRefusalError } from "../lib/schema-refusal";
 import { clearEditorHistory } from "../lib/editor-history";
 import { createChapterHistoryApi, type BoundChapterHistoryApi, type ChapterHistoryClient } from "../lib/chapter-history-host";
@@ -78,6 +85,39 @@ export interface ChapterRequest {
 }
 
 type ReaderNavigationResult = "selected" | "stale" | "unavailable";
+
+/** The preview-time expectation and exact facts the dialog retains until Apply. */
+type SuggestionDialog = {
+  report: SavedReview;
+  scope: ReviewRecordScope;
+  api: ReviewRecordApi;
+  findingId: string;
+  citationKey: string;
+  replacement: string;
+  preview: SuggestionPreview;
+  expectation: {
+    version: number;
+    hash: string;
+    viewGeneration: number;
+    sourceEpoch: number;
+    evidenceKey: string;
+    reportHash: string;
+  };
+  editorExpected: ReviewApplyExpectation;
+  reportHash: string;
+  chapterId: string;
+  chapterOrdinal: number;
+};
+
+type SuggestionPreparation =
+  | { status: "ready"; dialog: SuggestionDialog }
+  | { status: "refused"; code: SuggestionRefusal };
+
+async function suggestionDigest(text: string): Promise<string> {
+  const bytes = new TextEncoder().encode(text);
+  const hash = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
 
 /** Open the writing agent on one conversation, as a window reopened after a background turn does. */
 export interface ConversationRequest {
@@ -378,6 +418,14 @@ export function WorkspaceView({
   } | null>(null);
   const readerNavigationGeneration = useRef(0);
   const readerNavigation = useRef<{ finish: (result: ReaderNavigationResult) => void; saved?: boolean } | null>(null);
+  const [suggestionDialog, setSuggestionDialog] = useState<SuggestionDialog | null>(null);
+  const [suggestionPhase, setSuggestionPhase] = useState<"preview" | "applying" | "saving" | "receipt" | "conflict" | "error" | "refused">("preview");
+  const [suggestionMessage, setSuggestionMessage] = useState("");
+  const suggestionGeneration = useRef(0);
+  const suggestionBusy = useRef(false);
+  const reviewApplyEpoch = useRef(1);
+  /** In-memory prepared/applied/settled ledger; not durable and not a second writer. */
+  const settlementLedger = useRef(new Map<string, "prepared" | "applied" | "settled">());
   const runController = useRef<AbortController | null>(null);
   const reviewGeneration = useRef(0);
   // A navigation supersedes another read, but does not replace the report that owns its pages.
@@ -396,6 +444,18 @@ export function WorkspaceView({
   shownLibraryRoot.current = libraryRoot;
   const editorRef = useRef<EditorHandle>(null);
   const selected = detailIdentity.current === identity ? detail?.chapters.find((chapter) => chapter.id === selectedId) ?? null : null;
+  // A mounted-editor identity change retires the preview, its generation and the settlement ledger.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each listed identity is an intentional lifetime trigger
+  useEffect(() => {
+    reviewApplyEpoch.current += 1;
+    settlementLedger.current.clear();
+    suggestionGeneration.current += 1;
+    suggestionBusy.current = false;
+    setSuggestionDialog(null);
+    setSuggestionPhase("preview");
+    setSuggestionMessage("");
+  }, [libraryRoot, bookId, selected?.id, reloadKey, editorReloadKey]);
+  useEffect(() => () => { suggestionGeneration.current += 1; }, []);
   // One id per navigation lifetime. A return to the same chapter, or a reload, is a new visit.
   const historyVisitKey = JSON.stringify([libraryRoot, bookId, selected?.id ?? null, reloadKey]);
   const historyVisit = useRef({ key: historyVisitKey, viewId: newHistoryViewId() });
@@ -1749,6 +1809,277 @@ export function WorkspaceView({
     [bookId, libraryRoot, settleReaderNavigation]
   );
 
+  /**
+   * 039 T016: resolve one stored suggestion into the pure contract's preview. The local editor check
+   * runs before any report read; the report is re-read and must equal the panel snapshot; the stored
+   * key is matched against the fresh evidence; the chapter is re-read and must equal the captured
+   * base; then `prepareSuggestion` is the only readiness decision. No write happens here.
+   */
+  const resolveSuggestionPreview = useCallback(
+    async (
+      input: {
+        report: SavedReview;
+        scope: ReviewRecordScope;
+        api: ReviewRecordApi;
+        findingId: string;
+        citationKey: string;
+        replacement: string;
+        signal: AbortSignal;
+        epoch: number;
+      },
+      retained?: { expectation: SuggestionDialog["expectation"]; editorExpected: ReviewApplyExpectation }
+    ): Promise<SuggestionPreparation> => {
+      const refused = (code: SuggestionRefusal): SuggestionPreparation => ({ status: "refused", code });
+      if (input.signal.aborted) return refused("citation-unavailable");
+      if (!retained && suggestionBusy.current) return refused("target-pending");
+      const origin = editorRef.current;
+      const facts = origin?.getReviewSnapshot();
+      if (!origin || !facts) return refused("target-unmounted");
+      if (facts.identity.bookId !== bookId) return refused("target-unmounted");
+      if (facts.composing) return refused("target-composing");
+      if (facts.held) return refused("target-held");
+      if (facts.pending || facts.clean !== true || facts.draftPresent || status.kind === "conflict") {
+        return refused("target-pending");
+      }
+      let read: Awaited<ReturnType<ReviewRecordApi["read"]>>;
+      try { read = await input.api.read(input.scope, input.report.record.id, input.report.hash); }
+      catch { return refused("citation-unavailable"); }
+      if (input.signal.aborted) return refused("citation-unavailable");
+      if (!read.ok) return refused("report-mismatch");
+      if (read.data.hash !== input.report.hash || read.data.rawJson !== input.report.rawJson) {
+        return refused("report-mismatch");
+      }
+      const report = read.data;
+      const finding = report.record.findings.find((item) => item.findingId === input.findingId);
+      if (!finding || !finding.suggestion ||
+          finding.suggestion.citationKey !== input.citationKey ||
+          finding.suggestion.replacement !== input.replacement) {
+        return refused("citation-unavailable");
+      }
+      const matches = finding.evidence
+        .map((item, evidenceIndex) => ({ item, evidenceIndex }))
+        .filter(({ item }) => citationKeyOf(item.citation) === input.citationKey);
+      if (matches.length === 0) return refused("citation-unavailable");
+      if (matches.length > 1) {
+        const first = JSON.stringify(matches[0]?.item.citation);
+        if (matches.some(({ item }) => JSON.stringify(item.citation) !== first)) return refused("ambiguous-match");
+      }
+      const match = matches[0];
+      if (!match) return refused("citation-unavailable");
+      const citation = match.item.citation;
+      if (citation.kind !== "chapter") return refused("chapter-not-open");
+      if (citation.identity.bookId !== bookId) return refused("report-foreign");
+      if (citation.identity.chapterId !== facts.identity.chapterId) return refused("chapter-not-open");
+      if (citation.identity.version !== facts.identity.version || citation.identity.hash !== facts.identity.hash) {
+        return refused("stale-source");
+      }
+      let detail: Awaited<ReturnType<typeof window.studio.books.open>>;
+      try { detail = await window.studio.books.open(bookId); }
+      catch { return refused("citation-unavailable"); }
+      if (input.signal.aborted) return refused("citation-unavailable");
+      if (!detail.ok) return refused("citation-unavailable");
+      const chapter = detail.data.chapters.find((item) => item.id === citation.identity.chapterId);
+      if (!chapter || chapter.version !== facts.identity.version || chapter.hash !== facts.identity.hash ||
+          chapter.content !== facts.body) {
+        return refused("stale-source");
+      }
+      const span = {
+        runId: report.record.id,
+        findingId: finding.findingId,
+        evidenceId: `e${match.evidenceIndex}`,
+        spanId: "full",
+        category: finding.category,
+        from: citation.start,
+        to: citation.end,
+        quote: citation.quote
+      };
+      const source = {
+        bookId,
+        chapterId: facts.identity.chapterId,
+        version: facts.identity.version,
+        hash: facts.identity.hash,
+        body: facts.body,
+        state: "clean" as const,
+        viewGeneration: input.epoch,
+        sourceEpoch: facts.sourceEpoch,
+        draftPresent: facts.draftPresent
+      };
+      const expectation = retained?.expectation ?? {
+        version: citation.identity.version,
+        hash: citation.identity.hash,
+        viewGeneration: input.epoch,
+        sourceEpoch: facts.sourceEpoch,
+        evidenceKey: inlineSpanKey(span),
+        reportHash: report.hash
+      };
+      const useKey = `saved:${report.hash.slice(0, 16)}:${(await suggestionDigest(finding.findingId)).slice(0, 24)}`;
+      const prepared = prepareSuggestion({ source, span, replacement: input.replacement, expectation, useKey });
+      if (prepared.status !== "prepared") return refused(prepared.code);
+      return {
+        status: "ready",
+        dialog: {
+          report,
+          scope: input.scope,
+          api: input.api,
+          findingId: finding.findingId,
+          citationKey: input.citationKey,
+          replacement: input.replacement,
+          preview: prepared.preview,
+          expectation,
+          editorExpected: retained?.editorExpected ?? {
+            body: facts.body,
+            revision: facts.revision,
+            version: facts.identity.version,
+            rawHash: facts.identity.hash,
+            viewGeneration: facts.viewGeneration,
+            sourceEpoch: facts.sourceEpoch
+          },
+          reportHash: report.hash,
+          chapterId: facts.identity.chapterId,
+          chapterOrdinal: chapter.order
+        }
+      };
+    },
+    [bookId, status.kind]
+  );
+
+  const previewReviewSuggestion = useCallback(
+    async (input: {
+      report: SavedReview;
+      scope: ReviewRecordScope;
+      api: ReviewRecordApi;
+      findingId: string;
+      citationKey: string;
+      replacement: string;
+      signal: AbortSignal;
+    }): Promise<{ status: "opened" } | { status: "refused"; code: SuggestionRefusal }> => {
+      if (input.signal.aborted) return { status: "refused", code: "citation-unavailable" };
+      if (suggestionBusy.current) return { status: "refused", code: "target-pending" };
+      const epoch = reviewApplyEpoch.current + 1;
+      reviewApplyEpoch.current = epoch;
+      const prepared = await resolveSuggestionPreview({ ...input, epoch });
+      if (input.signal.aborted) return { status: "refused", code: "citation-unavailable" };
+      if (prepared.status === "refused") return prepared;
+      settlementLedger.current.set(prepared.dialog.preview.useKey, "prepared");
+      setSuggestionDialog(prepared.dialog);
+      setSuggestionPhase("preview");
+      setSuggestionMessage("");
+      return { status: "opened" };
+    },
+    [resolveSuggestionPreview]
+  );
+
+  const closeSuggestion = useCallback(() => {
+    if (suggestionPhase === "applying" || suggestionPhase === "saving") return;
+    suggestionGeneration.current += 1;
+    suggestionBusy.current = false;
+    setSuggestionDialog(null);
+    setSuggestionPhase("preview");
+    setSuggestionMessage("");
+  }, [suggestionPhase]);
+
+  const applySuggestion = useCallback(async () => {
+    const dialog = suggestionDialog;
+    if (!dialog || suggestionBusy.current || suggestionPhase === "applying" || suggestionPhase === "saving") return;
+    const generation = ++suggestionGeneration.current;
+    const isCurrent = () => generation === suggestionGeneration.current;
+    suggestionBusy.current = true;
+    setSuggestionPhase("applying");
+    setSuggestionMessage("Applying the exact replacement…");
+    try {
+      const ledgerState = settlementLedger.current.get(dialog.preview.useKey);
+      if (ledgerState === "applied" || ledgerState === "settled") {
+        setSuggestionPhase("refused");
+        setSuggestionMessage(suggestionRefusalMessage("duplicate-apply"));
+        return;
+      }
+      const controller = new AbortController();
+      const prepared = await resolveSuggestionPreview({
+        report: dialog.report,
+        scope: dialog.scope,
+        api: dialog.api,
+        findingId: dialog.findingId,
+        citationKey: dialog.citationKey,
+        replacement: dialog.replacement,
+        signal: controller.signal,
+        epoch: dialog.expectation.viewGeneration
+      }, { expectation: dialog.expectation, editorExpected: dialog.editorExpected });
+      if (!isCurrent()) return;
+      if (prepared.status === "refused") {
+        setSuggestionPhase("refused");
+        setSuggestionMessage(suggestionRefusalMessage(prepared.code));
+        return;
+      }
+      const origin = editorRef.current;
+      if (!origin) {
+        setSuggestionPhase("refused");
+        setSuggestionMessage(suggestionRefusalMessage("target-unmounted"));
+        return;
+      }
+      const caret = {
+        anchor: prepared.dialog.preview.edit.from + prepared.dialog.replacement.length,
+        head: prepared.dialog.preview.edit.from + prepared.dialog.replacement.length
+      };
+      const applied = origin.applyExactReplacement(
+        dialog.editorExpected, prepared.dialog.preview.resultingBody, caret
+      );
+      if (!isCurrent()) return;
+      if (!applied) {
+        const latest = origin.getReviewSnapshot();
+        const code: SuggestionRefusal = latest?.composing ? "target-composing"
+          : latest?.held ? "target-held"
+            : latest && (latest.pending || latest.clean !== true || latest.draftPresent) ? "target-pending"
+              : "stale-source";
+        setSuggestionPhase("refused");
+        setSuggestionMessage(suggestionRefusalMessage(code));
+        return;
+      }
+      settlementLedger.current.set(dialog.preview.useKey, "applied");
+      setSuggestionPhase("saving");
+      setSuggestionMessage("Saving the replacement through the ordinary chapter save…");
+      const flushResult = await origin.flush();
+      if (!isCurrent()) return;
+      const priorUseKeys = [...settlementLedger.current.entries()]
+        .filter(([key, state]) => key !== dialog.preview.useKey && state !== "prepared")
+        .map(([key]) => key);
+      let outcome: unknown;
+      if (flushResult.kind === "conflict") outcome = { kind: "conflict" };
+      else if (flushResult.kind === "error") outcome = { kind: "failed" };
+      else if (flushResult.kind !== "saved") outcome = { kind: "uncertain" };
+      else {
+        let read: Awaited<ReturnType<typeof window.studio.books.open>> | null = null;
+        try { read = await window.studio.books.open(bookId); } catch { read = null; }
+        const chapter = read?.ok ? read.data.chapters.find((item) => item.id === dialog.chapterId) : undefined;
+        outcome = chapter
+          ? { kind: "saved", version: chapter.version, hash: chapter.hash, body: chapter.content }
+          : { kind: "uncertain" };
+      }
+      if (!isCurrent()) return;
+      const receipt = settleSuggestion(dialog.preview, outcome, priorUseKeys);
+      settlementLedger.current.set(
+        dialog.preview.useKey, receipt.claim === "text-saved" ? "settled" : "applied"
+      );
+      if (receipt.claim === "text-saved") {
+        setSuggestionPhase("receipt");
+        setSuggestionMessage(`Replacement saved · Chapter ${dialog.chapterOrdinal} · version ${receipt.version} · review report is unchanged.`);
+      } else if (receipt.status === "conflict") {
+        setSuggestionPhase("conflict");
+        setSuggestionMessage("The chapter changed during save. The replacement was not saved to the chapter; your text was kept as a separate copy.");
+      } else if (receipt.status === "uncertain") {
+        setSuggestionPhase("error");
+        setSuggestionMessage("The replacement may not have been saved. Reload the chapter to confirm before Undo or another save. Undo returns the editor to your pre-apply text and can overwrite a replacement that actually landed if you save. No automatic retry is made.");
+      } else if (receipt.status === "failed") {
+        setSuggestionPhase("error");
+        setSuggestionMessage("The replacement could not be saved. Your text was kept. Reload the chapter to confirm before another save. No automatic retry is made.");
+      } else {
+        setSuggestionPhase("refused");
+        setSuggestionMessage(suggestionRefusalMessage(receipt.code));
+      }
+    } finally {
+      if (isCurrent()) suggestionBusy.current = false;
+    }
+  }, [bookId, suggestionDialog, suggestionPhase, resolveSuggestionPreview]);
+
   const onSaved = useCallback((saved: Chapter) => {
     noteHistoryTransition();
     setDetail((current) =>
@@ -2111,7 +2442,7 @@ export function WorkspaceView({
 
         <section className="thin-scroll min-w-0 flex-1 overflow-y-auto">
           <ReaderReviewHost bookId={bookId} onNavigate={navigateToReaderEvidence} />
-          <SavedReviewsPanel bookId={bookId} libraryKey={libraryRoot} api={window.studio.reviewRecords} onNavigate={navigateToSavedEvidence} />
+          <SavedReviewsPanel bookId={bookId} libraryKey={libraryRoot} api={window.studio.reviewRecords} onNavigate={navigateToSavedEvidence} onPreviewSuggestion={previewReviewSuggestion} />
           {detail?.book.id === bookId && <PlanningPanel bookId={bookId} bookTitle={detail.book.title}
             api={window.studio.planning} navigation={navigation}
             sourceGeneration={JSON.stringify([detail.chapters.map((chapter) => [chapter.id, chapter.path, chapter.version, chapter.hash]), detail.chapterReadIssues, externalChange])}
@@ -2655,6 +2986,39 @@ export function WorkspaceView({
               Delete chapter
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={suggestionDialog !== null} onOpenChange={(open) => { if (!open) closeSuggestion(); }}>
+        <DialogContent
+          title="Preview suggested replacement"
+          description="One exact replacement for one verified quotation. Nothing changes until you choose Apply replacement."
+          onEscapeKeyDown={(event) => {
+            if (suggestionPhase === "applying" || suggestionPhase === "saving") event.preventDefault();
+          }}
+          onPointerDownOutside={(event) => {
+            if (suggestionPhase === "applying" || suggestionPhase === "saving") event.preventDefault();
+          }}
+          footer={suggestionDialog ? (
+            suggestionPhase === "preview" ? <>
+              <Button variant="ghost" onClick={closeSuggestion}>Cancel</Button>
+              <Button variant="primary" onClick={() => void applySuggestion()}>Apply replacement</Button>
+            </> : <Button variant="ghost" disabled={suggestionPhase === "applying" || suggestionPhase === "saving"} onClick={closeSuggestion}>Close</Button>
+          ) : null}
+        >
+          {suggestionDialog ? <div className="space-y-3">
+            <p className="text-muted-foreground">
+              Finding {suggestionDialog.findingId} · Report {suggestionDialog.report.record.id} · Report hash {suggestionDialog.report.hash.slice(0, 12)}…
+            </p>
+            <div>
+              <p className="font-medium">Before</p>
+              <pre className="whitespace-pre-wrap break-words rounded-[var(--corner-md)] bg-[var(--secondary)] p-2">{suggestionDialog.preview.before || "(empty)"}</pre>
+            </div>
+            <div>
+              <p className="font-medium">After</p>
+              <pre className="whitespace-pre-wrap break-words rounded-[var(--corner-md)] bg-[var(--secondary)] p-2">{suggestionDialog.preview.after || "(delete the quotation)"}</pre>
+            </div>
+            <p role="status" aria-live="polite">{suggestionMessage}</p>
+          </div> : null}
         </DialogContent>
       </Dialog>
     </div>

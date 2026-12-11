@@ -5,10 +5,13 @@ import {
 } from "@ai-book-studio/core/library/review-record-api";
 import { dispositionStateSchema, type DispositionState, type ReviewReport, type ReviewDispositions } from "@ai-book-studio/core/review/record-format";
 import { renderSavedReviewMarkdown } from "@ai-book-studio/core/review/report-markdown";
+import { citationKeyOf } from "@ai-book-studio/core/review/citation-key";
+import type { SuggestionRefusal } from "@ai-book-studio/core/review/suggestion";
 import type { ReviewInspection, ReviewTrashList } from "@ai-book-studio/core/review/record-recovery";
 import { sameSavedIdentity, type SavedIdentity } from "@ai-book-studio/core/review/sources";
 import { Button } from "@ai-book-studio/ui/button";
 import { ProfileAttribution, reviewActionClass, reviewTextClass } from "../reader-review/ReviewDisclosure";
+import { suggestionRefusalMessage, suggestionWithheldMessage } from "./suggestion-copy";
 
 type NavigationResult = "selected" | "stale" | "unavailable";
 type EvidenceCitation = ReviewReport["findings"][number]["evidence"][number]["citation"];
@@ -22,6 +25,19 @@ interface Props {
   }) => Promise<NavigationResult>;
   /** Optional pre-click editor fact; the Workspace omits it and refuses at click time instead. */
   editor?: { clean: boolean; identity: SavedIdentity };
+  /**
+   * Optional host preview. It re-reads the report and chapter and opens the labelled dialog; a
+   * refusal never opens a dialog and never writes. The panel itself only displays stored data.
+   */
+  onPreviewSuggestion?: (input: {
+    report: SavedReview;
+    scope: ReviewRecordScope;
+    api: ReviewRecordApi;
+    findingId: string;
+    citationKey: string;
+    replacement: string;
+    signal: AbortSignal;
+  }) => Promise<{ status: "opened" } | { status: "refused"; code: SuggestionRefusal }>;
 }
 type Draft = { state: DispositionState; note?: string; baseline: SavedDispositions | null };
 type Inspection = { report: SavedReview; dispositions: SavedDispositions | null; dispositionError: string | null };
@@ -65,7 +81,7 @@ export function SavedReviewsPanel(props: Props) {
   return <SavedReviewsSession key={JSON.stringify([props.libraryKey, props.bookId])} {...props} />;
 }
 
-function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
+function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggestion }: Props) {
   const heading = useId();
   const content = useId();
   const [viewId] = useState(() => globalThis.crypto.randomUUID());
@@ -88,6 +104,8 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
   const [navigationBusy, setNavigationBusy] = useState(false);
   const [navigationRefusals, setNavigationRefusals] = useState<ReadonlyMap<string, "stale" | "unavailable">>(new Map());
   const navigationController = useRef<AbortController | null>(null);
+  const previewController = useRef<AbortController | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const status = useRef<HTMLParagraphElement>(null);
   const alive = useRef(false);
   const generation = useRef(0);
@@ -98,8 +116,11 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
     pending.current = false;
     navigationController.current?.abort();
     navigationController.current = null;
+    previewController.current?.abort();
+    previewController.current = null;
     setBusy(false);
     setNavigationBusy(false);
+    setPreviewBusy(false);
     setNavigationRefusals(new Map());
     setScope(null);
     setRecoveryReady(false);
@@ -110,6 +131,8 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
       generation.current++;
       navigationController.current?.abort();
       navigationController.current = null;
+      previewController.current?.abort();
+      previewController.current = null;
     };
   }, [api]);
   const current = (ticket: number) => alive.current && generation.current === ticket;
@@ -142,7 +165,10 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
     // A new inspection owns a fresh session; any in-flight navigation must not land in it.
     navigationController.current?.abort();
     navigationController.current = null;
+    previewController.current?.abort();
+    previewController.current = null;
     setNavigationBusy(false);
+    setPreviewBusy(false);
     setNavigationRefusals(new Map());
     const ticket = ++generation.current;
     pending.current = true;
@@ -226,6 +252,36 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
       if (navigationController.current === controller) {
         navigationController.current = null;
         setNavigationBusy(false);
+      }
+    }
+  }
+
+  async function preview(findingId: string, citationKey: string, replacement: string) {
+    if (!inspection || !onPreviewSuggestion || !api || !scope || busy || previewController.current) return;
+    const controller = new AbortController();
+    previewController.current = controller;
+    setPreviewBusy(true);
+    try {
+      const result = await onPreviewSuggestion({
+        report: inspection.report, scope, api, findingId, citationKey, replacement, signal: controller.signal
+      });
+      // A new inspection, load, collapse or API replacement retires this reply.
+      if (!alive.current || previewController.current !== controller || controller.signal.aborted) return;
+      if (result.status === "opened") {
+        setMessage("Preview opened · Review the exact before and after text before applying. Nothing is replaced until you choose Apply replacement.");
+      } else {
+        setMessage(suggestionRefusalMessage(result.code));
+        status.current?.focus();
+      }
+    } catch {
+      if (alive.current && previewController.current === controller && !controller.signal.aborted) {
+        setMessage(suggestionRefusalMessage(undefined));
+        status.current?.focus();
+      }
+    } finally {
+      if (previewController.current === controller) {
+        previewController.current = null;
+        setPreviewBusy(false);
       }
     }
   }
@@ -322,8 +378,11 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
       pending.current = false;
       navigationController.current?.abort();
       navigationController.current = null;
+      previewController.current?.abort();
+      previewController.current = null;
       setBusy(false);
       setNavigationBusy(false);
+      setPreviewBusy(false);
       setRecoveryReady(false);
       setConfirmed(false);
       setOpen(false);
@@ -393,6 +452,22 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
           };
           const labelCounts = new Map<string, number>();
           for (const item of finding.evidence) labelCounts.set(item.label, (labelCounts.get(item.label) ?? 0) + 1);
+          const suggestion = finding.suggestion;
+          const suggestionMatches = suggestion
+            ? finding.evidence
+                .map((item, itemIndex) => ({ item, itemIndex }))
+                .filter(({ item }) => citationKeyOf(item.citation) === suggestion.citationKey)
+            : [];
+          const suggestionPrimary = suggestionMatches[0];
+          const suggestionCitation = suggestionPrimary?.item.citation;
+          const suggestionApplies = suggestionCitation?.kind === "chapter" && suggestionCitation.identity.bookId === bookId;
+          const suggestionReadOnlyReason = !suggestionPrimary
+            ? suggestionRefusalMessage("citation-unavailable")
+            : suggestionCitation?.kind !== "chapter"
+              ? "This quotation is in the Story Bible, not a chapter editor."
+              : suggestionCitation.identity.bookId !== bookId
+                ? "This quotation is in another reviewed book; this report is only readable in its owner book."
+                : null;
           return <section key={finding.findingId} aria-label={`Saved finding ${finding.findingId}`} className="space-y-2 border-t border-[var(--border)] pt-3">
             <h4 className="font-semibold">{finding.category.replaceAll("-", " ")} · Subjective {finding.claim === "contradiction" && finding.evidenceState !== "complete" ? "question" : finding.claim}</h4>
             <p className={reviewTextClass}>{finding.interpretation}</p>
@@ -402,6 +477,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
               const navigationState = evidenceNavigationState(report, evidence.citation, navigationRefusals.get(refusalKey), Boolean(onNavigate), editor);
               const duplicateLabel = (labelCounts.get(evidence.label) ?? 0) > 1;
               const accessibleName = `Show exact passage for ${finding.findingId}, ${evidence.label}${duplicateLabel ? `, evidence ${index + 1}` : ""}`;
+              const previewControl = suggestion && suggestionPrimary?.itemIndex === index && suggestionApplies;
               // biome-ignore lint/suspicious/noArrayIndexKey: The report is immutable and preserves repeated citations in captured order.
               return <div key={`${finding.findingId}-${evidence.citation.sourceId}-${index}`}>
                 <blockquote className={reviewTextClass}>{evidence.citation.quote}</blockquote>
@@ -412,8 +488,25 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
                   disabled={busy || navigationBusy || navigationState.disabled}
                   onClick={() => void navigate(finding.findingId, index)}
                 >Show exact passage</Button>
+                {previewControl ? <div className="mt-1 space-y-1">
+                  <Button
+                    className={reviewActionClass}
+                    aria-label={`Preview suggested replacement for ${finding.findingId}`}
+                    disabled={busy || previewBusy || !onPreviewSuggestion}
+                    onClick={() => void preview(finding.findingId, suggestion.citationKey, suggestion.replacement)}
+                  >Preview suggested replacement</Button>
+                  {!onPreviewSuggestion ? <p className={reviewTextClass}>Preview is unavailable on this host. Nothing was replaced.</p> : null}
+                </div> : null}
               </div>;
             })}
+            {finding.suggestionWithheld ? <p role="status" className={reviewTextClass}>
+              Suggestion withheld · {suggestionWithheldMessage(finding.suggestionWithheld)}
+            </p> : null}
+            {suggestion && suggestionReadOnlyReason ? <div className="space-y-1">
+              <p className="font-medium">Suggested replacement · not applicable to this editor</p>
+              <pre className="whitespace-pre-wrap break-words">{suggestion.replacement}</pre>
+              <p className={reviewTextClass}>{suggestionReadOnlyReason}</p>
+            </div> : null}
             <p>Saved disposition: {inspection.dispositionError ? "Unavailable" : saved?.state.replaceAll("-", " ") ?? "No saved choice"} · {drafts.has(key) ? "Local draft retained" : "No local changes"}</p>
             <label className="block">Local disposition for {finding.findingId}
               <select className="field ml-2" value={draft.state} onChange={(event) => edit({ ...draft, state: dispositionStateSchema.parse(event.target.value) })}>

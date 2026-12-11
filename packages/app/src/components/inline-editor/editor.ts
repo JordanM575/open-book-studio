@@ -4,7 +4,7 @@ import { insertNewline, standardKeymap } from "@codemirror/commands";
 import { normalizePasteText } from "@ai-book-studio/core/paste";
 import { insertTranscript, replaceTranscript } from "../../lib/voice-text";
 import { buildOverlapIndex, inlineSpanKey, overlapAt, type InlineSpan, type OverlapIndex } from "../../../../core/src/review/inline/overlap";
-import { isExactCurrent, sameInlineSource, type EditOrigin, type InlineEditorOptions, type InlineSnapshot, type InlineSource, type ReviewCommand, type ReviewResult, type TextSelection, type ValidatedInlineLayer } from "./contracts";
+import { isExactCurrent, sameInlineSource, type EditOrigin, type InlineEditorOptions, type InlineSnapshot, type InlineSource, type ReviewApplyExpectation, type ReviewCommand, type ReviewResult, type TextSelection, type ValidatedInlineLayer } from "./contracts";
 
 const replaceMarks = StateEffect.define<DecorationSet>();
 const marks = StateField.define<DecorationSet>({
@@ -165,7 +165,7 @@ export class InlineEditor {
         previous, text: snapshot.body, selection: snapshot.selection, origin,
         recordHistory: origin !== "undo" && origin !== "redo" && origin !== "save-normalization",
         isolated: origin === "paste" || origin === "dictation" || origin === "controlled" ||
-          Math.abs(snapshot.body.length - previous.length) > 1
+          origin === "review-suggestion" || Math.abs(snapshot.body.length - previous.length) > 1
       }));
     }
     if (transactions.some((transaction) => transaction.selection !== undefined)) {
@@ -265,6 +265,29 @@ export class InlineEditor {
     this.view.dispatch({
       ...(text !== current.body ? { changes: { from: 0, to: current.body.length, insert: text } } : {}),
       selection: nextSelection, annotations: editOrigin.of(origin)
+    });
+    return true;
+  }
+
+  /**
+   * One exact compare-and-set replacement for a saved review suggestion. Requires the live body,
+   * revision, saved version/hash, host visit token and source epoch captured at preview. It applies
+   * the whole resulting text as one unconditionally isolated `review-suggestion` history unit; it
+   * never saves. Returns false without writing when any fact moved.
+   */
+  applyExactReplacement(expected: ReviewApplyExpectation, text: string, selection?: TextSelection): boolean {
+    const current = this.getSnapshot();
+    if (current.destroyed || !this.sameVisit(current) || current.composing || current.held ||
+        current.pending || current.clean !== true) return false;
+    if (current.body !== expected.body || current.revision !== expected.revision ||
+        current.version !== expected.version || current.rawHash !== expected.rawHash ||
+        current.viewGeneration !== expected.viewGeneration || current.sourceEpoch !== expected.sourceEpoch) return false;
+    const nextSelection = selection ?? { anchor: text.length, head: text.length };
+    if (!validSelection(nextSelection, text)) return false;
+    this.view.dispatch({
+      changes: { from: 0, to: current.body.length, insert: text },
+      selection: nextSelection,
+      annotations: editOrigin.of("review-suggestion")
     });
     return true;
   }
