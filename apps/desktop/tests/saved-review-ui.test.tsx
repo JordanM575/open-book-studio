@@ -188,6 +188,9 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     const { api, scope, book, library, studio } = await fixture();
     const { run, citation } = await savedChapterReviewRun(library, book.id);
     value(await api.save(scope, run));
+    let opens = 0;
+    const openBook = studio.books.open.bind(studio);
+    studio.books.open = async (...args) => { opens++; return openBook(...args); };
     Object.assign(window, { studio });
     const errors: unknown[] = [];
     testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
@@ -197,6 +200,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     expect(page().getByText(/Coverage: 1 book · 1 source · 1 selected range/)).toBeTruthy();
     const before = await studio.books.open(book.id);
     if (!before.ok) throw new Error(JSON.stringify(before.error));
+    const opensAtClick = opens;
     testing.fireEvent.click(page().getByRole("button", { name: /Show exact passage for finding-1/ }));
     await testing.waitFor(() => {
       const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
@@ -204,12 +208,138 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       expect(textarea.selectionEnd).toBe(citation.end);
     }, { timeout: 3000 });
     await page().findByText(/Exact passage selected · This one quotation was rechecked/);
+    expect(opens - opensAtClick).toBe(1);
     const after = await studio.books.open(book.id);
     if (!after.ok) throw new Error(JSON.stringify(after.error));
     expect(after.data.chapters.find((chapter) => chapter.id === citation.identity.chapterId)?.hash)
       .toBe(citation.identity.hash);
     expect(value(await api.list(scope)).total).toBe(1);
     expect(errors).toEqual([]);
+  });
+
+  test("a later inspection disables the previous report's exact-passage control while it reads", async () => {
+    const { api, scope, book, library } = await fixture();
+    const first = await savedChapterReviewRun(library, book.id);
+    const second = await savedChapterReviewRun(library, book.id, "run_00000002");
+    value(await api.save(scope, first.run));
+    const secondSaved = value(await api.save(scope, second.run));
+    const pendingRead = deferred<Awaited<ReturnType<ReviewRecordApi["read"]>>>();
+    let reads = 0;
+    let navigations = 0;
+    const observed: ReviewRecordApi = { ...api, read: async (...args) => {
+      reads++;
+      return reads === 1 ? api.read(...args) : pendingRead.promise;
+    } };
+    testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic-inspection-busy" api={observed}
+      onNavigate={async () => { navigations++; return "selected"; }} />);
+    await openReview(first.run.runId);
+    testing.fireEvent.click(page().getByRole("button", { name: `Inspect review ${second.run.runId}` }));
+    await testing.waitFor(() => expect(reads).toBe(2));
+    const previousControl = page().getByRole("button", { name: /Show exact passage for finding-1/ }) as HTMLButtonElement;
+    expect(previousControl.disabled).toBe(true);
+    testing.fireEvent.click(previousControl);
+    expect(navigations).toBe(0);
+    await testing.act(async () => pendingRead.resolve(await api.read(scope, second.run.runId, secondSaved.report.hash)));
+    await page().findByText(/Review opened · Quotations/);
+    expect(navigations).toBe(0);
+  });
+
+  test("real Workspace refuses a dirty editor as stale with no read, selection or chapter change", async () => {
+    const { api, scope, book, library, studio } = await fixture();
+    const { run, citation } = await savedChapterReviewRun(library, book.id);
+    value(await api.save(scope, run));
+    let opens = 0;
+    const openBook = studio.books.open.bind(studio);
+    studio.books.open = async (...args) => { opens++; return openBook(...args); };
+    Object.assign(window, { studio });
+    const errors: unknown[] = [];
+    testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
+      onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
+    await page().findByRole("button", { name: "Saved reviews" });
+    await openReview(run.runId);
+    const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+    testing.fireEvent.change(textarea, { target: { value: "Dirty words before the passage read.\n" } });
+    textarea.selectionStart = 3;
+    textarea.selectionEnd = 7;
+    const selectionBefore = [textarea.selectionStart, textarea.selectionEnd];
+    const opensAtClick = opens;
+    testing.fireEvent.click(page().getByRole("button", { name: /Show exact passage for finding-1/ }));
+    await page().findByText(/The passage is stale or the editor is not ready/);
+    expect(opens - opensAtClick).toBe(0);
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual(selectionBefore);
+    expect(textarea.value).toBe("Dirty words before the passage read.\n");
+    const after = await openBook(book.id);
+    if (!after.ok) throw new Error(JSON.stringify(after.error));
+    expect(after.data.chapters.find((chapter) => chapter.id === citation.identity.chapterId)?.hash)
+      .toBe(citation.identity.hash);
+    expect(errors).toEqual([]);
+  });
+
+  test("typing during the real Workspace saved-review read settles stale, not unavailable", async () => {
+    const { api, scope, book, library, studio } = await fixture();
+    const { run, citation } = await savedChapterReviewRun(library, book.id);
+    value(await api.save(scope, run));
+    Object.assign(window, { studio });
+    const errors: unknown[] = [];
+    testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
+      onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
+    await page().findByRole("button", { name: "Saved reviews" });
+    await openReview(run.runId);
+    const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+    const openBook = studio.books.open.bind(studio);
+    const seeded = await openBook(book.id);
+    if (!seeded.ok) throw new Error(JSON.stringify(seeded.error));
+    const reading = deferred<typeof seeded>();
+    let deferNext = false;
+    studio.books.open = async (...args) => {
+      if (deferNext) { deferNext = false; return reading.promise; }
+      return openBook(...args);
+    };
+    deferNext = true;
+    testing.fireEvent.click(page().getByRole("button", { name: /Show exact passage for finding-1/ }));
+    await testing.waitFor(() => expect(deferNext).toBe(false));
+    testing.fireEvent.change(textarea, { target: { value: "Edited while the passage read was in flight.\n" } });
+    await testing.act(async () => reading.resolve(seeded));
+    await page().findByText(/The passage is stale or the editor is not ready/);
+    expect(page().queryByText(/The passage is unavailable/)).toBeNull();
+    expect(textarea.value).toBe("Edited while the passage read was in flight.\n");
+    const after = await openBook(book.id);
+    if (!after.ok) throw new Error(JSON.stringify(after.error));
+    expect(after.data.chapters.find((chapter) => chapter.id === citation.identity.chapterId)?.hash)
+      .toBe(citation.identity.hash);
+    expect(errors).toEqual([]);
+  });
+
+  test("a stubbed report keeps Story Bible and cross-book quotations readable and non-navigable", async () => {
+    const { api, scope, run, book } = await fixture();
+    const saved = value(await api.save(scope, run));
+    const loaded = value(await api.read(scope, run.runId, saved.report.hash));
+    const finding = required(loaded.record.findings[0]);
+    const base = required(finding.evidence[0]).citation;
+    const evidence = [
+      { label: "Repeated quotation label", citation: { kind: "story-bible" as const, sourceId: base.sourceId,
+        bookId: book.id, field: { section: "outline" as const }, valueDigest: "b".repeat(64),
+        containingFileHash: "c".repeat(64), start: 0, end: 5, quote: "Quote" } },
+      { label: "Repeated quotation label", citation: { kind: "chapter" as const, sourceId: base.sourceId,
+        identity: { bookId: "book_other001", chapterId: "ch_other00001", version: 1, hash: "d".repeat(64) },
+        start: 0, end: 5, quote: "Quote" } }
+    ];
+    const report = { ...loaded, record: { ...loaded.record, findings: [{ ...finding, evidence }] } };
+    let navigations = 0;
+    testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic-disabled-copy"
+      api={{ ...api, read: async () => ({ ok: true, data: report }) }}
+      onNavigate={async () => { navigations++; return "selected"; }} />);
+    await openReview(run.runId);
+    expect(page().getByText(/Story Bible quotation · No editor navigation in this view/)).toBeTruthy();
+    expect(page().getByText(/Quotation in another book of this review · No cross-book navigation in this view/)).toBeTruthy();
+    expect(page().getAllByText("Quote")).toHaveLength(2);
+    const bibleControl = page().getByRole("button", { name: "Show exact passage for finding-1, Repeated quotation label, evidence 1" }) as HTMLButtonElement;
+    const crossBookControl = page().getByRole("button", { name: "Show exact passage for finding-1, Repeated quotation label, evidence 2" }) as HTMLButtonElement;
+    expect(bibleControl.disabled).toBe(true);
+    expect(crossBookControl.disabled).toBe(true);
+    testing.fireEvent.click(bibleControl);
+    testing.fireEvent.click(crossBookControl);
+    expect(navigations).toBe(0);
   });
 
   test("uncertain publication keeps the volatile result and prevents an automatic or repeated save", async () => {
