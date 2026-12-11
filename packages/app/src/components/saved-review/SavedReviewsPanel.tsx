@@ -43,8 +43,8 @@ function evidenceNavigationState(
   if (!hasNavigate) return { disabled: true, copy: "Exact passage navigation is unavailable on this host." };
   if (refusal) {
     return { disabled: true, copy: refusal === "stale"
-      ? "Stale — navigation disabled for this session."
-      : "Unavailable — navigation disabled for this session." };
+      ? "Stale — navigation disabled for this session. Inspect the review again to retry."
+      : "Unavailable — navigation disabled for this session. Inspect the review again to recheck." };
   }
   if (editor && (!editor.clean || !sameSavedIdentity(editor.identity, citation.identity))) {
     return { disabled: true, copy: "The editor has unsaved changes or is busy · Save or finish editing, then try again." };
@@ -196,7 +196,8 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
   }
 
   async function navigate(findingId: string, evidenceIndex: number) {
-    if (!inspection || !onNavigate || navigationController.current) return;
+    // A loading inspection owns the status line; the previous report must not start a navigation.
+    if (!inspection || !onNavigate || busy || navigationController.current) return;
     const key = JSON.stringify([inspection.report.hash, findingId, evidenceIndex]);
     if (navigationRefusals.has(key)) return;
     const controller = new AbortController();
@@ -210,8 +211,8 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
       if (result !== "selected") {
         setNavigationRefusals((previous) => new Map(previous).set(key, result === "stale" ? "stale" : "unavailable"));
         setMessage(result === "stale"
-          ? "The passage is stale or the editor is not ready · Its historical quotation remains here; no replacement passage was selected. Save or finish editing, then try again."
-          : "The passage is unavailable · Its historical quotation remains here; no replacement passage was selected.");
+          ? "The passage is stale or the editor is not ready · Its historical quotation remains here; no replacement passage was selected. Inspect the review again after saving or finishing edits to retry."
+          : "The passage is unavailable · Its historical quotation remains here; no replacement passage was selected. Inspect the review again to recheck.");
         status.current?.focus();
         return;
       }
@@ -408,7 +409,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor }: Props) {
                 <Button
                   className={reviewActionClass}
                   aria-label={accessibleName}
-                  disabled={navigationBusy || navigationState.disabled}
+                  disabled={busy || navigationBusy || navigationState.disabled}
                   onClick={() => void navigate(finding.findingId, index)}
                 >Show exact passage</Button>
               </div>;

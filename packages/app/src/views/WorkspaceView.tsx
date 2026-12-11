@@ -377,7 +377,7 @@ export function WorkspaceView({
     settle: (result: ReaderNavigationResult) => void;
   } | null>(null);
   const readerNavigationGeneration = useRef(0);
-  const readerNavigation = useRef<{ finish: (result: ReaderNavigationResult) => void } | null>(null);
+  const readerNavigation = useRef<{ finish: (result: ReaderNavigationResult) => void; saved?: boolean } | null>(null);
   const runController = useRef<AbortController | null>(null);
   const reviewGeneration = useRef(0);
   // A navigation supersedes another read, but does not replace the report that owns its pages.
@@ -536,11 +536,12 @@ export function WorkspaceView({
     };
   }, [bookId, libraryRoot]);
 
-  const settleReaderNavigation = useCallback((result: ReaderNavigationResult) => {
+  const settleReaderNavigation = useCallback((result: ReaderNavigationResult, dirtyEdit = false) => {
     readerNavigationGeneration.current++;
     const pending = readerNavigation.current;
     readerNavigation.current = null;
-    pending?.finish(result);
+    // A dirty edit retires a saved-review read as stale; the 039 reader path keeps its unavailable result.
+    pending?.finish(dirtyEdit && pending.saved ? "stale" : result);
   }, []);
 
   const invalidateReview = useCallback((keepReportLifetime = false) => {
@@ -630,7 +631,7 @@ export function WorkspaceView({
     if (status.kind === "dirty") {
       setEvidenceSelection(null);
       setReaderCitationSelection(null);
-      settleReaderNavigation("unavailable");
+      settleReaderNavigation("unavailable", true);
     }
   }, [status, settleReaderNavigation]);
 
@@ -1687,7 +1688,7 @@ export function WorkspaceView({
         if (readerNavigation.current?.finish === finish) readerNavigation.current = null;
         resolve(result);
       };
-      readerNavigation.current = { finish };
+      readerNavigation.current = { finish, saved: true };
       abort = () => {
         if (generation !== readerNavigationGeneration.current) return;
         setReaderCitationSelection(null);
