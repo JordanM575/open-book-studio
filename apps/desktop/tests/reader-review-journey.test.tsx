@@ -583,6 +583,20 @@ describe("explicit rerun comparison journey", () => {
       ownerBookId: f.book.id, run: accepted, savedAt: "2026-11-07T12:15:00.000Z", sha256
     });
     expect(report.findings[0]?.suggestion?.replacement).toBe("Synthetic suggested replacement");
+
+    const tampered = {
+      ...outcome.data.run,
+      findings: outcome.data.run.findings.map((finding) => ({
+        ...finding,
+        evidence: finding.evidence.map((entry) => ({
+          ...entry,
+          citation: { ...entry.citation, quote: "not the captured bytes" }
+        }))
+      }))
+    };
+    const acceptedTampered = await acceptRun(tampered, envelope);
+    expect(acceptedTampered.findings[0]?.evidence).toEqual([]);
+    expect(acceptedTampered.findings[0]?.invalidEvidence.length).toBe(1);
   });
 
 });

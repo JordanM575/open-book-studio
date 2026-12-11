@@ -234,8 +234,9 @@ export async function acceptRun(run: ReaderRun, envelope: ReviewEnvelope): Promi
   if (!preparedEnvelope.profile) throw new Error("Invalid reader result");
   if (run.runId !== preparedEnvelope.requestId) throw new Error("Invalid reader result identity");
   // Capture the admitted values before yielding: a caller mutating its object must not change the
-  // accepted result. Revalidate in place; resolved suggestions are preserved and unverifiable ones
-  // are withheld. Never rebuild the provider output array.
+  // accepted result. Revalidate in place; resolved suggestions are preserved and an unverified
+  // citation is withheld and counted here so the volatile result stays readable. The save gate
+  // (`validatedRun`) refuses the same run, so the withheld citation cannot become a stored report.
   const { runId, startedAt, completedAt } = run;
   const findings = revalidateAdmittedReaderRun(preparedEnvelope, run.findings, { withholdInvalidCitations: true });
   const verifiedEnvelope = await validateReviewEnvelope(run.envelope);

@@ -1009,6 +1009,11 @@ lies inside a selected range, has `quote.length === end - start`, and that `evid
 what its evidence supports. It cannot re-prove the quoted text itself: a saved report is
 `verified-at-capture`, not a fresh verification. `invalidEvidence` keeps the withheld index and a
 bounded reason (`shape`, `source`, `revision`, `range`, `quote`) and never becomes a quotation.
+When the volatile reader result revalidates an already-admitted run, it withholds a citation that no
+longer verifies, appends its position in that admitted evidence array to `invalidEvidence`, keeps
+the rest of the finding and counts the withheld quotation in the panel. The saved-report gate is
+stricter: it refuses the run instead of storing a report with an unverified citation, so a withheld
+volatile citation is never persisted.
 
 A finding may additionally carry at most one of `suggestion` or `suggestionWithheld`; both absent is
 the normal no-suggestion finding. `suggestion` is a loose object `{ citationKey, replacement }`.

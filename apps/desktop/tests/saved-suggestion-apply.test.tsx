@@ -75,9 +75,9 @@ describe("mounted suggestion preview and apply", () => {
     const expected = before.slice(0, f.citation.start) + f.replacement + before.slice(f.citation.end);
 
     click("Preview suggested replacement for finding-1");
-    await page().findByRole("dialog", { name: /Preview suggested replacement/ });
-    expect(page().getAllByText(quote).length).toBeGreaterThan(0);
-    expect(page().getAllByText(f.replacement).length).toBeGreaterThan(0);
+    const dialog = await page().findByRole("dialog", { name: /Preview suggested replacement/ });
+    expect(testing.within(dialog).getByText(quote)).toBeTruthy();
+    expect(testing.within(dialog).getByText(f.replacement)).toBeTruthy();
 
     click("Apply replacement");
     await page().findByText(new RegExp(`Replacement saved · Chapter 1 · version ${f.chapter.version + 1} · review report is unchanged`));
@@ -86,6 +86,7 @@ describe("mounted suggestion preview and apply", () => {
     if (!after.ok) throw new Error(JSON.stringify(after.error));
     const chapter = required(after.data.chapters.find((item) => item.id === f.chapter.id));
     expect(chapter.content).toBe(expected);
+    expect(chapter.title).toBe(f.chapter.title);
     expect(chapter.version).toBe(f.chapter.version + 1);
     expect(chapter.hash).not.toBe(f.chapter.hash);
 
@@ -94,6 +95,23 @@ describe("mounted suggestion preview and apply", () => {
     expect(reloaded.hash).toBe(f.saved.report.hash);
     expect(reloaded.rawJson).toBe(f.saved.report.rawJson);
     expect(errors).toEqual([]);
+  });
+
+  test("an empty replacement deletes the exact quotation and saves", async () => {
+    const f = await fixture("");
+    renderWorkspace(f.book.id);
+    await openSavedReview(f.run.runId);
+    const before = f.chapter.content;
+    const expected = before.slice(0, f.citation.start) + before.slice(f.citation.end);
+    click("Preview suggested replacement for finding-1");
+    const dialog = await page().findByRole("dialog", { name: /Preview suggested replacement/ });
+    expect(testing.within(dialog).getByText("(delete the quotation)")).toBeTruthy();
+    click("Apply replacement");
+    await page().findByText(/Replacement saved · Chapter 1/);
+    const after = await f.studio.books.open(f.book.id);
+    if (!after.ok) throw new Error(JSON.stringify(after.error));
+    const chapter = required(after.data.chapters.find((item) => item.id === f.chapter.id));
+    expect(chapter.content).toBe(expected);
   });
 
   test("a dirty editor refuses before any chapter read and opens no dialog", async () => {
@@ -125,6 +143,64 @@ describe("mounted suggestion preview and apply", () => {
     click("Preview suggested replacement for finding-1");
     await page().findByText(/The saved review changed. Inspect the report again/);
     expect(page().queryByRole("dialog")).toBeNull();
+  });
+
+  test("a preview that resolves after a chapter switch opens no stale dialog", async () => {
+    const f = await fixture();
+    await f.library.createChapter(f.book.id, { title: "Second chapter", content: "Second chapter body.\n" });
+    renderWorkspace(f.book.id);
+    await openSavedReview(f.run.runId);
+    const rows = page().getAllByTestId("chapter-row");
+    expect(rows.length).toBe(2);
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const originalRead = f.api.read.bind(f.api);
+    let delayed = false;
+    f.studio.reviewRecords.read = async (scope, id, hash) => {
+      if (!delayed) { delayed = true; await gate; }
+      return originalRead(scope, id, hash);
+    };
+
+    click("Preview suggested replacement for finding-1");
+    await testing.waitFor(() => { if (!delayed) throw new Error("preview did not start its report read"); });
+    expect((page().getByRole("button", { name: "Refresh saved reviews" }) as HTMLButtonElement).disabled).toBe(true);
+
+    testing.fireEvent.click(rows[1]!);
+    await testing.waitFor(() => {
+      const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+      if (!textarea.value.includes("Second chapter body")) throw new Error("second chapter did not open");
+    });
+    release();
+    await page().findByText(/The chapter changed/);
+    expect(page().queryByRole("dialog")).toBeNull();
+  });
+
+  test("a delayed ordinary save shows saving and keeps the dialog open", async () => {
+    const f = await fixture();
+    renderWorkspace(f.book.id);
+    await openSavedReview(f.run.runId);
+    click("Preview suggested replacement for finding-1");
+    await page().findByRole("dialog", { name: /Preview suggested replacement/ });
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const save = f.studio.chapters.save.bind(f.studio.chapters);
+    f.studio.chapters.save = async (...args) => {
+      await gate;
+      return save(...args);
+    };
+
+    click("Apply replacement");
+    await page().findByText(/Saving the replacement through the ordinary chapter save/);
+    const dialog = page().getByRole("dialog", { name: /Preview suggested replacement/ });
+    const close = testing.within(dialog).getByText("Close");
+    expect((close as HTMLButtonElement).disabled).toBe(true);
+    testing.fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape", code: "Escape" });
+    expect(page().getByRole("dialog", { name: /Preview suggested replacement/ })).toBeTruthy();
+
+    release();
+    await page().findByText(/Replacement saved · Chapter 1/);
   });
 
   test("a second Apply in one view cannot start a second save", async () => {

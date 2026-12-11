@@ -168,6 +168,19 @@ export const reportFindingSchema = z.looseObject({
   suggestionWithheld: z.enum(suggestionWithheldReasons).optional()
 });
 
+/**
+ * Admission schema for the run the host is about to build a report from. A schema-legal citation
+ * can produce a key over the stored-report cap; that must reach `buildReviewReport` so the writer
+ * can withhold the suggestion as `report-budget`, not be refused at the save boundary. Every other
+ * field keeps the same bound as the stored report.
+ */
+export const readerRunFindingSchema = reportFindingSchema.extend({
+  suggestion: z.looseObject({
+    citationKey: textSchema.min(1),
+    replacement: textSchema.refine((value) => withinScalarLimit(value, REVIEW_RECORD_LIMITS.suggestionScalars))
+  }).optional()
+});
+
 export const reviewReportSchema = z
   .looseObject({
     schemaVersion: z.literal(1),

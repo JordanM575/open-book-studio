@@ -217,8 +217,7 @@ export async function buildReaderRun(input: {
  * (an unverified citation throws as before); only suggestion issues are withheld. The stored key is
  * never trusted: it is matched against the finding's verified citations and a missing or repeated
  * key withholds the suggestion. `buildReaderRun` and this function share the same duplicate rule.
- */
-export function revalidateAdmittedReaderRun(
+ */export function revalidateAdmittedReaderRun(
   envelope: ReviewEnvelope,
   findings: readonly ReaderFinding[],
   options: { withholdInvalidCitations?: boolean } = {}
@@ -252,6 +251,9 @@ export function revalidateAdmittedReaderRun(
       if (verified.status === "verified-captured" && verified.evidence.label === entry.label) {
         evidence.push(verified.evidence);
       } else if (options.withholdInvalidCitations) {
+        // The volatile reader result keeps the rest of the finding and counts the unverified
+        // citation it withheld. The run has already been admitted, so this is its position in the
+        // admitted evidence array; the save gate refuses the whole run instead.
         invalidEvidence.push({
           index,
           reason: verified.status === "invalid" ? verified.reason : "quote"

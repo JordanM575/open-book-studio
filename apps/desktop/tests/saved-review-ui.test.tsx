@@ -781,7 +781,9 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     expect(control().disabled).toBe(false);
     testing.fireEvent.click(control());
     await testing.waitFor(() => expect(calls).toBe(1));
-    expect(control().disabled).toBe(true);
+    // The opener stays enabled while the preview is in flight so disabling it cannot drop focus
+    // before the dialog mounts; the panel's preview controller is the single-flight guard.
+    expect(control().disabled).toBe(false);
     testing.fireEvent.click(control());
     expect(calls).toBe(1);
     click("Saved reviews");

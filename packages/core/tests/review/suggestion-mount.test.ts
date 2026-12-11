@@ -195,6 +195,21 @@ describe("revalidateAdmittedReaderRun", () => {
     expect(revalidateAdmittedReaderRun(run.envelope, [duplicated])[0]?.suggestionWithheld).toBe("ambiguous-evidence");
   });
 
+  test("withholds an unverified citation only when the volatile admission path asks", async () => {
+    const run = await runWithEvidence([alpha]);
+    const [finding] = run.findings;
+    if (!finding) throw new Error("missing finding");
+    const broken: ReaderFinding = {
+      ...finding,
+      evidence: [{ ...finding.evidence[0]!, citation: { ...alpha, quote: "not the bytes" } as never }]
+    };
+    const [kept] = revalidateAdmittedReaderRun(run.envelope, [broken], { withholdInvalidCitations: true });
+    expect(kept?.evidence).toEqual([]);
+    expect(kept?.invalidEvidence).toEqual([{ index: 0, reason: "quote" }]);
+    expect(kept?.evidenceState).toBe("insufficient-evidence");
+    expect(() => revalidateAdmittedReaderRun(run.envelope, [broken])).toThrow("Unverified quotation.");
+  });
+
   test("still throws for an unverified citation, not for a suggestion", async () => {
     const run = await runWithEvidence([alpha]);
     const [finding] = run.findings;

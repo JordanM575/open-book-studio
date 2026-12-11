@@ -5,7 +5,7 @@ import { revalidateAdmittedReaderRun, type ReaderFinding, type ReaderRun } from 
 import { ReviewRecordError } from "../review/record-error";
 import {
   buildReviewReport, canonicalRecordText, decodeReviewRecord,
-  recordIdSchema, reportFindingSchema, type ReviewDispositions, type ReviewReport
+  recordIdSchema, readerRunFindingSchema, type ReviewDispositions, type ReviewReport
 } from "../review/record-format";
 import { canonicalJsonText, encodeCanonicalJson, REVIEW_RECORD_BYTES } from "../review/record-json";
 import { validateReaderProfile } from "../review/profiles";
@@ -95,7 +95,7 @@ async function validatedRun(value: unknown): Promise<ReaderRun> {
   encodeCanonicalJson(value, { maxBytes: 1_000_000 });
   const run = z.strictObject({ kind: z.literal("reader-review"), runId: recordIdSchema,
     startedAt: timestampSchema, completedAt: timestampSchema, envelope: z.unknown(),
-    findings: z.array(reportFindingSchema).max(50) }).parse(value);
+    findings: z.array(readerRunFindingSchema).max(50) }).parse(value);
   const envelope = await validateReviewEnvelope(run.envelope);
   if (envelope.kind !== "reader-review" || run.runId !== envelope.requestId) throw new Error("Foreign run.");
   const findings = revalidateAdmittedReaderRun(envelope, run.findings as unknown as ReaderFinding[]);

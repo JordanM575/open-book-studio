@@ -336,10 +336,11 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           failures.current = 0;
           const conflictStatus = updateStatus({ kind: "conflict", conflict: result.data.conflict });
           kept.current = { text, hash: base.current.hash, status: conflictStatus };
-          draftPresent.current = true;
           // The copy holds these words, so no draft of them may be saved again at quit. Words typed
-          // while the copy was written keep their draft until they are saved too.
+          // while the copy was written keep their draft until they are saved too. The conflict copy
+          // itself is a retained reason to refuse review apply until the author settles it.
           if (latest.current === text) dropDraft();
+          draftPresent.current = true;
           return conflictStatus;
         }
 

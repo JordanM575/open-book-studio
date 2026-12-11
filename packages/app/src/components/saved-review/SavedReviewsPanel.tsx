@@ -139,6 +139,10 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
 
   async function load(offset = 0, issueOffset = 0) {
     if (pending.current || !api) return;
+    // A list reload retires an in-flight preview; its reply must not open a dialog over new rows.
+    previewController.current?.abort();
+    previewController.current = null;
+    setPreviewBusy(false);
     const ticket = ++generation.current;
     pending.current = true;
     setBusy(true);
@@ -402,7 +406,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
       <p className="text-muted-foreground">Structured reader generation is not connected in this workspace yet. Deterministic manuscript indicators are a separate report.</p>
       {!api ? <p role="status">Saved reviews are unavailable on this host. No request was submitted.</p> : <>
         <p ref={status} role="status" aria-live="polite" tabIndex={-1} className="rounded-[var(--corner-md)] focus-visible:outline-2 focus-visible:outline-[var(--ring)]">{message}</p>
-        <Button disabled={busy} onClick={() => void load(list?.offset ?? 0, list?.issueOffset ?? 0)}>Refresh saved reviews</Button>
+        <Button disabled={busy || previewBusy} onClick={() => void load(list?.offset ?? 0, list?.issueOffset ?? 0)}>Refresh saved reviews</Button>
         <label className="block">Filter this page
           <input className="field mt-1 w-full" value={filter} onChange={(event) => setFilter(event.target.value)} />
         </label>
@@ -492,7 +496,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
                   <Button
                     className={reviewActionClass}
                     aria-label={`Preview suggested replacement for ${finding.findingId}`}
-                    disabled={busy || previewBusy || !onPreviewSuggestion}
+                    disabled={busy || !onPreviewSuggestion}
                     onClick={() => void preview(finding.findingId, suggestion.citationKey, suggestion.replacement)}
                   >Preview suggested replacement</Button>
                   {!onPreviewSuggestion ? <p className={reviewTextClass}>Preview is unavailable on this host. Nothing was replaced.</p> : null}

@@ -177,6 +177,9 @@ T001 was reconciled and recorded 2026-11-20.
 - [ ] T013 Mount accessible findings/sidebar/underlines/filters; hide current marks on edit, preserve
   historical explanations, handle overlaps/repeated passages and asynchronous navigation ABA.
 - [ ] T014 Specify field-level report/profile/disposition/campaign and continuation formats/recovery first.
+  - 2026-12-11: the T016 suggestion change updates only the prompt schema flow. A response-policy or
+    schema-only change is not independently attributed in this slice; T014 stays open for the
+    remaining field-level format and recovery work.
 - [ ] T015 Implement explicit save, recoverable related-file trash/restore, archive and safe Markdown export;
   stale no-op, collision, readback/disk-full/partial-save tests, no eviction or silent truncation.
   Source/test-level slice 2026-11-28: `review/report-markdown.ts` renders one verified saved report

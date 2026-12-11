@@ -425,7 +425,7 @@ export function WorkspaceView({
   const suggestionBusy = useRef(false);
   const reviewApplyEpoch = useRef(1);
   /** In-memory prepared/applied/settled ledger; not durable and not a second writer. */
-  const settlementLedger = useRef(new Map<string, "prepared" | "applied" | "settled">());
+  const settlementLedger = useRef(new Map<string, "prepared" | "applied" | "settled" | "uncertain">());
   const runController = useRef<AbortController | null>(null);
   const reviewGeneration = useRef(0);
   // A navigation supersedes another read, but does not replace the report that owns its pages.
@@ -605,6 +605,7 @@ export function WorkspaceView({
   }, []);
 
   const invalidateReview = useCallback((keepReportLifetime = false) => {
+    reviewApplyEpoch.current += 1;
     reviewGeneration.current++;
     if (!keepReportLifetime) reportLifetime.current++;
     const hadRun = runController.current !== null;
@@ -1830,7 +1831,8 @@ export function WorkspaceView({
       retained?: { expectation: SuggestionDialog["expectation"]; editorExpected: ReviewApplyExpectation }
     ): Promise<SuggestionPreparation> => {
       const refused = (code: SuggestionRefusal): SuggestionPreparation => ({ status: "refused", code });
-      if (input.signal.aborted) return refused("citation-unavailable");
+      const stillCurrent = () => !input.signal.aborted && input.epoch === reviewApplyEpoch.current;
+      if (!stillCurrent()) return refused("citation-unavailable");
       if (!retained && suggestionBusy.current) return refused("target-pending");
       const origin = editorRef.current;
       const facts = origin?.getReviewSnapshot();
@@ -1844,7 +1846,7 @@ export function WorkspaceView({
       let read: Awaited<ReturnType<ReviewRecordApi["read"]>>;
       try { read = await input.api.read(input.scope, input.report.record.id, input.report.hash); }
       catch { return refused("citation-unavailable"); }
-      if (input.signal.aborted) return refused("citation-unavailable");
+      if (!stillCurrent()) return refused("stale-source");
       if (!read.ok) return refused("report-mismatch");
       if (read.data.hash !== input.report.hash || read.data.rawJson !== input.report.rawJson) {
         return refused("report-mismatch");
@@ -1876,7 +1878,7 @@ export function WorkspaceView({
       let detail: Awaited<ReturnType<typeof window.studio.books.open>>;
       try { detail = await window.studio.books.open(bookId); }
       catch { return refused("citation-unavailable"); }
-      if (input.signal.aborted) return refused("citation-unavailable");
+      if (!stillCurrent()) return refused("stale-source");
       if (!detail.ok) return refused("citation-unavailable");
       const chapter = detail.data.chapters.find((item) => item.id === citation.identity.chapterId);
       if (!chapter || chapter.version !== facts.identity.version || chapter.hash !== facts.identity.hash ||
@@ -1912,7 +1914,9 @@ export function WorkspaceView({
         evidenceKey: inlineSpanKey(span),
         reportHash: report.hash
       };
-      const useKey = `saved:${report.hash.slice(0, 16)}:${(await suggestionDigest(finding.findingId)).slice(0, 24)}`;
+      const findingDigest = await suggestionDigest(finding.findingId);
+      if (!stillCurrent()) return refused("stale-source");
+      const useKey = `saved:${report.hash.slice(0, 16)}:${findingDigest.slice(0, 24)}`;
       const prepared = prepareSuggestion({ source, span, replacement: input.replacement, expectation, useKey });
       if (prepared.status !== "prepared") return refused(prepared.code);
       return {
@@ -1959,8 +1963,12 @@ export function WorkspaceView({
       reviewApplyEpoch.current = epoch;
       const prepared = await resolveSuggestionPreview({ ...input, epoch });
       if (input.signal.aborted) return { status: "refused", code: "citation-unavailable" };
+      if (epoch !== reviewApplyEpoch.current) return { status: "refused", code: "stale-source" };
       if (prepared.status === "refused") return prepared;
-      settlementLedger.current.set(prepared.dialog.preview.useKey, "prepared");
+      const prior = settlementLedger.current.get(prepared.dialog.preview.useKey);
+      if (prior === undefined || prior === "prepared") {
+        settlementLedger.current.set(prepared.dialog.preview.useKey, "prepared");
+      }
       setSuggestionDialog(prepared.dialog);
       setSuggestionPhase("preview");
       setSuggestionMessage("");
@@ -1991,6 +1999,11 @@ export function WorkspaceView({
       if (ledgerState === "applied" || ledgerState === "settled") {
         setSuggestionPhase("refused");
         setSuggestionMessage(suggestionRefusalMessage("duplicate-apply"));
+        return;
+      }
+      if (ledgerState === "uncertain") {
+        setSuggestionPhase("refused");
+        setSuggestionMessage(suggestionRefusalMessage("invalid-outcome"));
         return;
       }
       const controller = new AbortController();
@@ -2057,7 +2070,7 @@ export function WorkspaceView({
       if (!isCurrent()) return;
       const receipt = settleSuggestion(dialog.preview, outcome, priorUseKeys);
       settlementLedger.current.set(
-        dialog.preview.useKey, receipt.claim === "text-saved" ? "settled" : "applied"
+        dialog.preview.useKey, receipt.claim === "text-saved" ? "settled" : "uncertain"
       );
       if (receipt.claim === "text-saved") {
         setSuggestionPhase("receipt");
@@ -2074,6 +2087,11 @@ export function WorkspaceView({
       } else {
         setSuggestionPhase("refused");
         setSuggestionMessage(suggestionRefusalMessage(receipt.code));
+      }
+    } catch {
+      if (isCurrent()) {
+        setSuggestionPhase("error");
+        setSuggestionMessage("The replacement outcome could not be confirmed. Reload the chapter to confirm before Undo or another save. No automatic retry is made.");
       }
     } finally {
       if (isCurrent()) suggestionBusy.current = false;

@@ -22,11 +22,11 @@ Update the `Unreleased` section before every commit.
   exact-head review and packaged/device/author evidence.
 - Independent implementation review R1 found 4 Majors / 16 Minors. The revision makes a schema-legal
   over-bound suggestion key reach the writer's `report-budget` withholding instead of refusing the
-  report, restores the binding "unverified citation throws" rule in `acceptRun`, invalidates a
-  preview after a chapter or list change, and adds a built four-width accessibility journey for the
-  Saved-reviews panel and dialog. The shared dialog now returns focus to its opener when the closing
-  content is still the active element. T016 still stays unchecked pending the remaining review
-  rounds and external gates.
+  report, documents and tests the split between the volatile result (withholds and counts an
+  unverified citation) and the save gate (refuses the run), invalidates a preview after a chapter or
+  list change, and adds a built four-width accessibility journey for the Saved-reviews panel and
+  dialog. The shared dialog now returns focus to its opener when the closing content is still the
+  active element. T016 still stays unchecked pending the remaining review rounds and external gates.
 ### Compact Format availability notice
 - Let the browser-only "Exporting is available in the desktop app." status wrap in the Format dialog footer so the full sentence stays visible at compact widths, while a saved export note keeps its single-line truncation and full-path title. No export, storage, IPC or desktop availability behavior changes.
 ### Spec 035 T016 safe-publication acceptance
