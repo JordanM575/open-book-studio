@@ -8,7 +8,8 @@ import { cn } from "#lib/utils";
  * shadcn's names are aliases, so copied components and AI Elements patterns render without edits.
  * Icons keep the size their caller gives them: there is no blanket svg sizing rule here.
  */
-const primary = "bg-primary text-primary-foreground shadow-[var(--elevation-1)] hover:brightness-105";
+const primary =
+  "bg-primary text-primary-foreground shadow-[var(--elevation-1)] hover:brightness-100 not-dark:hover:bg-[color-mix(in_srgb,var(--primary)_92%,var(--neutral-1000))] dark:hover:brightness-105";
 const danger = "bg-destructive text-white hover:brightness-105";
 const medium = "h-8 px-3 text-[13px]";
 
