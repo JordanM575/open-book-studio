@@ -322,7 +322,10 @@ describe("format dialog export", () => {
       expect(view.getByTestId("format-export-note").textContent).toBe("Saved exported.pdf");
     });
     // The note reads like the header's; the full destination is on the note itself.
-    expect(view.getByTestId("format-export-note").getAttribute("title")).toBe("/tmp/exports/exported.pdf");
+    const savedNote = view.getByTestId("format-export-note");
+    expect(savedNote.getAttribute("title")).toBe("/tmp/exports/exported.pdf");
+    expect(savedNote.className).toContain("truncate");
+    expect(savedNote.className).not.toContain("whitespace-normal");
     expect(mocks.exportPdf).toHaveBeenCalledTimes(1);
     expect(mocks.exportPdf.mock.calls[0]?.[0]).toBe(BOOK);
     expect(mocks.order.indexOf("save")).toBeGreaterThan(-1);
@@ -458,7 +461,12 @@ describe("format dialog export", () => {
     const view = await openFormat();
     const action = view.getByTestId("format-export") as HTMLButtonElement;
     expect(action.disabled).toBe(true);
-    expect(view.getByTestId("format-export-note").textContent).toBe("Exporting is available in the desktop app.");
+    const note = view.getByTestId("format-export-note");
+    expect(note.textContent).toBe("Exporting is available in the desktop app.");
+    // The availability sentence wraps in place; only a saved path keeps single-line truncation.
+    expect(note.className).toContain("whitespace-normal");
+    expect(note.className).toContain("break-words");
+    expect(note.className).not.toContain("truncate");
     testing.fireEvent.click(action);
     expect(mocks.exportDocx).not.toHaveBeenCalled();
   });
