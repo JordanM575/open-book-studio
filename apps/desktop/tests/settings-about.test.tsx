@@ -118,18 +118,19 @@ describe("Settings destination focus", () => {
       expect(onNotice).not.toHaveBeenCalled();
 
       // Own only the existing destination's 80ms timer. All other timers remain real.
-      const schedule = window.setTimeout.bind(window);
-      const clear = window.clearTimeout.bind(window);
+      const focusTimers: Pick<Window, "setTimeout" | "clearTimeout"> = window;
+      const schedule = focusTimers.setTimeout.bind(focusTimers);
+      const clear = focusTimers.clearTimeout.bind(focusTimers);
       const pendingFocus = new Map<number, () => void>();
       let nextFocusTimer = -1;
-      const scheduleFocus = spyOn(window, "setTimeout").mockImplementation((handler, delay, ...args) => {
+      const scheduleFocus = spyOn(focusTimers, "setTimeout").mockImplementation((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
         if (delay !== 80 || typeof handler !== "function") return schedule(handler, delay, ...args);
         const id = nextFocusTimer--;
         pendingFocus.set(id, () => { handler(...args); });
         return id;
       });
-      const clearFocus = spyOn(window, "clearTimeout").mockImplementation((id) => {
-        if (id !== undefined && pendingFocus.delete(id)) return;
+      const clearFocus = spyOn(focusTimers, "clearTimeout").mockImplementation((id?: number) => {
+        if (typeof id === "number" && pendingFocus.delete(id)) return;
         clear(id);
       });
       try {
