@@ -154,7 +154,7 @@ describe("dialog safe-area frame", () => {
       testing.render(React.createElement(ui.Dialog, { open: true },
         React.createElement(ui.DialogContent, {
           title: "Story Bible", className: "w-[720px] max-w-[680px]",
-          footer: React.createElement("button", null, "Save changes")
+          footer: React.createElement("button", { type: "button" }, "Save changes")
         }, React.createElement("p", null, "Long text"))), { container: root });
       const dialog = view.getByRole("dialog");
       const frame = dialog.parentElement;
