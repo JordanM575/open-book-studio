@@ -139,9 +139,10 @@ describe("Settings destination focus", () => {
         mounted.rerender(React.createElement(SettingsDialog, { open: false, section: "appearance", ...props }));
         expect(pendingFocus.size).toBe(0);
         mounted.rerender(React.createElement(SettingsDialog, { open: true, ...props }));
-        const reopened = await view.findByRole("dialog", { name: "Settings" });
-        // Advance the controlled timers without a wall-clock sleep. A retired visit must have none.
-        await testing.act(async () => {
+        const reopened = view.getByRole("dialog", { name: "Settings" });
+        // Advance the controlled timers synchronously. Testing Library async queries
+        // mistake a setTimeout spy for an active fake clock; no asynchronous wait is needed here.
+        testing.act(() => {
           for (const [id, callback] of pendingFocus) {
             pendingFocus.delete(id);
             callback();
