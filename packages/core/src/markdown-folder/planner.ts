@@ -499,6 +499,7 @@ interface ReadingEntry {
   suffix: string;
   label: string;
   annotation: string;
+  heading?: string;
   ordinal: number;
   fileName: string;
   chapter?: PrivateChapter;
@@ -660,14 +661,16 @@ function buildPlan(snapshot: PrivateBundle, policy: MarkdownFolderPolicy): Markd
     add({ kind: "contents", suffix: "contents", label: "Contents", annotation: "" });
   }
   for (const chapter of snapshot.chapters) {
-    const chapterAnnotation = isBlank(chapter.title) ? blankAnnotation(chapter.title) : "";
+    const blankTitle = isBlank(chapter.title);
+    const chapterAnnotation = blankTitle ? blankAnnotation(chapter.title) : "";
+    // Reuse the exact escaped heading for the chapter file and every navigation label.
+    const heading = blankTitle ? `Chapter ${chapter.order}` : encodeMarkdownFolderMetadata(chapter.title);
     add({
       kind: "chapter",
       suffix: "chapter",
-      label: isBlank(chapter.title)
-        ? `Chapter ${chapter.order}`
-        : `Chapter ${chapter.order}: ${encodeMarkdownFolderMetadata(chapter.title)}`,
+      label: blankTitle ? `Chapter ${chapter.order}` : `Chapter ${chapter.order}: ${heading}`,
       annotation: chapterAnnotation,
+      heading,
       chapter
     });
     chapter.images.forEach((image, imageIndex) => {
@@ -676,9 +679,9 @@ function buildPlan(snapshot: PrivateBundle, policy: MarkdownFolderPolicy): Markd
       add({
         kind: "illustration",
         suffix: "illustration",
-        label: isBlank(chapter.title)
+        label: blankTitle
           ? `Illustration for Chapter ${chapter.order} (${position})`
-          : `Illustration for Chapter ${chapter.order}: ${encodeMarkdownFolderMetadata(chapter.title)} (${position})`,
+          : `Illustration for Chapter ${chapter.order}: ${heading} (${position})`,
         annotation: chapterAnnotation,
         chapter,
         image,
@@ -738,8 +741,8 @@ function buildPlan(snapshot: PrivateBundle, policy: MarkdownFolderPolicy): Markd
       );
     } else if (entry.kind === "chapter") {
       const chapter = entry.chapter as PrivateChapter;
-      const display = isBlank(chapter.title) ? `Chapter ${chapter.order}` : chapter.title;
-      textByEntry.set(entry, `# ${encodeMarkdownFolderMetadata(display)}\n\n${chapter.parsedBody}`);
+      if (entry.heading === undefined) refuse("invalid-bundle");
+      textByEntry.set(entry, `# ${entry.heading}\n\n${chapter.parsedBody}`);
     } else {
       const format = entry.imageFormat as MarkdownFolderImageFormat;
       const ordinalText = String(entry.ordinal).padStart(width, "0");
