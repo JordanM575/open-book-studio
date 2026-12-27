@@ -370,7 +370,19 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       if (await toggle.count() && await toggle.first().isVisible()) await toggle.first().click();
       await page.locator('[data-testid="chapter-rail"]:visible').first().waitFor({ state: "visible" });
       await shot("chapters");
-      await page.locator('[data-testid="chapter-row"]:visible').first().click();
+      const row = page.locator('[data-testid="chapter-row"]:visible').first();
+      await row.scrollIntoViewIfNeeded();
+      const hitAreas = await row.evaluate((button) => {
+        const actions = button.parentElement?.querySelector(".chapter-actions");
+        if (!actions) return false;
+        const selection = button.getBoundingClientRect();
+        const controls = actions.getBoundingClientRect();
+        const center = document.elementFromPoint(selection.x + selection.width / 2, selection.y + selection.height / 2);
+        return selection.width > 0 && selection.height > 0 && controls.width > 0 &&
+          controls.height > 0 && selection.right <= controls.left && !!center && button.contains(center);
+      });
+      if (!hitAreas) throw new Error(`chapter selection hit area is blocked at ${variant.name} ${size.width}x${size.height}`);
+      await row.click();
       const closer = page.getByRole("button", { name: "Close chapters", exact: true });
       if (await closer.count() && await closer.first().isVisible()) await closer.first().click();
     } else await openChapter(page);
@@ -481,6 +493,7 @@ async function captureOnlyMain() {
     browserVersion = browser.version();
     for (const variant of CAPTURE_VARIANTS) {
       for (const size of CAPTURE_SIZES) {
+        console.log(`[visual] capturing ${variant.name} ${size.width}x${size.height}`);
         const shots = [];
         await walkSize(browser, port, size, variant, shots, null, true);
         if (JSON.stringify(shots.map((item) => item.view)) !== JSON.stringify(CAPTURE_VIEWS)) {
