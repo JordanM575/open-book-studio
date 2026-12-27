@@ -356,6 +356,24 @@ function expectNoPreventedKeys(...nodes: HTMLElement[]): void {
   }
 }
 
+async function openTurnOptions(view: ReturnType<typeof testing.within>): Promise<HTMLElement> {
+  const launcher = view.getByTestId("agent-turn-options");
+  launcher.focus();
+  await testing.act(async () => { testing.fireEvent.click(launcher); });
+  const dialog = await view.findByRole("dialog", { name: "Turn options" });
+  await testing.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+  return dialog;
+}
+
+async function closeTurnOptions(view: ReturnType<typeof testing.within>, dialog: HTMLElement): Promise<void> {
+  const done = testing.within(dialog).getByTestId("agent-options-done");
+  await testing.act(async () => { testing.fireEvent.click(done); });
+  await testing.waitFor(() => {
+    expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true);
+    expect(document.activeElement === view.getByTestId("agent-turn-options")).toBe(true);
+  });
+}
+
 describe("plan accessibility", () => {
   // A1
   test("mode and guidance are labelled native controls with visible status", async () => {
@@ -377,24 +395,20 @@ describe("plan accessibility", () => {
     expect(statusWithText(view, "Changes use checked saves and turn undo. Destructive actions still ask for approval."))
       .toBeDefined();
 
-    const summary = view.getByText("One-turn guidance (optional)");
-    expect(summary.tagName).toBe("SUMMARY");
-    summary.focus();
-    expect(document.activeElement).toBe(summary);
-    const details = summary.closest("details");
-    if (!details) throw new Error("missing guidance disclosure");
-    if (!details.open) {
-      await testing.act(async () => {
-        details.open = true;
-        details.dispatchEvent(new Event("toggle"));
-      });
-    }
-    expect(details.open).toBe(true);
+    const launcher = view.getByRole("button", { name: "Turn options" });
+    expect(launcher.tagName).toBe("BUTTON");
+    expect(launcher.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(launcher.getAttribute("aria-expanded")).toBe("false");
+    launcher.focus();
+    expect(document.activeElement === launcher).toBe(true);
+    expectNoPreventedKeys(mode, launcher);
 
-    const guidance = view.getByRole("textbox", { name: "Guidance for next turn" });
+    const dialog = await openTurnOptions(view);
+    expect(launcher.getAttribute("aria-expanded")).toBe("true");
+    const guidance = testing.within(dialog).getByRole("textbox", { name: "Guidance for next turn" });
     expect(guidance.tagName).toBe("TEXTAREA");
     guidance.focus();
-    expect(document.activeElement).toBe(guidance);
+    expect(document.activeElement === guidance).toBe(true);
     expect(describedByText(guidance)).toBe("0 / 2,000 characters · This turn only");
     expect(guidance.getAttribute("aria-describedby")).toBe("agent-guidance-limit");
 
@@ -402,10 +416,16 @@ describe("plan accessibility", () => {
     testing.fireEvent.change(guidance, { target: { value: overLimit } });
     expect(guidance).toHaveProperty("value", overLimit);
     expect(guidance.getAttribute("aria-invalid")).toBe("true");
-    expect(view.getByRole("alert").textContent)
+    expect(testing.within(dialog).getByRole("alert").textContent)
       .toBe("Shorten guidance to 2,000 characters before sending. Your text is kept.");
-
-    expectNoPreventedKeys(mode, summary, guidance);
+    // Text editing retains native keys; Tab is now owned by the actual modal focus loop.
+    expect(testing.fireEvent.keyDown(guidance, { key: "Enter" })).toBe(true);
+    expect(testing.fireEvent.keyDown(guidance, { key: " " })).toBe(true);
+    await closeTurnOptions(view, dialog);
+    expect(launcher.getAttribute("aria-expanded")).toBe("false");
+    expect(launcher.textContent).toContain("guidance too long");
+    expect(view.getByRole("alert").textContent).toContain("Open Turn options");
+    expectNoPreventedKeys(mode, launcher);
   });
 
   // A2
@@ -871,15 +891,24 @@ describe("plan accessibility", () => {
       expect(testing.within(card).getByTestId("plan-status").textContent).toBe("Proposed");
 
       const mode = view.getByRole("combobox", { name: "Mode for next turn" });
-      const summary = view.getByText("One-turn guidance (optional)");
+      const launcher = view.getByRole("button", { name: "Turn options" });
       const startButton = testing.within(card).getByTestId("plan-start");
       const cancelButton = testing.within(card).getByTestId("plan-cancel");
-      for (const node of [mode, summary, startButton, cancelButton]) {
+      for (const node of [mode, launcher, startButton, cancelButton]) {
         expect(node.tabIndex).toBeGreaterThanOrEqual(0);
         expect(node.getAttribute("aria-hidden")).toBeNull();
         node.focus();
         expect(document.activeElement).toBe(node);
       }
+
+      const options = await openTurnOptions(view);
+      const optionGuidance = testing.within(options).getByRole("textbox", { name: "Guidance for next turn" });
+      expect(optionGuidance.tagName).toBe("TEXTAREA");
+      expect(optionGuidance.tabIndex).toBeGreaterThanOrEqual(0);
+      expect(optionGuidance.getAttribute("aria-hidden")).toBeNull();
+      optionGuidance.focus();
+      expect(document.activeElement === optionGuidance).toBe(true);
+      await closeTurnOptions(view, options);
 
       await testing.act(async () => testing.fireEvent.click(startButton));
       expect(start).toHaveBeenCalledTimes(1);
@@ -942,27 +971,46 @@ describe("plan accessibility", () => {
     await chatView.findByTestId("chat-input");
     testing.fireEvent.change(chatView.getByTestId("agent-mode"), { target: { value: "edit" } });
     const mode = chatView.getByRole("combobox", { name: "Mode for next turn" });
-    const summary = chatView.getByText("One-turn guidance (optional)");
+    const launcher = chatView.getByRole("button", { name: "Turn options" });
+    const planFirst = testing.within(chatView.getByTestId("plan-first"));
+    const planFields = [
+      planFirst.getByTestId("plan-purpose"),
+      planFirst.getByTestId("plan-step"),
+      planFirst.getByTestId("plan-guidance")
+    ];
     expect(mode.tagName).toBe("SELECT");
-    expect(summary.tagName).toBe("SUMMARY");
-    const details = summary.closest("details");
-    if (!details) throw new Error("missing guidance disclosure");
-    if (!details.open) {
-      await testing.act(async () => {
-        details.open = true;
-        details.dispatchEvent(new Event("toggle"));
-      });
-    }
-    const guidance = chatView.getByRole("textbox", { name: "Guidance for next turn" });
-    expect(guidance.tagName).toBe("TEXTAREA");
-    for (const node of [mode, summary, guidance]) {
+    expect(launcher.tagName).toBe("BUTTON");
+    for (const node of [mode, launcher, ...planFields]) {
       node.focus();
-      expect(document.activeElement).toBe(node);
+      expect(document.activeElement === node).toBe(true);
       expect(node.tabIndex).toBeGreaterThanOrEqual(0);
       expect(node.getAttribute("aria-hidden")).toBeNull();
     }
-    expectNoPreventedKeys(mode, summary, guidance);
+    expectNoPreventedKeys(mode, launcher, ...planFields);
+    expect(chatView.queryByRole("dialog") === null).toBe(true);
     expect(document.querySelector('[aria-modal="true"]')).toBeNull();
+
+    // Settings are now a genuine modal, while the inline Plan controls above remain untrapped.
+    const dialog = await openTurnOptions(chatView);
+    const options = testing.within(dialog);
+    const guidance = options.getByRole("textbox", { name: "Guidance for next turn" });
+    const first = options.getByRole("button", { name: "Close", exact: true });
+    const last = options.getByTestId("agent-options-done");
+    expect(guidance.tagName).toBe("TEXTAREA");
+    guidance.focus();
+    expect(document.activeElement === guidance).toBe(true);
+    expect(guidance.tabIndex).toBeGreaterThanOrEqual(0);
+    expect(guidance.getAttribute("aria-hidden")).toBeNull();
+    last.focus();
+    expect(testing.fireEvent.keyDown(last, { key: "Tab" })).toBe(false);
+    expect(document.activeElement === first).toBe(true);
+    first.focus();
+    expect(testing.fireEvent.keyDown(first, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement === last).toBe(true);
+    await closeTurnOptions(chatView, dialog);
+    expect(chatView.queryByRole("dialog") === null).toBe(true);
+    expect(document.querySelector('[aria-modal="true"]')).toBeNull();
+    expectNoPreventedKeys(mode, launcher, ...planFields);
   });
 
   // A17
@@ -1152,7 +1200,9 @@ describe("plan accessibility", () => {
 
     expect(view.getAllByTestId("plan-region")).toHaveLength(1);
     expect(view.getAllByTestId("plan-card")).toHaveLength(1);
-    expect(view.getAllByTestId("agent-turn-model")).toHaveLength(1);
+    expect(view.getAllByTestId("agent-turn-options")).toHaveLength(1);
+    expect(view.getAllByTestId("agent-turn-model-summary")).toHaveLength(1);
+    expect(view.queryAllByTestId("agent-turn-model")).toHaveLength(0);
     for (const name of ["Apply", "Reject", "Allow", "Deny"]) {
       expect(view.queryByRole("button", { name })).toBeNull();
       expect(card.queryByRole("button", { name })).toBeNull();
@@ -1160,6 +1210,14 @@ describe("plan accessibility", () => {
     expect(card.queryByTestId("agent-turn-model")).toBeNull();
     expect(card.queryByRole("button", { name: /model/i })).toBeNull();
     expect(card.queryByRole("dialog")).toBeNull();
+    expect(region.querySelector('[aria-modal="true"]')).toBeNull();
+
+    const options = await openTurnOptions(view);
+    expect(testing.within(options).getAllByTestId("agent-turn-model")).toHaveLength(1);
+    expect(card.queryByTestId("agent-turn-model")).toBeNull();
+    await closeTurnOptions(view, options);
+    expect(view.queryAllByTestId("agent-turn-model")).toHaveLength(0);
+    expect(card.getByTestId("plan-guidance-field")).toHaveProperty("value", "Keep the names");
     expect(region.querySelector('[aria-modal="true"]')).toBeNull();
   });
 

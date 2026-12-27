@@ -541,12 +541,24 @@ describe("plan first control", () => {
     const view = chat.view;
     await view.findByTestId("chat-input");
     expect(view.queryByTestId("plan-first")).toBeNull();
+    const expectEmptyTurnGuidance = async () => {
+      const launcher = view.getByTestId("agent-turn-options");
+      launcher.focus();
+      await testing.act(async () => { testing.fireEvent.click(launcher); });
+      const options = testing.within(await view.findByRole("dialog", { name: "Turn options" }));
+      expect(options.getByTestId("agent-guidance")).toHaveProperty("value", "");
+      await testing.act(async () => { testing.fireEvent.click(options.getByTestId("agent-options-done")); });
+      await testing.waitFor(() => {
+        expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true);
+        expect(document.activeElement === launcher).toBe(true);
+      });
+    };
 
     testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
     const plan = testing.within(view.getByTestId("plan-first"));
     expect(plan.getByTestId("plan-turn-model").textContent).toBe("Model: book default");
     fillPlan(plan, "Revise the opening chapter", ["Read the opening"], "Keep the names");
-    expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    await expectEmptyTurnGuidance();
 
     await testing.act(async () => testing.fireEvent.click(plan.getByTestId("plan-propose")));
 
@@ -564,7 +576,7 @@ describe("plan first control", () => {
     expect(String(request.prompt)).toContain("Revise the opening chapter");
     expect(String(request.prompt)).toContain("Steps to consider:");
     expect(String(request.prompt)).toContain("Read the opening");
-    expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    await expectEmptyTurnGuidance();
     expect(view.getByTestId("plan-purpose")).toHaveProperty("value", "Revise the opening chapter");
     expect(view.getByTestId("plan-proposing").textContent).toBe("Proposing a plan…");
     expect(view.getByTestId("agent-mode")).toHaveProperty("value", "edit");
