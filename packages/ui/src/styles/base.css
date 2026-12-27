@@ -193,6 +193,16 @@
   max-height: calc(100dvh - max(var(--space-6), env(safe-area-inset-top, 0px)) - max(var(--space-6), env(safe-area-inset-bottom, 0px)));
 }
 
+/* The fixed Chapters overlay covers the viewport, rather than inheriting #root
+   padding. Move the existing 12px rail margin to its safe frame, keeping the
+   absolute backdrop full-bleed and the rail inside the available content box. */
+.chapter-drawer-safe-frame {
+  padding-top: max(var(--space-3), env(safe-area-inset-top, 0px));
+  padding-right: max(var(--space-3), env(safe-area-inset-right, 0px));
+  padding-bottom: max(var(--space-3), env(safe-area-inset-bottom, 0px));
+  padding-left: max(var(--space-3), env(safe-area-inset-left, 0px));
+}
+
 .scrim {
   position: fixed;
   inset: 0;
