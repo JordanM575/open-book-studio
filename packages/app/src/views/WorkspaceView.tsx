@@ -2081,7 +2081,7 @@ export function WorkspaceView({
             aria-label="Chapters"
             data-compact-rail="true"
             tabIndex={-1}
-            className="fixed inset-0 z-30 flex min-[700px]:hidden"
+            className="chapter-drawer-safe-frame fixed inset-0 z-30 flex min-[700px]:hidden"
             onMouseDown={keepDrawerPointerFocus}
           >
             <button
@@ -2092,7 +2092,7 @@ export function WorkspaceView({
               onClick={() => setRailOpen(false)}
             />
             <ChapterRail
-              className="relative z-10 m-3 w-[280px]"
+              className="relative z-10 min-h-0 min-w-0 w-[280px] max-w-full"
               chapters={detail?.chapters ?? []}
               selectedId={selectedId}
               busy={busy}
