@@ -1,6 +1,7 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import React from "react";
+import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
 import { bookSchema, chapterMetaSchema } from "@ai-book-studio/core/schema";
 import type { Chapter } from "@ai-book-studio/core/schema";
@@ -265,6 +266,14 @@ async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Prom
 }
 
 describe("compact chapter drawer focus", () => {
+  test("the custom Chapters drawer reserves safe insets and the standard gutter on every edge", () => {
+    const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    const frame = css.match(/\.chapter-drawer-safe-frame\s*\{([^}]+)\}/)?.[1] ?? "";
+    for (const edge of ["top", "right", "bottom", "left"]) {
+      expect(frame).toContain(`padding-${edge}: max(var(--space-3), env(safe-area-inset-${edge}, 0px));`);
+    }
+  });
+
   test("opens as a named modal and moves focus into the rail", async () => {
     studio();
     const view = renderWorkspace();
@@ -277,6 +286,15 @@ describe("compact chapter drawer focus", () => {
     expectInside(overlay);
     const rail = overlay.querySelector("[data-testid='chapter-rail']");
     expect(rail?.contains(document.activeElement)).toBe(true);
+    // Happy DOM checks the sizing contract, not physical device geometry.
+    expect(overlay.classList.contains("chapter-drawer-safe-frame")).toBe(true);
+    expect(overlay.classList.contains("fixed")).toBe(true);
+    expect(overlay.classList.contains("inset-0")).toBe(true);
+    expect(rail?.classList.contains("max-w-full")).toBe(true);
+    expect(rail?.classList.contains("min-w-0")).toBe(true);
+    expect(rail?.classList.contains("min-h-0")).toBe(true);
+    expect(rail?.classList.contains("m-3")).toBe(false);
+    expect(rail?.querySelector(".thin-scroll")?.classList.contains("overflow-y-auto")).toBe(true);
   });
 
   test("the backdrop is not a tab stop", async () => {
@@ -287,6 +305,8 @@ describe("compact chapter drawer focus", () => {
     const overlay = openDrawer(view);
     const backdrop = overlay.querySelector<HTMLElement>("button[aria-label='Close chapters']");
     expect(backdrop).toBeTruthy();
+    expect(backdrop?.classList.contains("absolute")).toBe(true);
+    expect(backdrop?.classList.contains("inset-0")).toBe(true);
     expect(backdrop?.tabIndex).toBe(-1);
     for (let index = 0; index < 16; index += 1) {
       pressTab(false);
