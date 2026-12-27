@@ -81,7 +81,7 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
       <Button variant="ghost" disabled={!api} onClick={() => setRevision((value) => value + 1)}>Refresh planning</Button>
     </div>
     {!api ? <p>Planning is unavailable on this host.</p> : <SavedGoalProgress bookId={bookId} viewGeneration={lifetime}
-      sourceGeneration={`${sourceGeneration}:${revision}`} manuscriptState={manuscriptState} readProgress={readProgress} />}
+      sourceGeneration={`${sourceGeneration}:${revision}`} manuscriptState={manuscriptState} readProgress={readProgress} showMilestone />}
     {expanded && <div className="space-y-2">
       <h2 className="font-semibold">Story planning · {bookTitle}</h2>
       {error ? <p role="alert">{error}</p> : !loaded ? <p>Reading saved planning…</p> : <>
