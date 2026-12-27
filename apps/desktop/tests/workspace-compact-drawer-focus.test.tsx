@@ -302,7 +302,7 @@ describe("compact Agent sheet layout contract", () => {
       expect(sheet).toContain(`padding-${edge}: env(safe-area-inset-${edge}, 0px);`);
     }
     expect(sheet).toContain("max-height: 100vh;");
-    expect(sheet).toContain("max-height: 100dvh;");
+    expect(css.match(/@supports \(height: 100dvh\)\s*\{\s*\.chat-sheet\s*\{([^}]+)\}/)?.[1]).toContain("max-height: 100dvh;");
     expect(sheet).toContain("width: auto;");
     expect(sheet).toContain("height: auto;");
     const desktop = css.match(/@media \(min-width: 1000px\)\s*\{\s*\.chat-sheet\s*\{([^}]+)\}/)?.[1] ?? "";
@@ -313,7 +313,15 @@ describe("compact Agent sheet layout contract", () => {
     const compact = css.slice(css.indexOf("@media not all and (min-width: 1000px)"), css.indexOf("@media (min-width: 1000px)"));
     expect(compact.match(/\.chat-sheet \.chat-sheet-conversation\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.5rem;");
     expect(compact.match(/\.chat-sheet \.chat-sheet-composer\s*\{([^}]+)\}/)?.[1]).toContain("max-height: none;");
-    expect(compact.match(/\.chat-sheet \.chat-sheet-composer-options\s*\{([^}]+)\}/)?.[1]).toContain("max-height: min(20dvh, 10rem);");
+    expect(compact.match(/\.chat-sheet \.chat-sheet-composer-options\s*\{([^}]+)\}/)?.[1]).toContain("max-height: min(20vh, 10rem);");
+    const shortIndex = compact.indexOf("@media (max-height: 480px)");
+    expect(shortIndex).toBeGreaterThan(0);
+    const regular = compact.slice(0, shortIndex);
+    const short = compact.slice(shortIndex);
+    const supportedOptions = /@supports \(height: 100dvh\)\s*\{\s*\.chat-sheet \.chat-sheet-composer-options\s*\{([^}]+)\}/;
+    expect(regular.match(supportedOptions)?.[1]).toContain("max-height: min(20dvh, 10rem);");
+    expect(short.match(/\.chat-sheet \.chat-sheet-composer-options\s*\{([^}]+)\}/)?.[1]).toContain("max-height: min(20vh, 2.5rem);");
+    expect(short.match(supportedOptions)?.[1]).toContain("max-height: min(20dvh, 2.5rem);");
     expect(compact.match(/\.chat-sheet \.chat-sheet-submit\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.75rem;");
   });
 

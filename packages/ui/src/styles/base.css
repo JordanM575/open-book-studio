@@ -119,12 +119,17 @@
   min-width: 0;
   min-height: 0;
   max-height: 100vh;
-  max-height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
   padding-right: env(safe-area-inset-right, 0px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   border-radius: 0;
+}
+
+@supports (height: 100dvh) {
+  .chat-sheet {
+    max-height: 100dvh;
+  }
 }
 
 @media not all and (min-width: 1000px) {
@@ -153,17 +158,25 @@
   .chat-sheet .chat-sheet-composer-options {
     flex: 0 1 auto;
     max-height: min(20vh, 10rem);
-    max-height: min(20dvh, 10rem);
     overscroll-behavior: contain;
   }
   .chat-sheet .chat-sheet-submit {
     min-width: 2.75rem;
     min-height: 2.75rem;
   }
+  @supports (height: 100dvh) {
+    .chat-sheet .chat-sheet-composer-options {
+      max-height: min(20dvh, 10rem);
+    }
+  }
   @media (max-height: 480px) {
     .chat-sheet .chat-sheet-composer-options {
       max-height: min(20vh, 2.5rem);
-      max-height: min(20dvh, 2.5rem);
+    }
+    @supports (height: 100dvh) {
+      .chat-sheet .chat-sheet-composer-options {
+        max-height: min(20dvh, 2.5rem);
+      }
     }
     .chat-sheet .chat-sheet-keyboard-hint {
       display: none;
