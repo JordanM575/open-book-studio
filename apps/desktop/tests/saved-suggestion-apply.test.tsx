@@ -188,7 +188,7 @@ describe("mounted suggestion preview and apply", () => {
       click("Preview suggested replacement for finding-1");
       await testing.waitFor(() => expect(delayed).toBe(true));
       const savedWindow = page().getByRole("dialog", { name: "Saved reviews" });
-      const close = testing.within(savedWindow).getByRole("button", { name: "Close", exact: true });
+      const close = testing.within(savedWindow).getByRole("button", { name: "Close" });
       expect(close.hasAttribute("disabled")).toBe(false);
       testing.fireEvent.click(close);
       await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull());

@@ -63,7 +63,7 @@ test("a closed tool owner stays mounted but detached, without an inactive modal 
   testing.fireEvent.change(original, { target: { value: "Keep this draft" } });
   expect(dialog.isConnected).toBe(true);
   expect(document.activeElement === original).toBe(true);
-  testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Close", exact: true }));
+  testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Close" }));
   await testing.waitFor(() => expect(dialog.isConnected).toBe(false));
   await testing.waitFor(() => expect(document.activeElement === launcher).toBe(true));
   expect(original.isConnected).toBe(false);

@@ -281,14 +281,14 @@ describe("dedicated workspace book tool windows", () => {
       launcher.focus();
       testing.fireEvent.click(launcher);
       const more = await view.findByRole("dialog", { name: "More" });
-      testing.fireEvent.click(testing.within(more).getByRole("button", { name, exact: true }));
+      testing.fireEvent.click(testing.within(more).getByRole("button", { name }));
       await until(() => view.queryByRole("dialog", { name: "More" }) === null, "More to close");
-      const tool = await view.findByRole("dialog", { name, exact: true });
+      const tool = await view.findByRole("dialog", { name });
       await until(() => tool.contains(document.activeElement), "the tool window to receive focus");
       return tool;
     };
     const closeTool = async (tool: HTMLElement, launcher: HTMLElement) => {
-      testing.fireEvent.click(testing.within(tool).getByRole("button", { name: "Close", exact: true }));
+      testing.fireEvent.click(testing.within(tool).getByRole("button", { name: "Close" }));
       await until(() => !tool.isConnected, "the tool window to detach");
       await until(() => document.activeElement === launcher, "the current Book tools launcher to receive focus");
       expect(launcher.closest('[aria-hidden="true"]')).toBeNull();

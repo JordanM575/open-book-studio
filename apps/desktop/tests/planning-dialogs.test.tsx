@@ -140,7 +140,7 @@ describe("mounted Workspace through real checked filesystem and registered IPC",
     await testing.waitFor(() => expect(document.activeElement === goal).toBe(true));
     expect(page().getByRole("dialog", { name: "Planning" }) === planningWindow).toBe(true);
     expect((await planningValue(api.readGoal(book.id))).data?.targetWords ?? null).toBeNull();
-    testing.fireEvent.click(testing.within(planningWindow).getByRole("button", { name: "Close", exact: true }));
+    testing.fireEvent.click(testing.within(planningWindow).getByRole("button", { name: "Close" }));
     await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Planning" })).toBeNull());
     await testing.waitFor(() => expect(document.activeElement === page().getByRole("button", { name: "Book tools" })).toBe(true));
   });

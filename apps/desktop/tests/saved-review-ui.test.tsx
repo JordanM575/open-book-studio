@@ -182,9 +182,9 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     };
     const closeReaderWindow = async (window: HTMLElement) => {
       const actions = testing.within(window);
-      testing.fireEvent.click(await actions.findByRole("button", { name: "Close review", exact: true }));
+      testing.fireEvent.click(await actions.findByRole("button", { name: "Close review" }));
       await testing.waitFor(() => expect(document.activeElement === actions.getByRole("button", { name: "Open reader review" })).toBe(true));
-      const close = actions.getByRole("button", { name: "Close", exact: true });
+      const close = actions.getByRole("button", { name: "Close" });
       expect(close.hasAttribute("disabled")).toBe(false);
       testing.fireEvent.click(close);
       await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Reader review" })).toBeNull());
@@ -195,7 +195,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       const actions = testing.within(first);
       testing.fireEvent.click(actions.getByRole("button", { name: "Open reader review" }));
       await actions.findByText("Reading the saved chapter list…");
-      expect(actions.getByRole("button", { name: "Close", exact: true }).hasAttribute("disabled")).toBe(true);
+      expect(actions.getByRole("button", { name: "Close" }).hasAttribute("disabled")).toBe(true);
       testing.fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape", code: "Escape" });
       expect(page().getByRole("dialog", { name: "Reader review" }) === first).toBe(true);
       await closeReaderWindow(first);
@@ -206,7 +206,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       const second = await openReaderWindow();
       testing.fireEvent.click(testing.within(second).getByRole("button", { name: "Open reader review" }));
       await testing.within(second).findByText(/The saved chapters could not be read/);
-      expect(testing.within(second).getByRole("button", { name: "Close", exact: true }).hasAttribute("disabled")).toBe(true);
+      expect(testing.within(second).getByRole("button", { name: "Close" }).hasAttribute("disabled")).toBe(true);
       await closeReaderWindow(second);
       expect(supportCalls).toBe(2);
       expect(prepareCalls).toBe(0);
@@ -240,7 +240,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       const first = await openSavedWindow();
       testing.fireEvent.click(testing.within(first).getByRole("button", { name: "Saved reviews" }));
       await testing.waitFor(() => expect(listCalls).toBe(1));
-      const close = testing.within(first).getByRole("button", { name: "Close", exact: true });
+      const close = testing.within(first).getByRole("button", { name: "Close" });
       expect(close.hasAttribute("disabled")).toBe(false);
       testing.fireEvent.click(close);
       await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull());
@@ -292,7 +292,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       testing.fireEvent.change(testing.within(first).getByRole("combobox", { name: "Local disposition for finding-1" }), { target: { value: "ignored" } });
       testing.fireEvent.click(testing.within(first).getByRole("button", { name: "Save disposition" }));
       await testing.waitFor(() => expect(written).toBe(true));
-      const close = testing.within(first).getByRole("button", { name: "Close", exact: true });
+      const close = testing.within(first).getByRole("button", { name: "Close" });
       expect(close.hasAttribute("disabled")).toBe(false);
       testing.fireEvent.click(close);
       await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull());
