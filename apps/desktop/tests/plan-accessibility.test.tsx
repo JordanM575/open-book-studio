@@ -994,7 +994,7 @@ describe("plan accessibility", () => {
     const dialog = await openTurnOptions(chatView);
     const options = testing.within(dialog);
     const guidance = options.getByRole("textbox", { name: "Guidance for next turn" });
-    const first = options.getByRole("button", { name: "Close", exact: true });
+    const first = options.getByRole("button", { name: "Close" });
     const last = options.getByTestId("agent-options-done");
     expect(guidance.tagName).toBe("TEXTAREA");
     guidance.focus();
