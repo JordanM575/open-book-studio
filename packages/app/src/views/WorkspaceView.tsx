@@ -3251,7 +3251,7 @@ export function WorkspaceView({
             toolCloseKind.current = "receipt";
             toolCloseEpoch.current = ++toolEpoch.current;
             setToolWindow(null);
-          }
+          }}
           onEscapeKeyDown={(event) => {
             if (suggestionPhase === "applying" || suggestionPhase === "saving") event.preventDefault();
           }}
