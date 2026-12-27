@@ -1,6 +1,7 @@
 /// <reference types="bun" />
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReadableStream, TransformStream, WritableStream } from "node:stream/web";
@@ -8,6 +9,9 @@ import React from "react";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { AgentEvent, AgentTurnInput } from "@ai-book-studio/core/agent";
+import type { DraftInput, SaveChapterInput } from "@ai-book-studio/core/ipc";
+import type { Chapter } from "@ai-book-studio/core/schema";
+import { DraftBuffer } from "../src/main/drafts";
 import type { AgentPlan, AgentThread } from "@ai-book-studio/core/agent/messages";
 import type { ProviderService } from "../src/main/providers";
 import type { Studio } from "../src/main/studio";
@@ -25,6 +29,7 @@ import { mountDom, unmountDom } from "./support/dom";
 
 let testing!: typeof import("@testing-library/react/pure");
 let ChatPanel!: typeof import("@ai-book-studio/app/components/ChatPanel").ChatPanel;
+let WorkspaceView!: typeof import("@ai-book-studio/app/views/WorkspaceView").WorkspaceView;
 
 beforeAll(async () => {
   testing = await mountDom();
@@ -33,6 +38,7 @@ beforeAll(async () => {
   // SDK see one stream implementation, while the panel still renders in the DOM.
   Object.assign(globalThis, { ReadableStream, TransformStream, WritableStream });
   ({ ChatPanel } = await import("@ai-book-studio/app/components/ChatPanel"));
+  ({ WorkspaceView } = await import("@ai-book-studio/app/views/WorkspaceView"));
 });
 afterAll(async () => {
   await unmountDom();
@@ -270,11 +276,11 @@ function createBridge(library: Library, wiring: RuntimeWiring): JourneyBridge {
   return { agent, starts, turns, cancelPlanInputs, cancelPlanCalls: () => cancelPlanCalls, refreshInputs };
 }
 
-async function createJourney(script: (chapterId: string) => StreamEntry[]) {
+async function createJourney(script: (chapterId: string) => StreamEntry[], content = BASELINE) {
   const root = await mkdtemp(join(tmpdir(), "studio-author-journey-"));
   const library = await Library.open(root);
   const book = await library.createBook({ title: BOOK_TITLE });
-  const chapter = await library.createChapter(book.id, { title: CHAPTER_TITLE, content: BASELINE });
+  const chapter = await library.createChapter(book.id, { title: CHAPTER_TITLE, content });
   await library.updateBook(book.id, {
     defaultConnectionId: "conn_synthetic",
     defaultModelId: "synthetic-model"
@@ -320,6 +326,67 @@ function mountChat(journey: Journey) {
     })
   );
   return { view: testing.within(document.body), unmount: rendered.unmount };
+}
+
+/** The existing Agent bridge plus the real Library operations used by WorkspaceView. Only the
+ * preload hop and unrelated recovery/voice/watcher features are synthetic. No manuscript result is
+ * fabricated: a save is the ordinary version/hash-checked Library save. */
+function mountWorkspace(journey: Journey) {
+  const drafts = new DraftBuffer();
+  const notices: unknown[] = [];
+  const saves: SaveChapterInput[] = [];
+  const { library, root, bookId } = journey;
+  (window as unknown as { studio: unknown }).studio = {
+    platform: "linux",
+    books: { open: (id: string) => wrap(() => library.readBook(id)) },
+    chapters: { save: (input: SaveChapterInput) => {
+      saves.push(structuredClone(input));
+      return wrap(() => library.saveChapter(input.bookId, input.chapterId, input.content, {
+        baseVersion: input.baseVersion, baseHash: input.baseHash
+      }));
+    } },
+    conflicts: { list: (id: string) => wrap(() => library.listConflicts(id)) },
+    drafts: {
+      set: async (input: DraftInput) => { drafts.set(input); return { ok: true, data: null }; },
+      clear: async (id: string, chapterId: string) => { drafts.clear(id, chapterId); return { ok: true, data: null }; },
+      onFlushRequest: () => () => {}
+    },
+    recovery: { list: async () => ({ ok: true, data: [] }) },
+    images: { list: (id: string) => wrap(() => library.listImages(id)) },
+    library: { onChange: () => () => {} },
+    agent: { ...journey.agent, ambient: async () => ({ ok: true, data: null }) },
+    voice: {
+      connections: async () => ({ ok: true, data: [] }),
+      speakers: async () => ({ ok: true, data: { available: false, connectionLabel: null, endpoint: null, voices: [] } })
+    }
+  };
+  const rendered = testing.render(React.createElement(WorkspaceView, {
+    bookId, libraryRoot: root, libraryStorage: undefined,
+    theme: { choice: "light", set: () => {}, cycle: () => {} },
+    onBack: () => {}, onNotice: (error: unknown) => notices.push(error), onSchemaRefusal: () => {}
+  }));
+  return { view: testing.within(document.body), unmount: rendered.unmount, notices, saves };
+}
+
+async function chapterBytes(journey: Journey, chapter: Chapter): Promise<Buffer> {
+  const bytes = await readFile(join(journey.root, "books", journey.bookId, "chapters", chapter.path));
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(chapter.hash);
+  return bytes;
+}
+
+function renderedManuscript(view: View): string {
+  return (view.getByTestId("manuscript-text") as HTMLTextAreaElement).value;
+}
+
+async function selectChapter(view: View, chapter: Chapter): Promise<void> {
+  const row = await testing.waitFor(() => {
+    const found = view.getAllByTestId("chapter-row").find((element: HTMLElement) => element.getAttribute("data-chapter-id") === chapter.id);
+    if (!found) throw new Error("The chapter row is missing.");
+    return found;
+  });
+  await testing.act(async () => { testing.fireEvent.click(row); });
+  await testing.waitFor(() => expect(row.getAttribute("aria-current")).toBe("page"));
+  await testing.waitFor(() => expect(renderedManuscript(view)).toBe(chapter.content));
 }
 
 async function send(
@@ -1040,3 +1107,126 @@ describe("synthetic author journey (T020)", () => {
     }
   }, 20_000);
 });
+
+
+test("Workspace chapter quest: real Agent edit reloads the mounted editor and chapter switches preserve saved bytes", async () => {
+  const literal = "A literal $& lantern shone.";
+  const journey = await createJourney((chapterId) => [
+    toolStream([{ name: "replace_in_chapter", input: { chapterId, find: BASELINE.trim(), replace: literal } }]),
+    replyStream("Replaced that exact passage.")
+  ]);
+  let mounted: ReturnType<typeof mountWorkspace> | undefined;
+  let completed = false;
+  try {
+    const before = await journey.library.readChapter(journey.bookId, journey.chapterId);
+    const other = await journey.library.createChapter(journey.bookId, { title: "Other light", content: BASELINE });
+    const beforeBytes = await chapterBytes(journey, before);
+    const otherBytes = await chapterBytes(journey, other);
+    mounted = mountWorkspace(journey);
+    const { view } = mounted;
+    await selectChapter(view, before);
+    testing.fireEvent.click(view.getByTestId("toggle-chat"));
+    await send(journey, view, "edit", "Replace that literal passage only in the open chapter.");
+    const edited = await journey.library.readChapter(journey.bookId, before.id);
+    expect(edited.content).toBe(`${literal}\n`);
+    expect(edited.version).toBe(before.version + 1);
+    expect(await chapterBytes(journey, edited)).not.toEqual(beforeBytes);
+    expect(journey.starts.at(-1)).toMatchObject({ bookId: journey.bookId, chapterId: before.id, mode: "edit" });
+    expect(journey.delivered.find((event) => event.type === "done")).toMatchObject({ changed: 1, undoAvailable: true });
+    await testing.waitFor(() => expect(renderedManuscript(view)).toBe(edited.content));
+    expect(mounted.saves).toHaveLength(0);
+    await selectChapter(view, other);
+    expect(await journey.library.readChapter(journey.bookId, other.id)).toEqual(other);
+    expect(await chapterBytes(journey, other)).toEqual(otherBytes);
+    await selectChapter(view, edited);
+    expect(await journey.library.readChapter(journey.bookId, before.id)).toEqual(edited);
+    expect(mounted.notices).toEqual([]);
+    expect(await journey.library.listConflicts(journey.bookId)).toEqual([]);
+    expect(journey.factoryCalls()).toBe(1);
+    expect(journey.model.doStreamCalls).toHaveLength(2);
+    completed = true;
+  } finally {
+    mounted?.unmount();
+    // Do not remove a failed fixture underneath a late editor save or pending turn.
+    const unsettled = journey.turns.some((turnId) => !journey.delivered.some(event =>
+      event.turnId === turnId && (event.type === "done" || event.type === "error" || event.type === "stopped")));
+    if (!completed || unsettled) {
+      await journey.runtime.stopBook(journey.bookId);
+      console.warn("[test] Retaining unresolved synthetic chapter quest fixture:", journey.root);
+    } else await journey.cleanup();
+  }
+}, 20_000);
+
+
+test("Workspace chapter quest: three precise edits in a 3k-word chapter and an author save survive chapter switches", async () => {
+  const anchors = ["Opening lamp anchor.", "Middle tide anchor.", "Closing gate anchor."] as const;
+  const literals = ["Opening $& lamp stayed lit.", "Middle $$ tide carried a café note.", "Closing $' gate stood ajar."] as const;
+  const block = (word: string) => Array.from({ length: 997 }, () => word).join(" ");
+  const initial = `${anchors[0]} ${block("harbor")}\n\n${anchors[1]} ${block("lantern")}\n\n${block("shore")} ${anchors[2]}\n`;
+  const journey = await createJourney((chapterId) => anchors.flatMap((find, index) => [
+    toolStream([{ name: "replace_in_chapter", input: { chapterId, find, replace: literals[index] } }]),
+    replyStream(`Replaced passage ${index + 1}.`)
+  ]), initial);
+  let mounted: ReturnType<typeof mountWorkspace> | undefined;
+  let completed = false;
+  try {
+    let current = await journey.library.readChapter(journey.bookId, journey.chapterId);
+    expect(current.wordCount).toBe(3000);
+    const other = await journey.library.createChapter(journey.bookId, { title: "Untouched chapter", content: anchors.join("\n") });
+    const otherBytes = await chapterBytes(journey, other);
+    let expected = initial;
+    mounted = mountWorkspace(journey);
+    const { view } = mounted;
+    await selectChapter(view, current);
+    testing.fireEvent.click(view.getByTestId("toggle-chat"));
+    for (const [index, anchor] of anchors.entries()) {
+      const prior = current;
+      const priorBytes = await chapterBytes(journey, prior);
+      const literal = literals[index]!;
+      expected = expected.replace(anchor, () => literal); // JS replacement tokens are literal author text.
+      await send(journey, view, "edit", `Replace only “${anchor}” with “${literal}” in this chapter.`);
+      current = await journey.library.readChapter(journey.bookId, current.id);
+      expect(current.content).toBe(expected);
+      expect(current.version).toBe(prior.version + 1);
+      expect(await chapterBytes(journey, current)).not.toEqual(priorBytes);
+      await testing.waitFor(() => expect(renderedManuscript(view)).toBe(expected));
+      expect(journey.starts.at(-1)).toMatchObject({ bookId: journey.bookId, chapterId: current.id, mode: "edit" });
+      expect(journey.delivered.find(event => event.turnId === journey.turns.at(-1) && event.type === "done"))
+        .toMatchObject({ changed: 1, undoAvailable: true });
+      expect(await journey.library.readChapter(journey.bookId, other.id)).toEqual(other);
+      expect(await chapterBytes(journey, other)).toEqual(otherBytes);
+      await selectChapter(view, other);
+      await selectChapter(view, current);
+    }
+    expect(mounted.saves).toHaveLength(0);
+    const userText = `${expected}\nThe author left a final handwritten note.\n`;
+    const beforeAuthor = current;
+    // The author types into the production editor; switching chapters must flush the real save.
+    testing.fireEvent.change(view.getByTestId("manuscript-text"), { target: { value: userText } });
+    await selectChapter(view, other);
+    current = await journey.library.readChapter(journey.bookId, current.id);
+    expect(current.content).toBe(userText);
+    expect(current.version).toBe(beforeAuthor.version + 1);
+    expect(mounted.saves).toHaveLength(1);
+    expect(mounted.saves[0]).toMatchObject({ bookId: journey.bookId, chapterId: current.id,
+      baseVersion: beforeAuthor.version, baseHash: beforeAuthor.hash, content: userText });
+    const finalBytes = await chapterBytes(journey, current);
+    await selectChapter(view, current);
+    expect(await chapterBytes(journey, current)).toEqual(finalBytes);
+    expect(await journey.library.readChapter(journey.bookId, other.id)).toEqual(other);
+    expect(await chapterBytes(journey, other)).toEqual(otherBytes);
+    expect(await journey.library.listConflicts(journey.bookId)).toEqual([]);
+    expect(mounted.notices).toEqual([]);
+    expect(journey.model.doStreamCalls).toHaveLength(6);
+    expect(journey.factoryCalls()).toBe(3);
+    completed = true;
+  } finally {
+    mounted?.unmount();
+    const unsettled = journey.turns.some((turnId) => !journey.delivered.some(event =>
+      event.turnId === turnId && (event.type === "done" || event.type === "error" || event.type === "stopped")));
+    if (!completed || unsettled) {
+      await journey.runtime.stopBook(journey.bookId);
+      console.warn("[test] Retaining unresolved synthetic chapter quest fixture:", journey.root);
+    } else await journey.cleanup();
+  }
+}, 20_000);
