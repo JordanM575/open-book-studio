@@ -1573,7 +1573,7 @@ export function ChatPanel({
               onClick={startNew}
               disabled={running}
               aria-label="New conversation"
-              className="size-11 min-[700px]:size-7"
+              className="size-11 min-[1000px]:size-7"
               data-testid="agent-new-thread"
             >
               <Plus size={15} />
@@ -1586,7 +1586,7 @@ export function ChatPanel({
               onClick={() => void openHistory()}
               disabled={running}
               aria-label="Conversation history"
-              className="size-11 min-[700px]:size-7"
+              className="size-11 min-[1000px]:size-7"
               data-testid="agent-history"
             >
               <History size={15} />
@@ -1598,7 +1598,7 @@ export function ChatPanel({
               size="icon-sm"
               onClick={onClose}
               aria-label="Close the writing agent"
-              className="size-11 min-[700px]:size-7"
+              className="size-11 min-[1000px]:size-7"
             >
               <X size={16} />
             </Button>
@@ -1606,7 +1606,7 @@ export function ChatPanel({
         </div>
       </header>
 
-      <Conversation className="min-h-0 flex-1">
+      <Conversation className="chat-sheet-conversation min-h-0 flex-1">
         <ConversationContent>
           {messages.length === 0 ? (
             <ConversationEmptyState
@@ -1925,8 +1925,8 @@ export function ChatPanel({
         <ConversationScrollButton />
       </Conversation>
 
-      <div className="flex min-h-0 flex-col border-t border-[var(--glass-outline)] max-h-[calc(100%-16rem)]">
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 pb-0 [@media(max-height:760px)]:pt-2">
+      <div className="chat-sheet-composer flex min-h-0 flex-col border-t border-[var(--glass-outline)] max-h-[calc(100%-16rem)]">
+        <div className="chat-sheet-composer-options min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 pb-0 [@media(max-height:760px)]:pt-2">
         <div className="mb-2 space-y-2 text-xs text-muted-foreground [@media(max-height:760px)]:space-y-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <label className="flex items-center gap-2">
@@ -2021,15 +2021,15 @@ export function ChatPanel({
           />
           <PromptInputFooter className="items-end justify-end">
             {running ? (
-              <PromptInputSubmit status="streaming" onStop={() => void stop()} data-testid="chat-stop" />
+              <PromptInputSubmit className="chat-sheet-submit" status="streaming" onStop={() => void stop()} data-testid="chat-stop" />
             ) : (
-              <PromptInputSubmit disabled={!input.trim() || guidanceTooLong} data-testid="chat-send" />
+              <PromptInputSubmit className="chat-sheet-submit" disabled={!input.trim() || guidanceTooLong} data-testid="chat-send" />
             )}
           </PromptInputFooter>
           {/* Keep the keyboard hint off the narrow composer. */}
           <InputGroupAddon
             align="block-end"
-            className="hidden cursor-default pt-0 text-xs font-normal text-muted-foreground min-[520px]:flex"
+            className="chat-sheet-keyboard-hint hidden cursor-default pt-0 text-xs font-normal text-muted-foreground min-[520px]:flex"
           >
             Enter sends · Shift Enter adds a line
           </InputGroupAddon>

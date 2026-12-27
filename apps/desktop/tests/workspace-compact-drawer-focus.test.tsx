@@ -294,6 +294,90 @@ describe("explicit agent panel close focus", () => {
   }
 });
 
+describe("compact Agent sheet layout contract", () => {
+  test("the fixed sheet reserves every safe-area edge and the desktop panel resets them", () => {
+    const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    const sheet = css.match(/\.chat-sheet\s*\{([^}]+)\}/)?.[1] ?? "";
+    for (const edge of ["top", "right", "bottom", "left"]) {
+      expect(sheet).toContain(`padding-${edge}: env(safe-area-inset-${edge}, 0px);`);
+    }
+    expect(sheet).toContain("max-height: 100vh;");
+    expect(sheet).toContain("max-height: 100dvh;");
+    expect(sheet).toContain("width: auto;");
+    expect(sheet).toContain("height: auto;");
+    const desktop = css.match(/@media \(min-width: 1000px\)\s*\{\s*\.chat-sheet\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(desktop).toContain("position: static;");
+    expect(desktop).toContain("width: clamp(320px, 30vw, 400px);");
+    expect(desktop).toContain("padding: 0;");
+    expect(desktop).toContain("max-height: none;");
+    const compact = css.slice(css.indexOf("@media not all and (min-width: 1000px)"), css.indexOf("@media (min-width: 1000px)"));
+    expect(compact.match(/\.chat-sheet \.chat-sheet-conversation\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.5rem;");
+    expect(compact.match(/\.chat-sheet \.chat-sheet-composer\s*\{([^}]+)\}/)?.[1]).toContain("max-height: none;");
+    expect(compact.match(/\.chat-sheet \.chat-sheet-composer-options\s*\{([^}]+)\}/)?.[1]).toContain("max-height: min(20dvh, 10rem);");
+    expect(compact.match(/\.chat-sheet \.chat-sheet-submit\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.75rem;");
+  });
+
+  test("resize keeps one mounted composer, unsent draft and active turn Stop", async () => {
+    studio();
+    const start = mock(async (_request: unknown) => ({ ok: true, data: { turnId: "turn_drawer0001", threadId: "thread_drawer0001" } }));
+    const stop = mock(async (_turnId: string) => ({ ok: true, data: null }));
+    const read = mock(async (_bookId: string, _threadId: string) => ({ ok: true as const, data: { thread: null, planRuntime: null } }));
+    Object.assign(window.studio.agent.threads, { read });
+    const handlers = new Set<(event: import("@ai-book-studio/core/agent").AgentEvent) => void>();
+    Object.assign(window.studio.agent, {
+      start,
+      stop,
+      onEvent: (handler: (event: import("@ai-book-studio/core/agent").AgentEvent) => void) => {
+        handlers.add(handler);
+        return () => { handlers.delete(handler); };
+      }
+    });
+    const view = renderWorkspace();
+    await openBook(view);
+    testing.fireEvent.click(view.getByTestId("mobile-agent"));
+    const chat = await view.findByTestId("chat-panel");
+    const input = testing.within(chat).getByTestId("chat-input") as HTMLTextAreaElement;
+    expect(chat.classList.contains("chat-sheet")).toBe(true);
+    testing.fireEvent.change(input, { target: { value: "Synthetic draft before resize." } });
+    input.focus();
+    await testing.act(async () => {
+      mediaMatches = true;
+      for (const listener of mediaListeners) listener();
+    });
+    expect(view.getAllByTestId("chat-panel")).toHaveLength(1);
+    expect(view.getByTestId("chat-panel") === chat).toBe(true);
+    expect(view.getByTestId("chat-input") === input).toBe(true);
+    expect(input.value).toBe("Synthetic draft before resize.");
+    expect(start).not.toHaveBeenCalled();
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-send")); });
+    await until(() => start.mock.calls.length === 1, "the synthetic turn to start");
+    const activeStop = await view.findByTestId("chat-stop");
+    testing.fireEvent.change(input, { target: { value: "Unsent next message." } });
+    await testing.act(async () => {
+      mediaMatches = false;
+      for (const listener of mediaListeners) listener();
+    });
+    expect(view.getAllByTestId("chat-panel")).toHaveLength(1);
+    expect(view.getByTestId("chat-panel") === chat).toBe(true);
+    expect(view.getByTestId("chat-input") === input).toBe(true);
+    expect(view.getByTestId("chat-stop") === activeStop).toBe(true);
+    expect(activeStop.classList.contains("chat-sheet-submit")).toBe(true);
+    expect(input.value).toBe("Unsent next message.");
+    expect(view.queryByTestId("chat-send")).toBeNull();
+    await testing.act(async () => { testing.fireEvent.click(activeStop); });
+    await until(() => stop.mock.calls.length === 1, "the same active turn to receive Stop");
+    expect(stop.mock.calls[0]?.[0]).toBe("turn_drawer0001");
+    await testing.act(async () => {
+      for (const handler of [...handlers]) handler({ type: "stopped", turnId: "turn_drawer0001", changed: 0, undoAvailable: false });
+    });
+    await view.findByTestId("chat-send");
+    await until(() => read.mock.calls.length === 1, "the settled thread to be read");
+    expect(read).toHaveBeenCalledWith(BOOK, "thread_drawer0001");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("Unsent next message.");
+  });
+});
+
 describe("compact chapter drawer focus", () => {
   test("the custom Chapters drawer reserves safe insets and the standard gutter on every edge", () => {
     const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
