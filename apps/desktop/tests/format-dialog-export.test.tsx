@@ -160,6 +160,136 @@ function choose(view: ReturnType<typeof testing.within>, target: string): void {
 }
 
 describe("format dialog export", () => {
+  for (const [width, height] of [[393, 852], [744, 1133]] as const) {
+    test(`compact Format footer stacks long receipts above wrapping actions at ${width}px`, async () => {
+      const oldWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+      const oldHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+      let finish!: (answer: Answer) => void;
+      const pending = new Promise<Answer>((resolve) => { finish = resolve; });
+      const path = `/synthetic/${"long-destination-".repeat(15)}.pdf`;
+      const warning = `Synthetic warning: ${"long-unbroken-token".repeat(15)}`;
+      let requests = 0;
+      const operations: Promise<unknown>[] = [];
+      const cancelled = "The export was cancelled before it was published. Nothing was written.";
+      let action: HTMLButtonElement | undefined;
+      try {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+        Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+        const mocks = mockWorkspace({
+          answers: { exportPdf: () => {
+            const operation: Promise<Answer> = ++requests === 1 ? pending : Promise.resolve({ ok: true, data: { path, warnings: [warning] } });
+            operations.push(operation);
+            return operation;
+          } },
+          cancel: () => {
+            const operation = Promise.resolve({ ok: true, data: { status: "accepted", attemptId: "synthetic-attempt" } });
+            operations.push(operation);
+            return operation;
+          }
+        });
+        const view = await openFormat();
+        choose(view, "PDF");
+        action = view.getByTestId("format-export") as HTMLButtonElement;
+        const note = view.getByTestId("format-export-note");
+        const status = note.parentElement;
+        const actions = action.parentElement;
+        const footer = note.closest('[data-slot="dialog-footer"]');
+        const dialog = view.getByRole("dialog", { name: "Format" });
+        expect(dialog.parentElement?.dataset.slot).toBe("dialog-safe-frame");
+        // Happy DOM has no layout engine. Pin responsive class rules and DOM/reading order,
+        // then exercise cancellation and the returned long receipt through the real dialog.
+        expect(footer?.children[0] === status).toBe(true);
+        expect(footer?.children[1] === actions).toBe(true);
+        expect(footer?.className).toContain("max-[999px]:flex-col");
+        expect(footer?.className).toContain("max-[999px]:items-stretch");
+        expect(status?.className).toContain("max-[999px]:wrap-anywhere");
+        expect(actions?.className).toContain("max-[999px]:flex-wrap");
+        expect(actions?.className).toContain("max-[999px]:justify-end");
+        expect(actions?.className).toContain("max-[999px]:[&_button]:whitespace-normal");
+        expect(actions?.className).toContain("max-[999px]:[&_button]:min-h-[var(--touch-target)]");
+        expect(note.className).toContain("max-[999px]:whitespace-normal");
+        expect(note.classList.contains("truncate")).toBe(true);
+        expect(action.disabled).toBe(false);
+        action.focus();
+        testing.fireEvent.click(action);
+        const cancel = await view.findByTestId("format-export-cancel") as HTMLButtonElement;
+        expect(cancel.parentElement === actions).toBe(true);
+        expect(action.disabled).toBe(true);
+        cancel.focus();
+        expect(document.activeElement === cancel).toBe(true);
+        testing.fireEvent.click(cancel);
+        await testing.waitFor(() => expect(mocks.exportCancel).toHaveBeenCalledTimes(1));
+        const attemptId = mocks.exportPdf.mock.calls[0]?.[1];
+        if (typeof attemptId !== "string") throw new Error("Missing PDF export attempt ID");
+        expect(mocks.exportCancel.mock.calls[0]?.[0]).toEqual({ bookId: BOOK, attemptId });
+        expect(cancel.disabled).toBe(true);
+        await testing.act(async () => finish({ ok: true, data: { status: "cancelled", message: cancelled } }));
+        await testing.waitFor(() => expect(view.getByTestId("format-export-cancelled").textContent).toBe(cancelled));
+        expect(view.getByTestId("format-export") === action).toBe(true);
+        expect(action.disabled).toBe(false);
+        expect(view.queryByTestId("format-export-cancel")).toBeNull();
+        testing.fireEvent.click(action);
+        await testing.waitFor(() => expect(view.getByTestId("format-export-note").getAttribute("title")).toBe(path));
+        expect(status?.contains(view.getByText(warning))).toBe(true);
+        expect(view.getByTestId("format-export-details").textContent).toContain(path);
+        expect(mocks.exportPdf).toHaveBeenCalledTimes(2);
+        choose(view, "Markdown folder");
+        expect(action.textContent).toBe("Export Markdown folder");
+        expect(action.parentElement === actions).toBe(true);
+        expect(action.disabled).toBe(false);
+      } finally {
+        try {
+          // Release and drain any started export/cancel operations before unmount or the next fixture.
+          await testing.act(async () => {
+            finish({ ok: true, data: { status: "cancelled", message: cancelled } });
+            for (let index = 0; index < operations.length; index++) {
+              await Promise.allSettled([operations[index]]);
+            }
+          });
+          if (action?.isConnected) {
+            await testing.waitFor(() => expect(action?.textContent).not.toBe("Exporting…"));
+          }
+        } finally {
+          testing.cleanup();
+          if (oldWidth) Object.defineProperty(window, "innerWidth", oldWidth);
+          else Reflect.deleteProperty(window, "innerWidth");
+          if (oldHeight) Object.defineProperty(window, "innerHeight", oldHeight);
+          else Reflect.deleteProperty(window, "innerHeight");
+        }
+      }
+    });
+
+    test(`compact Format footer retains browser export refusal at ${width}px`, async () => {
+      const oldWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+      const oldHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+      try {
+        Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+        Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+        const mocks = mockWorkspace({ platform: "web" });
+        const view = await openFormat();
+        choose(view, "Markdown folder");
+        const action = view.getByTestId("format-export") as HTMLButtonElement;
+        const note = view.getByTestId("format-export-note");
+        expect(note.textContent).toBe("Exporting is available in the desktop app.");
+        expect(note.closest('[data-slot="dialog-footer"]')?.className).toContain("max-[999px]:flex-col");
+        expect(action.parentElement?.className).toContain("max-[999px]:flex-wrap");
+        expect(action.textContent).toBe("Export Markdown folder");
+        expect(action.disabled).toBe(true);
+        testing.fireEvent.click(action);
+        expect(mocks.exportDocx).not.toHaveBeenCalled();
+        expect(mocks.exportMarkdown).not.toHaveBeenCalled();
+        expect(mocks.exportPdf).not.toHaveBeenCalled();
+        expect(mocks.exportEpub).not.toHaveBeenCalled();
+      } finally {
+        testing.cleanup();
+        if (oldWidth) Object.defineProperty(window, "innerWidth", oldWidth);
+        else Reflect.deleteProperty(window, "innerWidth");
+        if (oldHeight) Object.defineProperty(window, "innerHeight", oldHeight);
+        else Reflect.deleteProperty(window, "innerHeight");
+      }
+    });
+  }
+
   for (const [target, channel] of [
     ["DOCX", "exportDocx"], ["PDF", "exportPdf"], ["EPUB", "exportEpub"], ["Markdown", "exportMarkdown"]
   ] as const) {
@@ -325,7 +455,7 @@ describe("format dialog export", () => {
     const savedNote = view.getByTestId("format-export-note");
     expect(savedNote.getAttribute("title")).toBe("/tmp/exports/exported.pdf");
     expect(savedNote.className).toContain("truncate");
-    expect(savedNote.className).not.toContain("whitespace-normal");
+    expect(savedNote.classList.contains("whitespace-normal")).toBe(false);
     expect(mocks.exportPdf).toHaveBeenCalledTimes(1);
     expect(mocks.exportPdf.mock.calls[0]?.[0]).toBe(BOOK);
     expect(mocks.order.indexOf("save")).toBeGreaterThan(-1);

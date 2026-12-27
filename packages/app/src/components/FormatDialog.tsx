@@ -755,12 +755,12 @@ export function FormatDialog({
         description={`Typography, preview and export for ${bookTitle}. An export is a copy; the book's own files do not change.`}
         className="w-[720px]"
         footer={
-          <DialogFooter className="mt-0 justify-between gap-3">
-            <div className="min-w-0 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)]">
+          <DialogFooter className="mt-0 justify-between gap-3 max-[999px]:flex-col max-[999px]:items-stretch">
+            <div className="min-w-0 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] max-[999px]:wrap-anywhere">
               <p
                 role="status"
                 data-testid="format-export-note"
-                className={canExport ? "truncate" : "break-words whitespace-normal"}
+                className={canExport ? "truncate max-[999px]:overflow-visible max-[999px]:text-clip max-[999px]:whitespace-normal" : "break-words whitespace-normal"}
                 title={note?.kind === "saved" ? note.path : undefined}
               >
                 {canExport ? (note?.kind === "saved" ? note.message : "") : "Exporting is available in the desktop app."}
@@ -790,7 +790,7 @@ export function FormatDialog({
                 </p>
               ) : null}
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2 max-[999px]:min-w-0 max-[999px]:flex-wrap max-[999px]:justify-end max-[999px]:[&_button]:h-auto max-[999px]:[&_button]:min-h-[var(--touch-target)] max-[999px]:[&_button]:max-w-full max-[999px]:[&_button]:whitespace-normal max-[999px]:[&_button]:wrap-anywhere max-[999px]:[&_button]:py-[var(--space-2)]">
               {target !== "Markdown folder" && singleAttemptActive ? (
                 <Button
                   data-testid="format-export-cancel"
