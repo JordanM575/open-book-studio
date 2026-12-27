@@ -1,4 +1,4 @@
-import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { ChevronRight, Plus, Trash2 } from "lucide-react";
 import type { ArcValue, BookMeta, Character, Memory, StoryArc } from "@ai-book-studio/core/schema";
 import { Button } from "@ai-book-studio/ui/button";
@@ -34,6 +34,12 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
   const [characters, setCharacters] = useState<Character[]>(book.characters);
   const [memories, setMemories] = useState<Memory[]>(book.memories);
   const [saving, setSaving] = useState(false);
+  const [nameError, setNameError] = useState<{ id: string } | null>(null);
+  const nameErrorId = useId();
+  const invalidNameRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (nameError) invalidNameRef.current?.focus();
+  }, [nameError]);
   /** Where the author's version went when another writer had changed the same fields. */
   const [copy, setCopy] = useState<{ savedAs: string; fields: string[] } | null>(null);
 
@@ -50,11 +56,21 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
     setArc(book.storyArc ?? EMPTY_ARC);
     setCharacters(book.characters);
     setMemories(book.memories);
+    setNameError(null);
     setSaving(false);
   }, [book, open]);
 
   const save = async (): Promise<void> => {
     if (saving || !title.trim()) return;
+    // An empty newly added card is an unused placeholder. An existing card or one with
+    // any entered detail must never disappear as a side effect of saving other changes.
+    const cast = characters.filter((character) => !unusedCharacter(character, book.characters));
+    const invalid = cast.find((character) => !book.characters.includes(character) && !character.name.trim());
+    if (invalid) {
+      setNameError({ id: invalid.id });
+      return;
+    }
+    setNameError(null);
     setSaving(true);
     try {
       // Only what the author changed is sent, with what it was when the dialog opened, and merged onto
@@ -67,11 +83,7 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
         influences: influences === book.influences.join(", ") ? book.influences : splitList(influences),
         outline,
         storyArc: arc,
-        characters: characters.flatMap((character) => {
-          if (book.characters.includes(character)) return [character];
-          const name = character.name.trim();
-          return name ? [{ ...character, name }] : [];
-        }),
+        characters: cast.map((character) => book.characters.includes(character) ? character : { ...character, name: character.name.trim() }),
         memories: memories.flatMap((memory) => {
           if (book.memories.includes(memory)) return [memory];
           const text = memory.text.trim();
@@ -231,15 +243,28 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
                   <div key={character.id} className="rounded-[var(--corner-md)] bg-card p-3 shadow-[inset_0_0_0_1px_var(--border)]">
                     <div className="flex items-start gap-2">
                       <div className="grid min-w-0 flex-1 gap-2 min-[600px]:grid-cols-2">
-                        <label className="block min-w-0 space-y-1">
-                          <span className="block text-(length:--text-caption-size) font-medium">Name<span className="sr-only"> of character {index + 1}</span></span>
-                          <input
-                            value={character.name}
-                            onChange={(event) => updateCharacter(index, { name: event.target.value }, setCharacters)}
-                            placeholder="Name"
-                            className="h-8 w-full min-w-0 rounded-[var(--corner-sm)] bg-background px-2 text-(length:--text-subheadline-size) font-medium shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
-                          />
-                        </label>
+                        <div className="min-w-0">
+                          <label className="block min-w-0 space-y-1">
+                            <span className="block text-(length:--text-caption-size) font-medium">Name<span className="sr-only"> of character {index + 1}</span></span>
+                            <input
+                              ref={nameError?.id === character.id ? invalidNameRef : undefined}
+                              aria-invalid={nameError?.id === character.id ? true : undefined}
+                              aria-describedby={nameError?.id === character.id ? nameErrorId : undefined}
+                              value={character.name}
+                              onChange={(event) => {
+                                updateCharacter(index, { name: event.target.value }, setCharacters);
+                                if (nameError?.id === character.id && event.target.value.trim()) setNameError(null);
+                              }}
+                              placeholder="Name"
+                              className="h-8 w-full min-w-0 rounded-[var(--corner-sm)] bg-background px-2 text-(length:--text-subheadline-size) font-medium shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                            />
+                          </label>
+                          {nameError?.id === character.id && (
+                            <p id={nameErrorId} role="alert" className="mt-1 text-sm text-destructive-text">
+                              Enter a name for this character or use Remove to leave them out.
+                            </p>
+                          )}
+                        </div>
                         <label className="block min-w-0 space-y-1">
                           <span className="block text-(length:--text-caption-size) font-medium">Role<span className="sr-only"> of character {index + 1}</span></span>
                           <input
@@ -254,7 +279,10 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`Remove ${character.name || "character"}`}
-                        onClick={() => setCharacters((current) => current.filter((_, at) => at !== index))}
+                        onClick={() => {
+                          setCharacters((current) => current.filter((_, at) => at !== index));
+                          if (nameError?.id === character.id) setNameError(null);
+                        }}
                       >
                         <Trash2 size={14} />
                       </Button>
@@ -328,6 +356,14 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
       </DialogContent>
     </Dialog>
   );
+}
+
+function unusedCharacter(character: Character, saved: Character[]): boolean {
+  if (saved.some((item) => item.id === character.id)) return false;
+  // Unknown data must never be treated as an unused placeholder.
+  return character.name === "" && character.role === "" && character.description === "" &&
+    character.motivations === "" && character.notes === "" &&
+    Object.keys(character).every((key) => ["id", "name", "role", "description", "motivations", "notes"].includes(key));
 }
 
 function blankCharacter(): Character {
