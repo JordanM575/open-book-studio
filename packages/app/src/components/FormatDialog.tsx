@@ -776,10 +776,9 @@ export function FormatDialog({
         className="w-[720px]"
         footer={
           <DialogFooter className="mt-0 justify-between gap-3 max-[1000px]:flex-col max-[1000px]:items-stretch">
-            <div
+            <section
               className="min-w-0 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] max-[1000px]:wrap-anywhere max-[1000px]:max-h-[min(25dvh,12rem)] max-[1000px]:overflow-y-auto max-[1000px]:overscroll-contain"
               tabIndex={focusableStatus ? 0 : undefined}
-              role={focusableStatus ? "region" : undefined}
               aria-label={focusableStatus ? "Export status and details" : undefined}
             >
               <p
@@ -814,7 +813,7 @@ export function FormatDialog({
                   {note.message}
                 </p>
               ) : null}
-            </div>
+            </section>
             <div className="flex shrink-0 items-center gap-2 max-[1000px]:min-w-0 max-[1000px]:flex-wrap max-[1000px]:justify-end max-[1000px]:[&_button]:h-auto max-[1000px]:[&_button]:min-h-[var(--touch-target)] max-[1000px]:[&_button]:max-w-full max-[1000px]:[&_button]:whitespace-normal max-[1000px]:[&_button]:wrap-anywhere max-[1000px]:[&_button]:py-[var(--space-2)]">
               {target !== "Markdown folder" && singleAttemptActive ? (
                 <Button
