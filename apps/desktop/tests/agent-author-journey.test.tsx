@@ -563,8 +563,9 @@ describe("synthetic author journey (T020)", () => {
       // Phase 2: a new Edit turn writes once, offers one-turn undo, and the undo restores the chapter content.
       testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
       await testing.waitFor(() => {
-        if (view.queryByTestId("plan-first") === null) throw new Error("Plan first is not mounted.");
+        if (view.queryByTestId("open-plan-first") === null) throw new Error("Plan first launcher is not mounted.");
       }, { timeout: 5_000 });
+      expect(view.queryByTestId("plan-first")).toBeNull();
       expect(view.getByText(
         "Changes use checked saves and turn undo. Destructive actions still ask for approval."
       )).toBeTruthy();
@@ -623,9 +624,11 @@ describe("synthetic author journey (T020)", () => {
       // Phase 3: Ask for plan is one read-only Edit proposal; nothing is written before Start.
       testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
       await testing.waitFor(() => {
-        if (view.queryByTestId("plan-first") === null) throw new Error("Plan first is not mounted.");
+        if (view.queryByTestId("open-plan-first") === null) throw new Error("Plan first launcher is not mounted.");
       }, { timeout: 5_000 });
-      const planForm = testing.within(view.getByTestId("plan-first"));
+      await testing.act(async () => testing.fireEvent.click(view.getByTestId("open-plan-first")));
+      const planDialog = await view.findByRole("dialog", { name: "Plan first" });
+      const planForm = testing.within(planDialog);
       expect(planForm.getByTestId("plan-turn-model").tagName).toBe("P");
       testing.fireEvent.change(planForm.getByTestId("plan-purpose"), { target: { value: PLAN_PURPOSE } });
       const firstStep = planForm.getAllByTestId("plan-step")[0];

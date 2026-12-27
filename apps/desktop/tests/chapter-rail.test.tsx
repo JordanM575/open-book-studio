@@ -85,6 +85,32 @@ describe("chapter rail", () => {
     expect(view.getByTestId("chapter-rail").textContent ?? "").toContain("Chapters");
   });
 
+  test("long chapter titles keep their full text and wrap within a bounded two-line row", () => {
+    const titles = ["A very long title about the lantern and the crossing", "UnbrokenSyntheticChapterTitleAcrossTheHarbor"];
+    const chapters = CHAPTERS.map((chapter, index) => ({ ...chapter, title: titles[index] ?? chapter.title }));
+    const mocks = renderRail(chapters);
+    const view = testing.within(document.body);
+    const rows = view.getAllByTestId("chapter-row");
+    for (const [index, title] of titles.entries()) {
+      const row = rows[index];
+      if (!row) throw new Error("Missing chapter row");
+      const text = testing.within(row).getByText(title);
+      expect(text.getAttribute("title")).toBe(title);
+      expect(text.classList.contains("line-clamp-2")).toBe(true);
+      expect(text.classList.contains("wrap-anywhere")).toBe(true);
+      expect(text.classList.contains("truncate")).toBe(false);
+      expect(row.textContent).toContain(title);
+      const actions = row.parentElement?.querySelector(".chapter-actions");
+      expect(actions).toBeTruthy();
+      expect(row.contains(actions ?? null)).toBe(false);
+    }
+    testing.fireEvent.click(rows[1]!);
+    expect(mocks.onSelect).toHaveBeenCalledTimes(1);
+    expect(mocks.onSelect.mock.calls[0]?.[0]).toBe(CHAPTERS[1]?.id);
+    expect(mocks.onMove).not.toHaveBeenCalled();
+    expect(mocks.onDelete).not.toHaveBeenCalled();
+  });
+
   test("an empty book invites the first chapter", () => {
     renderRail([], null);
     const view = testing.within(document.body);

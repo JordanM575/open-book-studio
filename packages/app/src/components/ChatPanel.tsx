@@ -231,6 +231,35 @@ export function ChatPanel({
   const [planProposalAnnouncement, setPlanProposalAnnouncement] = useState("");
   /** Bumped when a proposal is stored so the new card can take focus once it appears. */
   const [planFocusRequest, setPlanFocusRequest] = useState(0);
+  const [planFocusTarget, setPlanFocusTarget] = useState<string | null>(null);
+  const [planFirstOpen, setPlanFirstOpen] = useState(false);
+  const planFirstOpenRef = useRef(false);
+  const changePlanFirstOpen = useCallback((open: boolean) => {
+    planFirstOpenRef.current = open;
+    setPlanFirstOpen(open);
+  }, []);
+  const [planFirstVisit, setPlanFirstVisit] = useState(0);
+  const planFirstGeneration = useRef(0);
+  const planFirstLauncher = useRef<HTMLButtonElement>(null);
+  const planFirstPresent = useRef(false);
+  const planFirstHandoff = useRef<{ generation: number; threadId: string | null; planId: string } | null>(null);
+  const resetPlanFirst = useCallback(() => {
+    planFirstGeneration.current += 1;
+    planFirstHandoff.current = null;
+    planFirstPresent.current = false;
+    changePlanFirstOpen(false);
+    setPlanFirstVisit((current) => current + 1);
+  }, [changePlanFirstOpen]);
+  const planFirstChapter = useRef(chapterId);
+  useLayoutEffect(() => {
+    if (planFirstChapter.current === chapterId) return;
+    planFirstChapter.current = chapterId;
+    resetPlanFirst();
+  }, [chapterId, resetPlanFirst]);
+  useEffect(() => {
+    // Other turns must never hide their conversation controls behind a proposal window.
+    if (mode !== "edit" || (running && planAction !== "propose")) changePlanFirstOpen(false);
+  }, [mode, running, planAction, changePlanFirstOpen]);
   /** The one expiry warning a thread read reported; a live `plan-error` stays in planNotice. */
   const [expiryNotice, setExpiryNotice] = useState<string | null>(null);
   /** A plan this process could not mark expired, so Start and Resume stay off. */
@@ -351,7 +380,9 @@ export function ChatPanel({
   const resetPlanProposalAnnouncement = useCallback(() => {
     setPlanProposalAnnouncement("");
     setPlanFocusRequest(0);
-  }, []);
+    setPlanFocusTarget(null);
+    resetPlanFirst();
+  }, [resetPlanFirst]);
 
   /** A new conversation or thread switch holds no live, stopping, cancel or pause view. */
   const clearPlanTurnView = useCallback(() => {
@@ -847,7 +878,14 @@ export function ChatPanel({
           // the plan region keeps the reviewed plan available. The panel owns this sentence
           // because the card does not exist at the moment the proposal lands.
           setPlanProposalAnnouncement("Plan proposed. Review the stored plan before starting it.");
-          setPlanFocusRequest((current) => current + 1);
+          setPlanFocusTarget(event.planId);
+          if (planFirstPresent.current) {
+            // Modal focus must release before the newly stored card can take focus.
+            planFirstHandoff.current = { generation: planFirstGeneration.current, threadId: threadIdRef.current, planId: event.planId };
+            changePlanFirstOpen(false);
+          } else {
+            setPlanFocusRequest((current) => current + 1);
+          }
           setMode("discuss");
           setGuidance("");
           setBackground(false);
@@ -994,7 +1032,7 @@ export function ChatPanel({
       }
     });
     return unsubscribe;
-  }, [onChanged, onConflictCopy, patchAssistant, refreshStoredPlans, setPlanActionState, updatePlans]);
+  }, [changePlanFirstOpen, onChanged, onConflictCopy, patchAssistant, refreshStoredPlans, setPlanActionState, updatePlans]);
 
   /**
    * The one checked turn-start path. A typed message and a confirmed hands-free turn both come
@@ -1103,6 +1141,8 @@ export function ChatPanel({
     setPlanActionState("propose");
     setPlanNotice(null);
     setPlanProposalAnnouncement("");
+    setPlanFocusTarget(null);
+    setPlanFocusRequest(0);
     const outcome = await sendPrompt(planRequestPrompt(request), {
       mode: "edit",
       threadId: threadId ?? undefined,
@@ -1540,7 +1580,7 @@ export function ChatPanel({
         onCancel={cancelPlan}
         onRefreshGuidance={refreshPlanGuidance}
         refreshing={planAction === "refresh"}
-        focusRequest={planFocusRequest}
+        focusRequest={planFocusTarget === currentPlan.id ? planFocusRequest : 0}
       />
     </div>
   ) : null;
@@ -1970,7 +2010,64 @@ export function ChatPanel({
         </div>
         {mode === "edit" ? (
           <div className="mb-2">
+            <Button
+              ref={planFirstLauncher}
+              variant="secondary"
+              size="sm"
+              data-testid="open-plan-first"
+              aria-haspopup="dialog"
+              aria-expanded={planFirstOpen}
+              disabled={running && planAction !== "propose"}
+              onClick={() => {
+                planFirstPresent.current = true;
+                changePlanFirstOpen(true);
+              }}
+            >
+              {planAction === "propose" ? "Plan first · Proposing…" : "Plan first"}
+            </Button>
             <PlanFirstControl
+              key={planFirstVisit}
+              formVisible={planFirstOpen}
+              renderForm={(form) => (
+                <Dialog open={planFirstOpen} onOpenChange={changePlanFirstOpen}>
+                  <DialogContent
+                    title="Plan first"
+                    description="Prepare a proposal for review. Asking for a plan does not start the stored plan."
+                    onCloseAutoFocus={(event) => {
+                      if (planFirstVisit !== planFirstGeneration.current || planFirstOpenRef.current) {
+                        event.preventDefault();
+                        return;
+                      }
+                      planFirstPresent.current = false;
+                      const handoff = planFirstHandoff.current;
+                      planFirstHandoff.current = null;
+                      if (handoff) {
+                        event.preventDefault();
+                        if (handoff.generation === planFirstGeneration.current && handoff.threadId === threadIdRef.current) {
+                          setPlanFocusTarget(handoff.planId);
+                          setPlanFocusRequest((current) => current + 1);
+                        }
+                        return;
+                      }
+                      const launcher = planFirstLauncher.current;
+                      if (!launcher?.isConnected) return;
+                      event.preventDefault();
+                      launcher.focus({ preventScroll: true });
+                    }}
+                    footer={(
+                      <DialogFooter className="mt-0 flex-wrap">
+                        {running ? (
+                          <Button variant="danger" data-testid="plan-window-stop" onClick={() => {
+                            changePlanFirstOpen(false);
+                            void stop();
+                          }}>Stop this turn</Button>
+                        ) : null}
+                        <Button variant="secondary" data-testid="plan-window-done" onClick={() => changePlanFirstOpen(false)}>Done</Button>
+                      </DialogFooter>
+                    )}
+                  >{form}</DialogContent>
+                </Dialog>
+              )}
               mode={mode}
               running={running}
               proposing={planAction === "propose"}

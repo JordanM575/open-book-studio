@@ -224,6 +224,23 @@ function renderPlanFirst(options: {
   return { ...view, onPropose };
 }
 
+async function openPlanFirstWindow(view: ReturnType<typeof testing.within>): Promise<HTMLElement> {
+  const launcher = view.getByTestId("open-plan-first");
+  launcher.focus();
+  await testing.act(async () => { testing.fireEvent.click(launcher); });
+  const dialog = await view.findByRole("dialog", { name: "Plan first" });
+  await testing.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+  return dialog;
+}
+
+async function closePlanFirstWindow(view: ReturnType<typeof testing.within>, dialog: HTMLElement): Promise<void> {
+  await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByTestId("plan-window-done")); });
+  await testing.waitFor(() => {
+    expect(view.queryByRole("dialog", { name: "Plan first" })).toBeNull();
+    expect(document.activeElement === view.getByTestId("open-plan-first")).toBe(true);
+  });
+}
+
 function fillPlan(
   view: ReturnType<typeof testing.within>,
   request: string,
@@ -391,7 +408,8 @@ describe("plan accessibility", () => {
     testing.fireEvent.change(mode, { target: { value: "edit" } });
     expect(mode).toHaveProperty("value", "edit");
     expect(document.activeElement).toBe(mode);
-    expect(view.getByTestId("plan-first")).toBeDefined();
+    expect(view.getByTestId("open-plan-first")).toBeDefined();
+    expect(view.queryByTestId("plan-first")).toBeNull();
     expect(statusWithText(view, "Changes use checked saves and turn undo. Destructive actions still ask for approval."))
       .toBeDefined();
 
@@ -880,13 +898,15 @@ describe("plan accessibility", () => {
       const view = chat.view;
       const region = await view.findByTestId("plan-region");
       testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
-      const planFirst = view.getByTestId("plan-first");
+      const planDialog = await openPlanFirstWindow(view);
+      const planFirst = testing.within(planDialog).getByTestId("plan-first");
       const card = testing.within(region).getByTestId("plan-card");
       const effectPattern = /(?:^|\s)(?:glass|glass-strong|glass-dialog|backdrop-\w+|blur-\w+|animate-\w+)/;
 
       for (const node of [region, planFirst, card]) {
         expect(node.className).not.toMatch(effectPattern);
       }
+      await closePlanFirstWindow(view, planDialog);
       expect(testing.within(region).getByRole("article", { name: "Stored plan" })).toBe(card);
       expect(testing.within(card).getByTestId("plan-status").textContent).toBe("Proposed");
 
@@ -936,7 +956,7 @@ describe("plan accessibility", () => {
   });
 
   // A16
-  test("plan controls are native, tabbable and never trap Tab", async () => {
+  test("conversation plan controls remain tabbable and dedicated windows trap Tab", async () => {
     const view = renderPlan({ plan: makePlan(), live: true, onCancel: countingOnCancel() });
     const card = testing.within(view.container).getByTestId("plan-card");
     const cancel = testing.within(card).getByTestId("plan-cancel");
@@ -972,25 +992,47 @@ describe("plan accessibility", () => {
     testing.fireEvent.change(chatView.getByTestId("agent-mode"), { target: { value: "edit" } });
     const mode = chatView.getByRole("combobox", { name: "Mode for next turn" });
     const launcher = chatView.getByRole("button", { name: "Turn options" });
-    const planFirst = testing.within(chatView.getByTestId("plan-first"));
-    const planFields = [
-      planFirst.getByTestId("plan-purpose"),
-      planFirst.getByTestId("plan-step"),
-      planFirst.getByTestId("plan-guidance")
-    ];
+    const planLauncher = chatView.getByTestId("open-plan-first");
     expect(mode.tagName).toBe("SELECT");
     expect(launcher.tagName).toBe("BUTTON");
-    for (const node of [mode, launcher, ...planFields]) {
+    expect(planLauncher.tagName).toBe("BUTTON");
+    for (const node of [mode, launcher, planLauncher]) {
       node.focus();
       expect(document.activeElement === node).toBe(true);
       expect(node.tabIndex).toBeGreaterThanOrEqual(0);
       expect(node.getAttribute("aria-hidden")).toBeNull();
     }
-    expectNoPreventedKeys(mode, launcher, ...planFields);
+    expectNoPreventedKeys(mode, launcher, planLauncher);
     expect(chatView.queryByRole("dialog") === null).toBe(true);
     expect(document.querySelector('[aria-modal="true"]')).toBeNull();
 
-    // Settings are now a genuine modal, while the inline Plan controls above remain untrapped.
+    const proposal = await openPlanFirstWindow(chatView);
+    const planFirst = testing.within(proposal);
+    const planFields = [
+      planFirst.getByTestId("plan-purpose"),
+      planFirst.getByTestId("plan-step"),
+      planFirst.getByTestId("plan-guidance")
+    ];
+    for (const node of planFields) {
+      node.focus();
+      expect(document.activeElement === node).toBe(true);
+      expect(node.tabIndex).toBeGreaterThanOrEqual(0);
+      expect(node.getAttribute("aria-hidden")).toBeNull();
+      expect(testing.fireEvent.keyDown(node, { key: "Enter" })).toBe(true);
+      expect(testing.fireEvent.keyDown(node, { key: " " })).toBe(true);
+    }
+    const proposalClose = planFirst.getByRole("button", { name: "Close" });
+    const proposalDone = planFirst.getByTestId("plan-window-done");
+    proposalDone.focus();
+    expect(testing.fireEvent.keyDown(proposalDone, { key: "Tab" })).toBe(false);
+    expect(document.activeElement === proposalClose).toBe(true);
+    proposalClose.focus();
+    expect(testing.fireEvent.keyDown(proposalClose, { key: "Tab", shiftKey: true })).toBe(false);
+    expect(document.activeElement === proposalDone).toBe(true);
+    await closePlanFirstWindow(chatView, proposal);
+    expect(chatView.queryByRole("dialog") === null).toBe(true);
+
+    // Proposal and settings are genuine modal windows; the core composer remains untrapped.
     const dialog = await openTurnOptions(chatView);
     const options = testing.within(dialog);
     const guidance = options.getByRole("textbox", { name: "Guidance for next turn" });
@@ -1010,7 +1052,7 @@ describe("plan accessibility", () => {
     await closeTurnOptions(chatView, dialog);
     expect(chatView.queryByRole("dialog") === null).toBe(true);
     expect(document.querySelector('[aria-modal="true"]')).toBeNull();
-    expectNoPreventedKeys(mode, launcher, ...planFields);
+    expectNoPreventedKeys(mode, launcher, planLauncher);
   });
 
   // A17
@@ -1019,7 +1061,7 @@ describe("plan accessibility", () => {
     const view = chat.view;
     await view.findByTestId("chat-input");
     testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
-    const planFirst = testing.within(view.getByTestId("plan-first"));
+    const planFirst = testing.within(await openPlanFirstWindow(view));
     fillPlan(planFirst, "Revise the opening chapter", ["Read the opening"]);
 
     await testing.act(async () => testing.fireEvent.click(planFirst.getByTestId("plan-propose")));
@@ -1052,6 +1094,7 @@ describe("plan accessibility", () => {
 
     testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
     expect(view.getAllByTestId("plan-card")).toHaveLength(1);
+    await openPlanFirstWindow(view);
     expect(view.getByTestId("plan-first")).toBeDefined();
     expect(view.getByTestId("plan-open").textContent).toBe("Start the stored plan before asking for another.");
     expect(view.getByTestId("plan-purpose")).toBeDefined();
@@ -1078,6 +1121,7 @@ describe("plan accessibility", () => {
     expect(card.queryByTestId("plan-resume")).toBeNull();
     expect(card.getByTestId("plan-cancel")).toBeDefined();
 
+    await openPlanFirstWindow(view);
     const open = view.getByTestId("plan-open");
     expect(open.textContent).toBe(EXPIRY_WARNING);
     expect(open.getAttribute("role")).toBeNull();
