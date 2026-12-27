@@ -301,9 +301,10 @@ describe("new book", () => {
     expect(button.disabled).toBe(true);
     const input = page.getByRole("textbox", { name: "Title" });
     const form = input.closest("form");
+    if (!form) throw new Error("Missing new book form");
     const body = input.closest(".thin-scroll");
-    expect(form?.id).toBeTruthy();
-    expect(button.getAttribute("form")).toBe(form?.id);
+    expect(form.id).toBeTruthy();
+    expect(button.getAttribute("form")).toBe(form.id);
     expect(button.form).toBe(form);
     expect(button.type).toBe("submit");
     expect(body?.classList.contains("min-h-0")).toBe(true);
