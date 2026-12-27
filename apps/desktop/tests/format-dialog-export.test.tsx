@@ -159,8 +159,40 @@ function choose(view: ReturnType<typeof testing.within>, target: string): void {
   testing.fireEvent.click(view.getByRole("radio", { name: target }));
 }
 
+// Happy DOM does not compute viewport geometry; drive only the Format status media listener.
+function mockFormatStatusMedia(width: number) {
+  const original = Object.getOwnPropertyDescriptor(window, "matchMedia");
+  const matchMedia = window.matchMedia;
+  let compact = width < 1000;
+  const listeners = new Set<() => void>();
+  const media = {
+    get matches() { return compact; },
+    addEventListener(type: string, listener: () => void) {
+      if (type === "change") listeners.add(listener);
+    },
+    removeEventListener(type: string, listener: () => void) {
+      if (type === "change") listeners.delete(listener);
+    }
+  };
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: (query: string) => query === "(width < 1000px)" ? media : matchMedia?.call(window, query)
+  });
+  return {
+    setWidth(next: number) {
+      compact = next < 1000;
+      for (const listener of listeners) listener();
+    },
+    listenerCount() { return listeners.size; },
+    restore() {
+      if (original) Object.defineProperty(window, "matchMedia", original);
+      else Reflect.deleteProperty(window, "matchMedia");
+    }
+  };
+}
+
 describe("format dialog export", () => {
-  for (const [width, height] of [[393, 852], [744, 1133]] as const) {
+  for (const [width, height] of [[393, 852], [744, 1133], [999, 768]] as const) {
     test(`compact Format footer stacks long receipts above wrapping actions at ${width}px`, async () => {
       const oldWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
       const oldHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
@@ -172,6 +204,7 @@ describe("format dialog export", () => {
       const operations: Promise<unknown>[] = [];
       const cancelled = "The export was cancelled before it was published. Nothing was written.";
       let action: HTMLButtonElement | undefined;
+      const media = mockFormatStatusMedia(width);
       try {
         Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
         Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
@@ -188,6 +221,7 @@ describe("format dialog export", () => {
           }
         });
         const view = await openFormat();
+        expect(media.listenerCount()).toBe(1);
         choose(view, "PDF");
         action = view.getByTestId("format-export") as HTMLButtonElement;
         const note = view.getByTestId("format-export-note");
@@ -200,14 +234,19 @@ describe("format dialog export", () => {
         // then exercise cancellation and the returned long receipt through the real dialog.
         expect(footer?.children[0] === status).toBe(true);
         expect(footer?.children[1] === actions).toBe(true);
-        expect(footer?.className).toContain("max-[999px]:flex-col");
-        expect(footer?.className).toContain("max-[999px]:items-stretch");
-        expect(status?.className).toContain("max-[999px]:wrap-anywhere");
-        expect(actions?.className).toContain("max-[999px]:flex-wrap");
-        expect(actions?.className).toContain("max-[999px]:justify-end");
-        expect(actions?.className).toContain("max-[999px]:[&_button]:whitespace-normal");
-        expect(actions?.className).toContain("max-[999px]:[&_button]:min-h-[var(--touch-target)]");
-        expect(note.className).toContain("max-[999px]:whitespace-normal");
+        expect(footer?.className).toContain("max-[1000px]:flex-col");
+        expect(footer?.className).toContain("max-[1000px]:items-stretch");
+        expect(status?.className).toContain("max-[1000px]:wrap-anywhere");
+        expect(status?.className).toContain("max-[1000px]:max-h-[min(25dvh,12rem)]");
+        expect(status?.className).toContain("max-[1000px]:overflow-y-auto");
+        expect(status?.className).toContain("max-[1000px]:overscroll-contain");
+        expect(status?.getAttribute("tabindex")).toBeNull();
+        expect(status?.getAttribute("role")).toBeNull();
+        expect(actions?.className).toContain("max-[1000px]:flex-wrap");
+        expect(actions?.className).toContain("max-[1000px]:justify-end");
+        expect(actions?.className).toContain("max-[1000px]:[&_button]:whitespace-normal");
+        expect(actions?.className).toContain("max-[1000px]:[&_button]:min-h-[var(--touch-target)]");
+        expect(note.className).toContain("max-[1000px]:whitespace-normal");
         expect(note.classList.contains("truncate")).toBe(true);
         expect(action.disabled).toBe(false);
         action.focus();
@@ -233,6 +272,20 @@ describe("format dialog export", () => {
         expect(status?.contains(view.getByText(warning))).toBe(true);
         expect(view.getByTestId("format-export-details").textContent).toContain(path);
         expect(mocks.exportPdf).toHaveBeenCalledTimes(2);
+        expect(view.getByRole("region", { name: "Export status and details" }) === status).toBe(true);
+        expect(status?.getAttribute("tabindex")).toBe("0");
+        status?.focus();
+        expect(document.activeElement === status).toBe(true);
+        await testing.act(async () => media.setWidth(1000));
+        expect(status?.getAttribute("tabindex")).toBeNull();
+        expect(status?.getAttribute("role")).toBeNull();
+        expect(status?.getAttribute("aria-label")).toBeNull();
+        expect(status?.contains(view.getByText(warning))).toBe(true);
+        expect(view.getByTestId("format-export-details").textContent).toContain(path);
+        expect(view.getByTestId("format-export") === action).toBe(true);
+        await testing.act(async () => media.setWidth(width));
+        expect(view.getByRole("region", { name: "Export status and details" }) === status).toBe(true);
+        expect(status?.getAttribute("tabindex")).toBe("0");
         choose(view, "Markdown folder");
         expect(action.textContent).toBe("Export Markdown folder");
         expect(action.parentElement === actions).toBe(true);
@@ -250,11 +303,16 @@ describe("format dialog export", () => {
             await testing.waitFor(() => expect(action?.textContent).not.toBe("Exporting…"));
           }
         } finally {
-          testing.cleanup();
-          if (oldWidth) Object.defineProperty(window, "innerWidth", oldWidth);
-          else Reflect.deleteProperty(window, "innerWidth");
-          if (oldHeight) Object.defineProperty(window, "innerHeight", oldHeight);
-          else Reflect.deleteProperty(window, "innerHeight");
+          try {
+            testing.cleanup();
+            expect(media.listenerCount()).toBe(0);
+          } finally {
+            media.restore();
+            if (oldWidth) Object.defineProperty(window, "innerWidth", oldWidth);
+            else Reflect.deleteProperty(window, "innerWidth");
+            if (oldHeight) Object.defineProperty(window, "innerHeight", oldHeight);
+            else Reflect.deleteProperty(window, "innerHeight");
+          }
         }
       }
     });
@@ -262,17 +320,30 @@ describe("format dialog export", () => {
     test(`compact Format footer retains browser export refusal at ${width}px`, async () => {
       const oldWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
       const oldHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+      const media = mockFormatStatusMedia(width);
       try {
         Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
         Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
         const mocks = mockWorkspace({ platform: "web" });
         const view = await openFormat();
+        expect(media.listenerCount()).toBe(1);
         choose(view, "Markdown folder");
         const action = view.getByTestId("format-export") as HTMLButtonElement;
         const note = view.getByTestId("format-export-note");
         expect(note.textContent).toBe("Exporting is available in the desktop app.");
-        expect(note.closest('[data-slot="dialog-footer"]')?.className).toContain("max-[999px]:flex-col");
-        expect(action.parentElement?.className).toContain("max-[999px]:flex-wrap");
+        const status = view.getByRole("region", { name: "Export status and details" });
+        expect(status === note.parentElement).toBe(true);
+        expect(status.getAttribute("tabindex")).toBe("0");
+        await testing.act(async () => media.setWidth(1000));
+        expect(status.getAttribute("tabindex")).toBeNull();
+        expect(status.getAttribute("role")).toBeNull();
+        expect(status.getAttribute("aria-label")).toBeNull();
+        expect(note.textContent).toBe("Exporting is available in the desktop app.");
+        expect(view.getByTestId("format-export") === action).toBe(true);
+        await testing.act(async () => media.setWidth(width));
+        expect(view.getByRole("region", { name: "Export status and details" }) === status).toBe(true);
+        expect(note.closest('[data-slot="dialog-footer"]')?.className).toContain("max-[1000px]:flex-col");
+        expect(action.parentElement?.className).toContain("max-[1000px]:flex-wrap");
         expect(action.textContent).toBe("Export Markdown folder");
         expect(action.disabled).toBe(true);
         testing.fireEvent.click(action);
@@ -280,12 +351,30 @@ describe("format dialog export", () => {
         expect(mocks.exportMarkdown).not.toHaveBeenCalled();
         expect(mocks.exportPdf).not.toHaveBeenCalled();
         expect(mocks.exportEpub).not.toHaveBeenCalled();
+        const dialog = view.getByRole("dialog", { name: "Format" });
+        testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Close" }));
+        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Format" })).toBeNull());
+        expect(media.listenerCount()).toBe(0);
+        await testing.act(async () => media.setWidth(1000));
+        const reopened = await openFormat();
+        expect(media.listenerCount()).toBe(1);
+        const reopenedNote = reopened.getByTestId("format-export-note");
+        expect(reopenedNote.textContent).toBe("Exporting is available in the desktop app.");
+        expect(reopenedNote.parentElement?.getAttribute("tabindex")).toBeNull();
+        expect(reopenedNote.parentElement?.getAttribute("role")).toBeNull();
+        expect(reopened.queryByRole("region", { name: "Export status and details" })).toBeNull();
+        expect((reopened.getByTestId("format-export") as HTMLButtonElement).disabled).toBe(true);
       } finally {
-        testing.cleanup();
-        if (oldWidth) Object.defineProperty(window, "innerWidth", oldWidth);
-        else Reflect.deleteProperty(window, "innerWidth");
-        if (oldHeight) Object.defineProperty(window, "innerHeight", oldHeight);
-        else Reflect.deleteProperty(window, "innerHeight");
+        try {
+          testing.cleanup();
+          expect(media.listenerCount()).toBe(0);
+        } finally {
+          media.restore();
+          if (oldWidth) Object.defineProperty(window, "innerWidth", oldWidth);
+          else Reflect.deleteProperty(window, "innerWidth");
+          if (oldHeight) Object.defineProperty(window, "innerHeight", oldHeight);
+          else Reflect.deleteProperty(window, "innerHeight");
+        }
       }
     });
   }
