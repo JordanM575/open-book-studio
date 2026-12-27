@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import type { ReviewRecordApi, ReviewRecordResult, SavedReviewList } from "@ai-book-studio/core/library/review-record-api";
 import { toLibraryFilePath } from "@ai-book-studio/core/library/path";
+import { citationKeyOf } from "@ai-book-studio/core/review/citation-key";
 import type { BrowserLibraries } from "../../web/src/runtime/browser-libraries";
 import { makeBook, readerRun, savedChapterReviewRun } from "../../../packages/core/tests/review/record-fixtures";
 import { mountDom, unmountDom } from "./support/dom";
@@ -762,4 +763,108 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       else Reflect.deleteProperty(navigator, "clipboard");
     }
   });
+  test("a chapter suggestion previews through one host call, is single-flight and retires on collapse", async () => {
+    const { api, scope, run, book } = await fixture();
+    const finding = required(run.findings[0]);
+    const citation = required(finding.evidence[0]).citation;
+    const withSuggestion = {
+      ...run,
+      findings: [{ ...finding, suggestion: { citationKey: citationKeyOf(citation), replacement: "Exact suggested replacement" } }]
+    };
+    value(await api.save(scope, withSuggestion));
+    const pending = deferred<{ status: "opened" } | { status: "refused"; code: "target-pending" }>();
+    let calls = 0;
+    testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic-suggestion" api={api}
+      onPreviewSuggestion={async () => { calls++; return pending.promise; }} />);
+    await openReview(run.runId);
+    const control = () => page().getByRole("button", { name: "Preview suggested replacement for finding-1" }) as HTMLButtonElement;
+    expect(control().disabled).toBe(false);
+    testing.fireEvent.click(control());
+    await testing.waitFor(() => expect(calls).toBe(1));
+    // The opener stays enabled while the preview is in flight so disabling it cannot drop focus
+    // before the dialog mounts; the panel's preview controller is the single-flight guard.
+    expect(control().disabled).toBe(false);
+    testing.fireEvent.click(control());
+    expect(calls).toBe(1);
+    click("Saved reviews");
+    await testing.act(async () => pending.resolve({ status: "refused", code: "target-pending" }));
+    expect(page().queryByText(/The chapter has unsaved edits or is still settling/)).toBeNull();
+    expect(calls).toBe(1);
+  });
+
+  test("a refused preview shows the total mapped sentence and writes nothing", async () => {
+    const { api, scope, run, book } = await fixture();
+    const finding = required(run.findings[0]);
+    const citation = required(finding.evidence[0]).citation;
+    value(await api.save(scope, { ...run,
+      findings: [{ ...finding, suggestion: { citationKey: citationKeyOf(citation), replacement: "Exact replacement" } }] }));
+    let writes = 0;
+    const observed: ReviewRecordApi = { ...api,
+      save: async (...args) => { writes++; return api.save(...args); },
+      saveDisposition: async (input) => { writes++; return api.saveDisposition(input); }
+    };
+    testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic-suggestion-refusal" api={observed}
+      onPreviewSuggestion={async () => ({ status: "refused", code: "quote-mismatch" })} />);
+    await openReview(run.runId);
+    testing.fireEvent.click(page().getByRole("button", { name: "Preview suggested replacement for finding-1" }));
+    await page().findByText(/The saved quotation no longer matches the chapter text at that exact range/);
+    expect(page().queryByRole("dialog")).toBeNull();
+    expect(writes).toBe(0);
+  });
+
+  test("Story Bible, other-book and withheld suggestions are read-only with truthful reasons", async () => {
+    const { api, scope, run, book } = await fixture();
+    const saved = value(await api.save(scope, run));
+    const loaded = value(await api.read(scope, run.runId, saved.report.hash));
+    const finding = required(loaded.record.findings[0]);
+    const base = required(finding.evidence[0]).citation;
+    const storyCitation = {
+      kind: "story-bible" as const, sourceId: base.sourceId, bookId: book.id,
+      field: { section: "outline" as const }, valueDigest: "b".repeat(64), containingFileHash: "c".repeat(64),
+      start: 0, end: 5, quote: "Quote"
+    };
+    const otherCitation = {
+      kind: "chapter" as const, sourceId: base.sourceId,
+      identity: { bookId: "book_other001", chapterId: "ch_other00001", version: 1, hash: "d".repeat(64) },
+      start: 0, end: 5, quote: "Quote"
+    };
+    const findings = [
+      { ...finding, findingId: "finding-story", evidence: [{ label: "Story", citation: storyCitation }],
+        suggestion: { citationKey: citationKeyOf(storyCitation), replacement: "Story replacement\nline two" } },
+      { ...finding, findingId: "finding-other", evidence: [{ label: "Other", citation: otherCitation }],
+        suggestion: { citationKey: citationKeyOf(otherCitation), replacement: "Other replacement" } },
+      { ...finding, findingId: "finding-withheld", evidence: [finding.evidence[0]], suggestion: undefined,
+        suggestionWithheld: "malformed" }
+    ];
+    const report = { ...loaded, record: { ...loaded.record, findings } };
+    testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic-readonly-suggestion"
+      api={{ ...api, read: async () => ({ ok: true as const, data: report as never }) }}
+      onPreviewSuggestion={async () => ({ status: "opened" })} />);
+    await openReview(run.runId);
+    expect(page().getAllByText("Suggested replacement · not applicable to this editor")).toHaveLength(2);
+    expect(page().getByText(/This quotation is in the Story Bible/)).toBeTruthy();
+    expect(page().getByText(/This quotation is in another reviewed book/)).toBeTruthy();
+    // The exact replacement preserves line breaks in a labelled pre-wrap block.
+    expect(page().getByText(/Story replacement/)).toBeTruthy();
+    expect(page().getByText(/The model's suggested replacement was malformed/)).toBeTruthy();
+    expect(page().queryByRole("button", { name: "Preview suggested replacement for finding-story" })).toBeNull();
+    expect(page().queryByRole("button", { name: "Preview suggested replacement for finding-other" })).toBeNull();
+    expect(page().queryByRole("button", { name: "Preview suggested replacement for finding-withheld" })).toBeNull();
+  });
+
+  test("a volatile run with a suggestion shows only the save-first line", async () => {
+    const { run } = await fixture();
+    const finding = required(run.findings[0]);
+    const citation = required(finding.evidence[0]).citation;
+    const withSuggestion = {
+      ...run,
+      findings: [{ ...finding, suggestion: { citationKey: citationKeyOf(citation), replacement: "Suggested" } }]
+    };
+    testing.render(<ReaderReviewResults runs={[withSuggestion]} currentSources={[]} editor={undefined}
+      navigationBusy={false} navigationRefusals={new Map()} onNavigate={() => {}} />);
+    expect(page().getByText("This run suggested replacement · Save the review to preview it.")).toBeTruthy();
+    expect(page().queryByRole("button", { name: /Preview suggested replacement/ })).toBeNull();
+    expect(page().queryByRole("button", { name: "Apply replacement" })).toBeNull();
+  });
+
 });

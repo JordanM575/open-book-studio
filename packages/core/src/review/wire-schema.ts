@@ -26,12 +26,32 @@ const findingFields = {
   runId: idSchema.describe("Must equal the disclosed requestId."), interpretation: textSchema.refine((text) => withinScalarLimit(text, REVIEW_LIMITS.interpretationScalars)).describe("Subjective interpretation; at most 2000 Unicode scalar values."),
   claim: z.enum(["observation", "question", "contradiction"])
 };
+/**
+ * One optional suggestion per finding. `evidenceIndex` names the raw provider evidence array
+ * exactly as returned, so a withheld raw item never shifts a later index. An empty replacement is a
+ * legal deletion; it is not rejected here.
+ */
+const suggestionRequestSchema = z.strictObject({
+  evidenceIndex: integerSchema.max(REVIEW_LIMITS.evidence - 1)
+    .describe("Zero-based index into the raw evidence array exactly as returned, 0 through 7."),
+  replacement: textSchema
+    .refine((text) => withinScalarLimit(text, 2_000))
+    .describe("The exact replacement for the quotation at evidenceIndex; at most 2,000 Unicode scalar values. Empty deletes the quotation.")
+});
 /** Invalid individual citation shapes can be counted without discarding schema-valid prose. */
 export const findingsOutputSchema = z.strictObject({
   runId: idSchema, readerId: idSchema, readerVersion: versionSchema,
-  findings: z.array(z.strictObject({ ...findingFields, evidence: z.array(z.unknown()).max(REVIEW_LIMITS.evidence) })).max(REVIEW_LIMITS.findings)
+  findings: z.array(z.strictObject({
+    ...findingFields,
+    evidence: z.array(z.unknown()).max(REVIEW_LIMITS.evidence),
+    suggestion: z.unknown().optional()
+  })).max(REVIEW_LIMITS.findings)
 });
 export const requestedFindingsSchema = z.strictObject({
   runId: idSchema, readerId: idSchema, readerVersion: versionSchema,
-  findings: z.array(z.strictObject({ ...findingFields, evidence: z.array(citationSchema).max(REVIEW_LIMITS.evidence) })).max(REVIEW_LIMITS.findings)
+  findings: z.array(z.strictObject({
+    ...findingFields,
+    evidence: z.array(citationSchema).max(REVIEW_LIMITS.evidence),
+    suggestion: suggestionRequestSchema.optional()
+  })).max(REVIEW_LIMITS.findings)
 });
