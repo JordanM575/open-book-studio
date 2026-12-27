@@ -63,6 +63,8 @@ export interface EditorHandle {
   applyExactReplacement: (expected: ReviewApplyExpectation, resultingBody: string, selection?: TextSelection) => boolean;
   /** Refuse even an ABA edit, composition or hold since the captured visit. */
   isEvidenceCurrent: (snapshot: InlineSnapshot) => boolean;
+  /** Focus an already selected, still-exact passage after a tool window closes. Never reselect or edit. */
+  focusEvidence: (snapshot: InlineSnapshot) => boolean;
   /**
    * Run `write`, such as a move, with this editor's saves held until it ends: saves already on their
    * way finish first, and one asked for meanwhile is checked against the base `write` leaves.
@@ -446,6 +448,14 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       applyExactReplacement: (expected: ReviewApplyExpectation, resultingBody: string, selection?: TextSelection) =>
         editorRef.current?.applyExactReplacement(expected, resultingBody, selection) ?? false,
       isEvidenceCurrent: evidenceCurrent,
+      focusEvidence: (expected) => {
+        const current = evidenceSnapshot();
+        const leaf = editorRef.current;
+        if (!leaf || !current || !evidenceCurrent(expected) ||
+            current.selection.anchor !== expected.selection.anchor || current.selection.head !== expected.selection.head) return false;
+        leaf.focus();
+        return true;
+      },
       hold: <T,>(write: () => Promise<T>): Promise<T> => {
         const release = editorRef.current?.hold();
         const run = queue.current.then(write);

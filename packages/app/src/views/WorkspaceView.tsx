@@ -75,6 +75,7 @@ import { PlanningNavigation } from "../components/planning/navigation";
 import { SavedReviewsPanel } from "../components/saved-review/SavedReviewsPanel";
 import { ReaderReviewHost } from "../components/reader-review/ReaderReviewHost";
 import { ContinuationCheckinPanel } from "../components/continuation-checkin/ContinuationCheckinPanel";
+import { WorkspaceToolWindow } from "../components/WorkspaceToolWindow";
 
 export interface ChapterRequest {
   bookId: string;
@@ -367,6 +368,17 @@ export function WorkspaceView({
   // launcher restore that a later confirmation cancel would consume.
   const deleteAttempt = useRef(0);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [toolWindow, setToolWindow] = useState<"reader" | "saved" | "planning" | "continuation" | null>(null);
+  const currentTool = useRef(toolWindow);
+  currentTool.current = toolWindow;
+  const pendingTool = useRef<typeof toolWindow>(null);
+  const toolEpoch = useRef(0);
+  const toolCloseEpoch = useRef<number | null>(null);
+  const toolCloseKind = useRef<"ordinary" | "evidence" | "receipt" | null>(null);
+  const bookToolsLauncher = useRef<HTMLButtonElement>(null);
+  const [readerReviewOpen, setReaderReviewOpen] = useState(false);
+  const toolEditorFocus = useRef<{ editor: EditorHandle; snapshot: NonNullable<ReturnType<EditorHandle["getEvidenceSnapshot"]>> } | null>(null);
+  const suggestionEditorFocus = useRef<(NonNullable<typeof toolEditorFocus.current> & { epoch: number }) | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [voiceStatusRevision, setVoiceStatusRevision] = useState(0);
@@ -441,6 +453,17 @@ export function WorkspaceView({
   // A navigation supersedes another read, but does not replace the report that owns its pages.
   const reportLifetime = useRef(0);
   const identity = JSON.stringify([libraryRoot, bookId]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new writing visit discards window/focus ownership; tool owners are keyed by this exact identity.
+  useLayoutEffect(() => {
+    toolEpoch.current++;
+    toolCloseEpoch.current = null;
+    toolCloseKind.current = null;
+    pendingTool.current = null;
+    toolEditorFocus.current = null;
+    suggestionEditorFocus.current = null;
+    setToolWindow(null);
+    setReaderReviewOpen(false);
+  }, [identity]);
   const renderedIdentity = useRef(identity);
   // Invalidate even before effect cleanup, including an A → B → A prop transition.
   if (renderedIdentity.current !== identity) {
@@ -1173,6 +1196,48 @@ export function WorkspaceView({
     if (!header || !control || document.activeElement !== control) return;
     header.focus({ preventScroll: true });
     header.scrollIntoView({ block: "start", inline: "start", behavior: "instant" });
+  };
+
+  const chooseWorkspaceTool = (tool: NonNullable<typeof toolWindow>) => {
+    pendingTool.current = tool;
+    setMoreOpen(false);
+  };
+  const openChosenWorkspaceTool = (event: Event) => {
+    const tool = pendingTool.current;
+    if (!tool) return;
+    pendingTool.current = null;
+    event.preventDefault();
+    toolEpoch.current++;
+    toolCloseEpoch.current = null;
+    toolCloseKind.current = null;
+    toolEditorFocus.current = null;
+    setToolWindow(tool);
+  };
+  const closeWorkspaceTool = (tool: NonNullable<typeof toolWindow>) => {
+    if (currentTool.current !== tool) return;
+    if (tool === "reader" && readerReviewOpen) return;
+    if (tool === "saved" && suggestionDialog !== null) return;
+    if (tool === "planning" && !navigation.allow()) return;
+    toolCloseKind.current = "ordinary";
+    toolCloseEpoch.current = ++toolEpoch.current;
+    setToolWindow(null);
+  };
+  const restoreWorkspaceToolFocus = (event: Event) => {
+    event.preventDefault();
+    const closingEpoch = toolCloseEpoch.current;
+    toolCloseEpoch.current = null;
+    toolCloseKind.current = null;
+    if (closingEpoch === null || closingEpoch !== toolEpoch.current || currentTool.current !== null) return;
+    const selected = toolEditorFocus.current;
+    toolEditorFocus.current = null;
+    if (selected && editorRef.current === selected.editor && selected.editor.focusEvidence(selected.snapshot)) return;
+    const desktop = bookToolsLauncher.current;
+    const compact = workspaceHeader.current?.closest('[data-testid="workspace-view"]')?.querySelector<HTMLButtonElement>('[data-testid="mobile-more"]');
+    const wide = window.matchMedia?.("(min-width: 700px)").matches ?? true;
+    const target = (wide ? [desktop, compact] : [compact, desktop]).find(
+      (control) => control?.isConnected && isRendered(control)
+    );
+    (target ?? workspaceHeader.current)?.focus({ preventScroll: true });
   };
 
   /** Saves the open chapter, runs one export and shows the confirmed receipt. */
@@ -1972,6 +2037,30 @@ export function WorkspaceView({
     [bookId, status.kind]
   );
 
+  const closeWindowOnSelectedEvidence = useCallback((tool: "reader" | "saved", epoch: number, result: ReaderNavigationResult): ReaderNavigationResult => {
+    if (result !== "selected" || currentTool.current !== tool || toolEpoch.current !== epoch) return result;
+    const editor = editorRef.current;
+    const snapshot = editor?.getEvidenceSnapshot();
+    if (!editor || !snapshot) return result;
+    toolEditorFocus.current = { editor, snapshot };
+    toolCloseKind.current = "evidence";
+    toolCloseEpoch.current = ++toolEpoch.current;
+    setToolWindow(null);
+    return result;
+  }, []);
+  const navigateFromReaderWindow: typeof navigateToReaderEvidence = useCallback(async (input) => {
+    if (currentTool.current !== "reader") return "unavailable";
+    const epoch = toolEpoch.current;
+    const result = await navigateToReaderEvidence(input);
+    return closeWindowOnSelectedEvidence("reader", epoch, result);
+  }, [navigateToReaderEvidence, closeWindowOnSelectedEvidence]);
+  const navigateFromSavedWindow: typeof navigateToSavedEvidence = useCallback(async (input) => {
+    if (currentTool.current !== "saved") return "unavailable";
+    const epoch = toolEpoch.current;
+    const result = await navigateToSavedEvidence(input);
+    return closeWindowOnSelectedEvidence("saved", epoch, result);
+  }, [navigateToSavedEvidence, closeWindowOnSelectedEvidence]);
+
   const previewReviewSuggestion = useCallback(
     async (input: {
       report: SavedReview;
@@ -1982,12 +2071,13 @@ export function WorkspaceView({
       replacement: string;
       signal: AbortSignal;
     }): Promise<{ status: "opened" } | { status: "refused"; code: SuggestionRefusal }> => {
-      if (input.signal.aborted) return { status: "refused", code: "citation-unavailable" };
+      if (input.signal.aborted || currentTool.current !== "saved") return { status: "refused", code: "citation-unavailable" };
+      const windowEpoch = toolEpoch.current;
       if (suggestionBusy.current) return { status: "refused", code: "target-pending" };
       const epoch = reviewApplyEpoch.current + 1;
       reviewApplyEpoch.current = epoch;
       const prepared = await resolveSuggestionPreview({ ...input, epoch });
-      if (input.signal.aborted) return { status: "refused", code: "citation-unavailable" };
+      if (input.signal.aborted || currentTool.current !== "saved" || toolEpoch.current !== windowEpoch) return { status: "refused", code: "citation-unavailable" };
       if (epoch !== reviewApplyEpoch.current) return { status: "refused", code: "stale-source" };
       if (prepared.status === "refused") return prepared;
       const prior = settlementLedger.current.get(prepared.dialog.preview.useKey);
@@ -2009,10 +2099,16 @@ export function WorkspaceView({
     suggestionGeneration.current += 1;
     pendingSuggestionReceipt.current = null;
     suggestionBusy.current = false;
+    const editor = editorRef.current;
+    const snapshot = editor?.getEvidenceSnapshot();
+    const caret = suggestionDialog ? suggestionDialog.preview.edit.from + suggestionDialog.replacement.length : null;
+    suggestionEditorFocus.current = suggestionPhase === "receipt" && currentTool.current === "saved" && editor && snapshot &&
+      suggestionDialog && snapshot.chapterId === suggestionDialog.chapterId && snapshot.body === suggestionDialog.preview.resultingBody &&
+      snapshot.selection.anchor === caret && snapshot.selection.head === caret ? { editor, snapshot, epoch: toolEpoch.current } : null;
     setSuggestionDialog(null);
     setSuggestionPhase("preview");
     setSuggestionMessage("");
-  }, [suggestionPhase]);
+  }, [suggestionPhase, suggestionDialog]);
 
   const applySuggestion = useCallback(async () => {
     const dialog = suggestionDialog;
@@ -2414,6 +2510,17 @@ export function WorkspaceView({
               <Bot size={16} />
             </Button>
             <Button
+              ref={bookToolsLauncher}
+              variant="ghost"
+              size="icon"
+              onClick={() => setMoreOpen(true)}
+              aria-label="Book tools"
+              title="Book tools"
+              data-testid="open-book-tools"
+            >
+              <MoreHorizontal size={16} />
+            </Button>
+            <Button
               variant="secondary"
               size="sm"
               onClick={() => openModelPicker("book")}
@@ -2548,13 +2655,6 @@ export function WorkspaceView({
         ) : null}
 
         <section className="thin-scroll min-w-0 flex-1 overflow-y-auto">
-          <ReaderReviewHost bookId={bookId} onNavigate={navigateToReaderEvidence} />
-          <SavedReviewsPanel bookId={bookId} libraryKey={libraryRoot} api={window.studio.reviewRecords} onNavigate={navigateToSavedEvidence} onPreviewSuggestion={previewReviewSuggestion} />
-          {detail?.book.id === bookId && <PlanningPanel bookId={bookId} bookTitle={detail.book.title}
-            api={window.studio.planning} navigation={navigation}
-            sourceGeneration={JSON.stringify([detail.chapters.map((chapter) => [chapter.id, chapter.path, chapter.version, chapter.hash]), detail.chapterReadIssues, externalChange])}
-            manuscriptState={status.kind === "saved" ? "clean" : status.kind === "saving" ? "pending" : status.kind === "error" ? "failed" : status.kind} />}
-          <ContinuationCheckinPanel bookId={bookId} />
           <RecoveryPanel
             entries={recovered}
             chapters={detail?.chapters ?? []}
@@ -2726,6 +2826,34 @@ export function WorkspaceView({
         <MobileTab icon={MoreHorizontal} label="More" testid="mobile-more" onClick={() => setMoreOpen(true)} />
       </nav>
 
+      <WorkspaceToolWindow key={`${identity}:reader`} open={toolWindow === "reader"} title="Reader review"
+        description="Structured feedback on your selected saved chapters." testId="reader-review-window"
+        closeBlocked={readerReviewOpen ? "Close the reader review inside this window before dismissing it." : undefined}
+        onRequestClose={() => closeWorkspaceTool("reader")} onCloseAutoFocus={restoreWorkspaceToolFocus}>
+        <ReaderReviewHost bookId={bookId} onNavigate={navigateFromReaderWindow} onOpenChange={setReaderReviewOpen} />
+      </WorkspaceToolWindow>
+      <WorkspaceToolWindow key={`${identity}:saved`} open={toolWindow === "saved"} title="Saved reviews"
+        description="Inspect retained feedback and local author choices." testId="saved-reviews-window"
+        closeBlocked={suggestionDialog !== null ? "Finish the replacement preview before closing this window." : undefined}
+        onRequestClose={() => closeWorkspaceTool("saved")} onCloseAutoFocus={restoreWorkspaceToolFocus}>
+        <SavedReviewsPanel bookId={bookId} libraryKey={libraryRoot} api={window.studio.reviewRecords} onNavigate={navigateFromSavedWindow}
+          onPreviewSuggestion={previewReviewSuggestion} windowOpen={toolWindow === "saved"}
+          windowClosingForEvidence={toolWindow !== "saved" && toolCloseKind.current === "evidence" && toolEditorFocus.current !== null} />
+      </WorkspaceToolWindow>
+      <WorkspaceToolWindow key={`${identity}:planning`} open={toolWindow === "planning"} title="Planning"
+        description="Saved-word goals, world details and story planning." testId="planning-window"
+        onRequestClose={() => closeWorkspaceTool("planning")} onCloseAutoFocus={restoreWorkspaceToolFocus}>
+        {detail?.book.id === bookId && <PlanningPanel bookId={bookId} bookTitle={detail.book.title}
+          api={window.studio.planning} navigation={navigation}
+          sourceGeneration={JSON.stringify([detail.chapters.map((chapter) => [chapter.id, chapter.path, chapter.version, chapter.hash]), detail.chapterReadIssues, externalChange])}
+          manuscriptState={status.kind === "saved" ? "clean" : status.kind === "saving" ? "pending" : status.kind === "error" ? "failed" : status.kind} />}
+      </WorkspaceToolWindow>
+      <WorkspaceToolWindow key={`${identity}:continuation`} open={toolWindow === "continuation"} title="Continuation check-in"
+        description="Read the checked counts from a saved continuation campaign." testId="continuation-window"
+        onRequestClose={() => closeWorkspaceTool("continuation")} onCloseAutoFocus={restoreWorkspaceToolFocus}>
+        <ContinuationCheckinPanel bookId={bookId} />
+      </WorkspaceToolWindow>
+
       {detail ? (
         <TaskPreviewDialog
           open={previewOpen}
@@ -2855,6 +2983,7 @@ export function WorkspaceView({
           ].join(" ")}
           ref={observeMoreActionList}
           onFocus={(event) => revealMoreAction(event.currentTarget)}
+          onCloseAutoFocus={openChosenWorkspaceTool}
         >
           {/* These buttons fill the scroll viewport, so keep their focus outlines inside the buttons. */}
           <div className="grid grid-cols-1 gap-1 [&>button]:h-auto [&>button]:min-h-[var(--touch-target)] [&>button]:py-[var(--space-1)] [&>button]:text-left [&>button]:whitespace-normal [&>button]:wrap-anywhere [&>button:focus-visible]:-outline-offset-4">
@@ -2881,6 +3010,18 @@ export function WorkspaceView({
             >
               <Bot size={16} />
               Agent
+            </Button>
+            <Button variant="ghost" className="justify-start" data-testid="more-reader-review" onClick={() => chooseWorkspaceTool("reader")}>
+              <FileSearch size={16} /> Reader review
+            </Button>
+            <Button variant="ghost" className="justify-start" data-testid="more-saved-reviews" onClick={() => chooseWorkspaceTool("saved")}>
+              <BookOpen size={16} /> Saved reviews
+            </Button>
+            <Button variant="ghost" className="justify-start" data-testid="more-planning" onClick={() => chooseWorkspaceTool("planning")}>
+              <List size={16} /> Planning
+            </Button>
+            <Button variant="ghost" className="justify-start" data-testid="more-continuation" onClick={() => chooseWorkspaceTool("continuation")}>
+              <History size={16} /> Continuation check-in
             </Button>
             {historyClient && selected ? (
               <Button
@@ -3101,6 +3242,16 @@ export function WorkspaceView({
         <DialogContent
           title="Preview suggested replacement"
           description="One exact replacement for one verified quotation. Nothing changes until you choose Apply replacement."
+          onCloseAutoFocus={(event) => {
+            const target = suggestionEditorFocus.current;
+            suggestionEditorFocus.current = null;
+            if (!target || currentTool.current !== "saved" || target.epoch !== toolEpoch.current) return;
+            event.preventDefault();
+            toolEditorFocus.current = target;
+            toolCloseKind.current = "receipt";
+            toolCloseEpoch.current = ++toolEpoch.current;
+            setToolWindow(null);
+          }
           onEscapeKeyDown={(event) => {
             if (suggestionPhase === "applying" || suggestionPhase === "saving") event.preventDefault();
           }}

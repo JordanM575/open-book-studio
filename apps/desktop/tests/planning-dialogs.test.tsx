@@ -115,11 +115,36 @@ async function realPlanningWorkspace() {
   const navigation = new PlanningNavigation();
   const mounted = testing.render(<WorkspaceView bookId={book.id} libraryRoot={root} planningNavigation={navigation}
     theme={{ choice: "light", set: () => {}, cycle: () => {} }} onBack={back} onNotice={notice} onSchemaRefusal={() => {}} />);
+  testing.fireEvent.click(await page().findByRole("button", { name: "Book tools" }));
+  const tools = await page().findByRole("dialog", { name: "More" });
+  testing.fireEvent.click(testing.within(tools).getByRole("button", { name: "Planning" }));
+  await page().findByRole("dialog", { name: "Planning" });
   await page().findByText("Saved: 3 words · no saved goal");
   return { root, library, book, api, back, notice, navigation, mounted, changed: () => changed?.() };
 }
 
 describe("mounted Workspace through real checked filesystem and registered IPC", () => {
+  test("the dedicated Planning window retains dirty-draft protection and returns focus through nested close", async () => {
+    const { api, book } = await realPlanningWorkspace();
+    const planningWindow = page().getByRole("dialog", { name: "Planning" });
+    const goal = testing.within(planningWindow).getByRole("button", { name: "Set saved-word goal" });
+    goal.focus();
+    testing.fireEvent.click(goal);
+    await ready();
+    change("Total saved-word target", "00100");
+    click("Close editor");
+    testing.fireEvent.click(testing.within(page().getByRole("group", { name: "Confirm draft discard" })).getByRole("button", { name: "Keep editing" }));
+    expect(input("Total saved-word target").value).toBe("00100");
+    click("Close editor");
+    click("Discard draft and close");
+    await testing.waitFor(() => expect(document.activeElement === goal).toBe(true));
+    expect(page().getByRole("dialog", { name: "Planning" }) === planningWindow).toBe(true);
+    expect((await planningValue(api.readGoal(book.id))).data?.targetWords ?? null).toBeNull();
+    testing.fireEvent.click(testing.within(planningWindow).getByRole("button", { name: "Close", exact: true }));
+    await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Planning" })).toBeNull());
+    await testing.waitFor(() => expect(document.activeElement === page().getByRole("button", { name: "Book tools" })).toBe(true));
+  });
+
   test("unknown save failure holds the exact draft and close guard until explicit discard and fresh reopen", async () => {
     const { api, book, back } = await realPlanningWorkspace();
     const save = api.saveGoal;

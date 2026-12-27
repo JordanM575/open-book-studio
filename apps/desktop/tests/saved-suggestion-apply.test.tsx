@@ -39,8 +39,15 @@ function renderWorkspace(bookId: string) {
     onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
   return errors;
 }
+async function openSavedWindow() {
+  testing.fireEvent.click(await page().findByRole("button", { name: "Book tools" }));
+  const more = await page().findByRole("dialog", { name: "More" });
+  testing.fireEvent.click(testing.within(more).getByRole("button", { name: "Saved reviews" }));
+  return page().findByRole("dialog", { name: "Saved reviews" });
+}
 async function openSavedReview(id: string) {
-  const opener = await page().findByRole("button", { name: "Saved reviews" });
+  const savedWindow = await openSavedWindow();
+  const opener = await testing.within(savedWindow).findByRole("button", { name: "Saved reviews" });
   testing.fireEvent.click(opener);
   await testing.waitFor(() => { if (opener.getAttribute("aria-expanded") !== "true") throw new Error("not open: " + opener.getAttribute("aria-expanded")); }, { timeout: 3000 });
   testing.fireEvent.click(await page().findByRole("button", { name: `Inspect review ${id}` }));
@@ -94,6 +101,14 @@ describe("mounted suggestion preview and apply", () => {
     const reloaded = value(await f.api.read(f.scope, f.run.runId, f.saved.report.hash));
     expect(reloaded.hash).toBe(f.saved.report.hash);
     expect(reloaded.rawJson).toBe(f.saved.report.rawJson);
+    const receipt = page().getByRole("dialog", { name: "Preview suggested replacement" });
+    testing.fireEvent.click(testing.within(receipt).getByText("Close", { exact: true }));
+    await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Preview suggested replacement" })).toBeNull());
+    await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull());
+    await testing.waitFor(() => expect(document.activeElement === page().getByTestId("manuscript-text")).toBe(true));
+    const manuscript = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+    expect(manuscript.selectionStart).toBe(f.citation.start + f.replacement.length);
+    expect(manuscript.selectionEnd).toBe(f.citation.start + f.replacement.length);
     expect(errors).toEqual([]);
   });
 
@@ -119,13 +134,15 @@ describe("mounted suggestion preview and apply", () => {
     renderWorkspace(f.book.id);
     await openSavedReview(f.run.runId);
     const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+    // Deliberately inject an adversarial edit while the review window is open; this is not a backdrop interaction.
     testing.fireEvent.change(textarea, { target: { value: "Dirty words stay unsaved.\n" } });
     let opens = 0;
     const open = f.studio.books.open.bind(f.studio);
     f.studio.books.open = async (...args) => { opens++; return open(...args); };
     click("Preview suggested replacement for finding-1");
     await page().findByText(/The chapter has unsaved edits or is still settling/);
-    expect(page().queryByRole("dialog")).toBeNull();
+    expect(page().queryByRole("dialog", { name: "Preview suggested replacement" })).toBeNull();
+    expect(page().getByRole("dialog", { name: "Saved reviews" })).toBeTruthy();
     expect(opens).toBe(0);
     expect(textarea.value).toBe("Dirty words stay unsaved.\n");
   });
@@ -142,7 +159,68 @@ describe("mounted suggestion preview and apply", () => {
     };
     click("Preview suggested replacement for finding-1");
     await page().findByText(/The saved review changed. Inspect the report again/);
-    expect(page().queryByRole("dialog")).toBeNull();
+    expect(page().queryByRole("dialog", { name: "Preview suggested replacement" })).toBeNull();
+    expect(page().getByRole("dialog", { name: "Saved reviews" })).toBeTruthy();
+  });
+
+  test("closing the Saved reviews window retires a pending preview before an ordinary chapter switch", async () => {
+    const f = await fixture();
+    await f.library.createChapter(f.book.id, { title: "Second chapter", content: "Second chapter body.\n" });
+    const errors = renderWorkspace(f.book.id);
+    await openSavedReview(f.run.runId);
+    const launcher = page().getByRole("button", { name: "Book tools" });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const originalRead = f.api.read.bind(f.api);
+    const operations: Promise<unknown>[] = [];
+    let delayed = false;
+    required(f.studio.reviewRecords).read = (scope, id, hash) => {
+      const operation = (async () => {
+        delayed = true;
+        await gate;
+        return originalRead(scope, id, hash);
+      })();
+      operations.push(operation);
+      return operation;
+    };
+
+    try {
+      click("Preview suggested replacement for finding-1");
+      await testing.waitFor(() => expect(delayed).toBe(true));
+      const savedWindow = page().getByRole("dialog", { name: "Saved reviews" });
+      const close = testing.within(savedWindow).getByRole("button", { name: "Close", exact: true });
+      expect(close.hasAttribute("disabled")).toBe(false);
+      testing.fireEvent.click(close);
+      await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull());
+      await testing.waitFor(() => expect(document.activeElement === launcher).toBe(true));
+
+      const rows = page().getAllByTestId("chapter-row");
+      expect(rows.length).toBe(2);
+      required(rows[1]).focus();
+      testing.fireEvent.click(required(rows[1]));
+      await testing.waitFor(() => {
+        const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+        expect(textarea.value).toContain("Second chapter body");
+      });
+      const focusedAfterSwitch = document.activeElement;
+      await testing.act(async () => { release(); await Promise.allSettled(operations); });
+      expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull();
+      expect(page().queryByRole("dialog", { name: "Preview suggested replacement" })).toBeNull();
+      expect(document.activeElement === focusedAfterSwitch).toBe(true);
+      expect((page().getByTestId("manuscript-text") as HTMLTextAreaElement).value).toContain("Second chapter body");
+
+      const reopened = await openSavedWindow();
+      expect(testing.within(reopened).getByText(/A pending review read was retired/)).toBeTruthy();
+      expect(page().queryByRole("dialog", { name: "Preview suggested replacement" })).toBeNull();
+      const after = await f.studio.books.open(f.book.id);
+      if (!after.ok) throw new Error(JSON.stringify(after.error));
+      expect(required(after.data.chapters.find((chapter) => chapter.id === f.chapter.id)).hash).toBe(f.chapter.hash);
+      expect(value(await originalRead(f.scope, f.run.runId, f.saved.report.hash)).rawJson).toBe(f.saved.report.rawJson);
+      expect(errors).toEqual([]);
+    } finally {
+      release();
+      await testing.act(async () => { await Promise.allSettled(operations); });
+    }
   });
 
   test("a preview that resolves after a chapter switch opens no stale dialog", async () => {
@@ -166,6 +244,7 @@ describe("mounted suggestion preview and apply", () => {
     await testing.waitFor(() => { if (!delayed) throw new Error("preview did not start its report read"); });
     expect((page().getByRole("button", { name: "Refresh saved reviews" }) as HTMLButtonElement).disabled).toBe(true);
 
+    // Deliberately inject an adversarial chapter switch while the review window is open.
     testing.fireEvent.click(rows[1]!);
     await testing.waitFor(() => {
       const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
@@ -173,7 +252,8 @@ describe("mounted suggestion preview and apply", () => {
     });
     release();
     await page().findByText(/The chapter changed/);
-    expect(page().queryByRole("dialog")).toBeNull();
+    expect(page().queryByRole("dialog", { name: "Preview suggested replacement" })).toBeNull();
+    expect(page().getByRole("dialog", { name: "Saved reviews" })).toBeTruthy();
   });
 
   test("a delayed ordinary save shows saving and keeps the dialog open", async () => {
