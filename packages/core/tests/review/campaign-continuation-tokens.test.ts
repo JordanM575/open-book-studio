@@ -5,9 +5,10 @@ import { requireCampaignPlan, type CampaignPlan } from "../../src/review/campaig
 import { canonicalJson } from "../../src/review/contract";
 import {
   ContinuationTokenError, CONTINUATION_TOKEN_LIMITS, inspectContinuationTokens, resolveContinuationTokens,
+  preflightCampaignPlanTokenCount, preflightCheckpointTokenCount,
   tokenizeCampaignPlan, tokenizeCheckpointValue, type ContinuationPath, type ContinuationToken
 } from "../../src/review/campaign-continuation-tokens";
-import { canonicalJsonText } from "../../src/review/record-json";
+import { canonicalJsonText, encodeCanonicalJson } from "../../src/review/record-json";
 import { campaignInput, planned, withSynthesis } from "./campaign-fixtures";
 
 function atPath(root: unknown, path: ContinuationPath): unknown {
@@ -30,6 +31,24 @@ async function refusal(run: () => Promise<unknown>): Promise<string> {
 }
 
 describe("conditional continuation token grammar", () => {
+  test("reports exact validated canonical token byte counts to the synchronous preflight observer", async () => {
+    const plan = await planned(await campaignInput("Synthetic source 🧪\n"));
+    let seen = 0;
+    let holes = 0;
+    const observe = (token: ContinuationToken, ordinal: number, canonicalBytes: number): void => {
+      expect(ordinal).toBe(seen++);
+      expect(canonicalBytes).toBe(encodeCanonicalJson(token, { maxBytes: CONTINUATION_TOKEN_LIMITS.tokenBytes }).byteLength);
+      if (token.t === "H") holes++;
+    };
+    const planTokens = preflightCampaignPlanTokenCount(plan, observe);
+    expect(seen).toBe(planTokens);
+    expect(holes).toBeGreaterThan(0);
+    seen = 0;
+    const checkpoint = { 'quoted"key': ["\u0001\n🧪", null, true, false, 42, { nested: "\\" }] };
+    const checkpointTokens = preflightCheckpointTokenCount(checkpoint, planTokens, observe);
+    expect(seen).toBe(checkpointTokens);
+  });
+
   test("externalizes all four exact locations, resolves every planner field, and never grants planner provenance", async () => {
     const input = withSynthesis(await campaignInput("SOURCE_SENTINEL 🧪\nSelected synthetic passage.\n"));
     input.request.prompt = "PROMPT_SENTINEL";
