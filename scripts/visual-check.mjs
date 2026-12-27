@@ -452,8 +452,8 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     throw error;
   } finally {
     await context.close();
-    if (refusedOutbound) throw new Error("capture attempted an external connection");
   }
+  if (refusedOutbound) throw new Error("capture attempted an external connection");
 }
 
 async function captureOnlyMain() {
