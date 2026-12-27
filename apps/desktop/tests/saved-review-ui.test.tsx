@@ -200,14 +200,14 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
 
     const readerOpener = page().getByRole("button", { name: "Open reader review" });
     testing.fireEvent.click(readerOpener);
-    const close = await page().findByRole("button", { name: "Close review" });
+    await page().findByRole("heading", { name: "Structured reader review" });
     expect(launcher.getAttribute("aria-disabled")).toBe("true");
     expect(page().getByText("Close the reader review before hiding these tools.")).toBeTruthy();
     launcher.focus();
     testing.fireEvent.click(launcher);
     expect(tools.hidden).toBe(false);
     expect(launcher.getAttribute("aria-expanded")).toBe("true");
-    testing.fireEvent.click(close);
+    testing.fireEvent.click(page().getByRole("button", { name: "Close review" }));
     await testing.waitFor(() => expect(document.activeElement === page().getByRole("button", { name: "Open reader review" })).toBe(true));
     expect(launcher.getAttribute("aria-disabled")).toBeNull();
     expect(supportCalls).toBe(1);
