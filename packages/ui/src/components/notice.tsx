@@ -77,7 +77,7 @@ export function Notice({
                 onClick={action.onClick}
                 className={
                   index === 0
-                    ? "rounded-[var(--corner-md)] bg-primary px-2.5 py-1 text-[13px] font-medium text-primary-foreground shadow-[var(--elevation-1)] hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    ? "rounded-[var(--corner-md)] bg-primary px-2.5 py-1 text-[13px] font-medium text-primary-foreground shadow-[var(--elevation-1)] hover:brightness-100 not-dark:hover:bg-[color-mix(in_srgb,var(--primary)_92%,var(--neutral-1000))] dark:hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     : "rounded-[var(--corner-md)] bg-secondary px-2.5 py-1 text-[13px] font-medium text-secondary-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 }
               >

@@ -77,50 +77,54 @@ export function DialogContent({
   return (
     <DialogPortal>
       <DialogOverlay />
-      <DialogPrimitive.Content
-        data-slot="dialog-content"
-        className={cn(
-          "glass-dialog fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-48px)] w-[512px] max-w-[calc(100vw-48px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-[var(--corner-2xl)] p-[var(--space-6)]",
-          className
-        )}
-        {...props}
-        onOpenAutoFocus={(event) => {
-          // A fallback for an opener the probe could not see; an autoFocus field may already hold focus.
-          if (opener.current === null || opener.current === document.body) opener.current = document.activeElement;
-          onOpenAutoFocus?.(event);
-        }}
-        onCloseAutoFocus={(event) => {
-          onCloseAutoFocus?.(event);
-          if (event.defaultPrevented) return;
-          const target = opener.current;
-          const closing = event.currentTarget;
-          // Radix returns focus to a DialogTrigger itself. Only when there is none does focus fall to
-          // the page, and only then does it go back to the opener. A closing dialog can still be the
-          // active element when this callback runs, so treat its own subtree as no landing.
-          window.setTimeout(() => {
-            const landed = document.activeElement;
-            const insideClosing = closing instanceof Node && landed !== null && closing.contains(landed);
-            if (landed !== null && landed !== document.body && landed.isConnected && !insideClosing) return;
-            if (target instanceof HTMLElement && target.isConnected && target !== document.body) target.focus();
-          }, 0);
-        }}
-      >
-        <OpenerProbe onOpener={rememberOpener} />
-        <div className="flex items-start justify-between gap-4">
-          <DialogHeader>
-            <DialogTitle>{title}</DialogTitle>
-            {description ? <DialogDescription>{description}</DialogDescription> : null}
-          </DialogHeader>
-          <DialogPrimitive.Close
-            className="rounded-full p-1.5 text-muted-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent hover:text-foreground"
-            aria-label="Close"
-          >
-            <X size={16} />
-          </DialogPrimitive.Close>
-        </div>
-        <div className="thin-scroll mt-5 min-h-0 flex-1 overflow-y-auto">{children}</div>
-        {footer ? <div className="mt-4 shrink-0 border-t border-border pt-4">{footer}</div> : null}
-      </DialogPrimitive.Content>
+      {/* The portal is outside #root, so it needs its own safe-area rectangle. The frame
+          leaves outside presses to the scrim, while the content retains Radix focus ownership. */}
+      <div data-slot="dialog-safe-frame" className="dialog-safe-frame pointer-events-none fixed z-50 flex items-center justify-center">
+        <DialogPrimitive.Content
+          data-slot="dialog-content"
+          className={cn(
+            "glass-dialog pointer-events-auto relative flex min-h-0 min-w-0 max-h-full w-[512px] max-w-full flex-col overflow-hidden rounded-[var(--corner-2xl)] p-[var(--space-6)]",
+            className
+          )}
+          {...props}
+          onOpenAutoFocus={(event) => {
+            // A fallback for an opener the probe could not see; an autoFocus field may already hold focus.
+            if (opener.current === null || opener.current === document.body) opener.current = document.activeElement;
+            onOpenAutoFocus?.(event);
+          }}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            if (event.defaultPrevented) return;
+            const target = opener.current;
+            const closing = event.currentTarget;
+            // Radix returns focus to a DialogTrigger itself. Only when there is none does focus fall to
+            // the page, and only then does it go back to the opener. A closing dialog can still be the
+            // active element when this callback runs, so treat its own subtree as no landing.
+            window.setTimeout(() => {
+              const landed = document.activeElement;
+              const insideClosing = closing instanceof Node && landed !== null && closing.contains(landed);
+              if (landed !== null && landed !== document.body && landed.isConnected && !insideClosing) return;
+              if (target instanceof HTMLElement && target.isConnected && target !== document.body) target.focus();
+            }, 0);
+          }}
+        >
+          <OpenerProbe onOpener={rememberOpener} />
+          <div className="flex items-start justify-between gap-4">
+            <DialogHeader>
+              <DialogTitle>{title}</DialogTitle>
+              {description ? <DialogDescription>{description}</DialogDescription> : null}
+            </DialogHeader>
+            <DialogPrimitive.Close
+              className="rounded-full p-1.5 text-muted-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent hover:text-foreground"
+              aria-label="Close"
+            >
+              <X size={16} />
+            </DialogPrimitive.Close>
+          </div>
+          <div className="thin-scroll mt-5 min-h-0 flex-1 overflow-y-auto">{children}</div>
+          {footer ? <div className="mt-4 shrink-0 border-t border-border pt-4">{footer}</div> : null}
+        </DialogPrimitive.Content>
+      </div>
     </DialogPortal>
   );
 }
