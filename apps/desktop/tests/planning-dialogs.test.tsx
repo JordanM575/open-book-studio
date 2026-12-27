@@ -115,6 +115,7 @@ async function realPlanningWorkspace() {
   const navigation = new PlanningNavigation();
   const mounted = testing.render(<WorkspaceView bookId={book.id} libraryRoot={root} planningNavigation={navigation}
     theme={{ choice: "light", set: () => {}, cycle: () => {} }} onBack={back} onNotice={notice} onSchemaRefusal={() => {}} />);
+  testing.fireEvent.click(await page().findByRole("button", { name: "Planning & review" }));
   await page().findByText("Saved: 3 words · no saved goal");
   return { root, library, book, api, back, notice, navigation, mounted, changed: () => changed?.() };
 }

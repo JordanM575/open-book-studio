@@ -280,6 +280,9 @@ async function runJourney(page, application, libraryRoot, candidate, record) {
   assert.equal(initial.catalogues + initial.preparations + initial.starts + initial.readerCredentialReads + initial.completionPosts, 0);
 
   record.phase = "open reader with keyboard focus";
+  const tools = exactButton("Planning & review");
+  await activate(tools);
+  assert.equal(await tools.getAttribute("aria-expanded"), "true");
   const opener = exactButton("Open reader review");
   const closeReview = async () => {
     await activate(exactButton("Close review"));
@@ -288,6 +291,7 @@ async function runJourney(page, application, libraryRoot, candidate, record) {
   };
   await activate(opener);
   await page.waitForFunction(() => document.activeElement?.hasAttribute("data-reader-review-heading"));
+  assert.equal(await tools.getAttribute("aria-disabled"), "true");
   if (record.scenario === sample.scenario) {
     record.phase = "mounted reader theme and independent accessibility preferences";
     record.appearance = await verifyAppearance(page);

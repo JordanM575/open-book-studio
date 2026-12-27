@@ -288,9 +288,57 @@ async function masks(page) {
   return masked;
 }
 
-async function capture(page, name) {
+// On the initial synthetic workspace shot, inspect the actual prose, not the editor's empty bounding box.
+async function assertFirstManuscriptLine(page, size, variant) {
+  const result = await page.evaluate(() => {
+    const manuscript = document.querySelector('[data-testid="manuscript-text"]');
+    const line = manuscript?.querySelector(".cm-line");
+    const scrollport = manuscript?.closest("main > section.thin-scroll");
+    const scrollTop = scrollport?.scrollTop ?? null;
+    const windowY = window.scrollY;
+    const evidence = (ok, reason, fragments = 0) => ({ ok, reason, fragments, scrollTop, windowY });
+    if (!line || !scrollport || line.textContent !== "Visual check prose.") {
+      return evidence(false, "seeded first line or scrollport missing");
+    }
+    const box = scrollport.getBoundingClientRect();
+    const left = Math.max(0, box.left + scrollport.clientLeft);
+    const top = Math.max(0, box.top + scrollport.clientTop);
+    const right = Math.min(window.innerWidth, box.left + scrollport.clientLeft + scrollport.clientWidth);
+    const bottom = Math.min(window.innerHeight, box.top + scrollport.clientTop + scrollport.clientHeight);
+    if (right <= left || bottom <= top) return evidence(false, "scrollport is not visible");
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    const rects = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.length) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const fragments = [...range.getClientRects()];
+      if (!fragments.length) return evidence(false, "first line text has no layout fragments");
+      rects.push(...fragments);
+    }
+    if (!rects.length) return evidence(false, "first line text has no layout fragments");
+    for (const rect of rects) {
+      if (!(rect.width > 0 && rect.height > 0 && rect.left >= left && rect.top >= top &&
+          rect.right <= right && rect.bottom <= bottom)) {
+        return evidence(false, "first line text is clipped", rects.length);
+      }
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!hit || !line.contains(hit) || !manuscript.contains(hit)) {
+        return evidence(false, "first line text is obstructed", rects.length);
+      }
+    }
+    return evidence(true, "first line text visible", rects.length);
+  });
+  const location = `${variant.name} ${size.width}x${size.height}, scrollTop=${result.scrollTop}, windowY=${result.windowY}`;
+  console.log(`[visual] initial workspace ${location}, fragments=${result.fragments}: ${result.reason}`);
+  if (!result.ok) throw new Error(`initial workspace first-line gate failed at ${location}: ${result.reason}`);
+}
+
+async function capture(page, name, beforeCapture) {
   await page.waitForTimeout(500);
-  return page.screenshot({ animations: "disabled", caret: "hide", mask: await masks(page) });
+  const mask = await masks(page);
+  if (beforeCapture) await beforeCapture();
+  return page.screenshot({ animations: "disabled", caret: "hide", mask });
 }
 
 async function walkSize(browser, port, size, variant, shots, runDir, captureOnly = false) {
@@ -317,7 +365,7 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     const page = await context.newPage();
     captureState = captureOnly ? null : await capturePage(page);
     const shot = async (view) => {
-      const png = await capture(page, view);
+      const png = await capture(page, view, captureOnly && view === "workspace" ? () => assertFirstManuscriptLine(page, size, variant) : undefined);
       shots.push({ view, png, ...(captureOnly ? { geometry: await captureGeometry(page) } : {}) });
     };
     if (variant.transparency) {

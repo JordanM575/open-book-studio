@@ -243,14 +243,14 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         setMessage(result === "stale"
           ? "The passage is stale or the editor is not ready · Its historical quotation remains here; no replacement passage was selected. Inspect the review again after saving or finishing edits to retry."
           : "The passage is unavailable · Its historical quotation remains here; no replacement passage was selected. Inspect the review again to recheck.");
-        status.current?.focus();
+        if (!status.current?.closest("[hidden]")) status.current?.focus();
         return;
       }
       setMessage("Exact passage selected · This one quotation was rechecked and selected. Other quotations in this report remain historical.");
     } catch {
       if (alive.current && navigationController.current === controller && !controller.signal.aborted) {
         setMessage("The passage could not be opened · Its historical quotation remains here. Try again after checking the source.");
-        status.current?.focus();
+        if (!status.current?.closest("[hidden]")) status.current?.focus();
       }
     } finally {
       if (navigationController.current === controller) {
@@ -275,12 +275,12 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         setMessage("Preview opened · Review the exact before and after text before applying. Nothing is replaced until you choose Apply replacement.");
       } else {
         setMessage(suggestionRefusalMessage(result.code));
-        status.current?.focus();
+        if (!status.current?.closest("[hidden]")) status.current?.focus();
       }
     } catch {
       if (alive.current && previewController.current === controller && !controller.signal.aborted) {
         setMessage(suggestionRefusalMessage(undefined));
-        status.current?.focus();
+        if (!status.current?.closest("[hidden]")) status.current?.focus();
       }
     } finally {
       if (previewController.current === controller) {

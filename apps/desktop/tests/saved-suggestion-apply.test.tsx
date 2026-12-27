@@ -40,6 +40,7 @@ function renderWorkspace(bookId: string) {
   return errors;
 }
 async function openSavedReview(id: string) {
+  testing.fireEvent.click(await page().findByRole("button", { name: "Planning & review" }));
   const opener = await page().findByRole("button", { name: "Saved reviews" });
   testing.fireEvent.click(opener);
   await testing.waitFor(() => { if (opener.getAttribute("aria-expanded") !== "true") throw new Error("not open: " + opener.getAttribute("aria-expanded")); }, { timeout: 3000 });
@@ -96,6 +97,80 @@ describe("mounted suggestion preview and apply", () => {
     expect(reloaded.rawJson).toBe(f.saved.report.rawJson);
     expect(errors).toEqual([]);
   });
+
+  for (const changedReport of [false, true]) {
+    test(changedReport ? "a refused pending suggestion does not reopen hidden tools" : "an explicit checked suggestion reopens hidden tools and returns focus after cancel", async () => {
+      const f = await fixture();
+      const errors = renderWorkspace(f.book.id);
+      await openSavedReview(f.run.runId);
+      const launcher = page().getByRole("button", { name: "Planning & review" });
+      const tools = required(document.getElementById(required(launcher.getAttribute("aria-controls"))));
+      const preview = page().getByRole("button", { name: "Preview suggested replacement for finding-1" }) as HTMLButtonElement;
+      const refresh = page().getByRole("button", { name: "Refresh saved reviews" }) as HTMLButtonElement;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const originalRead = f.api.read.bind(f.api);
+      const originalOpen = f.studio.books.open.bind(f.studio);
+      const operations: Promise<unknown>[] = [];
+      let readStarted = false;
+      required(f.studio.reviewRecords).read = (scope, id, hash) => {
+        const operation = (async () => {
+          readStarted = true;
+          await gate;
+          const result = await originalRead(scope, id, hash);
+          if (changedReport && result.ok) return { ok: true as const, data: { ...result.data, rawJson: `${result.data.rawJson} ` } };
+          return result;
+        })();
+        operations.push(operation);
+        return operation;
+      };
+      f.studio.books.open = (...args) => {
+        const operation = originalOpen(...args);
+        operations.push(operation);
+        return operation;
+      };
+      const drain = async () => {
+        for (let index = 0; index < operations.length; index++) await Promise.allSettled([required(operations[index])]);
+      };
+      try {
+        preview.focus();
+        testing.fireEvent.click(preview);
+        await testing.waitFor(() => expect(readStarted).toBe(true));
+        expect(refresh.disabled).toBe(true);
+        launcher.focus();
+        testing.fireEvent.click(launcher);
+        expect(tools.hidden).toBe(true);
+        expect(document.activeElement === launcher).toBe(true);
+        await testing.act(async () => { release(); await drain(); });
+        if (changedReport) {
+          await testing.waitFor(() => expect(refresh.disabled).toBe(false));
+          expect(tools.hidden).toBe(true);
+          expect(document.activeElement === launcher).toBe(true);
+          expect(page().queryByRole("dialog")).toBeNull();
+          testing.fireEvent.click(launcher);
+          await page().findByText(/The saved review changed. Inspect the report again/);
+        } else {
+          const dialog = await page().findByRole("dialog", { name: /Preview suggested replacement/ });
+          expect(tools.hidden).toBe(false);
+          expect(launcher.getAttribute("aria-expanded")).toBe("true");
+          expect(testing.within(dialog).getByText(f.citation.quote)).toBeTruthy();
+          expect(testing.within(dialog).getByText(f.replacement)).toBeTruthy();
+          testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Cancel" }));
+          await testing.waitFor(() => expect(page().queryByRole("dialog", { name: /Preview suggested replacement/ })).toBeNull());
+          await testing.waitFor(() => expect(document.activeElement === launcher).toBe(true));
+          expect(page().getByRole("button", { name: "Preview suggested replacement for finding-1" }) === preview).toBe(true);
+        }
+        const book = await originalOpen(f.book.id);
+        if (!book.ok) throw new Error(JSON.stringify(book.error));
+        expect(required(book.data.chapters.find((chapter) => chapter.id === f.chapter.id)).hash).toBe(f.chapter.hash);
+        expect(value(await originalRead(f.scope, f.run.runId, f.saved.report.hash)).rawJson).toBe(f.saved.report.rawJson);
+        expect(errors).toEqual([]);
+      } finally {
+        release();
+        await testing.act(drain);
+      }
+    });
+  }
 
   test("an empty replacement deletes the exact quotation and saves", async () => {
     const f = await fixture("");

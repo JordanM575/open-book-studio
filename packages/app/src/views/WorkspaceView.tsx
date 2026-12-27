@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, type LucideIcon } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { BookOpen, Bot, ChevronDown, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, type LucideIcon } from "lucide-react";
 import type {
   BookDetail,
   Chapter,
@@ -359,6 +359,15 @@ export function WorkspaceView({
   const chatWasOpen = useRef(chatOpen);
   const [agentOpen, setAgentOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
+  const planningReviewId = useId();
+  const [planningReviewOpen, setPlanningReviewOpen] = useState(false);
+  const [readerReviewOpen, setReaderReviewOpen] = useState(false);
+  const planningReviewVisible = planningReviewOpen || readerReviewOpen;
+  const onReaderReviewOpenChange = useCallback((open: boolean) => {
+    setReaderReviewOpen(open);
+    // Closing a review returns focus to its opener, which must remain visible.
+    setPlanningReviewOpen(true);
+  }, []);
   const railOverlay = useRef<HTMLDivElement>(null);
   const railLauncher = useRef<HTMLElement | null>(null);
   const railRestoreAfterDelete = useRef(false);
@@ -441,6 +450,8 @@ export function WorkspaceView({
   // A navigation supersedes another read, but does not replace the report that owns its pages.
   const reportLifetime = useRef(0);
   const identity = JSON.stringify([libraryRoot, bookId]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new book/library visit starts with quiet tools; an open reader session must remain reachable.
+  useLayoutEffect(() => { setPlanningReviewOpen(false); }, [identity]);
   const renderedIdentity = useRef(identity);
   // Invalidate even before effect cleanup, including an A → B → A prop transition.
   if (renderedIdentity.current !== identity) {
@@ -1996,6 +2007,8 @@ export function WorkspaceView({
       }
       suggestionGeneration.current += 1;
       pendingSuggestionReceipt.current = null;
+      // The author explicitly requested this checked preview; keep its opener reachable.
+      setPlanningReviewOpen(true);
       setSuggestionDialog(prepared.dialog);
       setSuggestionPhase("preview");
       setSuggestionMessage("");
@@ -2548,13 +2561,30 @@ export function WorkspaceView({
         ) : null}
 
         <section className="thin-scroll min-w-0 flex-1 overflow-y-auto">
-          <ReaderReviewHost bookId={bookId} onNavigate={navigateToReaderEvidence} />
-          <SavedReviewsPanel bookId={bookId} libraryKey={libraryRoot} api={window.studio.reviewRecords} onNavigate={navigateToSavedEvidence} onPreviewSuggestion={previewReviewSuggestion} />
-          {detail?.book.id === bookId && <PlanningPanel bookId={bookId} bookTitle={detail.book.title}
-            api={window.studio.planning} navigation={navigation}
-            sourceGeneration={JSON.stringify([detail.chapters.map((chapter) => [chapter.id, chapter.path, chapter.version, chapter.hash]), detail.chapterReadIssues, externalChange])}
-            manuscriptState={status.kind === "saved" ? "clean" : status.kind === "saving" ? "pending" : status.kind === "error" ? "failed" : status.kind} />}
-          <ContinuationCheckinPanel bookId={bookId} />
+          <Button
+            type="button"
+            variant="ghost"
+            className="mb-2 h-auto min-h-11 w-full justify-between px-3 py-2 whitespace-normal text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)]"
+            data-testid="workspace-planning-review"
+            aria-controls={planningReviewId}
+            aria-expanded={planningReviewVisible}
+            aria-disabled={readerReviewOpen || undefined}
+            aria-describedby={readerReviewOpen ? `${planningReviewId}-guard` : undefined}
+            onClick={() => { if (!readerReviewOpen) setPlanningReviewOpen((open) => !open); }}
+          >
+            <span className="min-w-0 wrap-anywhere text-left">Planning &amp; review</span>
+            <ChevronDown size={16} aria-hidden className={planningReviewVisible ? "rotate-180" : undefined} />
+          </Button>
+          {readerReviewOpen && <p id={`${planningReviewId}-guard`} className="mb-2 px-3 text-(length:--text-caption-size) text-muted-foreground">Close the reader review before hiding these tools.</p>}
+          <div id={planningReviewId} hidden={!planningReviewVisible}>
+            <ReaderReviewHost bookId={bookId} onNavigate={navigateToReaderEvidence} onOpenChange={onReaderReviewOpenChange} />
+            <SavedReviewsPanel bookId={bookId} libraryKey={libraryRoot} api={window.studio.reviewRecords} onNavigate={navigateToSavedEvidence} onPreviewSuggestion={previewReviewSuggestion} />
+            {detail?.book.id === bookId && <PlanningPanel bookId={bookId} bookTitle={detail.book.title}
+              api={window.studio.planning} navigation={navigation}
+              sourceGeneration={JSON.stringify([detail.chapters.map((chapter) => [chapter.id, chapter.path, chapter.version, chapter.hash]), detail.chapterReadIssues, externalChange])}
+              manuscriptState={status.kind === "saved" ? "clean" : status.kind === "saving" ? "pending" : status.kind === "error" ? "failed" : status.kind} />}
+            <ContinuationCheckinPanel bookId={bookId} />
+          </div>
           <RecoveryPanel
             entries={recovered}
             chapters={detail?.chapters ?? []}

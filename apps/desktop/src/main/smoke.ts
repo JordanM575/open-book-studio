@@ -837,8 +837,24 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       }
     });
 
+    const setPlanningReviewVisible = async (visible: boolean): Promise<void> => {
+      const found = await evaluate<boolean>(win, `(() => {
+        const button = document.querySelector('[data-testid="workspace-planning-review"]');
+        if (!button || !button.checkVisibility() || button.getAttribute("aria-disabled") === "true") return false;
+        if (button.getAttribute("aria-expanded") !== "${visible}") button.click();
+        return true;
+      })()`);
+      if (!found) throw new Error("the Planning & review disclosure is missing or unavailable");
+      await waitUntil(() => evaluate<boolean>(win, inPage(`(() => {
+        const button = document.querySelector('[data-testid="workspace-planning-review"]');
+        const content = document.getElementById(button?.getAttribute("aria-controls") ?? "");
+        return button?.getAttribute("aria-expanded") === "${visible}" && content?.hidden === ${!visible};
+      })()`)), "the Planning & review disclosure to settle");
+    };
+
     await check("the continuation check-in panel reads nothing until asked", async () => {
-      const panel = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="continuation-checkin-panel"]')`));
+      await setPlanningReviewVisible(true);
+      const panel = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="continuation-checkin-panel"]')?.checkVisibility()`));
       if (!panel) throw new Error("the continuation check-in panel is missing");
       const status = await evaluate<string>(
         win,
@@ -849,6 +865,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
     });
 
     await check("the continuation check-in shows the no-coordinator state plainly", async () => {
+      await setPlanningReviewVisible(true);
       const filled = await evaluate<boolean>(
         win,
         `(() => {
@@ -883,6 +900,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       if (!notice.includes("active coordinator run")) throw new Error(`check-in notice read: ${JSON.stringify(notice)}`);
       const counted = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="continuation-checkin-counts"]')`));
       if (counted) throw new Error("a refused check-in showed counted inputs");
+      await setPlanningReviewVisible(false);
       return "no coordinator run, saved campaign unchanged";
     });
 
@@ -999,10 +1017,11 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
     }));
 
     await check("planning uses the checked preload journey", async () => {
-      return evaluate<string>(win, `(async () => {
+      await setPlanningReviewVisible(true);
+      const result = await evaluate<string>(win, `(async () => {
         const api = window.studio.planning;
         if (!api) throw new Error("Planning API unavailable");
-        if (![...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Set saved-word goal')) throw new Error("Planning controls missing");
+        if (![...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Set saved-word goal' && button.checkVisibility())) throw new Error("Planning controls missing");
         const value = result => { if (!result.ok) throw new Error(result.error.message); return result.data; };
         const book = value(await window.studio.books.list())[0];
         if (!book) throw new Error("Synthetic book missing");
@@ -1026,6 +1045,8 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         if (value(await api.read(book.id)).data.worldbuilding.find(entry => entry.id === record.id)?.notes !== 'Reopened and checked') throw new Error("World edit did not reopen");
         return 'goal set/reopen/clear, complete saved progress, world create/edit/reopen through preload';
       })()`);
+      await setPlanningReviewVisible(false);
+      return result;
     });
 
     await check("the Story Bible opens", async () => {

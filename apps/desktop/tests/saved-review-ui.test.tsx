@@ -134,10 +134,89 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     const errors: unknown[] = [];
     testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
       onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
+    testing.fireEvent.click(await page().findByRole("button", { name: "Planning & review" }));
     await page().findByRole("button", { name: "Saved reviews" });
     await openReview(run.runId);
     expect(page().getByRole("article", { name: `Saved review ${run.runId}` })).toBeTruthy();
     expect(page().getByText(/Structured reader generation is not connected/)).toBeTruthy();
+    expect(errors).toEqual([]);
+  });
+
+  test("Workspace keeps planning and review quiet while preserving the mounted tools and active reader guard", async () => {
+    const { api, scope, run, book, library, studio } = await fixture();
+    value(await api.save(scope, run));
+    await library.createChapter(book.id, { title: "Synthetic writing", content: "Keep these words." });
+    const reader = required(studio.readerReview);
+    let supportCalls = 0;
+    let prepareCalls = 0;
+    let startCalls = 0;
+    let listCalls = 0;
+    const errors: unknown[] = [];
+    const observed: typeof reader = {
+      ...reader,
+      support: async (...args) => { supportCalls++; return reader.support(...args); },
+      prepare: async (...args) => { prepareCalls++; return reader.prepare(...args); },
+      start: async (...args) => { startCalls++; return reader.start(...args); }
+    };
+    const observedRecords: ReviewRecordApi = { ...api, list: async (...args) => { listCalls++; return api.list(...args); } };
+    Object.assign(window, { studio: { ...studio, readerReview: observed, reviewRecords: observedRecords } });
+    testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
+      onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
+    const manuscript = await page().findByTestId("manuscript-text");
+    const launcher = page().getByRole("button", { name: "Planning & review" });
+    const tools = required(document.getElementById(required(launcher.getAttribute("aria-controls"))));
+    expect(launcher.getAttribute("aria-expanded")).toBe("false");
+    expect(tools.hidden).toBe(true);
+    expect(manuscript.closest("[hidden]")).toBeNull();
+    expect(page().queryByRole("button", { name: "Open reader review" })).toBeNull();
+    expect(page().queryByRole("button", { name: "Saved reviews" })).toBeNull();
+    expect(listCalls).toBe(0);
+
+    launcher.focus();
+    testing.fireEvent.click(launcher);
+    expect(document.activeElement === launcher).toBe(true);
+    expect(launcher.getAttribute("aria-expanded")).toBe("true");
+    expect(tools.hidden).toBe(false);
+    const campaign = page().getByRole("textbox", { name: "Campaign identity" }) as HTMLInputElement;
+    testing.fireEvent.change(campaign, { target: { value: "synthetic-campaign" } });
+    await openReview(run.runId);
+    const listsAtHide = listCalls;
+    expect(listsAtHide).toBeGreaterThan(0);
+    launcher.focus();
+    testing.fireEvent.click(launcher);
+    expect(document.activeElement === launcher).toBe(true);
+    expect(tools.hidden).toBe(true);
+    expect(page().queryByRole("textbox", { name: "Campaign identity" })).toBeNull();
+    expect(page().getByTestId("manuscript-text") === manuscript).toBe(true);
+    testing.fireEvent.click(launcher);
+    expect(page().getByRole("textbox", { name: "Campaign identity" }) === campaign).toBe(true);
+    expect(campaign.value).toBe("synthetic-campaign");
+    expect(listCalls).toBe(listsAtHide);
+    expect(page().getByRole("article", { name: `Saved review ${run.runId}` })).toBeTruthy();
+    expect(page().getByText(/Enter a campaign identity to inspect/)).toBeTruthy();
+    expect(supportCalls).toBe(0);
+    expect(prepareCalls).toBe(0);
+    expect(startCalls).toBe(0);
+
+    const readerOpener = page().getByRole("button", { name: "Open reader review" });
+    testing.fireEvent.click(readerOpener);
+    const close = await page().findByRole("button", { name: "Close review" });
+    expect(launcher.getAttribute("aria-disabled")).toBe("true");
+    expect(page().getByText("Close the reader review before hiding these tools.")).toBeTruthy();
+    launcher.focus();
+    testing.fireEvent.click(launcher);
+    expect(tools.hidden).toBe(false);
+    expect(launcher.getAttribute("aria-expanded")).toBe("true");
+    testing.fireEvent.click(close);
+    await testing.waitFor(() => expect(document.activeElement === page().getByRole("button", { name: "Open reader review" })).toBe(true));
+    expect(launcher.getAttribute("aria-disabled")).toBeNull();
+    expect(supportCalls).toBe(1);
+    expect(prepareCalls).toBe(0);
+    expect(startCalls).toBe(0);
+    launcher.focus();
+    testing.fireEvent.click(launcher);
+    expect(tools.hidden).toBe(true);
+    expect(document.activeElement === launcher).toBe(true);
     expect(errors).toEqual([]);
   });
 
@@ -185,6 +264,122 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     expect(calls).toBe(1);
   });
 
+  test("pending and failed reader checks can always close without leaving the tools guard locked", async () => {
+    const { book, library, studio } = await fixture();
+    await library.createChapter(book.id, { title: "Synthetic writing", content: "Keep these words." });
+    const reader = required(studio.readerReview);
+    const pending = deferred<Awaited<ReturnType<typeof reader.support>>>();
+    const supported = { ok: true as const, data: { supported: true, reason: null } };
+    let supportCalls = 0;
+    let prepareCalls = 0;
+    let startCalls = 0;
+    let rejectBookRead = false;
+    let rejectedBookReads = 0;
+    let bookReads = 0;
+    const originalOpen = studio.books.open.bind(studio.books);
+    const observed: typeof reader = {
+      ...reader,
+      support: async () => {
+        supportCalls++;
+        if (supportCalls === 1) return pending.promise;
+        if (supportCalls === 2) throw new Error("Synthetic support refusal");
+        return supported;
+      },
+      prepare: async (...args) => { prepareCalls++; return reader.prepare(...args); },
+      start: async (...args) => { startCalls++; return reader.start(...args); }
+    };
+    studio.books.open = async (...args) => {
+      bookReads++;
+      if (rejectBookRead) {
+        rejectBookRead = false;
+        rejectedBookReads++;
+        throw new Error("Synthetic saved chapter read refusal");
+      }
+      return originalOpen(...args);
+    };
+    Object.assign(window, { studio: { ...studio, readerReview: observed } });
+    testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
+      onBack={() => {}} onNotice={() => {}} onSchemaRefusal={() => {}} />);
+    await page().findByTestId("manuscript-text");
+    const launcher = page().getByRole("button", { name: "Planning & review" });
+    const tools = required(document.getElementById(required(launcher.getAttribute("aria-controls"))));
+    const open = () => click("Open reader review");
+    const close = async () => {
+      testing.fireEvent.click(await page().findByRole("button", { name: "Close review" }));
+      await testing.waitFor(() => expect(document.activeElement === page().getByRole("button", { name: "Open reader review" })).toBe(true));
+      expect(launcher.getAttribute("aria-disabled")).toBeNull();
+      expect(tools.hidden).toBe(false);
+    };
+    try {
+      testing.fireEvent.click(launcher);
+      open();
+      await page().findByText("Reading the saved chapter list…");
+      expect(launcher.getAttribute("aria-disabled")).toBe("true");
+      expect(supportCalls).toBe(1);
+      const readsBeforePendingClose = bookReads;
+      await close();
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      expect(tools.hidden).toBe(true);
+      await testing.act(async () => { pending.resolve(supported); await pending.promise; });
+      expect(document.activeElement === launcher).toBe(true);
+      expect(tools.hidden).toBe(true);
+      expect(bookReads).toBe(readsBeforePendingClose);
+
+      testing.fireEvent.click(launcher);
+      open();
+      await page().findByText(/The saved chapters could not be read/);
+      expect(supportCalls).toBe(2);
+      expect(launcher.getAttribute("aria-disabled")).toBe("true");
+      await close();
+
+      rejectBookRead = true;
+      open();
+      await page().findByText(/The saved chapters could not be read/);
+      expect(supportCalls).toBe(3);
+      expect(rejectedBookReads).toBe(1);
+      expect(launcher.getAttribute("aria-disabled")).toBe("true");
+      await close();
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      expect(tools.hidden).toBe(true);
+      expect(document.activeElement === launcher).toBe(true);
+      expect(prepareCalls).toBe(0);
+      expect(startCalls).toBe(0);
+    } finally {
+      await testing.act(async () => { pending.resolve(supported); await pending.promise; });
+    }
+  });
+
+  test("hiding the mounted parent tools does not steal focus when saved evidence navigation settles", async () => {
+    const { api, scope, book, library } = await fixture();
+    const { run } = await savedChapterReviewRun(library, book.id);
+    value(await api.save(scope, run));
+    const pending = deferred<"selected" | "stale" | "unavailable">();
+    let calls = 0;
+    const onNavigate = async () => { calls++; return pending.promise; };
+    const view = (hidden: boolean) => <><button type="button">Planning &amp; review</button><div hidden={hidden}>
+      <SavedReviewsPanel bookId={book.id} libraryKey="synthetic-hidden-parent" api={api} onNavigate={onNavigate} />
+    </div></>;
+    const mounted = testing.render(view(false));
+    try {
+      await openReview(run.runId);
+      testing.fireEvent.click(page().getByRole("button", { name: /Show exact passage for finding-1/ }));
+      await testing.waitFor(() => expect(calls).toBe(1));
+      const launcher = page().getByRole("button", { name: "Planning & review" });
+      launcher.focus();
+      mounted.rerender(view(true));
+      await testing.act(async () => pending.resolve("stale"));
+      expect(document.activeElement === launcher).toBe(true);
+      mounted.rerender(view(false));
+      await page().findByText(/The passage is stale or the editor is not ready/);
+      expect(document.activeElement === launcher).toBe(true);
+      expect(calls).toBe(1);
+    } finally {
+      await testing.act(async () => { pending.resolve("stale"); await pending.promise; });
+    }
+  });
+
   test("real Workspace selects the exact retained saved-review span without writing", async () => {
     const { api, scope, book, library, studio } = await fixture();
     const { run, citation } = await savedChapterReviewRun(library, book.id);
@@ -196,6 +391,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     const errors: unknown[] = [];
     testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
       onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
+    testing.fireEvent.click(await page().findByRole("button", { name: "Planning & review" }));
     await page().findByRole("button", { name: "Saved reviews" });
     await openReview(run.runId);
     expect(page().getByText(/Coverage: 1 book · 1 source · 1 selected range/)).toBeTruthy();
@@ -256,6 +452,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     const errors: unknown[] = [];
     testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
       onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
+    testing.fireEvent.click(await page().findByRole("button", { name: "Planning & review" }));
     await page().findByRole("button", { name: "Saved reviews" });
     await openReview(run.runId);
     const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
@@ -284,6 +481,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     const errors: unknown[] = [];
     testing.render(<WorkspaceView bookId={book.id} libraryRoot="synthetic-browser" theme={{ choice: "light", set: () => {}, cycle: () => {} }}
       onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
+    testing.fireEvent.click(await page().findByRole("button", { name: "Planning & review" }));
     await page().findByRole("button", { name: "Saved reviews" });
     await openReview(run.runId);
     const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
