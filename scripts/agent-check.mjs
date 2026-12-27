@@ -773,9 +773,12 @@ async function journey() {
   );
   check("the dock's activate makes the studio's window again", reopened !== null);
   if (reopened) {
-    const landed = await waitFor(async () => {
+    let landed = null;
+    // The panel can mount before its asynchronous thread read finishes. Keep the
+    // same single 30-second observation window and require the exact saved reply.
+    await waitFor(async () => {
       try {
-        return await reopened.evaluate(() => {
+        landed = await reopened.evaluate(() => {
           const chat = document.querySelector('[data-testid="chat-panel"]');
           if (!chat || !document.querySelector('[data-testid="workspace-view"]')) return null;
           return {
@@ -783,8 +786,10 @@ async function journey() {
             library: document.querySelector('[data-testid="library-view"]') !== null
           };
         });
+        return landed?.conversation.includes(REPLY_THREE) === true ? landed : null;
       } catch {
         // The page is still loading.
+        landed = null;
         return null;
       }
     }, 30_000);
