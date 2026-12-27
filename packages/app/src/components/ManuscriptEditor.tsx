@@ -94,7 +94,9 @@ interface Props {
   onSaved: (chapter: Chapter) => void;
   /** A checked text save, not a metadata acknowledgement. */
   onTextSaved?: (chapter: Chapter, submission: { submitted: string; viewGeneration: string; editGeneration: number }) => void;
-  onStatus: (status: SaveStatus, provenance: { viewGeneration: string; editGeneration: number }) => void;
+  onStatus: (status: SaveStatus) => void;
+  /** Visit-bound provenance of actual status transitions, separate from the ordinary status callback. */
+  onStatusProvenance?: (status: SaveStatus, provenance: { viewGeneration: string; editGeneration: number }) => void;
   /** The chapter illustration, served from the book folder. */
   illustration?: ImageRecord | null;
   illustrationData?: string | null;
@@ -149,6 +151,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     onSaved,
     onTextSaved,
     onStatus,
+    onStatusProvenance,
     illustration,
     illustrationData,
     selection,
@@ -211,6 +214,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const onStatusRef = useRef(onStatus);
   onStatusRef.current = onStatus;
+  const onStatusProvenanceRef = useRef(onStatusProvenance);
+  onStatusProvenanceRef.current = onStatusProvenance;
 
   const updateStatus = useCallback((next: SaveStatus): SaveStatus => {
     statusRef.current = next;
@@ -218,14 +223,16 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     touchSource();
     // Report now, not from an effect on the rendered status. A later effect sees only the
     // last status of a batch, so an intermediate saved, dirty, or failed state would be lost.
-    onStatusRef.current(next, { viewGeneration, editGeneration: textEditGeneration.current });
+    const provenance = { viewGeneration, editGeneration: textEditGeneration.current };
+    onStatusRef.current(next);
+    onStatusProvenanceRef.current?.(next, provenance);
     return next;
   }, [touchSource, viewGeneration]);
 
   // The first paint is already saved, before any transition has called updateStatus.
   useLayoutEffect(() => {
-    onStatusRef.current(statusRef.current, { viewGeneration, editGeneration: textEditGeneration.current });
-  }, [viewGeneration]);
+    onStatusRef.current(statusRef.current);
+  }, []);
 
   const readSource = useCallback(
     (): InlineSource => ({

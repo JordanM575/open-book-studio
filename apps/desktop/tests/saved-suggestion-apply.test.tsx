@@ -203,6 +203,92 @@ describe("mounted suggestion preview and apply", () => {
     await page().findByText(/Replacement saved · Chapter 1/);
   });
 
+  test("a metadata acknowledgement cannot settle a failed suggestion text receipt", async () => {
+    const f = await fixture();
+    const errors = renderWorkspace(f.book.id);
+    await openSavedReview(f.run.runId);
+    click("Preview suggested replacement for finding-1");
+    const dialog = await page().findByRole("dialog", { name: /Preview suggested replacement/ });
+    const expected = f.chapter.content.slice(0, f.citation.start) + f.replacement + f.chapter.content.slice(f.citation.end);
+    const open = f.studio.books.open.bind(f.studio.books);
+    const save = f.studio.chapters.save.bind(f.studio.chapters);
+    const updateMeta = f.studio.chapters.updateMeta.bind(f.studio.chapters);
+    let releaseLater!: () => void;
+    const later = new Promise<void>((resolve) => { releaseLater = resolve; });
+    const operations: Promise<unknown>[] = [];
+    let writes = 0;
+    let committed: typeof f.chapter | undefined;
+    let metaCalls = 0;
+    let metaReadbacks = 0;
+    f.studio.chapters.save = (...args) => {
+      const call = ++writes;
+      const operation = (async () => {
+        if (call !== 1) {
+          await later;
+          throw new Error("synthetic parked retry refusal");
+        }
+        const result = await save(...args);
+        if (!result.ok || result.data.status !== "saved") throw new Error("first synthetic save did not commit");
+        committed = result.data.chapter;
+        throw new Error("synthetic lost acknowledgement");
+      })();
+      operations.push(operation);
+      return operation;
+    };
+    f.studio.chapters.updateMeta = (bookId, chapterId, patch, _expected) => {
+      metaCalls += 1;
+      // Simulate a metadata port that has independently reconciled the lost text ack.
+      // The real metadata writer is still checked against the exact current token.
+      const token = required(committed);
+      const operation = updateMeta(bookId, chapterId, patch, { baseVersion: token.version, baseHash: token.hash });
+      operations.push(operation);
+      return operation;
+    };
+    f.studio.books.open = (...args) => {
+      if (metaCalls > 0 && args[0] === f.book.id) metaReadbacks += 1;
+      const operation = open(...args);
+      operations.push(operation);
+      return operation;
+    };
+    try {
+      click("Apply replacement");
+      await testing.within(dialog).findByText(/ordinary editor may retry while text remains unsaved/);
+      expect(required(committed).content).toBe(expected);
+      const title = page().getByLabelText("Chapter title");
+      testing.fireEvent.change(title, { target: { value: "Synthetic renamed chapter" } });
+      testing.fireEvent.blur(title);
+      await testing.waitFor(() => {
+        expect(metaCalls).toBe(1);
+        expect(page().getByTestId("save-status").textContent).toMatch(/Saved/);
+      });
+      expect(metaReadbacks).toBe(0);
+      expect(testing.within(dialog).queryByText(/Replacement saved · Chapter/)).toBeNull();
+      expect(testing.within(dialog).queryByText(/Checking the ordinary save/)).toBeNull();
+      const after = await open(f.book.id);
+      if (!after.ok) throw new Error(JSON.stringify(after.error));
+      const chapter = required(after.data.chapters.find((item) => item.id === f.chapter.id));
+      expect(chapter.content).toBe(expected);
+      expect(chapter.title).toBe("Synthetic renamed chapter");
+      expect(chapter.version).toBe(f.chapter.version + 2);
+      expect(chapter.hash).not.toBe(required(committed).hash);
+      const reloaded = value(await f.api.read(f.scope, f.run.runId, f.saved.report.hash));
+      expect(reloaded.hash).toBe(f.saved.report.hash);
+      expect(reloaded.rawJson).toBe(f.saved.report.rawJson);
+      expect(errors).toEqual([]);
+    } finally {
+      releaseLater();
+      const drain = async () => {
+        for (let index = 0; index < operations.length; index++) {
+          await Promise.allSettled([required(operations[index])]);
+        }
+      };
+      await testing.act(drain);
+      testing.cleanup();
+      await Promise.resolve();
+      await drain();
+    }
+  }, 20000);
+
   for (const variant of ["exact", "version", "hash", "aba"] as const) {
     test(`ordinary retry settles only an unchanged exact suggestion receipt: ${variant}`, async () => {
       const f = await fixture();
@@ -247,7 +333,7 @@ describe("mounted suggestion preview and apply", () => {
               chapters: result.data.chapters.map((chapter) =>
                 chapter.id !== f.chapter.id ? chapter : {
                   ...chapter,
-                  ...(variant === "version" ? { version: chapter.version + 1 } : { hash: f.chapter.hash })
+                  ...(variant === "version" ? { version: chapter.version + 1 } : { hash: required(["0", "1", "2"].map((digit) => digit.repeat(64)).find((candidate) => candidate !== chapter.hash && candidate !== f.chapter.hash)) })
                 })
             }
           };

@@ -2190,9 +2190,12 @@ export function WorkspaceView({
     })();
   }, [pendingSuggestionIsCurrent]);
 
-  const onEditorStatus = useCallback((next: SaveStatus, provenance: { viewGeneration: string; editGeneration: number }) => {
+  const onEditorStatus = useCallback((next: SaveStatus) => {
     noteHistoryTransition();
     setStatus(next);
+  }, [noteHistoryTransition]);
+
+  const onEditorStatusProvenance = useCallback((next: SaveStatus, provenance: { viewGeneration: string; editGeneration: number }) => {
     const pending = pendingSuggestionReceipt.current;
     if (pending && pendingSuggestionIsCurrent(pending) &&
         provenance.viewGeneration === pending.dialog.editorExpected.viewGeneration &&
@@ -2201,7 +2204,7 @@ export function WorkspaceView({
       setSuggestionPhase("error");
       setSuggestionMessage("The replacement outcome remains unconfirmed. Reload the chapter to confirm before Undo or another save.");
     }
-  }, [noteHistoryTransition, pendingSuggestionIsCurrent]);
+  }, [pendingSuggestionIsCurrent]);
 
   /**
    * Restore-scoped editor handoff (032 T010). Unlike reloadAfterAgent this never flushes, never
@@ -2652,6 +2655,7 @@ export function WorkspaceView({
               onSaved={onSaved}
               onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
+              onStatusProvenance={onEditorStatusProvenance}
               illustration={illustration}
               illustrationData={illustrationData}
               voiceStatusRevision={voiceStatusRevision}

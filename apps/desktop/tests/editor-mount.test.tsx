@@ -792,6 +792,58 @@ describe("mounted editor surface", () => {
     expect(editorText()).toContain("unsaved words");
   });
 
+  test("a late text acknowledgement keeps the original A visit across A to B to A", async () => {
+    const reply = Promise.withResolvers<unknown>();
+    const submitted = normalizeBody(`${CHAPTER.content}Synthetic repeated text.`);
+    const receipts: Array<{ chapter: Chapter; submission: { submitted: string; viewGeneration: string; editGeneration: number } }> = [];
+    const onTextSaved = (chapter: Chapter, submission: { submitted: string; viewGeneration: string; editGeneration: number }) => {
+      receipts.push({ chapter, submission });
+    };
+    const first = mount({ onTextSaved }, () => reply.promise);
+    const oldHandle = mountedHandle(first);
+    const oldVisit = oldHandle.getReviewSnapshot();
+    if (!oldVisit) throw new Error("Missing old A visit");
+    let oldSaving: Promise<SaveStatus> | null = null;
+    let oldDrain: Promise<SaveStatus> | null = null;
+    try {
+      type(submitted);
+      oldSaving = oldHandle.flush();
+      await testing.waitFor(() => expect(first.save).toHaveBeenCalledTimes(1));
+      testing.cleanup();
+      // Queue behind the unmount's ordinary flush; this can only be a no-op after exact ack.
+      oldDrain = oldHandle.flush();
+      const middle = mount({ chapter: { ...CHAPTER, id: "ch_mount002" }, onTextSaved });
+      const middleVisit = mountedHandle(middle).getReviewSnapshot();
+      if (!middleVisit) throw new Error("Missing B visit");
+      expect(middleVisit.viewGeneration).not.toBe(oldVisit.viewGeneration);
+      testing.cleanup();
+      const latest = mount({ onTextSaved }, canonicalSave);
+      const latestHandle = mountedHandle(latest);
+      const latestVisit = latestHandle.getReviewSnapshot();
+      if (!latestVisit) throw new Error("Missing returned A visit");
+      expect(latestVisit.viewGeneration).not.toBe(oldVisit.viewGeneration);
+      expect(latestVisit.viewGeneration).not.toBe(middleVisit.viewGeneration);
+      type(submitted);
+      await testing.act(async () => { await latestHandle.flush(); });
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0]?.submission).toEqual({ submitted, viewGeneration: latestVisit.viewGeneration, editGeneration: latestHandle.getTextEditGeneration() });
+      await testing.act(async () => {
+        reply.resolve(canonicalSave({ content: submitted }));
+        await Promise.all([oldSaving, oldDrain]);
+      });
+      expect(receipts).toHaveLength(2);
+      expect(receipts[1]?.chapter).toEqual(receipts[0]?.chapter);
+      expect(receipts[1]?.submission).toEqual({ submitted, viewGeneration: oldVisit.viewGeneration, editGeneration: oldHandle.getTextEditGeneration() });
+      expect(latestHandle.getReviewSnapshot()?.viewGeneration).toBe(latestVisit.viewGeneration);
+      expect(first.save).toHaveBeenCalledTimes(1);
+      expect(latest.save).toHaveBeenCalledTimes(1);
+    } finally {
+      reply.resolve(canonicalSave({ content: submitted }));
+      await testing.act(async () => { await Promise.allSettled([oldSaving, oldDrain]); });
+      testing.cleanup();
+    }
+  });
+
   test("a captured visit cannot select in a later mount of the same chapter", () => {
     const first = mount();
     const visit = mountedHandle(first).getEvidenceSnapshot();
