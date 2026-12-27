@@ -49,6 +49,7 @@
     "tests/reader-review-host.test.tsx",
     "tests/reader-review-journey.test.tsx",
     "tests/saved-review-ui.test.tsx",
+    "tests/saved-suggestion-apply.test.tsx",
     "tests/continuation-checkin-presenter.test.tsx",
     "tests/continuation-checkin-measurement.test.tsx",
     "tests/story-bible-dialog.test.tsx",
