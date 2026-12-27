@@ -431,7 +431,59 @@ describe("URL credential redaction stays linear on hostile shapes (039 T015)", (
   test("doubling a token less than triples the scan time", () => {
     const small = "g".repeat(200_000);
     const large = "g".repeat(400_000);
-    expect(medianMs(large)).toBeLessThan(medianMs(small) * 3);
+    const deadline = performance.now() + 5000;
+    function checkDeadline(): void {
+      if (performance.now() >= deadline) throw new Error("URL credential redaction timing exceeded 5s total");
+    }
+
+    expect(redactUrlCredentials(small)).toBe(small);
+    expect(redactUrlCredentials(large)).toBe(large);
+
+    // Fixed work on both sizes makes each timing much longer than a single scan.
+    // Equal warmup and alternating pair order reduce JIT and ordering bias.
+    const calls = 512;
+    const pairs = 8;
+    checkDeadline();
+    for (let k = 0; k < 16; k++) {
+      redactUrlCredentials(small);
+      checkDeadline();
+      redactUrlCredentials(large);
+      checkDeadline();
+    }
+
+    function batchMs(input: string): number {
+      let outputLength = 0;
+      checkDeadline();
+      const start = performance.now();
+      for (let k = 0; k < calls; k++) {
+        outputLength += redactUrlCredentials(input).length;
+        // Stop a slow batch rather than multiplying a serious regression by all pairs.
+        if ((k + 1) % 16 === 0) {
+          if (performance.now() - start >= 5000) throw new Error("URL credential redaction timing batch exceeded 5s");
+          checkDeadline();
+        }
+      }
+      const elapsed = performance.now() - start;
+      expect(outputLength).toBe(input.length * calls);
+      expect(Number.isFinite(elapsed) && elapsed > 0).toBe(true);
+      expect(elapsed).toBeLessThan(5000);
+      return elapsed;
+    }
+
+    const samples: Array<{ smallMs: number; largeMs: number; ratio: number }> = [];
+    for (let k = 0; k < pairs; k++) {
+      const first = batchMs(k % 2 === 0 ? small : large);
+      const second = batchMs(k % 2 === 0 ? large : small);
+      const [smallMs, largeMs] = k % 2 === 0 ? [first, second] : [second, first];
+      const ratio = largeMs / smallMs;
+      expect(Number.isFinite(ratio) && ratio > 0).toBe(true);
+      samples.push({ smallMs, largeMs, ratio });
+    }
+    checkDeadline();
+    const ratios = samples.map(({ ratio }) => ratio).sort((a, b) => a - b);
+    const medianRatio = ((ratios[3] as number) + (ratios[4] as number)) / 2;
+    if (medianRatio >= 3) console.error("URL credential redaction timing pairs:", samples);
+    expect(medianRatio).toBeLessThan(3);
   });
 
   test("a 1MB scheme-charset token completes in under 5s", () => {
