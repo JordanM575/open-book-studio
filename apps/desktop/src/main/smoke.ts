@@ -959,13 +959,26 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           !copy.includes("destructive changes still ask for approval.")) {
         throw new Error(`panel did not explain Discuss/Edit permissions: ${JSON.stringify(copy.slice(0, 300))}`);
       }
-      const turnModel = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="agent-turn-model"]')`));
-      if (!turnModel) throw new Error("the one-off model control was not found");
+      const openedOptions = await evaluate<boolean>(
+        win,
+        `(() => {
+          const button = document.querySelector('[data-testid="agent-turn-options"]');
+          if (!(button instanceof HTMLElement) || !button.checkVisibility()) return false;
+          button.focus();
+          button.click();
+          return true;
+        })()`
+      );
+      if (!openedOptions) throw new Error("the Turn options launcher was not available");
+      await waitUntil(
+        () => evaluate<boolean>(win, inPage(`document.querySelector('[role="dialog"] [data-testid="agent-turn-model"]')`)),
+        "the one-off model control in Turn options"
+      );
       const openedTurnPicker = await evaluate<boolean>(
         win,
         `(() => {
-          const button = document.querySelector('[data-testid="agent-turn-model"]');
-          if (!button) return false;
+          const button = document.querySelector('[role="dialog"] [data-testid="agent-turn-model"]');
+          if (!(button instanceof HTMLElement) || !button.checkVisibility()) return false;
           button.click();
           return true;
         })()`
@@ -985,6 +998,10 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         })()`
       );
       if (!closedTurnPicker) throw new Error("the one-off model picker had no Cancel button");
+      await waitUntil(
+        () => evaluate<boolean>(win, inPage(`document.activeElement?.getAttribute("data-testid") === "agent-turn-options"`)),
+        "focus to return to Turn options after the picker closes"
+      );
       const closed = await evaluate<boolean>(
         win,
         `(() => {

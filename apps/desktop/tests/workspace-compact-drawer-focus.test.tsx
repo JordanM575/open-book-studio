@@ -98,7 +98,11 @@ function studio(remove: StudioMocks["delete"] = mock(async () => ({ ok: true, da
     recovery: { list: mock(async () => ({ ok: true, data: [] })) },
     images: { list: mock(async () => ({ ok: true, data: { manifest: { images: [] } } })) },
     library: { onChange: mock(() => () => {}) },
-    agent: { onEvent: mock(() => () => {}), ambient: mock(async () => ({ ok: true, data: null })) },
+    agent: {
+      onEvent: mock(() => () => {}),
+      ambient: mock(async () => ({ ok: true, data: null })),
+      threads: { list: mock(async () => ({ ok: true, data: [] })) }
+    },
     voice: {
       connections: mock(async () => ({ ok: true, data: [] })),
       speakers: mock(async () => ({ ok: true, data: { available: false, connectionLabel: null, endpoint: null, model: null, voices: [] } }))
@@ -264,6 +268,31 @@ async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Prom
   await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull());
   expect(document.activeElement).toBe(view.getByTestId("mobile-chapters"));
 }
+
+describe("explicit agent panel close focus", () => {
+  for (const [wide, returnWide] of [[true, true], [false, false], [true, false], [false, true]] as const) {
+    test(`opens from ${wide ? "desktop" : "compact Agent"} and restores the ${returnWide ? "desktop" : "compact Agent"} launcher`, async () => {
+      mediaMatches = wide;
+      studio();
+      const view = renderWorkspace();
+      await openBook(view);
+      const launcher = view.getByTestId(wide ? "toggle-chat" : "mobile-agent");
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      const chat = await view.findByTestId("chat-panel");
+      const close = testing.within(chat).getByRole("button", { name: "Close the writing agent" });
+      close.focus();
+      await testing.act(async () => {
+        mediaMatches = returnWide;
+        for (const listener of mediaListeners) listener();
+      });
+      const returnLauncher = view.getByTestId(returnWide ? "toggle-chat" : "mobile-agent");
+      testing.fireEvent.click(close);
+      await until(() => view.queryByTestId("chat-panel") === null, "the agent panel to close");
+      expect(document.activeElement === returnLauncher).toBe(true);
+    });
+  }
+});
 
 describe("compact chapter drawer focus", () => {
   test("the custom Chapters drawer reserves safe insets and the standard gutter on every edge", () => {

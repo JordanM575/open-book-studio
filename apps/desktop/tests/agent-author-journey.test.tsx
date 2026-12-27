@@ -430,7 +430,9 @@ async function storedPlan(library: Library, bookId: string, threadId: string): P
 }
 
 function assertOneModelChooser(view: View): void {
-  expect(view.getAllByTestId("agent-turn-model")).toHaveLength(1);
+  expect(view.getAllByTestId("agent-turn-options")).toHaveLength(1);
+  expect(view.getAllByTestId("agent-turn-model-summary")).toHaveLength(1);
+  expect(view.queryAllByTestId("agent-turn-model")).toHaveLength(0);
 }
 
 function assertNoGenericCards(view: View): void {

@@ -31,6 +31,7 @@ const CHAPTERS = [{ id: CHAPTER, title: "The Painted Door", order: 2 }];
 
 interface ComposerMocks {
   start: ReturnType<typeof mock>;
+  stop: ReturnType<typeof mock>;
   onTurnModelUsed: ReturnType<typeof mock>;
   onChanged: ReturnType<typeof mock>;
 }
@@ -73,6 +74,7 @@ function renderComposer(
       ((_request: unknown) =>
         Promise.resolve({ ok: true, data: { turnId: "turn_cmp000001", threadId: "thread_cmp000001" } }))
   );
+  const stop = mock(() => Promise.resolve({ ok: true, data: null }));
   const onTurnModelUsed = mock(() => {});
   const onChanged = mock(() => {});
   const onChooseModel = mock(() => {});
@@ -115,7 +117,7 @@ function renderComposer(
         rename
       },
       start,
-      stop: mock(() => Promise.resolve({ ok: true, data: null })),
+      stop,
       approve,
       undoLast,
       onEvent: mock((handler: (event: AgentEvent) => void) => {
@@ -147,7 +149,7 @@ function renderComposer(
   const fire = (event: AgentEvent): void => {
     emit?.(event);
   };
-  return { start, onTurnModelUsed, onChanged, onChooseModel, fire, undoLast, approve, listThreads, readThread, rename, onNotice };
+  return { start, stop, onTurnModelUsed, onChanged, onChooseModel, fire, undoLast, approve, listThreads, readThread, rename, onNotice };
 }
 
 function composer(): { input: HTMLElement; view: ReturnType<typeof testing.within> } {
@@ -155,9 +157,26 @@ function composer(): { input: HTMLElement; view: ReturnType<typeof testing.withi
   return { input: view.getByTestId("chat-input"), view };
 }
 
+async function openTurnOptions(view: ReturnType<typeof testing.within>) {
+  const launcher = view.getByTestId("agent-turn-options");
+  launcher.focus();
+  await testing.act(async () => { testing.fireEvent.click(launcher); });
+  return testing.within(await view.findByRole("dialog", { name: "Turn options" }));
+}
+
+async function closeTurnOptions(view: ReturnType<typeof testing.within>): Promise<void> {
+  const dialog = testing.within(view.getByRole("dialog", { name: "Turn options" }));
+  await testing.act(async () => { testing.fireEvent.click(dialog.getByTestId("agent-options-done")); });
+  await testing.waitFor(() => {
+    expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true);
+    expect(document.activeElement === view.getByTestId("agent-turn-options")).toBe(true);
+  });
+}
+
 describe("chat composer", () => {
-  test("the preview entry sits beside the mode row outside the prompt form and changes nothing else", async () => {
-    const onPreviewModels = mock(() => {});
+  test("Turn options contains the preview and settings, and preserves dirty composer state across handoff", async () => {
+    let focusAtHandoff: string | null | undefined;
+    const onPreviewModels = mock(() => { focusAtHandoff = document.activeElement?.getAttribute("data-testid"); });
     const { start, onTurnModelUsed, onChanged } = renderComposer(
       { connectionId: "conn_test000001", modelId: "test/model" },
       null,
@@ -166,66 +185,68 @@ describe("chat composer", () => {
       onPreviewModels
     );
     const view = testing.within(document.body);
-    const entry = view.getByTestId("open-task-preview");
+    const launcher = view.getByTestId("agent-turn-options");
     const mode = view.getByTestId("agent-mode");
     const input = view.getByTestId("chat-input") as HTMLTextAreaElement;
     const form = input.form;
     if (!form) throw new Error("Synthetic composer form is missing");
-    expect(entry.textContent).toBe("Preview models");
-    expect(entry.getAttribute("type")).toBe("button");
-    expect(entry.closest("form")).toBeNull();
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("This turn: model");
-
-    // One wrapping row holds the complete mode label/select item and the Preview action,
-    // directly before the mode explanation and the guidance.
-    const row = entry.parentElement;
+    expect(launcher.getAttribute("type")).toBe("button");
+    expect(launcher.closest("form") === null).toBe(true);
+    expect(view.getByTestId("agent-turn-model-summary").textContent).toContain("This turn: model");
     const label = mode.closest("label");
     if (!label) throw new Error("Synthetic mode label is missing");
-    expect(row).toBe(label.parentElement);
+    const row = launcher.parentElement;
+    expect(row === label.parentElement).toBe(true);
     expect(row?.className).toContain("flex-wrap");
     expect(row?.nextElementSibling?.getAttribute("role")).toBe("status");
-    expect(row?.querySelector("details")).toBeNull();
-    // The footer keeps its turn-model and Background sequence, and no Preview entry.
-    const footer = form.querySelector('[data-slot="prompt-input-tools"]');
-    expect(footer?.querySelector('[data-testid="open-task-preview"]')).toBeNull();
-    expect([...footer?.querySelectorAll("[data-testid]") ?? []].map((node) => node.getAttribute("data-testid")))
-      .toEqual(["agent-turn-model", "agent-background"]);
+    for (const testid of ["open-task-preview", "agent-turn-model", "agent-background", "agent-guidance"]) {
+      expect(view.queryByTestId(testid) === null).toBe(true);
+      expect(form.querySelector(`[data-testid="${testid}"]`) === null).toBe(true);
+    }
 
-    // The hint stays attached to the same action.
-    await testing.act(async () => {
-      entry.focus();
-    });
+    testing.fireEvent.change(input, { target: { value: "Keep this synthetic draft." } });
+    testing.fireEvent.change(mode, { target: { value: "edit" } });
+    let options = await openTurnOptions(view);
+    const entry = options.getByTestId("open-task-preview");
+    expect(entry.textContent).toBe("Preview models");
+    expect(entry.getAttribute("type")).toBe("button");
+    expect(entry.closest("form") === null).toBe(true);
+    expect(options.getByTestId("agent-turn-model").textContent).toContain("This turn: model");
+    testing.fireEvent.change(options.getByTestId("agent-guidance"), { target: { value: "Keep the answer short." } });
+    testing.fireEvent.click(options.getByTestId("agent-background"));
+    expect(options.getByTestId("agent-background")).toHaveProperty("checked", true);
+    await testing.act(async () => { entry.focus(); });
     const hint = await testing.waitFor(() => view.getByRole("tooltip"));
     expect(hint.textContent).toBe("Preview which connected models meet a writing task");
 
-    // Armed with a draft, a nondefault mode, guidance and a one-turn override, opening the
-    // preview performs no submit, start, write or override consumption.
-    testing.fireEvent.change(input, { target: { value: "Keep this synthetic draft." } });
-    testing.fireEvent.change(mode, { target: { value: "edit" } });
-    testing.fireEvent.change(view.getByTestId("agent-guidance"), { target: { value: "Keep the answer short." } });
     let submits = 0;
-    form.addEventListener("submit", () => {
-      submits += 1;
-    });
-    await testing.act(async () => {
-      testing.fireEvent.click(entry);
-    });
-    expect(onPreviewModels).toHaveBeenCalledTimes(1);
+    form.addEventListener("submit", () => { submits += 1; });
+    await testing.act(async () => { testing.fireEvent.click(entry); });
+    await testing.waitFor(() => expect(onPreviewModels).toHaveBeenCalledTimes(1));
+    expect(focusAtHandoff).toBe("agent-turn-options");
+    expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true);
     expect(submits).toBe(0);
     expect(start).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
     expect(onTurnModelUsed).not.toHaveBeenCalled();
     expect(input.value).toBe("Keep this synthetic draft.");
     expect((mode as HTMLSelectElement).value).toBe("edit");
-    expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "Keep the answer short.");
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("This turn: model");
-    expect(view.getByTestId("chat-send")).toBeTruthy();
+    expect(view.getByTestId("agent-turn-model-summary").textContent).toContain("This turn: model");
+    expect(view.getByTestId("agent-background-summary").textContent).toBe("Background: On");
+    options = await openTurnOptions(view);
+    expect(options.getByTestId("agent-guidance")).toHaveProperty("value", "Keep the answer short.");
+    expect(options.getByTestId("agent-background")).toHaveProperty("checked", true);
+    await closeTurnOptions(view);
+    expect(view.getByTestId("chat-send")).toHaveProperty("disabled", false);
+    expect(start).not.toHaveBeenCalled();
   });
 
-  test("the preview entry is absent without a handler", () => {
+  test("the preview entry is absent from Turn options without a handler", async () => {
     renderComposer();
     const view = testing.within(document.body);
-    expect(view.queryByTestId("open-task-preview")).toBeNull();
+    const options = await openTurnOptions(view);
+    expect(options.queryByTestId("open-task-preview") === null).toBe(true);
+    await closeTurnOptions(view);
   });
 
   test("ordinary typed retry preserves the request and its words remain eligible for the next history", async () => {
@@ -250,13 +271,20 @@ describe("chat composer", () => {
       history: [{ role: "user", text: "Deliberately typed first request." }] });
   });
 
-  test("stop return keeps the composer stopping until the terminal receipt and shows persistence failure", async () => {
-    const { start, fire } = renderComposer();
+  test.each(["composer", "options"])("%s Stop keeps the composer stopping until the terminal receipt and shows persistence failure", async (surface) => {
+    const { start, stop, fire } = renderComposer();
     const { input, view } = composer();
     testing.fireEvent.change(input, { target: { value: "Make a change" } });
     testing.fireEvent.keyDown(input, { key: "Enter" });
     await testing.waitFor(() => expect(view.getByTestId("chat-stop")).toBeDefined());
-    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-stop")); });
+    if (surface === "options") {
+      const options = await openTurnOptions(view);
+      await testing.act(async () => { testing.fireEvent.click(options.getByTestId("agent-options-stop")); });
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true));
+    } else {
+      await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-stop")); });
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
     expect(view.getByText("Stopping… Waiting for in-flight work to settle.")).toBeDefined();
     expect(view.queryByTestId("chat-send")).toBeNull();
     testing.fireEvent.change(input, { target: { value: "Do not send yet" } });
@@ -281,12 +309,16 @@ describe("chat composer", () => {
     expect(document.activeElement).toBe(select);
     testing.fireEvent.change(select, { target: { value: "edit" } });
     testing.fireEvent.change(input, { target: { value: "Append a line" } });
-    testing.fireEvent.change(view.getByTestId("agent-guidance"), { target: { value: guidance } });
+    let options = await openTurnOptions(view);
+    testing.fireEvent.change(options.getByTestId("agent-guidance"), { target: { value: guidance } });
+    await closeTurnOptions(view);
     testing.fireEvent.keyDown(input, { key: "Enter" });
     await testing.waitFor(() => expect(view.getByTestId("agent-retry-request")).toBeDefined());
     expect(start.mock.calls[0]?.[0]).toMatchObject({ mode: "edit", guidance });
     expect(select.value).toBe("discuss");
-    expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    options = await openTurnOptions(view);
+    expect(options.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    await closeTurnOptions(view);
     expect(view.getAllByTestId("agent-message-mode").map((node: HTMLElement) => node.textContent)).toEqual(["Edit", "Edit"]);
     testing.fireEvent.click(view.getByTestId("agent-retry-request"));
     await testing.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
@@ -305,14 +337,16 @@ describe("chat composer", () => {
   ])("$action in $mode omits whitespace-only guidance", async ({ action, mode, whitespace }) => {
     const { start } = renderComposer();
     const { input, view } = composer();
-    const guidance = view.getByTestId("agent-guidance");
     const prompt = "Read the opening";
     testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: mode } });
     testing.fireEvent.change(input, { target: { value: prompt } });
+    let options = await openTurnOptions(view);
+    const guidance = options.getByTestId("agent-guidance");
     testing.fireEvent.change(guidance, { target: { value: whitespace } });
     expect(guidance).toHaveProperty("value", whitespace);
     expect(guidance.getAttribute("aria-invalid")).toBe("false");
-    expect(view.getByText(`${whitespace.length.toLocaleString()} / 2,000 characters · This turn only`)).toBeDefined();
+    expect(options.getByText(`${whitespace.length.toLocaleString()} / 2,000 characters · This turn only`)).toBeDefined();
+    await closeTurnOptions(view);
     if (action === "Send") {
       testing.fireEvent.click(view.getByTestId("chat-send"));
     } else {
@@ -324,19 +358,34 @@ describe("chat composer", () => {
     expect(Object.hasOwn(request, "guidance")).toBe(false);
     expect(view.getByText(prompt)).toBeDefined();
     expect(view.queryByText("Guidance for this turn")).toBeNull();
-    expect(guidance).toHaveProperty("value", "");
+    options = await openTurnOptions(view);
+    expect(options.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    await closeTurnOptions(view);
   });
 
-  test("oversized guidance blocks both button and Enter without truncation, and exact limit sends", async () => {
+  test.each([
+    { mode: "discuss", background: false },
+    { mode: "edit", background: true }
+  ])("oversized guidance blocks both button and Enter without truncation, and exact limit sends in $mode", async ({ mode, background }) => {
     const { start } = renderComposer();
     const { input, view } = composer();
-    const guidance = view.getByRole("textbox", { name: "Guidance for next turn", hidden: true });
     const prompt = "Read the opening";
     const oversized = " ".repeat(2001);
+    testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: mode } });
     testing.fireEvent.change(input, { target: { value: prompt } });
+    let options = await openTurnOptions(view);
+    if (background) testing.fireEvent.click(options.getByTestId("agent-background"));
+    let guidance = options.getByRole("textbox", { name: "Guidance for next turn" });
     testing.fireEvent.change(guidance, { target: { value: oversized } });
     expect(guidance.getAttribute("aria-invalid")).toBe("true");
+    expect(options.getByRole("alert").textContent).toContain("Your text is kept");
+    await closeTurnOptions(view);
+    expect(view.getByRole("alert").textContent).toContain("Open Turn options");
     expect(view.getByRole("alert").textContent).toContain("Your text is kept");
+    expect(view.getByTestId("agent-turn-options").textContent).toContain("guidance too long");
+    expect(view.getByTestId("agent-turn-options").getAttribute("aria-describedby")).toBe("agent-turn-options-error");
+    expect(view.getByTestId("agent-mode")).toHaveProperty("value", mode);
+    expect(view.getByTestId("agent-background-summary").textContent).toBe(`Background: ${background ? "On" : "Off"}`);
     const send = view.getByTestId("chat-send");
     expect(send).toHaveProperty("disabled", true);
     await testing.act(async () => {
@@ -345,15 +394,31 @@ describe("chat composer", () => {
     });
     expect(start).not.toHaveBeenCalled();
     expect(input).toHaveProperty("value", prompt);
+    options = await openTurnOptions(view);
+    guidance = options.getByRole("textbox", { name: "Guidance for next turn" });
     expect(guidance).toHaveProperty("value", oversized);
     const padded = ` \t${"g".repeat(1996)}\n `;
     expect(padded.length).toBe(2000);
     testing.fireEvent.change(guidance, { target: { value: padded } });
+    await closeTurnOptions(view);
+    expect(view.getByTestId("agent-turn-options").textContent).toBe("Turn options");
+    expect(view.getByTestId("agent-mode")).toHaveProperty("value", mode);
+    expect(view.getByTestId("agent-background-summary").textContent).toBe(`Background: ${background ? "On" : "Off"}`);
+    expect(input).toHaveProperty("value", prompt);
+    expect(view.getByTestId("chat-send")).toHaveProperty("disabled", false);
     testing.fireEvent.keyDown(input, { key: "Enter" });
     await testing.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
-    expect(start.mock.calls[0]?.[0]).toMatchObject({ mode: "discuss", guidance: padded });
+    const request = start.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(request).toMatchObject({ prompt, mode, guidance: padded });
+    if (background) expect(request.background).toBe(true);
+    else expect(Object.hasOwn(request, "background")).toBe(false);
+    expect(view.getByTestId("chat-stop")).toBeDefined();
     expect(view.getByTestId("agent-mode")).toHaveProperty("disabled", true);
-    expect(guidance).toHaveProperty("disabled", true);
+    options = await openTurnOptions(view);
+    expect(options.getByTestId("agent-guidance")).toHaveProperty("disabled", true);
+    expect(options.getByTestId("agent-background")).toHaveProperty("disabled", true);
+    expect(options.getByTestId("agent-options-stop")).toHaveProperty("disabled", false);
+    await closeTurnOptions(view);
   });
 
   test("stored modes and guidance remain inspectable and legacy turns are unrecorded", async () => {
@@ -368,7 +433,9 @@ describe("chat composer", () => {
     await testing.waitFor(() => expect(view.getByText("Old answer")).toBeDefined());
     expect(view.getAllByTestId("agent-message-mode").map((node: HTMLElement) => node.textContent)).toEqual(["Mode unrecorded", "Edit", "Edit"]);
     expect(view.getByText("Only that turn")).toBeDefined();
-    expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    const options = await openTurnOptions(view);
+    expect(options.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    await closeTurnOptions(view);
     testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
     expect(view.getByText("Mode unrecorded")).toBeDefined();
     testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "discuss" } });
@@ -476,7 +543,9 @@ describe("chat composer", () => {
     );
     expect(view.getByTestId("agent-retry-request")).toBeDefined();
     expect(view.getByTestId("agent-mode")).toHaveProperty("disabled", false);
-    expect(view.getByTestId("agent-guidance")).toHaveProperty("disabled", false);
+    const options = await openTurnOptions(view);
+    expect(options.getByTestId("agent-guidance")).toHaveProperty("disabled", false);
+    await closeTurnOptions(view);
     testing.fireEvent.change(input, { target: { value: "A new request." } });
     testing.fireEvent.keyDown(input, { key: "Enter", shiftKey: false });
     await testing.waitFor(() => expect(start).toHaveBeenCalledTimes(2));
