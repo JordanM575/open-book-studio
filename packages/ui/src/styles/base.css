@@ -182,6 +182,17 @@
     var(--elevation-overlay);
 }
 
+/* Radix dialogs are portaled outside the safe-area padded #root. Keep the original
+   24px viewport gutter where possible, or the larger physical inset on each edge.
+   The flex frame also allows a caller's wide dialog to shrink within its available width. */
+.dialog-safe-frame {
+  top: max(var(--space-6), env(safe-area-inset-top, 0px));
+  right: max(var(--space-6), env(safe-area-inset-right, 0px));
+  bottom: max(var(--space-6), env(safe-area-inset-bottom, 0px));
+  left: max(var(--space-6), env(safe-area-inset-left, 0px));
+  max-height: calc(100dvh - max(var(--space-6), env(safe-area-inset-top, 0px)) - max(var(--space-6), env(safe-area-inset-bottom, 0px)));
+}
+
 .scrim {
   position: fixed;
   inset: 0;
