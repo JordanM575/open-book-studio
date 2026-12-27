@@ -11,7 +11,8 @@ import {
   renderSavedReviewMarkdown,
   type ReviewMarkdownFreshness
 } from "../../src/review/report-markdown";
-import { makeBook, readerRun } from "./record-fixtures";
+import { makeBook, readerRun, savedChapterReviewRun } from "./record-fixtures";
+import { citationKeyOf } from "../../src/review/citation-key";
 
 function value<T>(result: ReviewRecordResult<T>): T {
   if (!result.ok) throw new Error(JSON.stringify(result.error));
@@ -42,6 +43,29 @@ function spacedPad(length: number): string {
 }
 
 describe("safe Markdown export of a saved review report", () => {
+  test("does not print a stored suggestion's replacement or citation key", async () => {
+    const { library, book } = await makeBook();
+    const handler = reviewRecordHandler(() => library);
+    const api = createReviewRecordApi(async (payload) => structuredClone(await handler(structuredClone(payload))));
+    const scope = value(await api.open(book.id, crypto.randomUUID()));
+    const { run, citation } = await savedChapterReviewRun(library, book.id);
+    const finding = run.findings[0];
+    if (!finding) throw new Error("missing synthetic finding");
+    const replacement = "SECRET_SUGGESTION_REPLACEMENT";
+    const key = citationKeyOf(citation);
+    const withSuggestion = {
+      ...run,
+      findings: run.findings.map((item) => item === finding ? { ...item, suggestion: { citationKey: key, replacement } } : item)
+    };
+    const saved = value(await api.save(scope, withSuggestion)).report;
+    expect(saved.record.findings[0]?.suggestion?.replacement).toBe(replacement);
+    const markdown = renderSavedReviewMarkdown({
+      report: saved.record, reportHash: saved.hash, dispositions: null, exportedAt, freshness: unavailable
+    });
+    expect(markdown).not.toContain(replacement);
+    expect(markdown).not.toContain(key);
+  });
+
   test("carries attribution, exact quotations, captured revision, freshness and author feedback", async () => {
     const { library, api, scope, saved, book } = await savedFixture();
     await library.reviewRecords.recordDisposition(book.id, saved.record.id, {

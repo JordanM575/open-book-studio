@@ -5,7 +5,7 @@ import {
 import { decodeReviewRecord, encodeReviewRecord } from "../../src/review/record-format";
 import { ReviewRecordError } from "../../src/review/record-error";
 import { dispositionPath, reportPath } from "../../src/review/record-store";
-import { makeBook, readerRun } from "./record-fixtures";
+import { makeBook, readerRun, longKeyReaderRun } from "./record-fixtures";
 import { toLibraryFilePath } from "../../src/library/path";
 import type { ReviewInspection } from "../../src/review/record-recovery";
 
@@ -68,6 +68,17 @@ describe("bound saved-review transport", () => {
     expect(value(await api.readDispositions(scope, run.runId, first.report.hash))?.record.dispositions[0]?.state).toBe("ignored");
     expect((await port.readFile(path))?.sha256).toBe(before?.sha256);
     expect(before).not.toBeNull();
+  });
+
+  test("a schema-legal over-bound citation key saves with report-budget withholding", async () => {
+    const { api, scope } = await fixture();
+    const { run, key } = await longKeyReaderRun(scope.bookId);
+    expect(new TextEncoder().encode(key).byteLength).toBeGreaterThan(1_024);
+    const saved = value(await api.save(scope, run));
+    const finding = required(saved.report.record.findings[0]);
+    expect(finding.suggestion).toBeUndefined();
+    expect(finding.suggestionWithheld).toBe("report-budget");
+    expect(saved.report.rawJson).not.toContain(run.findings[0]?.suggestion?.citationKey ?? "missing-key");
   });
 
   test("different same-ID content preserves a bound conflict savedAs and leaves the original intact", async () => {

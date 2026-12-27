@@ -11,6 +11,8 @@ import { Library } from "../src/main/library/store";
 import { ReaderReviewService, type ReviewProviders } from "../src/main/review/service";
 import type { ReviewTransport } from "../src/main/review/transport";
 import { acceptRun, citationNavigationCopy, revalidationFailureCopy, sourceCheckCopy, sourceStatusCopy, staleSourceStatusCopy, unavailableSourceStatusCopy } from "../../../packages/app/src/components/reader-review/contracts";
+import { buildReviewReport } from "../../../packages/core/src/review/record-format";
+import { createHash } from "node:crypto";
 import { treeFingerprint, expectTreeUnchanged } from "./support/tree-fingerprint";
 import { mountDom, unmountDom } from "./support/dom";
 
@@ -550,4 +552,51 @@ describe("explicit rerun comparison journey", () => {
     expect(await readdir(join(f.root, "books", f.book.id, "threads"))).toEqual(["synthetic-sentinel.json"]);
     expect(bookEntries.some((entry) => entry.includes("profile"))).toBe(false);
   });
+  test("a completed run keeps its suggestion through acceptRun into the saved report", async () => {
+    const f = await fixture();
+    f.transport.output = (envelope: ReviewEnvelope) => JSON.stringify({
+      runId: envelope.requestId,
+      readerId: envelope.profile?.id,
+      readerVersion: envelope.profile?.version,
+      findings: [{
+        findingId: "finding-1", category: "clarity", readerId: envelope.profile?.id,
+        readerVersion: envelope.profile?.version, runId: envelope.requestId,
+        interpretation: "Synthetic reader impression.", claim: "observation",
+        evidence: [evidenceFor(envelope)],
+        suggestion: { evidenceIndex: 0, replacement: "Synthetic suggested replacement" }
+      }]
+    });
+    await openAndSelect(f);
+    await disclose();
+    click("Start with Meta");
+    await testing.waitFor(() => expect(body().getByRole("article", { name: /Reader run/ })).toBeTruthy());
+    const ready = await f.api.prepare({ prepareId: "suggestion-pipeline", bookId: f.book.id, profileId: "reader-alpha", prompt: "",
+      chapters: [{ chapterId: f.chapter.id, ranges: [{ start: 0, end: f.chapter.content.length }] }] });
+    if (!ready.ok || ready.data.kind !== "ready") throw new Error("Expected a synthetic disclosure");
+    const envelope = await validateReviewEnvelope(ready.data.envelope);
+    const outcome = await f.api.start({ requestId: envelope.requestId, scopeDigest: envelope.scopeDigest });
+    if (!outcome.ok || outcome.data.kind !== "completed") throw new Error("Expected a synthetic completed run");
+    const accepted = await acceptRun(outcome.data.run, envelope);
+    expect(accepted.findings[0]?.suggestion?.replacement).toBe("Synthetic suggested replacement");
+    const sha256 = async (text: string) => createHash("sha256").update(text).digest("hex");
+    const report = await buildReviewReport({
+      ownerBookId: f.book.id, run: accepted, savedAt: "2026-11-07T12:15:00.000Z", sha256
+    });
+    expect(report.findings[0]?.suggestion?.replacement).toBe("Synthetic suggested replacement");
+
+    const tampered = {
+      ...outcome.data.run,
+      findings: outcome.data.run.findings.map((finding) => ({
+        ...finding,
+        evidence: finding.evidence.map((entry) => ({
+          ...entry,
+          citation: { ...entry.citation, quote: "not the captured bytes" }
+        }))
+      }))
+    };
+    const acceptedTampered = await acceptRun(tampered, envelope);
+    expect(acceptedTampered.findings[0]?.evidence).toEqual([]);
+    expect(acceptedTampered.findings[0]?.invalidEvidence.length).toBe(1);
+  });
+
 });
