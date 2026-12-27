@@ -2,6 +2,7 @@ import { LibraryService } from "../../src/library/service";
 import type { SaveChapterResult } from "../../src/schema";
 import { buildReviewEnvelope, reviewToolNameSchema, type EnvelopeInput } from "../../src/review/envelope";
 import { buildReaderRun, type ReaderRun } from "../../src/review/findings";
+import { citationKeyOf } from "../../src/review/citation-key";
 import { builtinReaderProfile, editReaderProfile, type ProfileContent } from "../../src/review/profiles";
 import { captureChapterSource, type SavedBody } from "../../src/review/sources";
 import { InMemoryLibraryPort } from "../support/in-memory-port";
@@ -136,11 +137,93 @@ export async function readerRun(bookId: string, runId = "run_00000001", profileO
 }
 
 /**
+ * An admission-legal run whose citation key exceeds the stored-report cap. The writer must still
+ * save the report and withhold the suggestion as `report-budget`; the save boundary must not refuse
+ * the whole run because a schema-legal chapter id is long.
+ */
+export async function longKeyReaderRun(bookId: string, chapterId = `ch_${"a".repeat(1200)}`, runId = "run_00000002") {
+  const longBody = "Alpha one.\nBeta two.";
+  const start = 0;
+  const end = "Alpha".length;
+  const identity = { bookId, chapterId, version: 1, hash: "b".repeat(64) };
+  const citation = { kind: "chapter" as const, sourceId: "source-long", identity, start, end,
+    quote: longBody.slice(start, end) };
+  const profile = await builtinReaderProfile("alpha");
+  const envelope = await buildReviewEnvelope({
+    contractVersion: 1,
+    kind: "reader-review",
+    requestId: runId,
+    capturedAt: stamp,
+    destination: {
+      connectionId: "connection-1",
+      provider: "Synthetic provider",
+      model: "synthetic/model",
+      endpointIdentity: "endpoint-revision-1"
+    },
+    environment: {
+      hostId: "synthetic-host",
+      hostSupported: true,
+      connectionAvailable: true,
+      modelSupported: true,
+      capabilityRevision: "capability-1",
+      estimatedCostUsd: null,
+      priceAsOf: null,
+      catalogContextTokens: null,
+      catalogAsOf: null,
+      contextFit: "unknown"
+    },
+    books: [{
+      bookId,
+      title: "Synthetic book",
+      consentSatisfied: true,
+      consentRevision: "consent-1",
+      termsRevision: "terms-1",
+      enabledTools: [...reviewToolNameSchema.options]
+    }],
+    prompt: "Review the selected passage.",
+    profile,
+    priorFeedback: [],
+    sources: [captureChapterSource({
+      sourceId: "source-long",
+      saved: { ...identity, body: longBody },
+      bookTitle: "Synthetic book",
+      title: "Synthetic chapter",
+      position: 1,
+      capturedAt: stamp,
+      ranges: [{ start, end }]
+    })]
+  });
+  const run = await buildReaderRun({
+    runId,
+    startedAt: stamp,
+    completedAt: afterRun,
+    envelope,
+    output: JSON.stringify({
+      runId,
+      readerId: profile.id,
+      readerVersion: profile.version,
+      findings: [{
+        findingId: "finding-long-key",
+        category: "clarity",
+        readerId: profile.id,
+        readerVersion: profile.version,
+        runId,
+        interpretation: "This passage seems clear to this fictional lens.",
+        claim: "observation",
+        evidence: [citation],
+        suggestion: { evidenceIndex: 0, replacement: "Alpha" }
+      }]
+    })
+  });
+  const key = citationKeyOf(citation);
+  return { run, key };
+}
+
+/**
  * Test-only companion to `readerRun`: saves a real synthetic chapter through the Library, then
  * builds the envelope, citation and run from that chapter's actual version, hash and body. A saved
  * report made from this run can name a chapter that actually exists in the fresh `books.open`.
- */
-export async function savedChapterReviewRun(library: LibraryService, bookId: string, runId = "run_00000001") {
+ */export async function savedChapterReviewRun(library: LibraryService, bookId: string, runId = "run_00000001") {
   const chapter = await seedChapter(library, bookId);
   const start = chapter.content.indexOf("Selected");
   const end = chapter.content.indexOf("\nADJACENT_AFTER");

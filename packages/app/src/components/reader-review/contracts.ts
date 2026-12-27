@@ -1,6 +1,6 @@
 import { assertReviewData, freeze, REVIEW_LIMITS, timestampSchema } from "@ai-book-studio/core/review/contract";
 import { reviewDisclosure, validateReviewEnvelope, type CurrentSource, type ReviewEnvelope } from "@ai-book-studio/core/review/envelope";
-import { buildReaderRun, type Citation, type ReaderRun } from "@ai-book-studio/core/review/findings";
+import { revalidateAdmittedReaderRun, type Citation, type ReaderRun } from "@ai-book-studio/core/review/findings";
 import type {
   ReaderReviewConnection, ReaderReviewPriceFacts, ReaderReviewStopResult, ReaderReviewTerms
 } from "@ai-book-studio/core/review/reader-api";
@@ -231,21 +231,15 @@ export async function acceptRun(run: ReaderRun, envelope: ReviewEnvelope): Promi
     throw new Error("Invalid reader result");
   }
   const preparedEnvelope = reviewDisclosure(envelope);
-  const { runId, startedAt, completedAt, envelope: returnedEnvelope } = run;
-  const findings = run.findings.map((finding) => {
-    if (!Array.isArray(finding.evidence) || !Array.isArray(finding.invalidEvidence) ||
-        finding.evidence.length + finding.invalidEvidence.length > REVIEW_LIMITS.evidence) throw new Error("Invalid evidence");
-    return {
-      findingId: finding.findingId, category: finding.category, readerId: finding.readerId,
-      readerVersion: finding.readerVersion, runId: finding.runId, interpretation: finding.interpretation,
-      claim: finding.claim,
-      evidence: [...finding.evidence.map((entry: ReaderRun["findings"][number]["evidence"][number]) => entry.citation), ...finding.invalidEvidence.map(() => null)]
-    };
-  });
-  // Serialize the admitted result before yielding to the returned envelope's digest check.
-  const output = JSON.stringify({ runId, readerId: preparedEnvelope.profile?.id,
-    readerVersion: preparedEnvelope.profile?.version, findings });
-  const verifiedEnvelope = await validateReviewEnvelope(returnedEnvelope);
+  if (!preparedEnvelope.profile) throw new Error("Invalid reader result");
+  if (run.runId !== preparedEnvelope.requestId) throw new Error("Invalid reader result identity");
+  // Capture the admitted values before yielding: a caller mutating its object must not change the
+  // accepted result. Revalidate in place; resolved suggestions are preserved and an unverified
+  // citation is withheld and counted here so the volatile result stays readable. The save gate
+  // (`validatedRun`) refuses the same run, so the withheld citation cannot become a stored report.
+  const { runId, startedAt, completedAt } = run;
+  const findings = revalidateAdmittedReaderRun(preparedEnvelope, run.findings, { withholdInvalidCitations: true });
+  const verifiedEnvelope = await validateReviewEnvelope(run.envelope);
   if (verifiedEnvelope.scopeDigest !== preparedEnvelope.scopeDigest) throw new Error("Invalid reader result scope");
-  return buildReaderRun({ runId, startedAt, completedAt, envelope: preparedEnvelope, output });
+  return freeze({ kind: "reader-review", runId, startedAt, completedAt, envelope: preparedEnvelope, findings });
 }
