@@ -299,6 +299,19 @@ describe("new book", () => {
     const { page, onCreated } = newBook({ create });
     const button = page.getByRole("button", { name: "Create book" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
+    const input = page.getByRole("textbox", { name: "Title" });
+    const form = input.closest("form");
+    const body = input.closest(".thin-scroll");
+    expect(form?.id).toBeTruthy();
+    expect(button.getAttribute("form")).toBe(form?.id);
+    expect(button.form).toBe(form);
+    expect(button.type).toBe("submit");
+    expect(body?.classList.contains("min-h-0")).toBe(true);
+    expect(body?.classList.contains("overflow-y-auto")).toBe(true);
+    expect(body?.contains(button)).toBe(false);
+    const footer = button.closest('[data-slot="dialog-footer"]');
+    expect(footer?.classList.contains("flex-wrap")).toBe(true);
+    expect(footer?.contains(page.getByRole("button", { name: "Cancel" }))).toBe(true);
 
     testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "  The Lighthouse  " } });
     testing.fireEvent.change(page.getByRole("textbox", { name: /What is it about/ }), {
@@ -312,6 +325,19 @@ describe("new book", () => {
       call.settle({ ok: true, data: { id: "book_created01", title: "The Lighthouse" } });
     });
     await testing.waitFor(() => expect(onCreated).toHaveBeenCalledWith("book_created01"));
+  });
+
+  test("the native form still submits by its own form event", async () => {
+    const create = mock(async () => ({ ok: true, data: { id: "book_created01" } }));
+    const { page, onCreated } = newBook({ create });
+    const input = page.getByRole("textbox", { name: "Title" });
+    testing.fireEvent.change(input, { target: { value: "  The Lighthouse  " } });
+    const form = input.closest("form");
+    if (!form) throw new Error("Missing new book form");
+    testing.fireEvent.submit(form);
+    await testing.waitFor(() => expect(onCreated).toHaveBeenCalledWith("book_created01"));
+    expect(create).toHaveBeenCalledWith({ title: "The Lighthouse", description: "" });
+    expect(create).toHaveBeenCalledTimes(1);
   });
 
   test("a book that cannot be created is reported and the form can be sent again", async () => {
