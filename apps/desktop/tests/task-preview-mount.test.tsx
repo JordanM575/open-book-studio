@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bu
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import { bookSchema, chapterMetaSchema, type Chapter } from "@ai-book-studio/core/schema";
+import { agentThreadSchema } from "@ai-book-studio/core/agent/messages";
 
 /**
  * Mounts the real workspace with a synthetic bridge: the preview's entry point, the no-cache
@@ -50,7 +51,7 @@ function chapter(id: string, title: string, order: number): Chapter {
 const CHAPTER_A = chapter("ch_mount0001", "First", 1);
 const CHAPTER_B = chapter("ch_mount0002", "Second", 1);
 
-function studioMock() {
+function studioMock(readThread?: (bookId: string, threadId: string) => Promise<unknown>) {
   const counts = {
     providersList: 0,
     providersModels: 0,
@@ -120,7 +121,7 @@ function studioMock() {
           counts.threadsList += 1;
           return { ok: true, data: [] };
         }),
-        read: mock(async () => ({ ok: true, data: null })),
+        read: mock(readThread ?? (async () => ({ ok: true, data: null }))),
         fork: mock(async () => ({ ok: true, data: null })),
         remove: mock(async () => ({ ok: true, data: null })),
         rename: mock(async () => ({ ok: true, data: null }))
@@ -154,6 +155,56 @@ async function openBook(view: ReturnType<typeof renderWorkspace>) {
 }
 
 describe("task preview mount", () => {
+  test("requested conversation mounts before its saved reply and ignores a superseded read", async () => {
+    const oldId = "thread_mountold01";
+    const currentId = "thread_mountcurrent01";
+    function savedReply(id: string, reply: string) {
+      return { ok: true, data: { thread: agentThreadSchema.parse({
+        id, bookId: BOOK_A, title: "Synthetic saved conversation", createdAt: NOW, updatedAt: NOW,
+        messages: [{ id: "msg_mount000001", role: "assistant", parts: [{ type: "text", text: reply }], createdAt: NOW }]
+      }), planRuntime: null } };
+    }
+    const oldReply = savedReply(oldId, "Old synthetic reply.");
+    const currentReply = savedReply(currentId, "Current saved background reply.");
+    const oldRead = Promise.withResolvers<typeof oldReply>();
+    const currentRead = Promise.withResolvers<typeof currentReply>();
+    const read = mock((_bookId: string, threadId: string) => threadId === oldId ? oldRead.promise : currentRead.promise);
+    studioMock(read);
+    function workspace(threadId: string, nonce: number) {
+      return React.createElement(WorkspaceView, {
+        bookId: BOOK_A,
+        theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
+        libraryRoot: LIBRARY,
+        libraryStorage: undefined,
+        conversationRequest: { bookId: BOOK_A, threadId, nonce },
+        onBack: () => {},
+        onNotice: () => {},
+        onSchemaRefusal: () => {}
+      });
+    }
+    try {
+      const view = testing.render(workspace(oldId, 1));
+      await openBook(view);
+      await testing.waitFor(() => expect(read).toHaveBeenCalledWith(BOOK_A, oldId));
+      expect(view.getByTestId("chat-panel").textContent).not.toContain("Old synthetic reply.");
+      expect(view.getByTestId("chat-panel").textContent).not.toContain("Current saved background reply.");
+      view.rerender(workspace(currentId, 2));
+      await testing.waitFor(() => expect(read).toHaveBeenCalledWith(BOOK_A, currentId));
+      expect(view.getByTestId("chat-panel").textContent).not.toContain("Current saved background reply.");
+      await testing.act(async () => currentRead.resolve(currentReply));
+      await testing.within(view.getByTestId("chat-panel")).findByText("Current saved background reply.");
+      await testing.act(async () => oldRead.resolve(oldReply));
+      expect(view.getByTestId("chat-panel").textContent).toContain("Current saved background reply.");
+      expect(view.getByTestId("chat-panel").textContent).not.toContain("Old synthetic reply.");
+    } finally {
+      await testing.act(async () => {
+        oldRead.resolve(oldReply);
+        currentRead.resolve(currentReply);
+        await Promise.all([oldRead.promise, currentRead.promise]);
+      });
+    }
+  });
+
   test("the composer previews without touching the bridge, then the picker load feeds the preview", async () => {
     const counts = studioMock();
     const view = renderWorkspace(BOOK_A);

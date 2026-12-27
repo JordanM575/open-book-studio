@@ -747,7 +747,15 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           return document.activeElement === opener;
         })()`);
         if (!opened) throw new Error("the Chapter history button is unavailable at 1024 by 672");
-        await waitUntil(() => evaluate<boolean>(win, inPage(dialog)), "the history dialog to open");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`(() => {
+            const dialogEl = (${dialog});
+            const compare = [...(dialogEl?.querySelectorAll("button") ?? [])]
+              .find((button) => button.textContent?.trim() === "Compare saved text");
+            return !!dialogEl && !!compare && !compare.disabled;
+          })()`)),
+          "the history dialog to open with an enabled Compare saved text row"
+        );
         const overflowOpen = await evaluate<boolean>(win, `document.documentElement.scrollWidth > window.innerWidth`);
         if (overflowOpen) throw new Error("the page overflows horizontally at 1024 wide with history open");
 
