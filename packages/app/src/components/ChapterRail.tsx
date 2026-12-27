@@ -108,7 +108,10 @@ export function ChapterRail({
                       {chapter.isPrologue ? "P" : index + 1}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-(length:--text-callout-size) leading-[var(--text-callout-leading)] font-medium">
+                      <span
+                        className="line-clamp-2 wrap-anywhere text-(length:--text-callout-size) leading-[var(--text-callout-leading)] font-medium"
+                        title={chapter.title || "Untitled chapter"}
+                      >
                         {chapter.title || "Untitled chapter"}
                       </span>
                       <span className="tabular mt-0.5 block text-(length:--text-caption-size) text-muted-foreground">
