@@ -710,3 +710,94 @@ describe("saved progress", () => {
     expect(page().queryByText(/99 words/)).toBeNull();
   });
 });
+
+describe("optional Plan goal milestones", () => {
+  test.each([
+    [0, 17500, 17500],
+    [17500, 35000, 17500],
+    [24680, 35000, 10320],
+    [35000, 52500, 17500],
+    [52500, 70000, 17500],
+    [69999, 70000, 1]
+  ])("shows the next current milestone for %i of a 70,000-word target", async (saved, next, remaining) => {
+    testing.render(<SavedGoalProgress {...view} showMilestone readProgress={async () => complete(saved, 70000)} sourceGeneration={1} manuscriptState="clean" />);
+    const text = `Next milestone: ${next.toLocaleString("en-US")} saved ${next === 1 ? "word" : "words"} · ${remaining.toLocaleString("en-US")} to go`;
+    const milestone = await page().findByText(text);
+    expect(milestone.closest('[role="status"]') !== null).toBe(true);
+    expect(milestone.className).toContain("wrap-anywhere");
+  });
+
+  test.each([70000, 80000])("at or above the target confirms the target, not a completed book (%i)", async (words) => {
+    testing.render(<SavedGoalProgress {...view} showMilestone readProgress={async () => complete(words, 70000)} sourceGeneration={1} manuscriptState="clean" />);
+    await page().findByText("Current saved-word target reached.");
+    expect(page().queryByText(/Next milestone:/)).toBeNull();
+  });
+
+  test.each([
+    [0, 1, 1, 1],
+    [1, 2, 2, 1],
+    [4503599627370496, 9007199254740991, 6755399441055744, 2251799813685248]
+  ])("tiny and safe-integer-limit targets use distinct exact thresholds (%i/%i)", async (words, target, next, remaining) => {
+    testing.render(<SavedGoalProgress {...view} showMilestone readProgress={async () => complete(words, target)} sourceGeneration={1} manuscriptState="clean" />);
+    await page().findByText(`Next milestone: ${next.toLocaleString("en-US")} saved ${next === 1 ? "word" : "words"} · ${remaining.toLocaleString("en-US")} to go`);
+  });
+
+  test("milestone presentation is opt-in and no goal retains existing count only", async () => {
+    const rendered = testing.render(<SavedGoalProgress {...view} readProgress={async () => complete(100, 1000)} sourceGeneration={1} manuscriptState="clean" />);
+    await page().findByText("Saved: 100 words · target 1,000 · 900 remaining");
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    rendered.rerender(<SavedGoalProgress {...view} showMilestone readProgress={async () => complete(100, null)} sourceGeneration={2} manuscriptState="clean" />);
+    await page().findByText("Saved: 100 words · no saved goal");
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    expect(page().queryByRole("progressbar")).toBeNull();
+  });
+
+  test.each(["dirty", "pending", "failed", "conflict"] as const)("the %s manuscript never claims a milestone", async (manuscriptState) => {
+    testing.render(<SavedGoalProgress {...view} showMilestone readProgress={async () => complete(80000, 70000)} sourceGeneration={1} manuscriptState={manuscriptState} />);
+    await page().findByText(/Last confirmed saved: 80,000 words/);
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+  });
+
+  test("unconfirmed goal and pending explicit refresh hide milestone until reconfirmed", async () => {
+    const held = deferred<GoalProgress>();
+    const read = mock(async () => complete(24680, 70000));
+    const rendered = testing.render(<SavedGoalProgress {...view} showMilestone readProgress={read} sourceGeneration={1} manuscriptState="clean" unconfirmedGoal />);
+    await page().findByText(/Last confirmed saved: 24,680 words/);
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    rendered.rerender(<SavedGoalProgress {...view} showMilestone readProgress={read} sourceGeneration={1} manuscriptState="clean" />);
+    await page().findByText("Next milestone: 35,000 saved words · 10,320 to go");
+    read.mockImplementation(() => held.promise);
+    click("Refresh saved progress");
+    await page().findByText(/Last confirmed saved: 24,680 words/);
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    await testing.act(async () => held.resolve(complete(20000, 70000)));
+    await page().findByText("Next milestone: 35,000 saved words · 15,000 to go");
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  test("a changed target, cleared goal, and stale prior read cannot resurrect milestones", async () => {
+    const held = deferred<GoalProgress>();
+    const rendered = testing.render(<SavedGoalProgress {...view} showMilestone readProgress={async () => complete(24680, 70000)} sourceGeneration={1} manuscriptState="clean" />);
+    await page().findByText("Next milestone: 35,000 saved words · 10,320 to go");
+    rendered.rerender(<SavedGoalProgress {...view} showMilestone readProgress={() => held.promise} sourceGeneration={2} manuscriptState="clean" />);
+    await page().findByText("Checking saved progress…");
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    rendered.rerender(<SavedGoalProgress {...view} showMilestone readProgress={async () => complete(24680, 100000)} sourceGeneration={3} manuscriptState="clean" />);
+    await page().findByText("Next milestone: 25,000 saved words · 320 to go");
+    rendered.rerender(<SavedGoalProgress {...view} showMilestone readProgress={async () => complete(24680, null)} sourceGeneration={4} manuscriptState="clean" />);
+    await page().findByText("Saved: 24,680 words · no saved goal");
+    await testing.act(async () => held.resolve(complete(70000, 70000)));
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    expect(page().queryByRole("progressbar")).toBeNull();
+  });
+
+  test.each(["incomplete", "unavailable"] as const)("cannot certify a milestone from %s progress", async (kind) => {
+    const readProgress = async (): Promise<GoalProgress> => kind === "incomplete"
+      ? { status: "incomplete", bookId, targetWords: 70000, unreadableChapters: 1 }
+      : { status: "unavailable", bookId, reason: "changed" };
+    testing.render(<SavedGoalProgress {...view} showMilestone readProgress={readProgress} sourceGeneration={1} manuscriptState="clean" />);
+    await page().findByText(kind === "incomplete" ? /Saved progress is incomplete/ : /Saved progress is unavailable/);
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    expect(page().queryByRole("progressbar")).toBeNull();
+  });
+});
