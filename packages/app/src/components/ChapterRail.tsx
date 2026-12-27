@@ -109,6 +109,7 @@ export function ChapterRail({
                     </span>
                     <span className="min-w-0 flex-1">
                       <span
+                        data-testid="chapter-title"
                         className="line-clamp-2 wrap-anywhere text-(length:--text-callout-size) leading-[var(--text-callout-leading)] font-medium"
                         title={chapter.title || "Untitled chapter"}
                       >
