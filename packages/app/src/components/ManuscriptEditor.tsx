@@ -45,6 +45,8 @@ export interface EditorHandle {
   flush: () => Promise<SaveStatus>;
   /** The live buffer status, without waiting for the mirrored React state to land. */
   getStatus: () => SaveStatus;
+  /** Monotonic text-only transitions for this mounted editor visit. */
+  getTextEditGeneration: () => number;
   /** The hash of the chapter file this editor last loaded or saved. */
   getBaseHash: () => string;
   /** A live visit token for a later exact evidence-selection check. */
@@ -90,7 +92,9 @@ interface Props {
   chapter: Chapter;
   ordinal: number;
   onSaved: (chapter: Chapter) => void;
-  onStatus: (status: SaveStatus) => void;
+  /** A checked text save, not a metadata acknowledgement. */
+  onTextSaved?: (chapter: Chapter, submission: { submitted: string; viewGeneration: string; editGeneration: number }) => void;
+  onStatus: (status: SaveStatus, provenance: { viewGeneration: string; editGeneration: number }) => void;
   /** The chapter illustration, served from the book folder. */
   illustration?: ImageRecord | null;
   illustrationData?: string | null;
@@ -143,6 +147,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     chapter,
     ordinal,
     onSaved,
+    onTextSaved,
     onStatus,
     illustration,
     illustrationData,
@@ -178,6 +183,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const base = useRef<Base>({ version: chapter.version, hash: chapter.hash, content: chapter.content, title: chapter.title });
   const latest = useRef(content);
+  const textEditGeneration = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<InlineEditor | null>(null);
@@ -212,14 +218,14 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     touchSource();
     // Report now, not from an effect on the rendered status. A later effect sees only the
     // last status of a batch, so an intermediate saved, dirty, or failed state would be lost.
-    onStatusRef.current(next);
+    onStatusRef.current(next, { viewGeneration, editGeneration: textEditGeneration.current });
     return next;
-  }, [touchSource]);
+  }, [touchSource, viewGeneration]);
 
   // The first paint is already saved, before any transition has called updateStatus.
   useLayoutEffect(() => {
-    onStatusRef.current(statusRef.current);
-  }, []);
+    onStatusRef.current(statusRef.current, { viewGeneration, editGeneration: textEditGeneration.current });
+  }, [viewGeneration]);
 
   const readSource = useCallback(
     (): InlineSource => ({
@@ -289,7 +295,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   }, [bookId, chapter.id]);
 
   const saveNow = useCallback(
-    async (text: string): Promise<SaveStatus> => {
+    async (text: string, editGeneration: number): Promise<SaveStatus> => {
       // A superseded malformed draft cannot be published. Leave the current buffer's status alone.
       if (text !== latest.current && !isWellFormedScalarText(text)) return statusRef.current;
 
@@ -356,6 +362,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           settleSavedNewline();
         }
         onSaved(saved);
+        onTextSaved?.(saved, { submitted: text, viewGeneration, editGeneration });
         const afterRetry = failures.current > 0;
         failures.current = 0;
         if (latest.current !== text && latest.current !== saved.content) return updateStatus({ kind: "dirty" });
@@ -373,7 +380,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         if (current) void Promise.resolve().then(() => current.syncSource());
       }
     },
-    [bookId, chapter.id, dropDraft, onSaved, settleSavedNewline, touchSource, updateStatus]
+    [bookId, chapter.id, dropDraft, onSaved, onTextSaved, settleSavedNewline, touchSource, updateStatus, viewGeneration]
   );
 
   // One save at a time. A save that started while another was on its way would carry the old base
@@ -385,7 +392,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         clearTimeout(timer.current);
         timer.current = null;
       }
-      const run = queue.current.then(() => saveNow(text));
+      const editGeneration = textEditGeneration.current;
+      const run = queue.current.then(() => saveNow(text, editGeneration));
       queue.current = run.catch(() => {});
       return run;
     },
@@ -404,6 +412,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     () => ({
       flush: () => saveRef.current(latest.current),
       getStatus: () => statusRef.current,
+      getTextEditGeneration: () => textEditGeneration.current,
       getBaseHash: () => base.current.hash,
       getEvidenceSnapshot: evidenceSnapshot,
       getReviewSnapshot: (): ReviewLiveSnapshot | null => {
@@ -508,6 +517,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   }, []);
 
   const applyText = (next: string): void => {
+    if (next !== latest.current) textEditGeneration.current += 1;
     setContent(next);
     latest.current = next;
     draftPresent.current = next !== base.current.content;

@@ -423,6 +423,16 @@ export function WorkspaceView({
   const [suggestionMessage, setSuggestionMessage] = useState("");
   const suggestionGeneration = useRef(0);
   const suggestionBusy = useRef(false);
+  const pendingSuggestionReceipt = useRef<{
+    generation: number;
+    visit: string;
+    editGeneration: number;
+    bookId: string;
+    origin: EditorHandle;
+    dialog: SuggestionDialog;
+    priorUseKeys: string[];
+    checking: boolean;
+  } | null>(null);
   const reviewApplyEpoch = useRef(1);
   /** In-memory prepared/applied/settled ledger; not durable and not a second writer. */
   const settlementLedger = useRef(new Map<string, "prepared" | "applied" | "settled" | "uncertain">());
@@ -444,18 +454,33 @@ export function WorkspaceView({
   shownLibraryRoot.current = libraryRoot;
   const editorRef = useRef<EditorHandle>(null);
   const selected = detailIdentity.current === identity ? detail?.chapters.find((chapter) => chapter.id === selectedId) ?? null : null;
+  const suggestionVisit = JSON.stringify([libraryRoot, bookId, selected?.id, reloadKey, editorReloadKey]);
+  const renderedSuggestionVisit = useRef(suggestionVisit);
+  if (renderedSuggestionVisit.current !== suggestionVisit) {
+    renderedSuggestionVisit.current = suggestionVisit;
+    suggestionGeneration.current += 1;
+    reviewApplyEpoch.current += 1;
+    pendingSuggestionReceipt.current = null;
+  }
+  const pendingSuggestionIsCurrent = useCallback((pending: NonNullable<typeof pendingSuggestionReceipt.current>) =>
+    pendingSuggestionReceipt.current === pending && pending.generation === suggestionGeneration.current &&
+    pending.visit === renderedSuggestionVisit.current && pending.origin === editorRef.current, []);
   // A mounted-editor identity change retires the preview, its generation and the settlement ledger.
   // biome-ignore lint/correctness/useExhaustiveDependencies: each listed identity is an intentional lifetime trigger
   useEffect(() => {
     reviewApplyEpoch.current += 1;
     settlementLedger.current.clear();
     suggestionGeneration.current += 1;
+    pendingSuggestionReceipt.current = null;
     suggestionBusy.current = false;
     setSuggestionDialog(null);
     setSuggestionPhase("preview");
     setSuggestionMessage("");
   }, [libraryRoot, bookId, selected?.id, reloadKey, editorReloadKey]);
-  useEffect(() => () => { suggestionGeneration.current += 1; }, []);
+  useEffect(() => () => {
+    suggestionGeneration.current += 1;
+    pendingSuggestionReceipt.current = null;
+  }, []);
   // One id per navigation lifetime. A return to the same chapter, or a reload, is a new visit.
   const historyVisitKey = JSON.stringify([libraryRoot, bookId, selected?.id ?? null, reloadKey]);
   const historyVisit = useRef({ key: historyVisitKey, viewId: newHistoryViewId() });
@@ -1969,6 +1994,8 @@ export function WorkspaceView({
       if (prior === undefined || prior === "prepared") {
         settlementLedger.current.set(prepared.dialog.preview.useKey, "prepared");
       }
+      suggestionGeneration.current += 1;
+      pendingSuggestionReceipt.current = null;
       setSuggestionDialog(prepared.dialog);
       setSuggestionPhase("preview");
       setSuggestionMessage("");
@@ -1980,6 +2007,7 @@ export function WorkspaceView({
   const closeSuggestion = useCallback(() => {
     if (suggestionPhase === "applying" || suggestionPhase === "saving") return;
     suggestionGeneration.current += 1;
+    pendingSuggestionReceipt.current = null;
     suggestionBusy.current = false;
     setSuggestionDialog(null);
     setSuggestionPhase("preview");
@@ -1990,7 +2018,7 @@ export function WorkspaceView({
     const dialog = suggestionDialog;
     if (!dialog || suggestionBusy.current || suggestionPhase === "applying" || suggestionPhase === "saving") return;
     const generation = ++suggestionGeneration.current;
-    const isCurrent = () => generation === suggestionGeneration.current;
+    const isCurrent = () => generation === suggestionGeneration.current && renderedSuggestionVisit.current === suggestionVisit;
     suggestionBusy.current = true;
     setSuggestionPhase("applying");
     setSuggestionMessage("Applying the exact replacement…");
@@ -2047,6 +2075,7 @@ export function WorkspaceView({
         setSuggestionMessage(suggestionRefusalMessage(code));
         return;
       }
+      const editGeneration = origin.getTextEditGeneration();
       settlementLedger.current.set(dialog.preview.useKey, "applied");
       setSuggestionPhase("saving");
       setSuggestionMessage("Saving the replacement through the ordinary chapter save…");
@@ -2080,10 +2109,14 @@ export function WorkspaceView({
         setSuggestionMessage("The chapter changed during save. The replacement was not saved to the chapter; your text was kept as a separate copy.");
       } else if (receipt.status === "uncertain") {
         setSuggestionPhase("error");
-        setSuggestionMessage("The replacement may not have been saved. Reload the chapter to confirm before Undo or another save. Undo returns the editor to your pre-apply text and can overwrite a replacement that actually landed if you save. No automatic retry is made.");
+        setSuggestionMessage("The replacement may not have been saved. Reload the chapter to confirm before Undo or another save. Undo returns the editor to your pre-apply text and can overwrite a replacement that actually landed if you save. The ordinary editor may retry while text remains unsaved.");
       } else if (receipt.status === "failed") {
         setSuggestionPhase("error");
-        setSuggestionMessage("The replacement could not be saved. Your text was kept. Reload the chapter to confirm before another save. No automatic retry is made.");
+        if (flushResult.kind === "error" && origin === editorRef.current &&
+            origin.getTextEditGeneration() === editGeneration && origin.getStatus().kind !== "conflict") {
+          pendingSuggestionReceipt.current = { generation, visit: suggestionVisit, editGeneration, bookId, origin, dialog, priorUseKeys, checking: false };
+        }
+        setSuggestionMessage("The replacement save failed. Your text was kept. The ordinary editor may retry while text remains unsaved. Reload the chapter to confirm before Undo or another save.");
       } else {
         setSuggestionPhase("refused");
         setSuggestionMessage(suggestionRefusalMessage(receipt.code));
@@ -2091,12 +2124,12 @@ export function WorkspaceView({
     } catch {
       if (isCurrent()) {
         setSuggestionPhase("error");
-        setSuggestionMessage("The replacement outcome could not be confirmed. Reload the chapter to confirm before Undo or another save. No automatic retry is made.");
+        setSuggestionMessage("The replacement outcome could not be confirmed. The ordinary editor may retry while text remains unsaved. Reload the chapter to confirm before Undo or another save.");
       }
     } finally {
       if (isCurrent()) suggestionBusy.current = false;
     }
-  }, [bookId, suggestionDialog, suggestionPhase, resolveSuggestionPreview]);
+  }, [bookId, suggestionDialog, suggestionPhase, resolveSuggestionPreview, suggestionVisit]);
 
   const onSaved = useCallback((saved: Chapter) => {
     noteHistoryTransition();
@@ -2112,10 +2145,63 @@ export function WorkspaceView({
     );
   }, [noteHistoryTransition]);
 
-  const onEditorStatus = useCallback((next: SaveStatus) => {
+  const onSuggestionTextSaved = useCallback((saved: Chapter, submission: { submitted: string; viewGeneration: string; editGeneration: number }) => {
+    const pending = pendingSuggestionReceipt.current;
+    if (!pending || pending.checking || !pendingSuggestionIsCurrent(pending) ||
+        submission.viewGeneration !== pending.dialog.editorExpected.viewGeneration) return;
+    pending.checking = true;
+    const unconfirmed = () => {
+      if (!pendingSuggestionIsCurrent(pending)) return;
+      pendingSuggestionReceipt.current = null;
+      setSuggestionPhase("error");
+      setSuggestionMessage("The replacement outcome remains unconfirmed. Reload the chapter to confirm before Undo or another save.");
+    };
+    if (submission.editGeneration !== pending.editGeneration ||
+        pending.origin.getTextEditGeneration() !== pending.editGeneration || pending.origin.getStatus().kind === "conflict" ||
+        saved.id !== pending.dialog.chapterId || saved.content !== pending.dialog.preview.resultingBody ||
+        submission.submitted !== pending.dialog.preview.resultingBody) {
+      unconfirmed();
+      return;
+    }
+    const exact = { id: saved.id, version: saved.version, hash: saved.hash, content: saved.content };
+    setSuggestionMessage("Checking the ordinary save against the saved chapter…");
+    void (async () => {
+      try {
+        const read = await window.studio.books.open(pending.bookId);
+        if (!pendingSuggestionIsCurrent(pending)) return;
+        const chapter = read.ok && read.data.book.id === pending.bookId ? read.data.chapters.find((item) => item.id === exact.id) : undefined;
+        if (pending.origin.getTextEditGeneration() !== pending.editGeneration || pending.origin.getStatus().kind === "conflict" ||
+            !chapter || chapter.version !== exact.version || chapter.hash !== exact.hash || chapter.content !== exact.content) {
+          unconfirmed();
+          return;
+        }
+        const receipt = settleSuggestion(pending.dialog.preview, { kind: "saved", version: chapter.version, hash: chapter.hash, body: chapter.content }, pending.priorUseKeys);
+        if (receipt.claim !== "text-saved") {
+          unconfirmed();
+          return;
+        }
+        settlementLedger.current.set(pending.dialog.preview.useKey, "settled");
+        pendingSuggestionReceipt.current = null;
+        setSuggestionPhase("receipt");
+        setSuggestionMessage(`Replacement saved · Chapter ${pending.dialog.chapterOrdinal} · version ${receipt.version} · review report is unchanged.`);
+      } catch {
+        unconfirmed();
+      }
+    })();
+  }, [pendingSuggestionIsCurrent]);
+
+  const onEditorStatus = useCallback((next: SaveStatus, provenance: { viewGeneration: string; editGeneration: number }) => {
     noteHistoryTransition();
     setStatus(next);
-  }, [noteHistoryTransition]);
+    const pending = pendingSuggestionReceipt.current;
+    if (pending && pendingSuggestionIsCurrent(pending) &&
+        provenance.viewGeneration === pending.dialog.editorExpected.viewGeneration &&
+        (next.kind === "conflict" || provenance.editGeneration !== pending.editGeneration)) {
+      pendingSuggestionReceipt.current = null;
+      setSuggestionPhase("error");
+      setSuggestionMessage("The replacement outcome remains unconfirmed. Reload the chapter to confirm before Undo or another save.");
+    }
+  }, [noteHistoryTransition, pendingSuggestionIsCurrent]);
 
   /**
    * Restore-scoped editor handoff (032 T010). Unlike reloadAfterAgent this never flushes, never
@@ -2564,6 +2650,7 @@ export function WorkspaceView({
               chapter={selected}
               ordinal={ordinal}
               onSaved={onSaved}
+              onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
               illustration={illustration}
               illustrationData={illustrationData}

@@ -135,7 +135,7 @@ describe("mounted suggestion preview and apply", () => {
     renderWorkspace(f.book.id);
     await openSavedReview(f.run.runId);
     const originalRead = f.api.read.bind(f.api);
-    f.studio.reviewRecords.read = async (scope, id, hash) => {
+    required(f.studio.reviewRecords).read = async (scope, id, hash) => {
       const actual = await originalRead(scope, id, hash);
       if (!actual.ok) return actual;
       return { ok: true, data: { ...actual.data, rawJson: `${actual.data.rawJson} ` } };
@@ -157,7 +157,7 @@ describe("mounted suggestion preview and apply", () => {
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const originalRead = f.api.read.bind(f.api);
     let delayed = false;
-    f.studio.reviewRecords.read = async (scope, id, hash) => {
+    required(f.studio.reviewRecords).read = async (scope, id, hash) => {
       if (!delayed) { delayed = true; await gate; }
       return originalRead(scope, id, hash);
     };
@@ -202,6 +202,129 @@ describe("mounted suggestion preview and apply", () => {
     release();
     await page().findByText(/Replacement saved · Chapter 1/);
   });
+
+  for (const variant of ["exact", "version", "hash", "aba"] as const) {
+    test(`ordinary retry settles only an unchanged exact suggestion receipt: ${variant}`, async () => {
+      const f = await fixture();
+      const errors = renderWorkspace(f.book.id);
+      await openSavedReview(f.run.runId);
+      click("Preview suggested replacement for finding-1");
+      const dialog = await page().findByRole("dialog", { name: /Preview suggested replacement/ });
+      const expected = f.chapter.content.slice(0, f.citation.start) + f.replacement + f.chapter.content.slice(f.citation.end);
+      const open = f.studio.books.open.bind(f.studio.books);
+      const save = f.studio.chapters.save.bind(f.studio.chapters);
+      let releaseSave!: () => void;
+      let releaseRead!: () => void;
+      const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+      const readGate = new Promise<void>((resolve) => { releaseRead = resolve; });
+      let saves = 0;
+      let retryCommitted = false;
+      let readbacks = 0;
+      const operations: Promise<unknown>[] = [];
+      f.studio.chapters.save = (...args) => {
+        const call = ++saves;
+        const operation = (async () => {
+          if (call === 1) throw new Error("synthetic failure before write");
+          if (call === 2) await saveGate;
+          const result = await save(...args);
+          if (call === 2) retryCommitted = true;
+          return result;
+        })();
+        operations.push(operation);
+        return operation;
+      };
+      f.studio.books.open = (...args) => {
+        const operation = (async () => {
+          const result = await open(...args);
+          if (!retryCommitted || args[0] !== f.book.id) return result;
+          readbacks += 1;
+          await readGate;
+          if (!result.ok || variant === "exact" || variant === "aba") return result;
+          return {
+            ...result,
+            data: {
+              ...result.data,
+              chapters: result.data.chapters.map((chapter) =>
+                chapter.id !== f.chapter.id ? chapter : {
+                  ...chapter,
+                  ...(variant === "version" ? { version: chapter.version + 1 } : { hash: f.chapter.hash })
+                })
+            }
+          };
+        })();
+        operations.push(operation);
+        return operation;
+      };
+
+      try {
+        click("Apply replacement");
+        await testing.within(dialog).findByText(/ordinary editor may retry while text remains unsaved/);
+        await testing.waitFor(() => { expect(saves).toBe(2); }, { timeout: 7000 });
+        const before = await open(f.book.id);
+        if (!before.ok) throw new Error(JSON.stringify(before.error));
+        const unchanged = required(before.data.chapters.find((item) => item.id === f.chapter.id));
+        expect(unchanged.content).toBe(f.chapter.content);
+        expect(unchanged.version).toBe(f.chapter.version);
+        expect(unchanged.hash).toBe(f.chapter.hash);
+
+        if (variant === "aba") {
+          // Inject a real leaf change while the retry is in flight, even though the modal is open.
+          const textarea = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+          const changed = expected + "Intervening synthetic edit.\n";
+          testing.fireEvent.change(textarea, { target: { value: changed } });
+          expect(textarea.value).toBe(changed);
+          testing.fireEvent.change(textarea, { target: { value: expected } });
+          expect(textarea.value).toBe(expected);
+          await testing.within(dialog).findByText(/outcome remains unconfirmed/);
+        }
+
+        releaseSave();
+        if (variant !== "aba") {
+          await testing.within(dialog).findByText(/Checking the ordinary save against the saved chapter/);
+          await testing.waitFor(() => { expect(readbacks).toBe(1); });
+          expect(testing.within(dialog).queryByText(/Replacement saved · Chapter/)).toBeNull();
+          releaseRead();
+          if (variant === "exact") {
+            await testing.within(dialog).findByText(new RegExp(`Replacement saved · Chapter 1 · version ${f.chapter.version + 1}`));
+          } else {
+            await testing.within(dialog).findByText(/outcome remains unconfirmed/);
+          }
+        }
+        await testing.waitFor(() => {
+          expect(page().getByTestId("save-status").textContent).toMatch(/Saved/);
+        });
+        if (variant !== "exact") {
+          expect(testing.within(dialog).queryByText(/Replacement saved · Chapter/)).toBeNull();
+        }
+        if (variant === "aba") expect(readbacks).toBe(0);
+        else expect(saves).toBe(2);
+        const after = await open(f.book.id);
+        if (!after.ok) throw new Error(JSON.stringify(after.error));
+        const chapter = required(after.data.chapters.find((item) => item.id === f.chapter.id));
+        expect(chapter.content).toBe(expected);
+        expect(chapter.version).toBe(f.chapter.version + 1);
+        expect(chapter.hash).not.toBe(f.chapter.hash);
+        const reloaded = value(await f.api.read(f.scope, f.run.runId, f.saved.report.hash));
+        expect(reloaded.hash).toBe(f.saved.report.hash);
+        expect(reloaded.rawJson).toBe(f.saved.report.rawJson);
+        expect(errors).toEqual([]);
+      } finally {
+        releaseSave();
+        releaseRead();
+        const drain = async () => {
+          for (let index = 0; index < operations.length; index++) {
+            await Promise.allSettled([required(operations[index])]);
+          }
+        };
+        await testing.act(drain);
+        testing.cleanup();
+        // Unmount cancels debounce/retry timers and may enqueue a final ordinary save.
+        // Give that queue a microtask and join any newly tracked port operation too.
+        await Promise.resolve();
+        await drain();
+      }
+    }, 20000);
+  }
 
   test("a second Apply in one view cannot start a second save", async () => {
     const f = await fixture();
