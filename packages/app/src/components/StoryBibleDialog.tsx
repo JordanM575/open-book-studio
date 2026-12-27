@@ -230,18 +230,26 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
                 {characters.map((character, index) => (
                   <div key={character.id} className="rounded-[var(--corner-md)] bg-card p-3 shadow-[inset_0_0_0_1px_var(--border)]">
                     <div className="flex items-start gap-2">
-                      <input
-                        value={character.name}
-                        onChange={(event) => updateCharacter(index, { name: event.target.value }, setCharacters)}
-                        placeholder="Name"
-                        className="h-8 min-w-0 flex-1 rounded-[var(--corner-sm)] bg-background px-2 text-(length:--text-subheadline-size) font-medium shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
-                      />
-                      <input
-                        value={character.role}
-                        onChange={(event) => updateCharacter(index, { role: event.target.value }, setCharacters)}
-                        placeholder="Role"
-                        className="h-8 w-40 rounded-[var(--corner-sm)] bg-background px-2 text-(length:--text-subheadline-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
-                      />
+                      <div className="grid min-w-0 flex-1 gap-2 min-[600px]:grid-cols-2">
+                        <label className="block min-w-0 space-y-1">
+                          <span className="block text-(length:--text-caption-size) font-medium">Name<span className="sr-only"> of character {index + 1}</span></span>
+                          <input
+                            value={character.name}
+                            onChange={(event) => updateCharacter(index, { name: event.target.value }, setCharacters)}
+                            placeholder="Name"
+                            className="h-8 w-full min-w-0 rounded-[var(--corner-sm)] bg-background px-2 text-(length:--text-subheadline-size) font-medium shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                          />
+                        </label>
+                        <label className="block min-w-0 space-y-1">
+                          <span className="block text-(length:--text-caption-size) font-medium">Role<span className="sr-only"> of character {index + 1}</span></span>
+                          <input
+                            value={character.role}
+                            onChange={(event) => updateCharacter(index, { role: event.target.value }, setCharacters)}
+                            placeholder="Role"
+                            className="h-8 w-full min-w-0 rounded-[var(--corner-sm)] bg-background px-2 text-(length:--text-subheadline-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                          />
+                        </label>
+                      </div>
                       <Button
                         variant="ghost"
                         size="icon-sm"
@@ -251,13 +259,16 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
                         <Trash2 size={14} />
                       </Button>
                     </div>
-                    <textarea
-                      value={character.description}
-                      onChange={(event) => updateCharacter(index, { description: event.target.value }, setCharacters)}
-                      placeholder="Who they are, what they want, what they hide"
-                      rows={2}
-                      className="mt-2 w-full resize-none rounded-[var(--corner-sm)] bg-background px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
-                    />
+                    <label className="mt-2 block space-y-1">
+                      <span className="block text-(length:--text-caption-size) font-medium">Description<span className="sr-only"> of character {index + 1}</span></span>
+                      <textarea
+                        value={character.description}
+                        onChange={(event) => updateCharacter(index, { description: event.target.value }, setCharacters)}
+                        placeholder="Who they are, what they want, what they hide"
+                        rows={2}
+                        className="w-full resize-none rounded-[var(--corner-sm)] bg-background px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                      />
+                    </label>
                   </div>
                 ))}
               </div>

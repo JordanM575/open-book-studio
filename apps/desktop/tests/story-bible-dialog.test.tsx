@@ -86,6 +86,31 @@ function renderDialog(book: BookMeta, handlers: { onSaved?: () => void; onClose?
 }
 
 describe("StoryBibleDialog", () => {
+  test("character labels stay visible and uniquely identify filled and newly added fields", () => {
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
+    renderDialog(bibleBook());
+    const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Story Bible" }));
+    function field(label: string, number: number, value: string) {
+      const control = dialog.getByRole("textbox", { name: `${label} of character ${number}` }) as HTMLInputElement | HTMLTextAreaElement;
+      expect(control.value).toBe(value);
+      const caption = control.closest("label")?.querySelector("span");
+      expect(caption?.firstChild?.textContent).toBe(label);
+      expect(caption?.classList.contains("sr-only")).toBe(false);
+      return control;
+    }
+    const name = field("Name", 1, "Mara");
+    field("Role", 1, "Keeper");
+    field("Description", 1, "Keeps the light.");
+    testing.fireEvent.change(name, { target: { value: "Mara Voss" } });
+    field("Name", 1, "Mara Voss");
+    testing.fireEvent.click(dialog.getByRole("button", { name: "Add character" }));
+    field("Name", 2, "");
+    field("Role", 2, "");
+    field("Description", 2, "");
+    field("Name", 1, "Mara Voss");
+    expect(edit).not.toHaveBeenCalled();
+  });
+
   test("dark primary Save changes keeps an AA night label", () => {
     renderDialog(bibleBook());
     const save = testing.within(document.body).getByTestId("save-story-bible");
