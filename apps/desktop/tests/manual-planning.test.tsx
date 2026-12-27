@@ -55,6 +55,31 @@ async function setup({ openPlanning = true } = {}) {
 }
 
 describe("mounted manual planning through real filesystem Library and handler", () => {
+  test("Plan milestones follow a confirmed goal choice without changing chapter bytes or cluttering the editor dialog", async () => {
+    const f = await setup({ openPlanning: false });
+    const chapterFile = join(f.root, "books", f.book.id, "chapters", f.chapter.path);
+    const chapterBefore = await readFile(chapterFile);
+    await page().findByText(/Saved: 3 words · no saved goal/);
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    await open("Set saved-word goal");
+    change("Total saved-word target", "70000");
+    click("Save changes");
+    await saved();
+    const dialog = page().getByRole("dialog", { name: "Saved-word goal" });
+    expect(testing.within(dialog).queryByTestId("saved-goal-milestone")).toBeNull();
+    click("Close editor");
+    await page().findByText("Next milestone: 17,500 saved words · 17,497 to go");
+    expect(await readFile(chapterFile)).toEqual(chapterBefore);
+    await open("Set saved-word goal");
+    click("Clear goal");
+    click("Save changes");
+    await saved();
+    click("Close editor");
+    await page().findByText(/Saved: 3 words · no saved goal/);
+    expect(page().queryByTestId("saved-goal-milestone")).toBeNull();
+    expect(await readFile(chapterFile)).toEqual(chapterBefore);
+  });
+
   test("World details and Story planning expose the same disclosure state", async () => {
     await setup({ openPlanning: false });
 

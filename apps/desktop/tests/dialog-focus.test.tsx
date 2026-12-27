@@ -1,6 +1,7 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import React, { useState } from "react";
+import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
 
 let testing!: typeof import("@testing-library/react/pure");
@@ -138,5 +139,46 @@ describe("dialog focus", () => {
     testing.fireEvent.click(view.getByRole("button", { name: "Close" }));
     await testing.waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
     await testing.waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+});
+
+// A DOM fixture verifies the portal boundary and scroll ownership; physical safe-area
+// geometry still needs a browser/device with actual insets.
+describe("dialog safe-area frame", () => {
+  test("keeps wide dialogs inside a portaled safe frame with a separate scroll body and footer", async () => {
+    const view = testing.within(document.body);
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.appendChild(root);
+    try {
+      testing.render(React.createElement(ui.Dialog, { open: true },
+        React.createElement(ui.DialogContent, {
+          title: "Story Bible", className: "w-[720px] max-w-[680px]",
+          footer: React.createElement("button", { type: "button" }, "Save changes")
+        }, React.createElement("p", null, "Long text"))), { container: root });
+      const dialog = view.getByRole("dialog");
+      const frame = dialog.parentElement;
+      expect(root.contains(dialog)).toBe(false);
+      expect(frame?.dataset.slot).toBe("dialog-safe-frame");
+      expect(frame?.className).toContain("pointer-events-none");
+      expect(dialog.className).toContain("pointer-events-auto");
+      expect(dialog.className).toContain("min-w-0");
+      expect(dialog.className).toContain("max-h-full");
+      expect(dialog.className).toContain("max-w-[680px]");
+      const body = view.getByText("Long text").parentElement;
+      expect(body?.className).toContain("overflow-y-auto");
+      expect(body?.contains(view.getByRole("button", { name: "Save changes" }))).toBe(false);
+    } finally {
+      testing.cleanup();
+      root.remove();
+    }
+  });
+
+  test("reserves at least the standard token gutter or the safe-area inset on all four edges", () => {
+    const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    const frameRule = css.match(/\.dialog-safe-frame\s*\{([^}]+)\}/)?.[1] ?? "";
+    for (const edge of ["top", "right", "bottom", "left"]) {
+      expect(frameRule).toContain(`${edge}: max(var(--space-6), env(safe-area-inset-${edge}, 0px));`);
+    }
   });
 });
