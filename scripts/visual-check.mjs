@@ -15,10 +15,12 @@
  * re-accepts them with the update command.
  */
 import { createServer } from "node:http";
-import { createReadStream, existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { constants, createReadStream, existsSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { extname, join, relative, resolve, sep } from "node:path";
 import { chromium } from "playwright";
 import { capturePage, createRunDir } from "./failure-artifacts.mjs";
 import { diffPixels, exceedsThreshold } from "./visual-compare.mjs";
@@ -45,6 +47,15 @@ const VARIANTS = [
   { name: "transparency", colorScheme: "light", reducedMotion: "no-preference", transparency: true }
 ];
 
+// A separate manual screenshot job; never read or write the visual baselines.
+const CAPTURE_SIZES = [{ width: 320, height: 568 }, SIZES[0], SIZES[1], SIZES[3]];
+const CAPTURE_VARIANTS = VARIANTS.slice(0, 2);
+const CAPTURE_VIEWS = ["welcome", "library", "new-book-form", "new-book-action", "chapters",
+  "workspace", "chat", "settings", "story-bible", "story-bible-characters", "conflict"];
+const CAPTURE_DIR = resolve(root, "visual-capture-output");
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -64,6 +75,113 @@ function serve() {
     createReadStream(file).pipe(response);
   });
   return server;
+}
+
+// A bounded descriptor read: no symlink or FIFO follow, exact inode/size/time before and after.
+async function readCaptureFile(file, info, maximum) {
+  if (typeof constants.O_NOFOLLOW !== "number" || typeof constants.O_NONBLOCK !== "number" ||
+      !info.isFile() || info.size < 0n || info.size > BigInt(maximum)) {
+    throw new Error("unexpected capture file");
+  }
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const same = (s) => s.isFile() && s.dev === info.dev && s.ino === info.ino &&
+      s.size === info.size && s.mtimeNs === info.mtimeNs && s.ctimeNs === info.ctimeNs;
+    if (!same(await handle.stat({ bigint: true }))) throw new Error("capture file changed");
+    const bytes = Buffer.alloc(Number(info.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error("capture file changed");
+      offset += bytesRead;
+    }
+    if (!same(await handle.stat({ bigint: true }))) throw new Error("capture file changed");
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+// Snapshot a bounded, regular-file-only build. Serve this exact byte image from memory.
+async function captureBuild() {
+  const base = await realpath(dist);
+  if (base !== dist || !(await lstat(base)).isDirectory()) throw new Error("unexpected web build path");
+  const assets = new Map();
+  let total = 0;
+  let visited = 0;
+  async function walk(dir) {
+    for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      if (++visited > 1024) throw new Error("web artifact entry limit");
+      const file = join(dir, entry.name);
+      const info = await lstat(file, { bigint: true });
+      if (info.isSymbolicLink() || !file.startsWith(base + sep) || await realpath(file) !== file) {
+        throw new Error("unexpected web artifact path");
+      }
+      if (info.isDirectory()) { await walk(file); continue; }
+      if (!info.isFile() || assets.size >= 512 || info.size > BigInt(32 * 1024 * 1024) || info.size > BigInt(64 * 1024 * 1024 - total)) {
+        throw new Error("web artifact byte limit");
+      }
+      const bytes = await readCaptureFile(file, info, Math.min(32 * 1024 * 1024, 64 * 1024 * 1024 - total));
+      total += bytes.length;
+      assets.set(relative(base, file).split(sep).join("/"), bytes);
+    }
+  }
+  await walk(base);
+  if (!assets.has("index.html")) throw new Error("missing web build");
+  const files = [...assets].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: sha256(bytes) }));
+  return { assets, files, digest: sha256(JSON.stringify(files)) };
+}
+
+function serveCapture(assets) {
+  return createServer((request, response) => {
+    let path;
+    try { path = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname); }
+    catch { response.writeHead(400).end(); return; }
+    const key = path === "/" ? "index.html" : path.slice(1);
+    if (!["GET", "HEAD"].includes(request.method) || !assets.has(key)) {
+      response.writeHead(404).end();
+      return;
+    }
+    const bytes = assets.get(key);
+    response.writeHead(200, {
+      "content-type": TYPES[extname(key)] ?? "application/octet-stream",
+      "content-length": bytes.length
+    });
+    response.end(request.method === "HEAD" ? undefined : bytes);
+  });
+}
+
+// Measure the real CSS environment, not an emulated notch or native iPhone geometry.
+async function captureGeometry(page) {
+  return page.evaluate(() => {
+    const probe = document.createElement("div");
+    Object.assign(probe.style, {
+      position: "fixed", visibility: "hidden", pointerEvents: "none", top: "0", left: "0",
+      paddingTop: "env(safe-area-inset-top, 0px)", paddingRight: "env(safe-area-inset-right, 0px)",
+      paddingBottom: "env(safe-area-inset-bottom, 0px)", paddingLeft: "env(safe-area-inset-left, 0px)"
+    });
+    document.body.append(probe);
+    const style = getComputedStyle(probe);
+    const safeArea = { top: style.paddingTop, right: style.paddingRight, bottom: style.paddingBottom, left: style.paddingLeft };
+    probe.remove();
+    const rectangles = [];
+    for (const selector of ['[role="dialog"]', '[data-testid="manuscript-text"]',
+      '[data-testid="chapter-rail"]', '[data-testid="chat-panel"]', '[data-testid="save-story-bible"]',
+      'form button[type="submit"]']) {
+      for (const element of document.querySelectorAll(selector)) {
+        if (!element.checkVisibility()) continue;
+        const rect = element.getBoundingClientRect();
+        rectangles.push({ selector, x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+      }
+    }
+    return {
+      viewport: { width: innerWidth, height: innerHeight },
+      document: { clientWidth: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
+        clientHeight: document.documentElement.clientHeight, scrollHeight: document.documentElement.scrollHeight },
+      safeArea, rectangles
+    };
+  });
 }
 
 /** Click the first visible control; narrow screens move actions into menus. */
@@ -175,30 +293,59 @@ async function capture(page, name) {
   return page.screenshot({ animations: "disabled", caret: "hide", mask: await masks(page) });
 }
 
-async function walkSize(browser, port, size, variant, shots, runDir) {
+async function walkSize(browser, port, size, variant, shots, runDir, captureOnly = false) {
   const context = await browser.newContext({
     viewport: size,
     colorScheme: variant.colorScheme,
-    reducedMotion: variant.reducedMotion
+    reducedMotion: variant.reducedMotion,
+    ...(captureOnly ? { serviceWorkers: "block", deviceScaleFactor: 1 } : {})
   });
-  const page = await context.newPage();
-  const captureState = await capturePage(page);
-  if (variant.transparency) {
-    const session = await context.newCDPSession(page);
-    await session.send("Emulation.setEmulatedMedia", {
-      features: [{ name: "prefers-reduced-transparency", value: "reduce" }]
-    });
-  }
+  let captureState = null;
+  let refusedOutbound = false;
   try {
+    if (captureOnly) {
+      const origin = `http://127.0.0.1:${port}`;
+      await context.route("**/*", async (route) => {
+        if (new URL(route.request().url()).origin === origin) await route.continue();
+        else { refusedOutbound = true; await route.abort(); }
+      });
+      await context.routeWebSocket("**/*", (socket) => {
+        refusedOutbound = true;
+        socket.close();
+      });
+    }
+    const page = await context.newPage();
+    captureState = captureOnly ? null : await capturePage(page);
+    const shot = async (view) => {
+      const png = await capture(page, view);
+      shots.push({ view, png, ...(captureOnly ? { geometry: await captureGeometry(page) } : {}) });
+    };
+    if (variant.transparency) {
+      const session = await context.newCDPSession(page);
+      await session.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-transparency", value: "reduce" }]
+      });
+    }
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('[data-testid="web-welcome"]');
-    shots.push({ view: "welcome", png: await capture(page, "welcome") });
+    await shot("welcome");
 
     await page.click('[data-testid="use-browser-storage"]');
     await page.waitForSelector('[data-testid="library-view"]');
-    shots.push({ view: "library", png: await capture(page, "library") });
+    await shot("library");
+    if (captureOnly) {
+      await page.locator('button[aria-label="New book"]').click();
+      const form = page.getByRole("dialog", { name: "New book" });
+      await form.getByLabel("Title", { exact: true }).fill("Visual Check — The Last Ferry");
+      await form.locator("textarea").fill("A fictional crossing, two sisters, one letter.");
+      await shot("new-book-form");
+      await form.getByRole("button", { name: "Create book", exact: true }).scrollIntoViewIfNeeded();
+      await shot("new-book-action");
+      await form.getByRole("button", { name: "Cancel", exact: true }).click();
+      await form.waitFor({ state: "hidden" });
+    }
 
-    const created = await page.evaluate(async () => {
+    const created = await page.evaluate(async (more) => {
       const book = await window.studio.books.create({ title: "Visual Check" });
       if (!book.ok) throw new Error(book.error.message);
       const chapter = await window.studio.chapters.create(book.data.id, {
@@ -206,27 +353,58 @@ async function walkSize(browser, port, size, variant, shots, runDir) {
         content: "Visual check prose.\n"
       });
       if (!chapter.ok) throw new Error(chapter.error.message);
+      if (more) {
+        for (const title of ["Two", "Three"]) {
+          const extra = await window.studio.chapters.create(book.data.id, { title, content: "Synthetic chapter prose.\n" });
+          if (!extra.ok) throw new Error(extra.error.message);
+        }
+      }
       return { bookId: book.data.id, chapterId: chapter.data.id };
-    });
+    }, captureOnly);
     await page.reload();
     await page.waitForSelector('[data-testid="library-view"]');
     await page.click('[data-testid="book-card"]');
     await page.waitForSelector('[data-testid="workspace-view"]');
-    await openChapter(page);
+    if (captureOnly) {
+      const toggle = page.locator('[data-testid="mobile-chapters"]');
+      if (await toggle.count() && await toggle.first().isVisible()) await toggle.first().click();
+      await page.locator('[data-testid="chapter-rail"]:visible').first().waitFor({ state: "visible" });
+      await shot("chapters");
+      await page.locator('[data-testid="chapter-row"]:visible').first().click();
+      const closer = page.getByRole("button", { name: "Close chapters", exact: true });
+      if (await closer.count() && await closer.first().isVisible()) await closer.first().click();
+    } else await openChapter(page);
     await page.waitForSelector('[data-testid="manuscript-text"]');
-    shots.push({ view: "workspace", png: await capture(page, "workspace") });
+    await shot("workspace");
 
     await openChat(page);
-    shots.push({ view: "chat", png: await capture(page, "chat") });
+    await shot("chat");
     await closeChat(page);
 
     await openSettings(page);
-    shots.push({ view: "settings", png: await capture(page, "settings") });
+    await shot("settings");
     await closeDialog(page);
 
     await openStoryBible(page);
-    shots.push({ view: "story-bible", png: await capture(page, "story-bible") });
-    await closeDialog(page);
+    if (captureOnly) {
+      const bible = page.getByRole("dialog", { name: "Story Bible" });
+      await bible.getByLabel("What it is about", { exact: true }).fill("A fictional river crossing and a missing letter.");
+      await bible.getByLabel("Genres", { exact: true }).fill("Literary fiction");
+      await bible.getByPlaceholder("A crossing at low tide. Two sisters, one letter, and the town that remembers.").fill("Beginning: the ferry departs. Middle: a letter is found. End: the sisters reunite.");
+      await bible.getByLabel("Title", { exact: true }).scrollIntoViewIfNeeded();
+      await shot("story-bible");
+      await bible.getByRole("button", { name: "Add character", exact: true }).click();
+      await bible.getByPlaceholder("Name", { exact: true }).fill("Ada Vale");
+      await bible.getByPlaceholder("Role", { exact: true }).fill("Pilot");
+      await bible.getByPlaceholder("Who they are, what they want, what they hide").fill("Wants to finish the crossing and find the letter.");
+      await bible.getByPlaceholder("Name", { exact: true }).scrollIntoViewIfNeeded();
+      await shot("story-bible-characters");
+      await bible.getByRole("button", { name: "Cancel", exact: true }).click();
+      await bible.waitFor({ state: "hidden" });
+    } else {
+      await shot("story-bible");
+      await closeDialog(page);
+    }
 
     await page.evaluate(async (ids) => {
       const opened = await window.studio.books.open(ids.bookId);
@@ -262,20 +440,105 @@ async function walkSize(browser, port, size, variant, shots, runDir) {
       null,
       { timeout: 10_000 }
     );
-    shots.push({ view: "conflict", png: await capture(page, "conflict") });
-    await captureState.discard();
+    await shot("conflict");
+    await captureState?.discard();
   } catch (error) {
-    const artifacts = await captureState.save(runDir, `visual-${variant.name}-${size.width}`);
-    console.error(
-      `[visual] artifacts: ${artifacts.screenshot}${artifacts.trace ? ` ${artifacts.trace}` : ""} ${artifacts.consoleLog}`
-    );
+    if (captureState) {
+      const artifacts = await captureState.save(runDir, `visual-${variant.name}-${size.width}`);
+      console.error(
+        `[visual] artifacts: ${artifacts.screenshot}${artifacts.trace ? ` ${artifacts.trace}` : ""} ${artifacts.consoleLog}`
+      );
+    }
     throw error;
   } finally {
     await context.close();
   }
+  if (refusedOutbound) throw new Error("capture attempted an external connection");
+}
+
+async function captureOnlyMain() {
+  const commit = git("rev-parse", "HEAD");
+  const tree = git("rev-parse", "HEAD^{tree}");
+  const clean = () => git("status", "--porcelain", "--untracked-files=no") === "";
+  if (!/^[a-f0-9]{40}$/.test(commit) || !clean() || (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== commit)) {
+    throw new Error("capture requires the exact clean selected commit");
+  }
+  const build = await captureBuild();
+  await mkdir(CAPTURE_DIR, { mode: 0o700 });
+  if (await realpath(CAPTURE_DIR) !== CAPTURE_DIR) throw new Error("unexpected capture output path");
+  const server = serveCapture(build.assets);
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const port = server.address().port;
+  let browser;
+  const captures = [];
+  let pngBytes = 0;
+  let browserVersion;
+  try {
+    browser = await chromium.launch({ args: ["--disable-background-networking"] });
+    browserVersion = browser.version();
+    for (const variant of CAPTURE_VARIANTS) {
+      for (const size of CAPTURE_SIZES) {
+        const shots = [];
+        await walkSize(browser, port, size, variant, shots, null, true);
+        if (JSON.stringify(shots.map((item) => item.view)) !== JSON.stringify(CAPTURE_VIEWS)) {
+          throw new Error("capture view set differs");
+        }
+        for (const { view, png, geometry } of shots) {
+          const name = `${variant.name}-${view}@${size.width}.png`;
+          if (png.length < 33 || png.length > 8 * 1024 * 1024 || png.length > 256 * 1024 * 1024 - pngBytes ||
+              png.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a" ||
+              png.readUInt32BE(8) !== 13 || png.toString("ascii", 12, 16) !== "IHDR" ||
+              png.readUInt32BE(16) !== size.width || png.readUInt32BE(20) !== size.height) {
+            throw new Error("invalid or oversized capture PNG");
+          }
+          pngBytes += png.length;
+          await writeFile(join(CAPTURE_DIR, name), png, { flag: "wx", mode: 0o600 });
+          captures.push({ name, view, theme: variant.name, width: size.width, height: size.height,
+            bytes: png.length, sha256: sha256(png), geometry });
+        }
+      }
+    }
+  } finally {
+    try { await browser?.close(); }
+    finally { await new Promise((resolve) => server.close(resolve)); }
+  }
+  if ((await captureBuild()).digest !== build.digest || git("rev-parse", "HEAD") !== commit ||
+      git("rev-parse", "HEAD^{tree}") !== tree || !clean()) throw new Error("source/build changed during capture");
+  const names = captures.map((entry) => entry.name).sort();
+  if (names.length !== CAPTURE_SIZES.length * CAPTURE_VARIANTS.length * CAPTURE_VIEWS.length ||
+      new Set(names).size !== names.length ||
+      JSON.stringify((await readdir(CAPTURE_DIR)).sort()) !== JSON.stringify(names)) {
+    throw new Error("incomplete capture set");
+  }
+  for (const capture of captures) {
+    const path = join(CAPTURE_DIR, capture.name);
+    const info = await lstat(path, { bigint: true });
+    if (!info.isFile() || info.isSymbolicLink() || info.size !== BigInt(capture.bytes) ||
+        sha256(await readCaptureFile(path, info, capture.bytes)) !== capture.sha256) throw new Error("capture bytes changed");
+  }
+  const receipt = {
+    commit, tree, lockSha256: sha256(await readFile(join(root, "bun.lock"))),
+    artifact: { digest: build.digest, files: build.files }, browserVersion,
+    surface: "Synthetic web Chromium CSS viewports, default safe-area environment; not native iOS or Electron",
+    firstBook: "Filled New book form and Create button only; cancelled, then a separate synthetic API-created fixture",
+    captures
+  };
+  await writeFile(join(CAPTURE_DIR, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n",
+    { flag: "wx", mode: 0o600 });
+  if (JSON.stringify((await readdir(CAPTURE_DIR)).sort()) !== JSON.stringify([...names, "receipt.json"].sort())) {
+    throw new Error("unexpected capture output");
+  }
+  console.log(`[visual] captured ${captures.length} synthetic PNGs for ${commit}`);
 }
 
 async function main() {
+  if (process.argv.includes("--capture-only")) {
+    if (process.argv.slice(2).length !== 1) throw new Error("capture-only cannot be combined with other flags");
+    return captureOnlyMain();
+  }
   const update = process.argv.includes("--update-baseline");
   const server = serve();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
