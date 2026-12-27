@@ -229,6 +229,7 @@ describe("mounted Workspace through real checked filesystem and registered IPC",
     expect(() => navigation.register({ ...foreign, viewGeneration: "old" }, { dirty: false, pending: false, needsReload: false, requestClose: () => {} })).toThrow();
     expect(navigation.close(foreign)).toBe(true);
     click("Set saved-word goal"); await ready(); change("Total saved-word target", "100");
+    // Inject a host navigation request through the background control: an ordinary modal cannot expose it.
     testing.fireEvent.click(page().getByRole("button", { name: "Back to library", hidden: true }));
     expect(back).not.toHaveBeenCalled(); click("Keep editing");
     expect(input("Total saved-word target").value).toBe("100");
@@ -236,11 +237,16 @@ describe("mounted Workspace through real checked filesystem and registered IPC",
     const save = api.saveGoal;
     api.saveGoal = async (request) => { entered.resolve(); await release.promise; return save(request); };
     click("Save changes"); await entered.promise;
+    // The same adversarial host request while an admitted write is pending must still be refused.
     testing.fireEvent.click(page().getByRole("button", { name: "Back to library", hidden: true })); expect(back).not.toHaveBeenCalled();
     release.resolve(); await page().findByText("Saved."); click("Close editor");
     await writeFile(join(root, "books", book.id, "chapters", "0002-unreadable.md"), "---\nid: [\n---\nbad");
     testing.act(() => changed());
     await page().findByText(/Saved progress is incomplete/);
+    const planningWindow = page().getByRole("dialog", { name: "Planning" });
+    testing.fireEvent.click(testing.within(planningWindow).getByRole("button", { name: "Close" }));
+    await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Planning" })).toBeNull());
+    await testing.waitFor(() => expect(document.activeElement === page().getByRole("button", { name: "Book tools" })).toBe(true));
     click("Back to library"); expect(back).toHaveBeenCalledTimes(1);
   });
 });

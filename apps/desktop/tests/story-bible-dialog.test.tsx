@@ -86,6 +86,86 @@ function renderDialog(book: BookMeta, handlers: { onSaved?: () => void; onClose?
 }
 
 describe("StoryBibleDialog", () => {
+  test("character labels stay visible and uniquely identify filled and newly added fields", () => {
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
+    renderDialog(bibleBook());
+    const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Story Bible" }));
+    function field(label: string, number: number, value: string) {
+      const control = dialog.getByRole("textbox", { name: `${label} of character ${number}` }) as HTMLInputElement | HTMLTextAreaElement;
+      expect(control.value).toBe(value);
+      const caption = control.closest("label")?.querySelector("span");
+      expect(caption?.firstChild?.textContent).toBe(label);
+      expect(caption?.classList.contains("sr-only")).toBe(false);
+      return control;
+    }
+    const name = field("Name", 1, "Mara");
+    field("Role", 1, "Keeper");
+    field("Description", 1, "Keeps the light.");
+    testing.fireEvent.change(name, { target: { value: "Mara Voss" } });
+    field("Name", 1, "Mara Voss");
+    testing.fireEvent.click(dialog.getByRole("button", { name: "Add character" }));
+    field("Name", 2, "");
+    field("Role", 2, "");
+    field("Description", 2, "");
+    field("Name", 1, "Mara Voss");
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  test("meaningful unnamed cards refuse every edit and focus the first invalid Name", () => {
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
+    const { onSaved, onClose } = renderDialog(bibleBook());
+    const page = testing.within(document.body);
+    testing.fireEvent.click(page.getByRole("button", { name: "Add character" }));
+    const description = page.getByRole("textbox", { name: "Description of character 2" }) as HTMLTextAreaElement;
+    testing.fireEvent.change(description, { target: { value: "Keeps a tide journal." } });
+    testing.fireEvent.click(page.getByRole("button", { name: "Add character" }));
+    const role = page.getByRole("textbox", { name: "Role of character 3" }) as HTMLInputElement;
+    testing.fireEvent.change(role, { target: { value: "Pilot" } });
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "Another title" } });
+    const name = page.getByRole("textbox", { name: "Name of character 2" });
+    const next = page.getByRole("textbox", { name: "Name of character 3" });
+    const save = page.getByTestId("save-story-bible");
+    testing.fireEvent.click(save);
+    expect(document.activeElement === name).toBe(true);
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+    expect(name.getAttribute("aria-describedby")).toBe(page.getByRole("alert").id);
+    expect(page.getByRole("alert").textContent).toContain("Enter a name");
+    expect(description.value).toBe("Keeps a tide journal.");
+    expect(role.value).toBe("Pilot");
+    expect(edit).not.toHaveBeenCalled();
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.change(name, { target: { value: "Ada" } });
+    testing.fireEvent.click(save);
+    expect(document.activeElement === next).toBe(true);
+    expect(next.getAttribute("aria-describedby")).toBe(page.getByRole("alert").id);
+    expect(edit).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Remove character" }));
+    expect(page.queryByRole("alert")).toBeNull();
+    expect(description.value).toBe("Keeps a tide journal.");
+    expect(edit).not.toHaveBeenCalled();
+  });
+
+  test("clearing every field of an existing character is not removal; explicit Remove still saves", async () => {
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: { ...bibleBook(), characters: [] } } });
+    const { onClose } = renderDialog(bibleBook());
+    const page = testing.within(document.body);
+    for (const label of ["Name", "Role", "Description"]) {
+      testing.fireEvent.change(page.getByRole("textbox", { name: `${label} of character 1` }), { target: { value: "" } });
+    }
+    const save = page.getByTestId("save-story-bible");
+    testing.fireEvent.click(save);
+    expect(document.activeElement === page.getByRole("textbox", { name: "Name of character 1" })).toBe(true);
+    expect(edit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Remove character" }));
+    expect(page.queryByRole("alert")).toBeNull();
+    testing.fireEvent.click(save);
+    await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(edit.mock.calls[0]?.[1]).toEqual({ characters: { from: bibleBook().characters, to: [] } });
+  });
+
   test("dark primary Save changes keeps an AA night label", () => {
     renderDialog(bibleBook());
     const save = testing.within(document.body).getByTestId("save-story-bible");
@@ -280,6 +360,51 @@ describe("StoryBibleDialog over a book another writer changes", () => {
       target: { value: to }
     });
   }
+
+  test("refused cast save leaves exact disk bytes, then corrected names reopen with stable IDs and unknown fields", async () => {
+    const { root, library, book, path } = await realStudio();
+    await writtenElsewhere(path, (raw) => {
+      raw.characters[0].futureTrait = { retained: true };
+    });
+    const { book: opened } = await library.readBook(book.id);
+    const original = await readFile(path);
+    const { onSaved, onClose } = renderDialog(opened);
+    const page = testing.within(document.body);
+    const first = page.getByRole("textbox", { name: "Name of character 1" });
+    testing.fireEvent.change(first, { target: { value: " " } });
+    typeOutline("Two sisters.", "Two sisters and a letter.");
+    testing.fireEvent.click(page.getByRole("button", { name: "Add character" }));
+    const description = page.getByRole("textbox", { name: "Description of character 2" }) as HTMLTextAreaElement;
+    testing.fireEvent.change(description, { target: { value: "Keeps a lost letter." } });
+    const save = page.getByTestId("save-story-bible");
+    testing.fireEvent.click(save);
+    expect(document.activeElement === first).toBe(true);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await readFile(path)).toEqual(original);
+    testing.fireEvent.change(first, { target: { value: "Mara Voss" } });
+    testing.fireEvent.click(save);
+    const second = page.getByRole("textbox", { name: "Name of character 2" });
+    expect(document.activeElement === second).toBe(true);
+    expect(description.value).toBe("Keeps a lost letter.");
+    expect(await readFile(path)).toEqual(original);
+    testing.fireEvent.change(second, { target: { value: "Ada" } });
+    testing.fireEvent.click(page.getByRole("button", { name: "Add character" }));
+    // The third truly empty new placeholder may be omitted.
+    testing.fireEvent.click(save);
+    await testing.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const disk = await readRaw(path);
+    expect(disk.characters).toHaveLength(2);
+    expect(disk.characters[0]).toEqual({ ...MARA, name: "Mara Voss", futureTrait: { retained: true } });
+    expect(disk.characters[1]).toMatchObject({ name: "Ada", description: "Keeps a lost letter." });
+    expect(disk.characters[1].id).toMatch(/^char_[a-f0-9]{12}$/);
+    expect(disk.characters[1].id).not.toBe(MARA.id);
+    const fresh = await Library.open(root);
+    const reopened = (await fresh.readBook(book.id)).book;
+    expect(reopened.characters).toEqual(disk.characters);
+    expect(reopened.outline).toBe("Two sisters and a letter.");
+  });
 
   test("a character another device added while the dialog was open survives the author's outline edit", async () => {
     const { book, path } = await realStudio();

@@ -167,8 +167,8 @@ describe("mounted suggestion preview and apply", () => {
     const f = await fixture();
     await f.library.createChapter(f.book.id, { title: "Second chapter", content: "Second chapter body.\n" });
     const errors = renderWorkspace(f.book.id);
+    const launcher = await page().findByRole("button", { name: "Book tools" });
     await openSavedReview(f.run.runId);
-    const launcher = page().getByRole("button", { name: "Book tools" });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const originalRead = f.api.read.bind(f.api);
