@@ -2,15 +2,16 @@ import type { z } from "zod";
 import type { BookDetail } from "../schema";
 import {
   assertReviewData, canonicalJson, checkBytes, freeze, idSchema, isReviewData, requireContract, ReviewContractError,
-  REVIEW_LIMITS, timestampSchema, validSpan, type Immutable
+  REVIEW_LIMITS, scalarCount, timestampSchema, utf8Bytes, validSpan, withinScalarLimit, type Immutable
 } from "./contract";
 import {
   reviewDisclosure, reviewResourceUsage, sourceComparisonKey, sourceCurrency, validateReviewEnvelope,
   type CurrentSource, type ReviewEnvelope, type ReviewResourceUsage
 } from "./envelope";
 import { captureChapterSource, sameSavedIdentity, savedEditorSchema, type ChapterSource, type ReviewSource, type SavedIdentity } from "./sources";
-import type { categorySchema } from "./profiles";
+import { categorySchema } from "./profiles";
 import { citationSchema, findingsOutputSchema } from "./wire-schema";
+import { citationKeyOf } from "./citation-key";
 
 export type Citation = Immutable<z.infer<typeof citationSchema>>;
 export type VerifiedCitation = { readonly citation: Citation; readonly label: string };
@@ -55,12 +56,28 @@ export function verifyReviewCitation(envelope: ReviewEnvelope, input: unknown): 
   return { status: "invalid", reason: "source" };
 }
 
+export const suggestionWithheldReasons = [
+  "malformed",
+  "replacement-limit",
+  "unverified-evidence",
+  "ambiguous-evidence",
+  "report-budget"
+] as const;
+export type SuggestionWithheldReason = (typeof suggestionWithheldReasons)[number];
+
+export type FindingSuggestion = Immutable<{
+  citationKey: string;
+  replacement: string;
+}>;
+
 export type ReaderFinding = Immutable<{
   findingId: string; category: z.infer<typeof findingsOutputSchema>["findings"][number]["category"];
   readerId: string; readerVersion: number; runId: string; interpretation: string; subjective: true;
   claim: "observation" | "question" | "contradiction";
   evidence: VerifiedCitation[]; invalidEvidence: { index: number; reason: string }[];
   evidenceState: "complete" | "incomplete-evidence" | "insufficient-evidence";
+  suggestion?: FindingSuggestion;
+  suggestionWithheld?: SuggestionWithheldReason;
 }>;
 export type ReaderRun = Immutable<{
   kind: "reader-review"; runId: string; startedAt: string; completedAt: string;
@@ -68,6 +85,62 @@ export type ReaderRun = Immutable<{
 }>;
 
 export type ReaderOutput = Immutable<z.infer<typeof findingsOutputSchema>>;
+
+type SuggestionClassification =
+  | { suggestion: FindingSuggestion }
+  | { suggestionWithheld: SuggestionWithheldReason };
+
+function suggestionKeyCounts(evidence: readonly VerifiedCitation[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of evidence) {
+    const key = citationKeyOf(item.citation);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/**
+ * Resolve one raw provider suggestion against the raw evidence array exactly as returned. The raw
+ * index is used only here and never survives into the finding or report. A malformed, over-limit,
+ * out-of-range, withheld or repeated-key suggestion withholds itself without changing the finding,
+ * its evidence state or the run outcome.
+ */
+function classifySuggestion(
+  raw: unknown,
+  rawEvidence: readonly unknown[],
+  verifiedByRawIndex: ReadonlyMap<number, VerifiedCitation>,
+  keyCounts: ReadonlyMap<string, number>
+): SuggestionClassification | null {
+  if (raw === undefined) return null;
+  if (!isReviewData(raw) || raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return { suggestionWithheld: "malformed" };
+  }
+  const record = raw as Record<string, unknown>;
+  const keys = Object.keys(record);
+  if (keys.length !== 2 || !Object.hasOwn(record, "evidenceIndex") || !Object.hasOwn(record, "replacement")) {
+    return { suggestionWithheld: "malformed" };
+  }
+  const replacement = record.replacement;
+  if (typeof replacement !== "string") return { suggestionWithheld: "malformed" };
+  let scalars: number;
+  try { scalars = scalarCount(replacement); } catch { return { suggestionWithheld: "replacement-limit" }; }
+  if (scalars > 2_000 || utf8Bytes(replacement) > REVIEW_LIMITS.contentBytes) {
+    return { suggestionWithheld: "replacement-limit" };
+  }
+  const evidenceIndex = record.evidenceIndex;
+  if (!Number.isSafeInteger(evidenceIndex) || (evidenceIndex as number) < 0 ||
+      (evidenceIndex as number) > REVIEW_LIMITS.evidence - 1 ||
+      (evidenceIndex as number) >= rawEvidence.length) {
+    return { suggestionWithheld: "unverified-evidence" };
+  }
+  const verified = verifiedByRawIndex.get(evidenceIndex as number);
+  if (!verified) return { suggestionWithheld: "unverified-evidence" };
+  const citationKey = citationKeyOf(verified.citation);
+  // R5: one duplicate rule. The writer withholds any key that appears more than once, including
+  // canonically identical duplicates.
+  if ((keyCounts.get(citationKey) ?? 0) > 1) return { suggestionWithheld: "ambiguous-evidence" };
+  return { suggestion: freeze({ citationKey, replacement }) };
+}
 
 /**
  * The one provider-output parser. It rejects non-strings and the exact UTF-8 byte bound before
@@ -107,6 +180,7 @@ export async function buildReaderRun(input: {
     requireContract(finding.claim !== "contradiction" || finding.category === "continuity", "contradiction-category");
     const evidence: VerifiedCitation[] = [];
     const invalidEvidence: { index: number; reason: string }[] = [];
+    const verifiedByRawIndex = new Map<number, VerifiedCitation>();
     finding.evidence.forEach((raw, index) => {
       // Resource overflow fails the run even when the remainder of a citation is malformed.
        if (raw && typeof raw === "object" && "quote" in raw && typeof raw.quote === "string") {
@@ -118,15 +192,100 @@ export async function buildReaderRun(input: {
          }
        }
       const result = verifyReviewCitation(envelope, raw);
-      if (result.status === "verified-captured") evidence.push(result.evidence);
-      else invalidEvidence.push({ index, reason: result.reason });
+      if (result.status === "verified-captured") {
+        evidence.push(result.evidence);
+        verifiedByRawIndex.set(index, result.evidence);
+      } else invalidEvidence.push({ index, reason: result.reason });
     });
     const distinctEvidence = new Set(evidence.map((item) => canonicalJson(item.citation))).size;
     const insufficient = evidence.length === 0 || (finding.claim === "contradiction" && distinctEvidence < 2);
-    return freeze({ ...finding, subjective: true, evidence, invalidEvidence,
-      evidenceState: insufficient ? "insufficient-evidence" : invalidEvidence.length ? "incomplete-evidence" : "complete" });
+    const { suggestion: rawSuggestion, ...withoutRawSuggestion } = finding;
+    const classified = classifySuggestion(
+      rawSuggestion, finding.evidence, verifiedByRawIndex, suggestionKeyCounts(evidence)
+    );
+    return freeze({
+      ...withoutRawSuggestion, subjective: true, evidence, invalidEvidence,
+      evidenceState: insufficient ? "insufficient-evidence" : invalidEvidence.length ? "incomplete-evidence" : "complete",
+      ...(classified ?? {})
+    });
   });
   return freeze({ kind: "reader-review", runId, startedAt, completedAt, envelope, findings });
+}
+
+/**
+ * Re-establish a run's evidence and suggestion facts after a wire copy. Citations must still verify
+ * (an unverified citation throws as before); only suggestion issues are withheld. The stored key is
+ * never trusted: it is matched against the finding's verified citations and a missing or repeated
+ * key withholds the suggestion. `buildReaderRun` and this function share the same duplicate rule.
+ */export function revalidateAdmittedReaderRun(
+  envelope: ReviewEnvelope,
+  findings: readonly ReaderFinding[],
+  options: { withholdInvalidCitations?: boolean } = {}
+): readonly ReaderFinding[] {
+  const disclosed = reviewDisclosure(envelope);
+  if (disclosed.kind !== "reader-review" || !disclosed.profile) throw new Error("Reader profile required.");
+  const profile = disclosed.profile;
+  const seen = new Set<string>();
+  return findings.map((finding): ReaderFinding => {
+    if (!isReviewData(finding) || !idSchema.safeParse(finding.findingId).success ||
+        finding.runId !== disclosed.requestId || finding.readerId !== profile.id ||
+        finding.readerVersion !== profile.version) throw new Error("Finding attribution.");
+    if (seen.has(finding.findingId)) throw new Error("Ambiguous finding identity.");
+    seen.add(finding.findingId);
+    if (!categorySchema.options.includes(finding.category)) throw new Error("Invalid finding category.");
+    if (finding.claim !== "observation" && finding.claim !== "question" && finding.claim !== "contradiction") {
+      throw new Error("Invalid finding claim.");
+    }
+    if (finding.claim === "contradiction" && finding.category !== "continuity") throw new Error("Contradiction category.");
+    if (!withinScalarLimit(finding.interpretation, REVIEW_LIMITS.interpretationScalars)) {
+      throw new Error("Interpretation limit.");
+    }
+    if (!Array.isArray(finding.evidence) || !Array.isArray(finding.invalidEvidence) ||
+        finding.evidence.length + finding.invalidEvidence.length > REVIEW_LIMITS.evidence) {
+      throw new Error("Evidence overflow.");
+    }
+    const evidence: VerifiedCitation[] = [];
+    const invalidEvidence = [...finding.invalidEvidence];
+    finding.evidence.forEach((entry, index) => {
+      const verified = verifyReviewCitation(envelope, entry.citation);
+      if (verified.status === "verified-captured" && verified.evidence.label === entry.label) {
+        evidence.push(verified.evidence);
+      } else if (options.withholdInvalidCitations) {
+        // The volatile reader result keeps the rest of the finding and counts the unverified
+        // citation it withheld. The run has already been admitted, so this is its position in the
+        // admitted evidence array; the save gate refuses the whole run instead.
+        invalidEvidence.push({
+          index,
+          reason: verified.status === "invalid" ? verified.reason : "quote"
+        });
+      } else {
+        throw new Error("Unverified quotation.");
+      }
+    });
+    let suggestion: FindingSuggestion | undefined;
+    let suggestionWithheld: SuggestionWithheldReason | undefined;
+    if (finding.suggestion) {
+      const matches = evidence.filter((item) => citationKeyOf(item.citation) === finding.suggestion?.citationKey);
+      if (matches.length === 1) {
+        suggestion = freeze({ citationKey: finding.suggestion.citationKey, replacement: finding.suggestion.replacement });
+      } else {
+        suggestionWithheld = matches.length === 0 ? "unverified-evidence" : "ambiguous-evidence";
+      }
+    } else if (finding.suggestionWithheld) {
+      suggestionWithheld = finding.suggestionWithheld;
+    }
+    const distinctEvidence = new Set(evidence.map((item) => canonicalJson(item.citation))).size;
+    const insufficient = evidence.length === 0 || (finding.claim === "contradiction" && distinctEvidence < 2);
+    const { suggestion: _suggestion, suggestionWithheld: _withheld, ...rest } = finding;
+    return freeze({
+      ...rest,
+      evidence,
+      invalidEvidence,
+      evidenceState: insufficient ? "insufficient-evidence" : invalidEvidence.length ? "incomplete-evidence" : "complete",
+      ...(suggestion ? { suggestion } : {}),
+      ...(suggestionWithheld ? { suggestionWithheld } : {})
+    });
+  });
 }
 
 /** Fresh saved sources for one disclosed envelope; a read-only comparison, never a provider call. */
