@@ -12,33 +12,41 @@ beforeAll(async () => {
 afterEach(() => testing.cleanup());
 afterAll(unmountDom);
 
+interface OwnerProps {
+  inputRef: { current: HTMLInputElement | null };
+  onMount: () => void;
+  onUnmount: () => void;
+}
+
+function Owner({ inputRef, onMount, onUnmount }: OwnerProps) {
+  const [draft, setDraft] = React.useState("");
+  React.useEffect(() => {
+    onMount();
+    return onUnmount;
+  }, [onMount, onUnmount]);
+  return <label>Local draft<input ref={(node) => { inputRef.current = node; }} value={draft} onChange={(event) => setDraft(event.target.value)} /></label>;
+}
+
+function Harness({ inputRef, onMount, onUnmount }: OwnerProps) {
+  const [open, setOpen] = React.useState(false);
+  const launcher = React.useRef<HTMLButtonElement>(null);
+  return <>
+    <button ref={launcher} type="button" onClick={() => setOpen(true)}>Open tool</button>
+    <WorkspaceToolWindow open={open} title="Synthetic tool" description="Synthetic draft only." testId="synthetic-tool-window"
+      onRequestClose={() => setOpen(false)} onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        launcher.current?.focus();
+      }}>
+      <Owner inputRef={inputRef} onMount={onMount} onUnmount={onUnmount} />
+    </WorkspaceToolWindow>
+  </>;
+}
+
 test("a closed tool owner stays mounted but detached, without an inactive modal or focus trap", async () => {
   let mounts = 0;
   let unmounts = 0;
   const inputRef = { current: null as HTMLInputElement | null };
-  function Owner() {
-    const [draft, setDraft] = React.useState("");
-    React.useEffect(() => {
-      mounts++;
-      return () => { unmounts++; };
-    }, []);
-    return <label>Local draft<input ref={(node) => { inputRef.current = node; }} value={draft} onChange={(event) => setDraft(event.target.value)} /></label>;
-  }
-  function Harness() {
-    const [open, setOpen] = React.useState(false);
-    const launcher = React.useRef<HTMLButtonElement>(null);
-    return <>
-      <button ref={launcher} type="button" onClick={() => setOpen(true)}>Open tool</button>
-      <WorkspaceToolWindow open={open} title="Synthetic tool" description="Synthetic draft only." testId="synthetic-tool-window"
-        onRequestClose={() => setOpen(false)} onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          launcher.current?.focus();
-        }}>
-        <Owner />
-      </WorkspaceToolWindow>
-    </>;
-  }
-  const view = testing.render(<Harness />);
+  const view = testing.render(<Harness inputRef={inputRef} onMount={() => { mounts++; }} onUnmount={() => { unmounts++; }} />);
   const launcher = view.getByRole("button", { name: "Open tool" });
   const original = inputRef.current;
   if (!original) throw new Error("The persistent tool did not mount");
