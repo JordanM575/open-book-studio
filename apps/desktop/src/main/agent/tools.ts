@@ -410,7 +410,8 @@ export function createChapterTools(
         if (occurrences > 1) {
           return result(false, `That passage appears ${occurrences} times. Quote a longer, unique passage.`);
         }
-        const content = chapter.content.replace(find, replace);
+        // A model-provided replacement is literal manuscript text, not a JavaScript replacement pattern.
+        const content = chapter.content.replace(find, () => replace);
         const saved = await checkpoint(chapter, content);
         if (saved.status === "conflict") {
           return result(false, "The chapter changed on disk while editing, so nothing was replaced. Read it again.");
