@@ -366,6 +366,48 @@ describe("Library archive controls", () => {
   });
 });
 
+describe("compact Library density and explicit actions", () => {
+  test("keeps archive actions named and cancel returns to the exact empty-library launcher without creating", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    const create = mock(async () => ({ ok: false as const, error: { code: "io" as const, message: "Unexpected create" } }));
+    window.studio.books.create = create;
+    const view = renderLibrary(mocks);
+    const empty = await view.findByTestId("library-empty");
+    for (const rule of ["mt-4", "px-4", "py-8", "min-[700px]:mt-10", "min-[700px]:px-8", "min-[700px]:py-14"]) {
+      expect(empty.classList.contains(rule)).toBe(true);
+    }
+    const exportControl = view.getByRole("button", { name: "Export library archive" });
+    const importControl = view.getByRole("button", { name: "Import library archive" });
+    const folderControl = view.getByRole("button", { name: "Change folder…" });
+    for (const control of [exportControl, importControl, folderControl]) {
+      expect(control.classList.contains("max-[999px]:min-h-11")).toBe(true);
+      expect(control.classList.contains("max-[999px]:min-w-11")).toBe(true);
+    }
+    expect(exportControl.textContent?.startsWith("Export")).toBe(true);
+    expect(importControl.textContent?.startsWith("Import")).toBe(true);
+    for (const control of [exportControl, importControl]) {
+      expect(control.querySelector("span span")?.textContent).toBe(" archive…");
+      expect(control.querySelector("span span")?.classList.contains("min-[520px]:inline")).toBe(true);
+    }
+    const launcher = testing.within(empty).getByRole("button", { name: "New book" });
+    const headerLauncher = testing.within(view.getByRole("banner")).getByRole("button", { name: "New book" });
+    expect(launcher === headerLauncher).toBe(false);
+    launcher.focus();
+    testing.fireEvent.click(launcher);
+    const dialog = view.getByRole("dialog", { name: "New book" });
+    const form = testing.within(dialog);
+    testing.fireEvent.change(form.getByRole("textbox", { name: "Title" }), { target: { value: "Synthetic cancelled draft" } });
+    testing.fireEvent.click(form.getByRole("button", { name: "Cancel" }));
+    await testing.waitFor(() => {
+      expect(view.queryByRole("dialog", { name: "New book" })).toBeNull();
+      expect(document.activeElement === launcher).toBe(true);
+    });
+    expect(create).not.toHaveBeenCalled();
+    expect(mocks.onOpenBook).not.toHaveBeenCalled();
+    expect(mocks.onNotice).not.toHaveBeenCalled();
+  });
+});
+
 describe("library location health line", () => {
   test("a ready location shows the state label and copy", async () => {
     const mocks = stubStudio(() => Promise.resolve({ ok: true, data: READY }));
@@ -377,6 +419,8 @@ describe("library location health line", () => {
     const line = testing.within(document.body).getByTestId("location-health");
     expect(line.textContent).toContain("Ready");
     expect(line.textContent).toContain("This location is ready.");
+    expect(line.classList.contains("wrap-anywhere")).toBe(true);
+    expect(testing.within(line).getByText(READY.message).classList.contains("truncate")).toBe(false);
     expect(mocks.onNotice).not.toHaveBeenCalled();
   });
 
@@ -389,7 +433,9 @@ describe("library location health line", () => {
     });
     const line = testing.within(document.body).getByTestId("location-health");
     expect(line.textContent).toContain("Not downloaded");
-    expect(line.textContent).toContain("2 files are still online-only");
+    expect(line.textContent).toContain(NOT_DOWNLOADED.message);
+    expect(line.classList.contains("wrap-anywhere")).toBe(true);
+    expect(testing.within(line).getByText(NOT_DOWNLOADED.message).classList.contains("truncate")).toBe(false);
     const label = line.querySelector("span");
     expect(label?.className).toContain("text-destructive");
   });
