@@ -102,8 +102,10 @@ export function AmbientPanel({
   const [idleReceipt, setIdleReceipt] = useState<{ bookId: string; chapterId: string | null } | null>(null);
   const statusRead = useRef(0);
   const lastStatus = useRef<{ bookId: string; chapterId: string | null; value: AmbientStatus } | null>(null);
-  // Invalidate a previous chapter's awaited status before the new committed view can act.
+  const committedScope = useRef({ bookId, chapterId });
+  // Bind each read to the exact committed chapter before the new view can act.
   useLayoutEffect(() => {
+    committedScope.current = { bookId, chapterId };
     lastStatus.current = null;
     statusRead.current++;
     return () => { statusRead.current++; };
@@ -179,11 +181,15 @@ export function AmbientPanel({
   });
 
   const refresh = useCallback(async () => {
+    const scope = committedScope.current;
+    if (scope.bookId !== bookId || scope.chapterId !== chapterId) {
+      return { kind: "superseded" as const, read: statusRead.current };
+    }
     const read = ++statusRead.current;
     setIdleReceipt(null);
     try {
       const next = await must(window.studio.agent.ambient(bookId, chapterId));
-      if (read !== statusRead.current) return { kind: "superseded" as const, read };
+      if (read !== statusRead.current || committedScope.current !== scope) return { kind: "superseded" as const, read };
       const checked = checkedAmbientStatus(next, bookId, chapterId);
       setStatus(checked);
       lastStatus.current = checked ? { bookId, chapterId, value: checked } : null;
@@ -192,7 +198,7 @@ export function AmbientPanel({
       }
       return { kind: "current" as const, read, value: checked };
     } catch (error) {
-      if (read !== statusRead.current) return { kind: "superseded" as const, read };
+      if (read !== statusRead.current || committedScope.current !== scope) return { kind: "superseded" as const, read };
       onNotice(error);
       return { kind: "refused" as const, read };
     }
@@ -623,7 +629,7 @@ export function AmbientPanel({
               onChange={(event) => {
                 setHasActed(true);
                 setInput(event.target.value);
-              }
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
