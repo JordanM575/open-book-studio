@@ -615,8 +615,8 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
                     variant="ghost"
                     size="icon-sm"
                     className="absolute top-2.5 right-2.5 text-muted-foreground"
-                    aria-label={`Settings for ${book.title || "this book"}`}
-                    title="Book settings"
+                    aria-label={`Manage ${book.title || "this book"}`}
+                    title="Manage book"
                     data-testid="book-actions"
                     onClick={() => setManaged(book)}
                   >

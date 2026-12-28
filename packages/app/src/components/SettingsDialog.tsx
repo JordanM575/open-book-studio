@@ -168,7 +168,9 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
     if (!onCheckForChanges) return { dirty: false };
     return onCheckForChanges();
   }, [onCheckForChanges]);
+  const appearanceRef = useRef<HTMLElement>(null);
   const providersRef = useRef<HTMLElement>(null);
+  const libraryRef = useRef<HTMLElement>(null);
   const [liveStorage, setLiveStorage] = useState<StorageSummary | undefined>(storage);
   const [build, setBuild] = useState<BuildMetadata | null>(null);
   const browserBuild = (build?.target ?? window.studio?.platform) === "web";
@@ -201,11 +203,12 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
   }, [open]);
 
   useEffect(() => {
-    if (!open || section !== "providers") return;
+    if (!open || !section) return;
+    const destination = section === "appearance" ? appearanceRef : section === "providers" ? providersRef : libraryRef;
     // Radix mounts the content on open; wait one frame before scrolling inside it.
     const timer = window.setTimeout(() => {
-      providersRef.current?.scrollIntoView({ block: "start" });
-      providersRef.current?.focus({ preventScroll: true });
+      destination.current?.scrollIntoView({ block: "start" });
+      destination.current?.focus({ preventScroll: true });
     }, 80);
     return () => window.clearTimeout(timer);
   }, [open, section]);
@@ -501,7 +504,7 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
           if (waiting) event.preventDefault();
         }}
       >
-        <section>
+        <section ref={appearanceRef} tabIndex={-1} aria-label="Appearance" className="outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Appearance</h3>
           {/* biome-ignore lint/a11y/useSemanticElements: role="group" is the correct ARIA pattern here; a fieldset would inherit min-inline-size and border styles that change the picker layout */}
           <div className="mt-2 grid grid-cols-3 gap-2" role="group" aria-label="Theme">
@@ -524,7 +527,7 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
           </p>
         </section>
 
-        <section ref={providersRef} tabIndex={-1} className="mt-6 outline-none">
+        <section ref={providersRef} tabIndex={-1} aria-label="Provider connections" className="mt-6 outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Provider connections</h3>
           <p className="mt-1 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground"
             data-testid={browserBuild ? "browser-credential-disclosure" : undefined}>
@@ -969,7 +972,7 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
           ) : null}
         </section>
 
-        <section className="mt-6">
+        <section ref={libraryRef} tabIndex={-1} aria-label="Library" className="mt-6 outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Library</h3>
           <p className="mt-1 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
             Each book is a folder: <span className="font-mono">book.json</span> for the idea and cast,{" "}

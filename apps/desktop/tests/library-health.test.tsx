@@ -89,6 +89,67 @@ function renderLibrary(mocks: ReturnType<typeof stubStudio>) {
   return testing.within(document.body);
 }
 
+describe("Library book management", () => {
+  test("book management is named separately from app Settings and returns focus without changing the book", async () => {
+    const health = mock(async () => ({ ok: true, data: READY }));
+    const mocks = stubStudio(health);
+    const book = {
+      id: "book_manage0001",
+      title: "The Salt Road",
+      description: "A road that floods.",
+      chapterCount: 1,
+      wordCount: 12,
+      stage: "drafting" as const,
+      updatedAt: "2026-12-09T16:00:00.000Z"
+    };
+    const list = mock(async () => ({
+      ok: true as const,
+      data: { books: [book, { ...book, id: "book_manage0002", title: "" }], bookReadIssues: [] }
+    }));
+    const edit = mock(async () => ({ ok: false as const, error: { code: "io" as const, message: "Unexpected edit" } }));
+    const remove = mock(async () => ({ ok: false as const, error: { code: "io" as const, message: "Unexpected delete" } }));
+    const exportImages = mock(async () => ({ ok: true as const, data: { status: "cancelled" as const } }));
+    window.studio.books.listWithIssues = list;
+    window.studio.books.edit = edit;
+    window.studio.books.delete = remove;
+    window.studio.books.exportImages = exportImages;
+    const view = renderLibrary(mocks);
+    await view.findByTestId("location-health");
+    const manage = await view.findByRole("button", { name: "Manage The Salt Road" });
+    const untitled = view.getByRole("button", { name: "Manage this book" });
+    expect(view.getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Settings for The Salt Road" })).toBeNull();
+    for (const button of [manage, untitled]) {
+      expect(button.getAttribute("data-testid")).toBe("book-actions");
+      expect(button.getAttribute("title")).toBe("Manage book");
+      expect(button.tagName).toBe("BUTTON");
+      button.focus();
+      expect(document.activeElement === button).toBe(true);
+      testing.fireEvent.click(button);
+      const dialog = view.getByRole("dialog", { name: "Manage book" });
+      const content = testing.within(dialog);
+      const title = content.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+      expect(title.value).toBe(button === manage ? book.title : "");
+      expect(content.getByRole("button", { name: "Save changes" })).toBeTruthy();
+      expect(content.getByRole("button", { name: "Export images" })).toBeTruthy();
+      expect(content.getByRole("button", { name: "Delete book…" })).toBeTruthy();
+      testing.fireEvent.click(content.getByRole("button", { name: "Cancel" }));
+      await testing.waitFor(() => {
+        expect(view.queryByRole("dialog", { name: "Manage book" }) === null).toBe(true);
+        expect(document.activeElement === button).toBe(true);
+      });
+    }
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(health).toHaveBeenCalledTimes(1);
+    expect(edit).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(exportImages).not.toHaveBeenCalled();
+    expect(mocks.onOpenBook).not.toHaveBeenCalled();
+    expect(mocks.onNotice).not.toHaveBeenCalled();
+  });
+
+});
+
 describe("Library archive controls", () => {
   for (const action of ["export", "import"] as const) {
     test(`keeps focus on ${action} through the busy render and disables it when focus leaves`, async () => {
