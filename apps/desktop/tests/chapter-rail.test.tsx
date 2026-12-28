@@ -108,6 +108,56 @@ describe("chapter rail", () => {
     expect(mocks.onActions).not.toHaveBeenCalled();
   });
 
+  test("a dense rail keeps the full long titles and distinct touch-sized controls for a long manuscript", () => {
+    const chapters = Array.from({ length: 22 }, (_, index) => chapter(
+      `ch_density${String(index + 1).padStart(6, "0")}`,
+      index % 2 === 0 ? `Chapter ${index + 1}: The lantern beside the harbor that nobody could see` : `Chapter ${index + 1}`,
+      index + 1,
+      (index + 1) * 120
+    ));
+    const target = chapters[20];
+    if (!target) throw new Error("Missing target chapter");
+    const mocks = renderRail(chapters, target.id);
+    const view = testing.within(document.body);
+    const scroll = view.getByTestId("chapter-list-scroll");
+    expect(scroll.classList.contains("min-h-0")).toBe(true);
+    expect(scroll.classList.contains("overflow-y-auto")).toBe(true);
+    const rows = testing.within(scroll).getAllByTestId("chapter-row");
+    const launchers = testing.within(scroll).getAllByTestId("chapter-actions-launcher");
+    expect(rows).toHaveLength(chapters.length);
+    expect(launchers).toHaveLength(chapters.length);
+    for (const [index, expected] of chapters.entries()) {
+      const row = rows[index];
+      const launcher = launchers[index];
+      if (!row || !launcher) throw new Error("The rail lost a chapter/control");
+      expect(row.classList.contains("min-h-11")).toBe(true);
+      expect(row.classList.contains("py-1")).toBe(true);
+      expect(row.getAttribute("data-chapter-id")).toBe(expected.id);
+      const title = testing.within(row).getByTestId("chapter-title");
+      expect(title.textContent).toBe(expected.title);
+      expect(title.getAttribute("title")).toBe(expected.title);
+      expect(title.classList.contains("line-clamp-2")).toBe(true);
+      expect(title.classList.contains("wrap-anywhere")).toBe(true);
+      expect(launcher.getAttribute("aria-label")).toBe(`Actions for ${expected.title}`);
+      expect(launcher.classList.contains("self-center")).toBe(true);
+      expect(launcher.classList.contains("min-h-11")).toBe(true);
+      expect(launcher.classList.contains("min-w-11")).toBe(true);
+      expect(row.contains(launcher)).toBe(false);
+    }
+    const row = rows[20];
+    const launcher = launchers[20];
+    if (!row || !launcher) throw new Error("The selected chapter lost its controls");
+    expect(row.getAttribute("aria-current")).toBe("page");
+    const add = view.getByRole("button", { name: "Add chapter" });
+    expect(add.classList.contains("min-h-11")).toBe(true);
+    expect(add.classList.contains("min-w-11")).toBe(true);
+    testing.fireEvent.click(launcher);
+    expect(mocks.onActions.mock.calls[0]?.[0]).toBe(target.id);
+    expect(mocks.onActions.mock.calls[0]?.[1] === launcher).toBe(true);
+    expect(mocks.onSelect).not.toHaveBeenCalled();
+    expect(mocks.onMoveTo).not.toHaveBeenCalled();
+  });
+
   test("an empty book invites the first chapter", () => {
     renderRail([], null);
     const view = testing.within(document.body);

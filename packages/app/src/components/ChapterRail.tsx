@@ -33,15 +33,15 @@ export function ChapterRail({
   const [dropIndex, setDropIndex] = useState<number | null>(null);
 
   return (
-    <aside className={cn("glass flex w-[248px] shrink-0 flex-col rounded-[var(--corner-xl)]", className)} data-testid="chapter-rail">
-      <div className="flex items-center justify-between px-3 pt-3 pb-2">
-        <h2 className="text-(length:--text-caption-size) font-medium tracking-[0.2px] text-muted-foreground">Chapters</h2>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="icon-sm" onClick={() => void onAdd()} aria-label="Add chapter" title="Add chapter">
+    <aside className={cn("glass flex min-h-0 w-[clamp(224px,30vw,248px)] shrink-0 flex-col rounded-[var(--corner-xl)]", className)} data-testid="chapter-rail">
+      <div className="flex min-h-11 shrink-0 items-center justify-between gap-1 px-2">
+        <h2 className="min-w-0 text-(length:--text-callout-size) font-semibold text-foreground">Chapters</h2>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button variant="ghost" size="icon-sm" className="min-h-11 min-w-11" onClick={() => void onAdd()} aria-label="Add chapter" title="Add chapter">
             <Plus size={15} />
           </Button>
           {onClose ? (
-            <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close chapters" title="Close chapters">
+            <Button variant="ghost" size="icon-sm" className="min-h-11 min-w-11" onClick={onClose} aria-label="Close chapters" title="Close chapters">
               <X size={15} />
             </Button>
           ) : null}
@@ -54,7 +54,7 @@ export function ChapterRail({
           {navigationNotice}
         </p>
       ) : null}
-      <div className="thin-scroll flex-1 overflow-y-auto px-2 pb-3">
+      <div className="thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2" data-testid="chapter-list-scroll">
         {chapters.length === 0 ? (
           <p className="px-2 py-3 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground">
             No chapters yet. Add the first one to begin.
@@ -107,11 +107,11 @@ export function ChapterRail({
                     data-testid="chapter-row"
                     data-chapter-id={chapter.id}
                     className={cn(
-                      "chapter-rail-row flex w-full items-start gap-2.5 rounded-[var(--corner-md)] px-2 py-2 text-left transition-colors duration-[var(--duration-fast)]",
+                      "chapter-rail-row flex min-h-11 w-full items-start gap-2 rounded-[var(--corner-md)] px-1.5 py-1 text-left transition-colors duration-[var(--duration-fast)]",
                       selected ? "bg-[var(--rail-item-selected)]" : "hover:bg-[var(--accent)]"
                     )}
                   >
-                    <span className="tabular mt-[3px] w-4 shrink-0 text-(length:--text-caption-size) text-muted-foreground">
+                    <span className="tabular min-w-5 shrink-0 text-end text-(length:--text-caption-size) leading-[var(--text-callout-leading)] text-muted-foreground">
                       {chapter.isPrologue ? "P" : index + 1}
                     </span>
                     <span className="min-w-0 flex-1">
@@ -122,7 +122,7 @@ export function ChapterRail({
                       >
                         {chapter.title || "Untitled chapter"}
                       </span>
-                      <span className="tabular mt-0.5 block text-(length:--text-caption-size) text-muted-foreground">
+                      <span className="tabular block text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground">
                         {formatCount(chapter.wordCount)} {chapter.wordCount === 1 ? "word" : "words"}
                       </span>
                     </span>
@@ -130,7 +130,7 @@ export function ChapterRail({
                   <Button
                     variant="ghost"
                     size="icon-sm"
-                    className="min-h-11 min-w-11 shrink-0"
+                    className="min-h-11 min-w-11 shrink-0 self-center"
                     aria-label={`Actions for ${chapter.title || "Untitled chapter"}`}
                     aria-haspopup="dialog"
                     title="Chapter actions"
