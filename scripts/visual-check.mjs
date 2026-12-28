@@ -643,37 +643,64 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     await page.click('[data-testid="book-card"]');
     await page.waitForSelector('[data-testid="workspace-view"]');
     if (captureOnly) {
-      const toggle = page.locator('[data-testid="mobile-chapters"]');
-      if (await toggle.count() && await toggle.first().isVisible()) await toggle.first().click();
-      await page.locator('[data-testid="chapter-rail"]:visible').first().waitFor({ state: "visible" });
-      const row = page.locator('[data-testid="chapter-row"]:visible').first();
+      await page.locator('[data-testid="manuscript-text"]').waitFor({ state: "visible" });
+      const toggle = page.getByTestId("mobile-chapters");
+      const compact = await toggle.count() === 1 && await toggle.isVisible();
+      const drawer = page.getByRole("dialog", { name: "Chapters", exact: true });
+      if (compact) await toggle.click();
+      if (compact) await drawer.waitFor({ state: "visible" });
+      const rail = page.locator('[data-testid="chapter-rail"]:visible');
+      await rail.waitFor({ state: "visible" });
+      const row = rail.locator('[data-testid="chapter-row"][data-chapter-id="' + created.chapterId + '"]');
+      await row.waitFor({ state: "visible" });
       const hitAreas = await row.evaluate((button) => {
-        const actions = button.parentElement?.querySelector(".chapter-actions");
+        const item = button.closest('[data-testid="chapter-item"]');
+        const actions = item?.querySelectorAll('[data-testid="chapter-actions-launcher"]');
         const rail = button.closest('[data-testid="chapter-rail"]');
-        const title = [...button.querySelectorAll("span")].find((node) => node.textContent === "One");
-        if (!actions || !rail || !title) return false;
+        const scroll = button.closest('[data-testid="chapter-list-scroll"]');
+        const titles = button.querySelectorAll('[data-testid="chapter-title"]');
+        if (!item || !actions || actions.length !== 1 || !rail || !scroll || titles.length !== 1) return false;
+        const action = actions[0];
+        const title = titles[0];
+        if (!(action instanceof HTMLButtonElement) || action.disabled || button.contains(action) ||
+            action.getAttribute("data-chapter-id") !== button.getAttribute("data-chapter-id") ||
+            action.getAttribute("aria-label") !== "Actions for One" || action.getAttribute("aria-haspopup") !== "dialog" ||
+            title.textContent !== "One" || title.getAttribute("title") !== "One" ||
+            item.querySelectorAll(".chapter-actions").length !== 0) return false;
         const selection = button.getBoundingClientRect();
-        const controls = actions.getBoundingClientRect();
+        const controls = action.getBoundingClientRect();
         const railRect = rail.getBoundingClientRect();
+        const scrollRect = scroll.getBoundingClientRect();
         const titleRect = title.getBoundingClientRect();
         const center = document.elementFromPoint(selection.x + selection.width / 2, selection.y + selection.height / 2);
+        const actionCenter = document.elementFromPoint(controls.x + controls.width / 2, controls.y + controls.height / 2);
         const range = document.createRange();
         range.selectNodeContents(title);
         const fragments = [...range.getClientRects()];
-        return selection.width > 0 && selection.height > 0 && controls.width > 0 &&
-          controls.height > 0 && selection.right <= controls.left && !!center && button.contains(center) &&
-          titleRect.width > 0 && titleRect.height > 0 && title.scrollWidth <= title.clientWidth && fragments.length > 0 &&
-          fragments.every((rect) => rect.width > 0 && rect.height > 0 &&
-            rect.left >= Math.max(selection.left, railRect.left, 0) && rect.top >= Math.max(selection.top, railRect.top, 0) &&
-            rect.right <= Math.min(selection.right, railRect.right, innerWidth) &&
-            rect.bottom <= Math.min(selection.bottom, railRect.bottom, innerHeight) &&
+        const insideRail = (rect) => rect.left >= Math.max(railRect.left, scrollRect.left, 0) &&
+          rect.top >= Math.max(railRect.top, scrollRect.top, 0) &&
+          rect.right <= Math.min(railRect.right, scrollRect.right, innerWidth) &&
+          rect.bottom <= Math.min(railRect.bottom, scrollRect.bottom, innerHeight);
+        return selection.width >= 44 && selection.height >= 44 && controls.width >= 44 &&
+          controls.height >= 44 && selection.right <= controls.left && insideRail(selection) && insideRail(controls) &&
+          !!center && button.contains(center) && !!actionCenter && action.contains(actionCenter) &&
+          titleRect.width > 0 && titleRect.height > 0 && title.scrollWidth <= title.clientWidth &&
+          title.scrollHeight <= title.clientHeight && fragments.length > 0 &&
+          fragments.every((rect) => rect.width > 0 && rect.height > 0 && insideRail(rect) &&
+            rect.left >= selection.left && rect.top >= selection.top &&
+            rect.right <= selection.right && rect.bottom <= selection.bottom &&
             title.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)));
       });
       if (!hitAreas) throw new Error(`chapter selection or title blocked at ${variant.name} ${size.width}x${size.height}`);
       await shot("chapters");
       await row.click();
-      const closer = page.getByRole("button", { name: "Close chapters", exact: true });
-      if (await closer.count() && await closer.first().isVisible()) await closer.first().click();
+      // A checked selection (including the already-current chapter) closes the compact chooser.
+      // Do not dismiss the backdrop as a fallback for a refused selection.
+      if (compact) await drawer.waitFor({ state: "hidden" });
+      else if (await row.getAttribute("aria-current") !== "page") throw new Error("chapter selection did not commit");
+      if (await page.getByRole("textbox", { name: "Chapter title", exact: true }).inputValue() !== "One") {
+        throw new Error("chapter selection did not retain the exact synthetic chapter");
+      }
     } else await openChapter(page);
     await page.waitForSelector('[data-testid="manuscript-text"]');
     await shot("workspace");
