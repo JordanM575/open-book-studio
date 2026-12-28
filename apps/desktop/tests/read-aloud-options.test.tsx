@@ -298,6 +298,59 @@ describe("read-aloud options", () => {
     expect(spoken).toHaveLength(0);
   });
 
+  test("a closed idle launcher restores the unavailable selected voice warning without starting speech", async () => {
+    const view = await openOptions();
+    const choice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    const panel = view.getByTestId("ambient-panel");
+    const toggle = view.getByTestId("ambient-toggle");
+    const defaultVoice = DEVICE_VOICES[0];
+    const original = DEVICE_VOICES[1];
+    if (!defaultVoice || !original) throw new Error("synthetic voices missing");
+    const replacement = { ...original, voiceURI: "device-b:Daniel" };
+    testing.fireEvent.change(choice, { target: { value: original.voiceURI } });
+    testing.fireEvent.click(toggle);
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+    expect(view.queryByLabelText("Computer voice for reading")).toBeNull();
+    expect(view.queryByTestId("ambient-reading-voice-status")).toBeNull();
+
+    (window.speechSynthesis as { getVoices: () => unknown }).getVoices = () => [defaultVoice, replacement];
+    await testing.act(async () => {
+      for (const listener of [...voiceListeners]) listener();
+    });
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(view.getByTestId("ambient-toggle") === toggle).toBe(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(view.queryByLabelText("Computer voice for reading")).toBeNull();
+    const warning = view.getByTestId("ambient-reading-voice-status");
+    expect(warning.getAttribute("role")).toBe("status");
+    expect(warning.textContent).toContain("Your choice is kept");
+    expect(view.getAllByTestId("ambient-reading-voice-status")).toHaveLength(1);
+    expect(utterances).toHaveLength(0);
+    expect(spoken).toHaveLength(0);
+    expect(providerAudio).toHaveLength(0);
+
+    testing.fireEvent.click(toggle);
+    const reopened = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    expect(reopened.value).toBe(original.voiceURI);
+    expect(view.getByRole("option", { name: "Selected voice unavailable" })).toHaveProperty("disabled", true);
+    expect(view.getAllByTestId("ambient-reading-voice-status")).toHaveLength(1);
+    const openWarning = view.getByTestId("ambient-reading-voice-status");
+    expect(openWarning.textContent).toContain("Your choice is kept");
+    expect(reopened.getAttribute("aria-describedby")).toBe(openWarning.id);
+
+    testing.fireEvent.change(reopened, { target: { value: replacement.voiceURI } });
+    expect(reopened.value).toBe(replacement.voiceURI);
+    expect(openWarning.textContent).toBe("");
+    testing.fireEvent.click(toggle);
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+    expect(view.queryByTestId("ambient-reading-voice-status")).toBeNull();
+    testing.fireEvent.click(toggle);
+    expect((view.getByLabelText("Computer voice for reading") as HTMLSelectElement).value).toBe(replacement.voiceURI);
+    expect(utterances).toHaveLength(0);
+    expect(spoken).toHaveLength(0);
+    expect(providerAudio).toHaveLength(0);
+  });
+
   test("choosing Device default after a catalog removal is explicit and waits for Read aloud", async () => {
     const view = await openOptions();
     const choice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;

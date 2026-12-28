@@ -150,18 +150,22 @@ const MAX_FAILURES = 5;
 const MAX_TEST_NAME = 120;
 const MAX_TEST_PATH = 160;
 const TEST_PATH = /^(?:apps|packages)\/[\w-]+\/tests\/(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
-const BUN_FOOTER = /\r?\n[ ]*([1-9]\d*) fail\r?\n(?:[ ]*\d+ (?:errors?|expect\(\) calls?)\r?\n)*Ran \d+ tests? across \d+ files?\. \[\d+(?:\.\d+)?(?:ms|s)\]\r?\n$/;
+const BUN_FOOTER = /\r?\n[ ]*([1-9]\d*) fail\r?\n(?:[ ]*\d+ (?:errors?|expect\(\) calls?|snapshots?, \d+ expect\(\) calls?)\r?\n)*Ran \d+ tests? across \d+ files?\. \[\d+(?:\.\d+)?(?:ms|s)\]\r?\n$/;
 
 function failedTests(stderr, root) {
   const footer = BUN_FOOTER.exec(stderr);
-  if (!footer) return [];
+  if (!footer) return { identities: [], reason: "footer-unavailable" };
   try {
     parseCoverageTable(stderr);
   } catch {
-    return [];
+    return { identities: [], reason: "table-unavailable" };
   }
 
   const candidates = [];
+  const recordLabels = new Map();
+  let repeatedRecords = 0;
+  let anonymousRecords = 0;
+  let outOfScopeRecords = 0;
   let file = "";
   let count = 0;
   for (const line of stderr.slice(0, footer.index).split(/\r?\n/)) {
@@ -169,18 +173,38 @@ function failedTests(stderr, root) {
     if (header) file = header[1];
     if (!line.startsWith("(fail)")) continue;
     const failure = /^\(fail\) (.+) \[\d+(?:\.\d+)?(?:ms|s)\]$/.exec(line);
-    if (!failure) return [];
+    if (!failure) return { identities: [], reason: "result-unreadable" };
     count += 1;
-    if (candidates.length === MAX_FAILURES || file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) continue;
     const label = failure[1];
+    // Scope/duplication are aggregate diagnostics, not evidence that any record is authentic.
+    let labels = recordLabels.get(file);
+    if (!labels) {
+      labels = new Set();
+      recordLabels.set(file, labels);
+    }
+    if (labels.has(label)) repeatedRecords += 1;
+    else labels.add(label);
+    if (label === "(unnamed)" || label === "(unhandled error)") anonymousRecords += 1;
+    if (file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) outOfScopeRecords += 1;
+    if (candidates.length === MAX_FAILURES || file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) continue;
     if (/[\p{C}\p{Zl}\p{Zp}]/u.test(label) || redactLine(label) !== label || redactLine(file) !== file) continue;
     candidates.push({ file, name: label.split(" > ").at(-1) });
   }
   // An assertion or console write can look exactly like a result on stderr.
-  if (count !== Number(footer[1])) return [];
+  if (count !== Number(footer[1])) {
+    // A count mismatch does not establish any failed test identity. Retain only bounded
+    // numeric process diagnostics, never a child line, label, path or exception.
+    const bounded = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000
+      ? String(value) : "other";
+    const errors = [...footer[0].matchAll(/^[ ]*(\d+) errors?\r?$/gm)];
+    const footerErrors = errors.length === 0 ? "none" : errors.length === 1 ? bounded(Number(errors[0][1])) : "other";
+    const counts = `[coverage] result counts: footerFail=${bounded(Number(footer[1]))} stderrFail=${bounded(count)} footerErrors=${footerErrors} repeatedRecords=${bounded(repeatedRecords)} anonymousRecords=${bounded(anonymousRecords)} outOfScopeRecords=${bounded(outOfScopeRecords)}`;
+    return { identities: [], reason: "result-count-mismatch", counts };
+  }
+  if (candidates.length === 0) return { identities: [], reason: "safe-candidates-unavailable" };
 
   const sources = new Map();
-  return candidates.flatMap(({ file, name }) => {
+  const identities = candidates.flatMap(({ file, name }) => {
     // Use a committed test declaration as the output source. A plausible stderr line or a
     // test-created file alone cannot authorize printing its text.
     if (!sources.has(file)) {
@@ -212,6 +236,20 @@ function failedTests(stderr, root) {
     }
     return [];
   });
+  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null };
+}
+
+// The child result is process metadata, not its output. Only fixed known values may be printed.
+function childExecutionMetadata(run) {
+  const status = run.status === null ? "null" :
+    Number.isInteger(run.status) && run.status >= 0 && run.status <= 255 ? String(run.status) : "other";
+  const signal = !run.signal ? "none" :
+    ["SIGTERM", "SIGKILL", "SIGINT", "SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE"].includes(run.signal) ? run.signal : "other";
+  const code = run.error?.code;
+  const error = !run.error ? "none" :
+    ["ENOBUFS", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ENOMEM", "EAGAIN", "EMFILE", "ENFILE"].includes(code) ? code : "other";
+  const bytes = (value) => typeof value === "string" ? Buffer.byteLength(value, "utf8") : 0;
+  return `[coverage] child: status=${status} signal=${signal} error=${error} stdoutBytes=${bytes(run.stdout)} stderrBytes=${bytes(run.stderr)}`;
 }
 
 /**
@@ -220,15 +258,28 @@ function failedTests(stderr, root) {
  * Bun prints the coverage table on stderr, and a failing suite still prints it, so both streams
  * are read and the exit code is judged separately.
  */
-export function judge(run, root, { raise = false, floor = FLOOR } = {}) {
+export function judge(run, root, { raise = false, floor = FLOOR, diagnostics = false } = {}) {
   const output = `${run.stdout ?? ""}${run.stderr ?? ""}`;
   if (run.status !== 0) {
     const message = output.includes("All files")
       ? "[coverage] the test suite failed, which matters more than the number"
       : "[coverage] the test run did not complete";
     const messages = [["error", message]];
+    let reason = run.error ? "child-capture-error" : run.signal ? "child-signal" :
+      run.status !== 1 ? "child-exit" : "stderr-unavailable";
+    let counts;
     if (run.status === 1 && !run.error && !run.signal && run.stderr) {
-      for (const identity of failedTests(run.stderr, root)) messages.push(["error", identity]);
+      const failure = failedTests(run.stderr, root);
+      for (const identity of failure.identities) messages.push(["error", identity]);
+      reason = failure.reason;
+      counts = failure.counts;
+    }
+    // A fixed reason is useful when a trustworthy committed identity cannot be recovered.
+    // Never print raw child output, error messages, unverified test names or paths.
+    if (diagnostics && reason) {
+      messages.push(["error", `[coverage] failure diagnostic: ${reason}`]);
+      messages.push(["error", childExecutionMetadata(run)]);
+      if (counts) messages.push(["error", counts]);
     }
     return { code: 1, messages };
   }
@@ -330,7 +381,7 @@ function main() {
     if (scratchDir) rmSync(scratchDir, { recursive: true, force: true });
   }
 
-  const verdict = judge(run, root, { raise: process.argv.includes("--raise") });
+  const verdict = judge(run, root, { raise: process.argv.includes("--raise"), diagnostics: true });
   for (const [stream, text] of verdict.messages) console[stream](text);
   process.exitCode = verdict.code;
 }

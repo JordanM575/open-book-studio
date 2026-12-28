@@ -232,6 +232,77 @@ describe("mounted hands-free controls", () => {
     expect(view.queryByTestId("hands-free-draft")).toBeNull();
   });
 
+  test("the unavailable dedicated window keeps status readable beside or above the disabled Start", async () => {
+    const onSendTurn = mock((_turn: HandsFreeTurn) => Promise.resolve({ ok: true }));
+    const onClose = mock(() => {});
+    const view = testing.within(document.body);
+    testing.render(React.createElement(HandsFreeBar, {
+      bookId: BOOK, chapterId: CHAPTER, threadId: THREAD, onSendTurn,
+      toolWindow: { open: true, onClose }
+    }));
+    const dialog = await view.findByRole("dialog", { name: "Hands-free Discuss" });
+    const window = testing.within(dialog);
+    const reason = window.getByTestId("hands-free-status");
+    await testing.waitFor(() =>
+      expect(reason.textContent).toBe("Hands-free audio is not connected in this build, so nothing is recorded or sent.")
+    );
+    const actions = window.getByTestId("hands-free-actions");
+    expect(reason.parentElement).toBe(actions.parentElement);
+    expect(reason.nextElementSibling).toBe(actions);
+    expect(reason.parentElement?.classList.contains("flex-wrap")).toBe(true);
+    expect(reason.parentElement?.classList.contains("items-start")).toBe(true);
+    expect(reason.classList.contains("min-w-[min(100%,12rem)]")).toBe(true);
+    expect(reason.classList.contains("flex-[1_1_12rem]")).toBe(true);
+    expect(reason.classList.contains("wrap-anywhere")).toBe(true);
+    expect(reason.classList.contains("min-w-0")).toBe(false);
+    expect(window.getByText("Nothing is sent just by opening this window.")).toBeDefined();
+    for (const token of ["flex-wrap", "[&>button]:min-h-11", "[&>button]:min-w-11", "[&>button]:max-w-full", "[&>button]:whitespace-normal"]) {
+      expect(actions.classList.contains(token)).toBe(true);
+    }
+    const start = window.getByTestId("hands-free-start");
+    expect(actions.contains(start)).toBe(true);
+    expect(start).toHaveProperty("disabled", true);
+    expect(start.getAttribute("aria-describedby")).toBe(reason.id);
+    expect(window.queryByTestId("hands-free-confirm")).toBeNull();
+    const done = window.getByTestId("hands-free-window-done");
+    expect(done.parentElement?.classList.contains("[&>button]:min-h-11")).toBe(true);
+    expect(dialog.classList.contains("[&_[aria-label=Close]]:min-h-11")).toBe(true);
+    testing.fireEvent.click(done);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onSendTurn).not.toHaveBeenCalled();
+  });
+
+  test("the dedicated wrapping action row retains correction, Stop and explicit Confirm", async () => {
+    const fake = makePort();
+    const onSendTurn = mock((_turn: HandsFreeTurn) => Promise.resolve({ ok: true }));
+    const onClose = mock(() => {});
+    const view = testing.within(document.body);
+    testing.render(React.createElement(HandsFreeBar, {
+      bookId: BOOK, chapterId: CHAPTER, threadId: THREAD, port: fake.port, onSendTurn,
+      toolWindow: { open: true, onClose }
+    }));
+    await view.findByRole("dialog", { name: "Hands-free Discuss" });
+    await beginSession(view);
+    await speak(view, fake);
+    const actions = view.getByTestId("hands-free-actions");
+    for (const id of ["hands-free-stop", "hands-free-discard", "hands-free-confirm"]) {
+      expect(actions.contains(view.getByTestId(id))).toBe(true);
+    }
+    expect(actions.classList.contains("flex-wrap")).toBe(true);
+    const reason = view.getByTestId("hands-free-status");
+    expect(reason.parentElement?.classList.contains("flex-col")).toBe(true);
+    expect(reason.classList.contains("w-full")).toBe(true);
+    expect(reason.classList.contains("flex-1")).toBe(false);
+    const draft = view.getByTestId("hands-free-draft") as HTMLTextAreaElement;
+    expect(draft.value).toBe("The gate was open.");
+    expect(view.getByTestId("hands-free-window-done")).toHaveProperty("disabled", true);
+    expect(onSendTurn).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("hands-free-stop")); });
+    await testing.waitFor(() => expect(status(view)).toBe("Stopped."));
+    expect(onSendTurn).not.toHaveBeenCalled();
+  });
+
   test("a host without an audio grant refuses by name and records nothing", async () => {
     const fake = makePort({ grant: null });
     const { view } = renderBar(fake.port);

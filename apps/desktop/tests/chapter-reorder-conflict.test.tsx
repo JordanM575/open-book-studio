@@ -69,14 +69,20 @@ const SYNC_COPY = {
 };
 
 function mockWorkspace(saveBehavior: "saved" | "conflict", syncCopies: unknown[] = []): WorkspaceMocks {
+  let chapters = [CHAPTER_A, CHAPTER_B];
   const detail = () => ({
     book: bookSchema.parse({ id: BOOK, title: "Reorder", createdAt: NOW, updatedAt: NOW }),
-    chapters: [CHAPTER_A, CHAPTER_B],
+    chapters,
     chapterReadIssues: []
   });
-  const reorder = mock((_bookId: string, _chapterId: string, _direction: "up" | "down") =>
-    Promise.resolve({ ok: true, data: { status: "saved", chapters: [CHAPTER_B, CHAPTER_A] } })
-  );
+  const reorder = mock((_bookId: string, _chapterId: string, _direction: "up" | "down") => {
+    // Both the checked mutation receipt and subsequent independent read see the synthetic store.
+    chapters = [
+      { ...CHAPTER_B, order: 1, version: CHAPTER_B.version + 1, path: "0001-second.md", hash: "c".repeat(64) },
+      { ...CHAPTER_A, order: 2, version: CHAPTER_A.version + 1, path: "0002-first.md", hash: "d".repeat(64) }
+    ];
+    return Promise.resolve({ ok: true, data: { status: "saved", chapters } });
+  });
   const save = mock((_input: unknown) =>
     saveBehavior === "conflict"
       ? Promise.resolve({ ok: true, data: { status: "conflict", conflict: CONFLICT } })
@@ -149,6 +155,11 @@ describe("rail keyboard reorder and the save-conflict banner", () => {
     await testing.waitFor(() => {
       expect(view.getAllByTestId("chapter-row")[0]?.textContent ?? "").toContain("Second");
     });
+    const readback = await mocks.open();
+    expect(readback.data.chapters.map((chapter: Chapter) => [chapter.id, chapter.order, chapter.version, chapter.hash, chapter.content])).toEqual([
+      [CHAPTER_B.id, 1, CHAPTER_B.version + 1, "c".repeat(64), CHAPTER_B.content],
+      [CHAPTER_A.id, 2, CHAPTER_A.version + 1, "d".repeat(64), CHAPTER_A.content]
+    ]);
   });
 
   test("an open dialog suppresses the reorder shortcut", async () => {

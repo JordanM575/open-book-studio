@@ -19,6 +19,7 @@ import {
   type SearchHit,
   type SaveChapterResult
 } from "../schema";
+import { bookStudioMetadataSchema, type BookStudioMetadata } from "../portable-metadata";
 import {
   FormatError,
   chapterFileName,
@@ -258,7 +259,11 @@ export class LibraryService {
   get writeHost(): LibraryWriteHost {
     return {
       withBook: (bookId, work) => this.serializeWrite(bookId, work),
-      commitFile: (path, bytes, expected) => this.commitBytes(path, bytes, expected),
+      commitFile: (path, bytes, expected, beforePort) => this.commitBytes(path, bytes, expected, beforePort),
+      ...(typeof this.env.storage.createImmutableFile === "function"
+        ? { createImmutableFile: (path: LibraryPath, bytes: Uint8Array, beforePort?: () => boolean) =>
+          this.createImmutableBytes(path, bytes, beforePort) }
+        : {}),
       moveFile: (from, to) => this.env.storage.moveFile(from, to)
     };
   }
@@ -449,7 +454,12 @@ export class LibraryService {
     title: string;
     description?: string | undefined;
     outline?: string | undefined;
+    studioMetadata?: BookStudioMetadata | undefined;
   }): Promise<BookMeta> {
+    // New metadata is validated before allocating an identity or touching the library layout.
+    const metadata = input.studioMetadata === undefined ? undefined : bookStudioMetadataSchema.safeParse(input.studioMetadata);
+    if (metadata && !metadata.success) throw new LibraryError("invalid", "The book details are not valid.");
+    const studioMetadata = metadata?.success ? metadata.data : undefined;
     const now = this.env.runtime.now();
     const id = this.env.runtime.newId("book");
     const book = bookSchema.parse({
@@ -458,6 +468,7 @@ export class LibraryService {
       title: input.title.trim() || "Untitled book",
       description: input.description ?? "",
       outline: input.outline ?? "",
+      ...(studioMetadata && (studioMetadata.tags?.length || studioMetadata.narrator) ? { studioMetadata } : {}),
       createdAt: now,
       updatedAt: now
     });
@@ -474,6 +485,236 @@ export class LibraryService {
     const { book } = await this.readBookFile(bookId);
     const { chapters, chapterReadIssues } = await this.readChaptersWithIssues(bookId);
     return { book, chapters, chapterReadIssues };
+  }
+
+  /**
+   * Internal host preparation only: collect saved manuscript bytes from this already-open owner.
+   * Start/end membership and byte hashes agree, but this is not a simultaneous snapshot; changes
+   * that return to the same bytes between observations cannot be detected. No write, destination,
+   * provider or renderer authority is granted by this result. Hashes describe exact saved raw bytes;
+   * Chapter.content is the ordinary normalized body, not a raw byte transcript. A chapter without
+   * a stored ID uses the ordinary path-derived fallback; it is not a persisted authority token.
+   */
+  async captureSavedManuscript(bookId: string): Promise<Readonly<{ detail: BookDetail; bookSha256: string }>> {
+    const storage = this.env.storage;
+    const maxBookBytes = 16 * 1024 * 1024;
+    const maxChapterBytes = 16 * 1024 * 1024;
+    const maxTotalBytes = 64 * 1024 * 1024;
+    const maxChapters = 2_000;
+    // The current port returns directory arrays, not a bounded iterator. Reject oversized
+    // results before inspecting entries; actual adapter enumeration resource bounds remain separate.
+    const maxListingEntries = 4_096;
+    const maxFrozenObjects = 100_000;
+    let refusal: LibraryError | null = null;
+    const refuse = (code: ConstructorParameters<typeof LibraryError>[0], message: string): never => {
+      refusal = new LibraryError(code, message);
+      throw refusal;
+    };
+    const changed = (): never => refuse("io", "The saved manuscript changed during collection. Nothing was frozen.");
+    const incomplete = (): never => refuse("io", "The complete saved chapter set is unavailable. Nothing was frozen.");
+    const oversized = (): never => refuse("io", "The saved manuscript exceeds the collection limit. Nothing was frozen.");
+    const unreadable = (): never => refuse("format", "A saved manuscript file could not be read. Nothing was frozen.");
+    const candidate = (name: string): boolean =>
+      (name.endsWith(".md") && !isConflictCopyName(name)) || /^\..+\.md\.icloud$/.test(name);
+
+    try {
+      if (typeof bookId !== "string" || !/^book_[A-Za-z0-9-]{6,}$/.test(bookId)) {
+        refuse("invalid", "The saved book identity is invalid. Nothing was frozen.");
+      }
+      const inspect = storage.inspectDirectory?.bind(storage);
+      if (!inspect) return incomplete();
+
+      const read = async (path: LibraryPath, maxBytes: number): Promise<LibraryFileSnapshot> => {
+        let snapshot: LibraryFileSnapshot | null;
+        try {
+          snapshot = await storage.readFile(path, { maxBytes });
+        } catch (error) {
+          if (error instanceof LibraryPortError && error.code === "too-large") oversized();
+          return unreadable();
+        }
+        if (!snapshot) return unreadable();
+        if (snapshot.bytes.byteLength > maxBytes) oversized();
+        // Own the observed bytes before an asynchronous digest or parser can use them.
+        const own = { ...snapshot, bytes: new Uint8Array(snapshot.bytes) };
+        if ((await this.env.runtime.sha256(own.bytes)) !== own.sha256) unreadable();
+        return own;
+      };
+
+      const chapterNames = async (): Promise<string[]> => {
+        const parent = await inspect(bookPath(bookId));
+        if (parent.length > maxListingEntries) oversized();
+        if (parent.filter((entry) => entry.name === "chapters" && entry.kind === "directory").length !== 1 ||
+            parent.filter((entry) => entry.name === "chapters").length !== 1) incomplete();
+        const path = chaptersPath(bookId);
+        const inspected = await inspect(path);
+        const listed = await storage.listDirectory(path);
+        if (inspected.length > maxListingEntries || listed.length > maxListingEntries) oversized();
+        const names = (entries: ReadonlyArray<{ name: string; kind: string }>): string[] => {
+          const result: string[] = [];
+          const seen = new Set<string>();
+          for (const entry of entries) {
+            if (!candidate(entry.name)) continue;
+            if (entry.kind !== "file" || entry.name.endsWith(".icloud") || seen.has(entry.name)) incomplete();
+            seen.add(entry.name);
+            result.push(entry.name);
+          }
+          return result.sort(compareChapterFileNames);
+        };
+        const expected = names(inspected);
+        const actual = names(listed);
+        if (expected.length > maxChapters) oversized();
+        if (JSON.stringify(expected) !== JSON.stringify(actual)) incomplete();
+        return expected;
+      };
+
+      const bookSnapshot = await read(bookFilePath(bookId), maxBookBytes);
+      let rawText: string;
+      try {
+        rawText = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bookSnapshot.bytes);
+      } catch {
+        return unreadable();
+      }
+      // Bound the raw structure before parsing: even a duplicate key's discarded value must
+      // not hide deep or enormous input from the second, quiet lossless parser.
+      const collections: number[] = [];
+      let structuralTokens = 0;
+      let quoted = false;
+      for (let index = 0; index < rawText.length; index += 1) {
+        const character = rawText[index];
+        if (quoted) {
+          if (character === "\\") index += 1;
+          else if (character === '"') quoted = false;
+        } else if (character === '"') {
+          quoted = true;
+        } else if (character === "{" || character === "[") {
+          collections.push(1);
+          if (++structuralTokens > maxFrozenObjects || collections.length > 32) oversized();
+        } else if (character === "}" || character === "]") {
+          if (collections.pop() === undefined) unreadable();
+        } else if (character === ",") {
+          const current = collections.length - 1;
+          if (current < 0) unreadable();
+          const count = (collections[current] ?? 0) + 1;
+          collections[current] = count;
+          if (++structuralTokens > maxFrozenObjects || count > 20_000) oversized();
+        }
+      }
+      if (quoted || collections.length !== 0) unreadable();
+      let rawBook: unknown;
+      try {
+        rawBook = JSON.parse(rawText);
+        // JSON.parse accepts duplicate object keys and lossy numbers. The existing quiet,
+        // unique-key/lossless value codec must agree before any saved identity is selected.
+        if (!sameValue(readHistoryEnvelope(`---\n${rawText.trim()}\n---\n`).metadata, rawBook)) unreadable();
+      } catch {
+        return unreadable();
+      }
+      const rawVersion = (rawBook as { schemaVersion?: unknown } | null)?.schemaVersion;
+      if (typeof rawVersion !== "number" || !Number.isInteger(rawVersion) || rawVersion < 1) {
+        refuse("format", "The saved book schema is invalid. Nothing was frozen.");
+      }
+      if (typeof rawVersion === "number" && rawVersion > SCHEMA_VERSION) {
+        refuse("newer-schema", "This book was saved by a newer version. Nothing was frozen.");
+      }
+      const parsedBook = bookSchema.safeParse(rawBook);
+      if (!parsedBook.success) return unreadable();
+      const book = parsedBook.data;
+      if (book.id !== bookId) refuse("format", "The saved book identity does not match. Nothing was frozen.");
+      if (readMatter(book).issue) refuse("format", "The saved front and back matter could not be read. Nothing was frozen.");
+
+      const initialNames = await chapterNames();
+      const chapters: Chapter[] = [];
+      const observations = new Map<string, { sha256: string; bytes: number }>();
+      const identities = new Set<string>();
+      let totalBytes = bookSnapshot.bytes.byteLength;
+      for (const fileName of initialNames) {
+        const limit = Math.min(maxChapterBytes, maxTotalBytes - totalBytes);
+        const snapshot = await read(chapterPath(bookId, fileName), limit);
+        totalBytes += snapshot.bytes.byteLength;
+        let chapter: Chapter;
+        try {
+          const raw = new TextDecoder("utf-8", { fatal: true }).decode(snapshot.bytes);
+          const header = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
+          if (header) {
+            // Same recognized envelope as parseChapterFile, but refuse unsupported/ambiguous YAML
+            // without its diagnostic logging path. Keep the ordinary metadata/body projection.
+            if (header[0].length > 1_048_576 || textEncoder.encode(header[0]).byteLength > 1_048_576) return oversized();
+            // Conservative pre-parse YAML budget: line/indentation and compact/flow nesting.
+            // Literal punctuation can also reach these limits; this internal capture refuses
+            // rather than handing an unbounded natural-language header to the recursive codec.
+            const lines = (header[1] ?? "").split(/\r?\n/);
+            if (lines.length > 4_096) return oversized();
+            let flowDepth = 0;
+            let yamlTokens = lines.length;
+            for (const line of lines) {
+              const indent = /^ */.exec(line)?.[0].length ?? 0;
+              const compact = /^(?:[-?] +)+/.exec(line.slice(indent))?.[0] ?? "";
+              if (indent > 128 || compact.length > 64) return oversized();
+              for (const character of line) {
+                if (character === "[" || character === "{" || character === "," || character === ":") {
+                  if (++yamlTokens > maxFrozenObjects) return oversized();
+                }
+                if (character === "[" || character === "{") {
+                  if (++flowDepth > 32) return oversized();
+                } else if (character === "]" || character === "}") {
+                  flowDepth = Math.max(0, flowDepth - 1);
+                }
+              }
+            }
+            const envelope = readHistoryEnvelope(raw);
+            const metadata = envelope.metadata;
+            if (metadata === null || typeof metadata !== "object" || Array.isArray(metadata)) return unreadable();
+            const fallback = await this.fallbackMeta(fileName, snapshot.createdAt, snapshot.modifiedAt);
+            const projected = chapterMetaSchema.safeParse({ ...fallback, ...metadata });
+            if (!projected.success) return unreadable();
+            chapter = chapterFrom(projected.data, envelope.content, fileName, snapshot.sha256);
+          } else {
+            // Plain Markdown has a deterministic path-derived fallback identity, not a stored ID.
+            chapter = await this.chapterFromSnapshot(bookId, fileName, snapshot, true);
+          }
+        } catch (error) {
+          if (refusal !== null && error === refusal) throw refusal;
+          return unreadable();
+        }
+        if (!/^ch_[A-Za-z0-9-]{6,}$/.test(chapter.id) || identities.has(chapter.id)) {
+          refuse("format", "A saved chapter has an invalid or repeated identity. Nothing was frozen.");
+        }
+        identities.add(chapter.id);
+        observations.set(fileName, { sha256: snapshot.sha256, bytes: snapshot.bytes.byteLength });
+        chapters.push(chapter);
+      }
+      chapters.sort((a, b) => a.order - b.order || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+      const closingBook = await read(bookFilePath(bookId), maxBookBytes);
+      if (closingBook.sha256 !== bookSnapshot.sha256) changed();
+      if (JSON.stringify(await chapterNames()) !== JSON.stringify(initialNames)) changed();
+      for (const fileName of initialNames) {
+        const observed = observations.get(fileName)!;
+        const closing = await read(chapterPath(bookId, fileName), observed.bytes);
+        if (closing.sha256 !== observed.sha256) changed();
+      }
+      if (JSON.stringify(await chapterNames()) !== JSON.stringify(initialNames)) changed();
+
+      const result = { detail: { book, chapters, chapterReadIssues: [] }, bookSha256: bookSnapshot.sha256 };
+      // All values are parsed JSON or our own records, not raw byte views. Freeze iteratively to
+      // keep deeply nested unknown metadata from consuming the call stack.
+      const pending: object[] = [result];
+      const seen = new Set<object>();
+      while (pending.length) {
+        const value = pending.pop()!;
+        if (seen.has(value)) continue;
+        seen.add(value);
+        if (seen.size > maxFrozenObjects) oversized();
+        for (const item of Object.values(value)) {
+          if (typeof item === "object" && item !== null && !seen.has(item)) pending.push(item);
+        }
+        Object.freeze(value);
+      }
+      return result;
+    } catch (error) {
+      if (refusal !== null && error === refusal) throw refusal;
+      throw new LibraryError("io", "The saved manuscript could not be collected. Nothing was frozen.");
+    }
   }
 
   /** `book.json` as stored, and the book it holds. */
@@ -1472,12 +1713,17 @@ export class LibraryService {
   }
 
   /** Journal-aware genuine no-replace creation, for immutable continuation intents/segments. */
-  private async createImmutableBytes(path: LibraryPath, bytes: Uint8Array): Promise<CommitFileResult> {
+  private async createImmutableBytes(path: LibraryPath, bytes: Uint8Array, beforePort?: () => boolean): Promise<CommitFileResult> {
     const create = this.env.storage.createImmutableFile;
     if (!create) {
       throw new LibraryPortError("unsupported", "This storage cannot create immutable files without replacing an existing file.");
     }
+    const assertOwner = () => {
+      if (beforePort && beforePort() !== true) throw new LibraryError("invalid", "The checked write owner is no longer current.");
+    };
+    assertOwner();
     const intendedHash = await this.env.runtime.sha256(bytes);
+    assertOwner();
     const planned = await notePlannedWrite({
       storage: this.env.storage,
       deviceId: this.device.id,
@@ -1485,8 +1731,11 @@ export class LibraryService {
       sha256: intendedHash,
       now: this.env.runtime.now()
     });
-    let publication: PlannedWriteOutcome = "possible";
+    let publication: PlannedWriteOutcome = "not-published";
     try {
+      // No asynchronous work may separate the owner fence from exclusive port entry.
+      assertOwner();
+      publication = "possible";
       const result = await create.call(this.env.storage, path, bytes);
       if (result.status === "changed" && result.publication !== "uncertain") publication = "not-published";
       if (result.status === "written" && result.snapshot.sha256 === intendedHash &&
@@ -1508,8 +1757,13 @@ export class LibraryService {
     return this.commitBytes(path, textEncoder.encode(text), expected);
   }
 
-  private async commitBytes(path: LibraryPath, bytes: Uint8Array, expected: FileExpectation): Promise<CommitFileResult> {
+  private async commitBytes(path: LibraryPath, bytes: Uint8Array, expected: FileExpectation, beforePort?: () => boolean): Promise<CommitFileResult> {
+    const assertOwner = () => {
+      if (beforePort && beforePort() !== true) throw new LibraryError("invalid", "The checked write owner is no longer current.");
+    };
+    assertOwner();
     const intendedHash = await this.env.runtime.sha256(bytes);
+    assertOwner();
     const planned = await notePlannedWrite({
       storage: this.env.storage,
       deviceId: this.device.id,
@@ -1517,8 +1771,11 @@ export class LibraryService {
       sha256: intendedHash,
       now: this.env.runtime.now()
     });
-    let publication: PlannedWriteOutcome = "possible";
+    let publication: PlannedWriteOutcome = "not-published";
     try {
+      // Nothing asynchronous may intervene between this guard and actual port entry.
+      assertOwner();
+      publication = "possible";
       const result = await this.env.storage.commitFile(path, bytes, expected);
       if (result.status === "changed" && result.publication !== "uncertain") publication = "not-published";
       if (result.status === "written" && result.snapshot.sha256 === intendedHash &&

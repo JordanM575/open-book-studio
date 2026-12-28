@@ -69,18 +69,29 @@ function openPreview(input: TaskPreviewData) {
 }
 
 function manualFlowButtons(view: RenderResult): void {
-  expect(view.getByText("Close")).toBeDefined();
+  const close = view.getByText("Close");
   const picker = view.getByTestId("task-preview-open-picker");
   expect((picker as HTMLButtonElement).disabled).toBe(false);
+  const footer = picker.closest('[data-slot="dialog-footer"]');
+  expect(footer?.contains(close)).toBe(true);
+  expect(footer?.closest(".thin-scroll")).toBeNull();
+  expect(footer?.parentElement?.parentElement).toBe(picker.closest('[data-slot="dialog-content"]'));
+  expect(footer?.classList.contains("mt-0")).toBe(true);
+  expect(footer?.classList.contains("flex-wrap")).toBe(true);
+  expect(picker.classList.contains("whitespace-normal")).toBe(true);
 }
 
 describe("task preview states", () => {
   test("no catalogues say what is unknown and keep the manual flow", async () => {
-    const { view } = openPreview(data({ catalogues: [] }));
+    const { view, onClose, onOpenModelPicker } = openPreview(data({ catalogues: [] }));
     await testing.within(document.body).findByTestId("task-preview");
     // The refusal is visible before any profile is chosen.
     const immediate = await testing.within(document.body).findByTestId("task-preview-no-catalogues");
     expect(immediate.textContent).toContain("No model list is loaded yet.");
+    expect(view.getByTestId("task-preview").firstElementChild).toBe(immediate);
+    expect(immediate.textContent).toContain("Nothing here has changed your model.");
+    expect(view.getByText("Looking never changes your model or sends a request.")).toBeDefined();
+    expect(view.getByText("Turn notes into prose.")).toBeDefined();
     await testing.act(async () => {
       await testing.fireEvent.click(view.getByText("Drafting"));
     });
@@ -89,6 +100,14 @@ describe("task preview states", () => {
     expect((await panel).textContent).toContain("It never fetches one.");
     manualFlowButtons(view);
     expect(view.queryByRole("button", { name: /refresh|retry|try again/i })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(onOpenModelPicker).not.toHaveBeenCalled();
+    testing.fireEvent.click(view.getByTestId("task-preview-open-picker"));
+    expect(onOpenModelPicker).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(view.getByText("Close"));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onOpenModelPicker).toHaveBeenCalledTimes(1);
   });
 
   test("a stale catalogue is labelled without blocking the matches", async () => {

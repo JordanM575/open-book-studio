@@ -177,6 +177,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   };
   const [selectionEmpty, setSelectionEmpty] = useState(true);
   const [replaceArmed, setReplaceArmed] = useState(false);
+  const [replaceControlFocused, setReplaceControlFocused] = useState(false);
   const [editor, setEditor] = useState<InlineEditor | null>(null);
   const [review, setReview] = useState<ReviewPresentation | null>(null);
   const reviewLabelRef = useRef(reviewLabel);
@@ -819,27 +820,36 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       className={visibleReview ? "min-w-0 flex-1" : "w-full"}
       data-testid="manuscript-editor"
     >
-      <div className="rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-5 pt-8 pb-16 shadow-[var(--elevation-2)] min-[700px]:px-10 min-[700px]:pt-12 min-[700px]:pb-24 lg:px-14">
-        <div className="tabular mb-4 flex flex-wrap items-center gap-2 whitespace-nowrap text-(length:--text-caption-size) text-muted-foreground">
-          <span>{chapter.isPrologue ? "Prologue" : `Chapter ${ordinal}`}</span>
-          <span className="opacity-50">·</span>
-          <span>{formatWords(words)}</span>
-          <span className="opacity-50">·</span>
-          <span>
-            {formatCount(lines)} {pluralize(lines, "line")}
+      <div className="manuscript-page rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-4 pt-4 pb-16 shadow-[var(--elevation-2)] min-[700px]:pt-6 min-[700px]:pb-24 lg:pt-8" style={{ paddingInline: "clamp(var(--space-4), calc(8% - var(--space-2)), 56px)" }}>
+        <div className="manuscript-meta tabular mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-(length:--text-caption-size) text-muted-foreground">
+          <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="whitespace-nowrap">{chapter.isPrologue ? "Prologue" : `Chapter ${ordinal}`}</span>
+            <span className="opacity-50" aria-hidden="true">·</span>
+            <span className="whitespace-nowrap">{formatWords(words)}</span>
+            <span className="opacity-50" aria-hidden="true">·</span>
+            <span className="whitespace-nowrap">
+              {formatCount(lines)} {pluralize(lines, "line")}
+            </span>
           </span>
           <span className="ml-auto inline-flex max-w-full flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              aria-pressed={replaceArmed}
-              disabled={selectionEmpty}
-              data-testid="replace-selection"
-              onClick={toggleReplaceSelection}
-            >
-              Replace selection
-            </Button>
+            {/* Keep an armed or focused action available; a background selection change must
+                neither silently disarm a replacement nor strand keyboard focus. */}
+            {!selectionEmpty || replaceArmed || replaceControlFocused ? (
+              <Button
+                type="button"
+                variant={replaceArmed ? "primary" : "outline"}
+                size="sm"
+                className="h-11 min-w-11 aria-disabled:opacity-40"
+                aria-pressed={replaceArmed}
+                aria-disabled={selectionEmpty && !replaceArmed ? true : undefined}
+                data-testid="replace-selection"
+                onFocus={() => setReplaceControlFocused(true)}
+                onBlur={() => setReplaceControlFocused(false)}
+                onClick={toggleReplaceSelection}
+              >
+                Replace selection
+              </Button>
+            ) : null}
             <VoiceButton
               onText={insertTranscript}
               onError={(error) => showVoiceError(error.message)}
@@ -866,10 +876,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           spellCheck={false}
           aria-label="Chapter title"
           placeholder="Untitled chapter"
-          className="chapter-title w-full bg-transparent px-1 tracking-[-0.2px] focus-visible:-outline-offset-2 placeholder:text-muted-foreground/60"
+          className="chapter-title w-full bg-transparent px-0 tracking-[-0.2px] focus-visible:-outline-offset-2 placeholder:text-muted-foreground/60"
         />
 
-        <div ref={surface} className="manuscript thin-scroll mt-8">
+        <div ref={surface} className="manuscript-body manuscript thin-scroll mt-4 min-[700px]:mt-5">
           <InlineTextSurface options={options} onReady={onReady} />
         </div>
 

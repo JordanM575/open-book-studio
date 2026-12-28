@@ -183,6 +183,56 @@
   }
 }
 
+/* Short writing windows reclaim only decorative block spacing. The manuscript title,
+   status, controls, and all existing touch targets remain present and reachable. */
+@media (max-height: 480px) {
+  .workspace-main {
+    padding-block-end: var(--space-1);
+  }
+  .workspace-mobile-actions {
+    margin-block-end: var(--space-1);
+    padding-block: var(--space-1);
+  }
+  .workspace-mobile-actions > button {
+    padding-block: var(--space-1);
+  }
+  .ambient-panel {
+    padding-block: var(--space-1);
+    margin-block-end: var(--space-1);
+  }
+  .manuscript-page {
+    padding-block-start: var(--space-2);
+  }
+  .manuscript-meta {
+    margin-block-end: var(--space-1);
+  }
+  .manuscript-body {
+    margin-block-start: var(--space-2);
+  }
+}
+
+/* A short desktop side panel must still contain a transcript above its pinned composer.
+   In an auto-height flex input group, the textarea's rows can otherwise expand its basis.
+   Limit the writing field itself, not the conversation, warning, or Send/Stop hit area. */
+@media (min-width: 1000px) and (max-height: 480px) {
+  .chat-sheet > header {
+    padding-block: var(--space-1);
+  }
+  .chat-sheet .chat-sheet-input {
+    flex: 0 0 auto;
+    min-height: 3rem;
+    height: 3rem;
+    max-height: 3rem;
+  }
+  .chat-sheet .chat-sheet-composer-body,
+  .chat-sheet [data-slot="input-group-addon"] {
+    padding-block: var(--space-1);
+  }
+  .chat-sheet > [data-testid="app-notice"] {
+    margin-block-start: var(--space-1);
+  }
+}
+
 .glass::before,
 .glass-strong::before {
   content: "";
@@ -245,6 +295,77 @@
   bottom: max(var(--space-6), env(safe-area-inset-bottom, 0px));
   left: max(var(--space-6), env(safe-area-inset-left, 0px));
   max-height: calc(100dvh - max(var(--space-6), env(safe-area-inset-top, 0px)) - max(var(--space-6), env(safe-area-inset-bottom, 0px)));
+}
+
+/* Short or narrow modal windows keep their actual content, not only their chrome.
+   The ordinary desktop gutter and layout remain unchanged. In extreme space or
+   enlarged text, the dialog itself may scroll rather than losing a control. */
+@media (max-height: 480px), (max-width: 360px) {
+  .dialog-safe-frame {
+    top: max(var(--space-2), env(safe-area-inset-top, 0px));
+    right: max(var(--space-2), env(safe-area-inset-right, 0px));
+    bottom: max(var(--space-2), env(safe-area-inset-bottom, 0px));
+    left: max(var(--space-2), env(safe-area-inset-left, 0px));
+    max-height: calc(100dvh - max(var(--space-2), env(safe-area-inset-top, 0px)) - max(var(--space-2), env(safe-area-inset-bottom, 0px)));
+  }
+
+  .dialog-safe-frame > [data-slot="dialog-content"] {
+    padding: var(--space-3);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .dialog-safe-frame > [data-slot="dialog-content"] > [data-slot="dialog-heading-row"] {
+    flex-shrink: 0;
+    gap: var(--space-2);
+  }
+
+  .dialog-safe-frame [data-slot="dialog-heading-row"] > [data-slot="dialog-header"] {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .dialog-safe-frame [data-slot="dialog-heading-row"] > button[aria-label="Close"] {
+    flex-shrink: 0;
+    min-inline-size: var(--touch-target);
+    min-block-size: var(--touch-target);
+  }
+
+  .dialog-safe-frame > [data-slot="dialog-content"] > [data-slot="dialog-scroll-body"] {
+    margin-top: var(--space-2);
+    min-inline-size: 0;
+    min-block-size: min(4.5rem, 28dvh);
+    scroll-padding-block: var(--space-1);
+  }
+
+  .dialog-safe-frame > [data-slot="dialog-content"] > [data-slot="dialog-footer-frame"] {
+    margin-top: var(--space-2);
+    padding-top: var(--space-2);
+  }
+
+  .dialog-safe-frame [data-slot="dialog-footer-frame"] > [data-slot="dialog-footer"] {
+    margin-top: 0;
+    flex-wrap: wrap;
+  }
+
+  .dialog-safe-frame [data-slot="dialog-footer-frame"] button {
+    min-block-size: var(--touch-target);
+    min-inline-size: var(--touch-target);
+  }
+
+  /* Keep the existing live notice and its keyboard-scrollable text/dismiss target.
+     It is not an overlay and must not consume all of the dialog body. */
+  .dialog-safe-frame > [data-slot="dialog-content"] > [data-notice-scope] > [data-testid="app-notice"] {
+    margin-inline: 0;
+    margin-top: var(--space-1);
+    max-block-size: 3.25rem;
+  }
+}
+
+@media (max-width: 360px) {
+  .dialog-safe-frame > [data-slot="dialog-content"] {
+    width: 100%;
+  }
 }
 
 /* The fixed Chapters overlay covers the viewport, rather than inheriting #root

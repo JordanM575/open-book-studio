@@ -214,7 +214,9 @@ function deferredPlay() {
 function studio() {
   return {
     agent: {
-      ambient: async () => ({ ok: true, data: status }),
+      ambient: async (_bookId?: string, chapterId?: string | null) => ({ ok: true, data: chapterId
+        ? { ...status, chapter: { id: chapterId, title: "The Light", order: 1, wordCount: 5 } }
+        : status }),
       start: async (input: { bookId: string; mode: string; prompt: string }) => {
         started.push(input);
         if (startRefusal) return { ok: false, error: { code: "invalid", message: startRefusal } };
@@ -395,6 +397,261 @@ async function openProviderRead() {
   return { view, openChapter, reply: FakeAudio.instances[0] as FakeAudio };
 }
 
+describe("confirmed initial Ambient launcher", () => {
+  test("retains one owner and opens a 44px launcher only after a current never-used idle receipt", async () => {
+    const gate = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const ambient = mock(() => gate.promise);
+    agent.ambient = ambient;
+    const { view } = render();
+    const panel = view.getByTestId("ambient-panel");
+    const toggle = view.getByTestId("ambient-toggle");
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(view.getByTestId("ambient-line").textContent).toBe("Looking at your book…");
+    await testing.act(async () => { gate.resolve({ ok: true, data: status }); await gate.promise; });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    expect(view.getByTestId("ambient-toggle") === toggle).toBe(true);
+    expect(toggle.className).toContain("min-h-11");
+    expect(toggle.className).toContain("min-w-11");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(view.getByTestId("ambient-line").parentElement?.className).toBe("sr-only");
+    expect(view.getByTestId("ambient-where").className).toContain("hidden");
+    expect(view.queryByTestId("ambient-mic")).toBeNull();
+    toggle.focus();
+    testing.fireEvent.click(toggle);
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(view.getByTestId("ambient-line").parentElement?.className).not.toBe("sr-only");
+    expect(view.getByTestId("ambient-mic").isConnected).toBe(true);
+    testing.fireEvent.click(toggle);
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+    expect(document.activeElement === toggle).toBe(true);
+    expect(view.getByTestId("ambient-toggle") === toggle).toBe(true);
+    expect(ambient).toHaveBeenCalledTimes(1);
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(FakeRecorder.instances).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+  });
+
+  test("a prior idle read cannot compact after an unrelated activity event, a failed refresh or a changed scope", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const old = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
+    agent.ambient = () => old.promise;
+    const { view, openChapter, onNotice } = render();
+    const panel = view.getByTestId("ambient-panel");
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "text", turnId: "turn_other0001", delta: "Synthetic" });
+      old.resolve({ ok: true, data: status });
+      await old.promise;
+    });
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    agent.ambient = async () => ({ ok: true, data: status });
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "done", turnId: "turn_other0001" });
+    });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    agent.ambient = async () => { throw new Error("Synthetic status refusal"); };
+    openChapter("ch_amb00000002", "Second", "New chapter.");
+    await testing.waitFor(() => expect(onNotice).toHaveBeenCalled());
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(started).toEqual([]);
+  });
+
+  test("an edited draft or an attempted start cannot hide retained text, the warning, or the actions", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const activeStatus: AmbientStatus = { ...status, actions: [
+      ...status.actions,
+      { id: "undo", label: "Undo", spoken: "undo", available: true },
+      { id: "stop", label: "Stop", spoken: "stop", available: false }
+    ] };
+    agent.ambient = async () => ({ ok: true, data: activeStatus });
+    const gate = Promise.withResolvers<Awaited<ReturnType<typeof agent.start>>>();
+    const start = mock(() => gate.promise);
+    agent.start = start;
+    const { view } = render();
+    const panel = view.getByTestId("ambient-panel");
+    const toggle = view.getByTestId("ambient-toggle");
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    testing.fireEvent.click(toggle);
+    const input = view.getByTestId("ambient-input") as HTMLInputElement;
+    testing.fireEvent.change(input, { target: { value: "Synthetic retained request" } });
+    testing.fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(input.value).toBe("Synthetic retained request");
+    testing.fireEvent.click(view.getByTestId("ambient-send"));
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(view.getByTestId("ambient-start-pending").textContent).toContain("Waiting for the turn identity");
+    expect(view.getByTestId("ambient-action-stop").hasAttribute("disabled")).toBe(true);
+    testing.fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    await testing.act(async () => {
+      gate.resolve({ ok: false, error: { code: "unknown", message: "Synthetic start receipt missing" } });
+      await gate.promise;
+    });
+    await testing.waitFor(() => expect(view.getByTestId("ambient-start-unconfirmed").textContent).toContain("not known"));
+    expect(view.getByTestId("ambient-note").textContent).toContain("Synthetic start receipt missing");
+    expect(view.getByTestId("ambient-unconfirmed-prompt").textContent).toContain("Synthetic retained request");
+    expect(view.getByTestId("ambient-action-undo").hasAttribute("disabled")).toBe(true);
+    testing.fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(view.getByTestId("ambient-input") === input).toBe(true);
+    expect(view.getByTestId("ambient-toggle") === toggle).toBe(true);
+    expect(view.getByTestId("ambient-action-keep_going").hasAttribute("disabled")).toBe(true);
+    expect(view.getByTestId("ambient-mic").hasAttribute("disabled")).toBe(true);
+    testing.fireEvent.change(input, { target: { value: "A second retained request" } });
+    expect(view.getByTestId("ambient-send").hasAttribute("disabled")).toBe(true);
+    testing.fireEvent.keyDown(input, { key: "Enter" });
+    testing.fireEvent.click(view.getByTestId("ambient-action-keep_going"));
+    testing.fireEvent.click(view.getByTestId("ambient-mic"));
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("A second retained request");
+    expect(FakeRecorder.instances).toEqual([]);
+  });
+
+  for (const [label, data] of [
+    ["null", null], ["missing", {}], ["empty", { turnId: "" }], ["whitespace", { turnId: "  " }],
+    ["padded", { turnId: " turn_amb000001" }], ["numeric", { turnId: 123 }], ["oversized", { turnId: "x".repeat(81) }]
+  ] as const) {
+    test(`a successful start envelope with ${label} identity cannot acknowledge Stop or admit another local Edit`, async () => {
+      const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+      agent.ambient = async () => ({ ok: true, data: { ...status, actions: [
+        ...status.actions, { id: "stop", label: "Stop", spoken: "stop", available: false }
+      ] } });
+      const start = mock(async () => ({ ok: true, data } as unknown as Awaited<ReturnType<typeof agent.start>>));
+      const stop = mock(agent.stop);
+      agent.start = start;
+      agent.stop = stop;
+      const { view } = render();
+      await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe("launcher"));
+      testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+      const input = view.getByTestId("ambient-input") as HTMLInputElement;
+      testing.fireEvent.change(input, { target: { value: "Synthetic unconfirmed request" } });
+      await testing.act(async () => { testing.fireEvent.click(view.getByTestId("ambient-send")); });
+      await testing.waitFor(() => expect(view.getByTestId("ambient-note").textContent).toContain("no usable turn identity"));
+      expect(view.getByTestId("ambient-start-unconfirmed").textContent).toContain("not known");
+      expect(view.getByTestId("ambient-unconfirmed-prompt").textContent).toContain("Synthetic unconfirmed request");
+      expect(view.queryByTestId("ambient-start-pending")).toBeNull();
+      const stopButton = view.getByTestId("ambient-action-stop");
+      expect(stopButton.hasAttribute("disabled")).toBe(true);
+      testing.fireEvent.click(stopButton);
+      testing.fireEvent.change(input, { target: { value: "A second request" } });
+      testing.fireEvent.keyDown(input, { key: "Enter" });
+      expect(input.value).toBe("A second request");
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(stop).not.toHaveBeenCalled();
+      expect(view.getByTestId("ambient-toggle").getAttribute("aria-expanded")).toBe("true");
+      expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe("strip");
+    });
+  }
+
+  test("a null status success remains unknown without creating a synthetic notice", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const read = mock(async () => ({ ok: true, data: null as unknown as AmbientStatus }));
+    agent.ambient = read;
+    const { view, onNotice } = render();
+    await testing.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    await testing.act(async () => {});
+    expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(view.getByTestId("ambient-line").textContent).toBe("Looking at your book…");
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  test("incomplete or malformed idle-shaped status remains unknown without adopting its actions", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const malformed = [
+      { book: { id: BOOK }, chapter: null, working: false, lastChange: null, lastSaid: null },
+      { ...status, say: undefined },
+      { ...status, progress: { ...status.progress, words: -1 } },
+      { ...status, actions: [{ ...status.actions[0], available: "yes" }] },
+      { ...status, actions: [status.actions[0], status.actions[0]] },
+      { ...status, book: { ...status.book, id: "other-book" } }
+    ];
+    let candidate: unknown = malformed[0];
+    agent.ambient = async () => ({ ok: true, data: candidate as AmbientStatus });
+    const { view, onNotice } = render();
+    const panel = view.getByTestId("ambient-panel");
+    const toggle = view.getByTestId("ambient-toggle");
+    for (const item of malformed) {
+      candidate = item;
+      await testing.act(async () => {
+        for (const listener of listeners) listener({ type: "done", turnId: "turn_other0001" });
+      });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+      expect(view.getByTestId("ambient-line").textContent).toBe("Looking at your book…");
+      expect(view.getByTestId("ambient-where").hasAttribute("disabled")).toBe(true);
+    }
+    expect(view.getByTestId("ambient-toggle") === toggle).toBe(true);
+    expect(onNotice).not.toHaveBeenCalled();
+    candidate = status;
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "done", turnId: "turn_other0001" });
+    });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+  });
+
+  test("a malformed status read cannot remove the acknowledged local Stop", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const { view } = render();
+    await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe("launcher"));
+    testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("ambient-action-keep_going")); });
+    await testing.waitFor(() => expect(view.getByTestId("ambient-action-stop").hasAttribute("disabled")).toBe(false));
+    const stop = view.getByTestId("ambient-action-stop");
+    agent.ambient = async () => ({ ok: true, data: null as unknown as AmbientStatus });
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "done", turnId: "turn_other0001" });
+    });
+    expect(view.getByTestId("ambient-line").textContent).toBe("Looking at your book…");
+    expect(view.getByTestId("ambient-action-stop") === stop).toBe(true);
+    expect(stop.hasAttribute("disabled")).toBe(false);
+    const stopped = mock(agent.stop);
+    agent.stop = stopped;
+    await testing.act(async () => { testing.fireEvent.click(stop); });
+    expect(stopped).toHaveBeenCalledTimes(1);
+    expect(stopped).toHaveBeenCalledWith(turnId);
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "stopped", turnId, changed: 0 });
+    });
+    expect(view.getByTestId("ambient-note").textContent).toContain("Stopped");
+  });
+
+  test("a delayed Where am I from another committed chapter cannot speak its old or fallback text", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const { view, openChapter } = render();
+    await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe("launcher"));
+    testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+    const delayed = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
+    const held = mock(() => delayed.promise);
+    agent.ambient = held;
+    testing.fireEvent.click(view.getByTestId("ambient-where"));
+    expect(held).toHaveBeenCalledTimes(1);
+    const next = { ...status, chapter: { id: "ch_amb00000002", title: "Second harbor", order: 2, wordCount: 2 },
+      say: "Synthetic second harbor." };
+    agent.ambient = async () => ({ ok: true, data: next });
+    openChapter("ch_amb00000002", "Second harbor", "New chapter.");
+    await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toBe(next.say));
+    await testing.act(async () => { delayed.resolve({ ok: true, data: status }); await delayed.promise; });
+    expect(view.getByTestId("ambient-line").textContent).toBe(next.say);
+    expect(spoken).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("ambient-where")); });
+    await testing.waitFor(() => expect(spoken).toEqual([next.say]));
+  });
+
+  test("an ordinary same-scope Where refusal can use its last checked scope and report the refusal", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const { view, onNotice } = render();
+    await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe("launcher"));
+    testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+    agent.ambient = async () => { throw new Error("Synthetic current read refusal"); };
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("ambient-where")); });
+    await testing.waitFor(() => expect(spoken).toEqual([status.say]));
+    expect(onNotice).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("the status line", () => {
   test("says where the author is, in the studio's own words", async () => {
     const { view } = render();
@@ -412,7 +669,10 @@ describe("the status line", () => {
       chapterId?: string | null
     ) => {
       asked.push(chapterId);
-      return { ok: true, data: status };
+      const chapter = chapterId
+        ? { id: chapterId, title: "The Light", order: 1, wordCount: 5 }
+        : status.chapter;
+      return { ok: true, data: { ...status, chapter } };
     };
     const props = {
       bookId: BOOK,
@@ -752,9 +1012,9 @@ describe("the hands-free loop", () => {
     expect(spoken).toEqual([]);
   });
 
-  test("a turn the agent refused to start is not spoken when a later turn finishes", async () => {
-    // The microphone asked for a spoken answer, but no turn started. The next turn is a button press,
-    // and its answer must stay on the screen.
+  test("an unconfirmed spoken start refuses another local Edit and cannot speak an unrelated turn", async () => {
+    // The generic failure does not prove whether a turn started. No new local Edit is admitted,
+    // and an unattributed later terminal must not be spoken by this owner.
     startRefusal = "The agent is not ready.";
     const { view } = render();
     await testing.waitFor(() =>
@@ -776,7 +1036,10 @@ describe("the hands-free loop", () => {
     await testing.act(async () => {
       await testing.fireEvent.click(view.getByTestId("ambient-action-keep_going"));
     });
-    await testing.waitFor(() => expect(started).toHaveLength(2));
+    expect(started).toHaveLength(1);
+    expect(view.getByTestId("ambient-action-keep_going").hasAttribute("disabled")).toBe(true);
+    expect(view.getByTestId("ambient-mic").hasAttribute("disabled")).toBe(true);
+    expect(view.getByTestId("ambient-start-unconfirmed").textContent).toContain("not known");
 
     await testing.act(async () => {
       for (const listener of listeners) listener({ turnId, type: "text", delta: "Carrying on." });
@@ -946,6 +1209,8 @@ describe("reading the prose", () => {
 
   test("says where you are out loud, from the same status the line shows", async () => {
     const { view } = render();
+    // Open the explicit launcher before using its detailed status action.
+    await testing.fireEvent.click(view.getByTestId("ambient-toggle"));
     // The button is off until the status has arrived, which is what stops it saying nothing.
     await testing.waitFor(
       () => expect(view.getByTestId("ambient-where").hasAttribute("disabled")).toBe(false),
@@ -1088,7 +1353,9 @@ describe("reading the prose", () => {
     await testing.waitFor(() => expect(source.textContent).toBe("Reading from “The Light”"));
     expect(document.activeElement).toBe(read);
 
-    agent.ambient = async () => ({ ok: true, data: { ...status, say: "You're in Chapter Two, The Light." } });
+    agent.ambient = async () => ({ ok: true, data: {
+      ...status, chapter: { id: "ch_amb00000002", title: "The Light", order: 2, wordCount: 5 }, say: "You're in Chapter Two, The Light."
+    } });
     openChapter("ch_amb00000002", "The Light", "A new boat reached shore.");
     await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toContain("Chapter Two"));
     expect(source.textContent).toBe("Reading from “The Light”");

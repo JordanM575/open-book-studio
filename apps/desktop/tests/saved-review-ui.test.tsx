@@ -3,6 +3,9 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import type { ReviewRecordApi, ReviewRecordResult, SavedReviewList } from "@ai-book-studio/core/library/review-record-api";
 import { toLibraryFilePath } from "@ai-book-studio/core/library/path";
 import { citationKeyOf } from "@ai-book-studio/core/review/citation-key";
+import { buildReviewEnvelope } from "@ai-book-studio/core/review/envelope";
+import { buildReaderRun } from "@ai-book-studio/core/review/findings";
+import { captureBibleSource } from "@ai-book-studio/core/review/sources";
 import type { BrowserLibraries } from "../../web/src/runtime/browser-libraries";
 import { makeBook, readerRun, savedChapterReviewRun } from "../../../packages/core/tests/review/record-fixtures";
 import { mountDom, unmountDom } from "./support/dom";
@@ -490,6 +493,50 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     expect(errors).toEqual([]);
   });
 
+  test("canonical legacy Notebook evidence remains validated and byte-identical while the visible label changes", async () => {
+    const { api, scope, run, book, library, port } = await fixture();
+    const exactOutline = "The author's Story Bible phrase remains exactly as written.";
+    const changed = await library.editBook(book.id, { outline: { from: book.outline, to: exactOutline } });
+    expect(changed.book.outline).toBe(exactOutline);
+    const bookFile = required(await port.readFile(toLibraryFilePath(["books", book.id, "book.json"])));
+    const source = await captureBibleSource({
+      sourceId: "notebook-source", bookId: book.id, bookTitle: book.title,
+      field: { section: "outline" }, label: "Selected outline", containingFileHash: bookFile.sha256,
+      capturedAt: run.envelope.capturedAt, text: changed.book.outline
+    });
+    const { scopeDigest: _oldScope, ...content } = run.envelope;
+    const envelope = await buildReviewEnvelope({
+      ...content, books: content.books.map((item) => ({ ...item, title: book.title })), sources: [source]
+    });
+    const profile = required(envelope.profile);
+    const citation = { kind: "story-bible" as const, sourceId: source.sourceId, bookId: source.bookId,
+      field: source.field, valueDigest: source.valueDigest, containingFileHash: source.containingFileHash,
+      start: 0, end: source.text.length, quote: source.text };
+    const historicalRun = await buildReaderRun({
+      runId: run.runId, startedAt: run.startedAt, completedAt: run.completedAt, envelope,
+      output: JSON.stringify({ runId: run.runId, readerId: profile.id, readerVersion: profile.version,
+        findings: [{ findingId: "finding-1", category: "clarity", readerId: profile.id, readerVersion: profile.version,
+          runId: run.runId, interpretation: "Synthetic observation.", claim: "observation", evidence: [citation] }] })
+    });
+    const canonical = `${book.title} · Story Bible · Selected outline · captured ${source.capturedAt}`;
+    const visible = `${book.title} · Notebook · Selected outline · captured ${source.capturedAt}`;
+    expect(required(required(historicalRun.findings[0]).evidence[0]).label).toBe(canonical);
+    const saved = value(await api.save(scope, historicalRun));
+    const loaded = value(await api.read(scope, historicalRun.runId, saved.report.hash));
+    expect(required(required(loaded.record.findings[0]).evidence[0]).label).toBe(canonical);
+    expect(loaded.rawJson).toContain(canonical);
+
+    testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic-notebook-alias" api={api} />);
+    await openReview(historicalRun.runId);
+    expect(page().getByText(exactOutline)).toBeTruthy();
+    expect(page().getByRole("button", { name: `Show exact passage for finding-1, ${visible}` })).toHaveProperty("disabled", true);
+    expect(page().queryByRole("button", { name: `Show exact passage for finding-1, ${canonical}` })).toBeNull();
+    const reopened = value(await api.read(scope, historicalRun.runId, saved.report.hash));
+    expect(reopened.rawJson).toBe(loaded.rawJson);
+    expect(reopened.record.findings).toEqual(loaded.record.findings);
+    expect((await port.readFile(toLibraryFilePath(["books", book.id, "book.json"])))?.sha256).toBe(bookFile.sha256);
+  });
+
   test("a stubbed report keeps Story Bible and cross-book quotations readable and non-navigable", async () => {
     const { api, scope, run, book } = await fixture();
     const saved = value(await api.save(scope, run));
@@ -510,7 +557,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       api={{ ...api, read: async () => ({ ok: true, data: report }) }}
       onNavigate={async () => { navigations++; return "selected"; }} />);
     await openReview(run.runId);
-    expect(page().getByText(/Story Bible quotation · No editor navigation in this view/)).toBeTruthy();
+    expect(page().getByText(/Notebook quotation · No editor navigation in this view/)).toBeTruthy();
     expect(page().getByText(/Quotation in another book of this review · No cross-book navigation in this view/)).toBeTruthy();
     expect(page().getAllByText("Quote")).toHaveLength(2);
     const bibleControl = page().getByRole("button", { name: "Show exact passage for finding-1, Repeated quotation label, evidence 1" }) as HTMLButtonElement;
@@ -1021,7 +1068,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       onPreviewSuggestion={async () => ({ status: "opened" })} />);
     await openReview(run.runId);
     expect(page().getAllByText("Suggested replacement · not applicable to this editor")).toHaveLength(2);
-    expect(page().getByText(/This quotation is in the Story Bible/)).toBeTruthy();
+    expect(page().getByText(/This quotation is in the Notebook/)).toBeTruthy();
     expect(page().getByText(/This quotation is in another reviewed book/)).toBeTruthy();
     // The exact replacement preserves line breaks in a labelled pre-wrap block.
     expect(page().getByText(/Story replacement/)).toBeTruthy();
