@@ -19,7 +19,7 @@ const key = "ai-book-studio.theme";
 
 function AppThemeProbe() {
   const theme = useTheme();
-  return React.createElement("button", { onClick: () => theme.set("light") }, "Choose light");
+  return React.createElement("button", { type: "button", onClick: () => theme.set("light") }, "Choose light");
 }
 
 function themeFixture(initialDark: boolean, stored: "light" | "dark" | null) {
@@ -59,9 +59,7 @@ function themeFixture(initialDark: boolean, stored: "light" | "dark" | null) {
   };
 }
 
-const beforeApp = (text: string) => React.createElement(PreAppTheme, {
-  children: React.createElement("p", null, text)
-});
+const beforeApp = (text: string) => React.createElement(PreAppTheme, null, React.createElement("p", null, text));
 
 describe("pre-App web theme ownership", () => {
   test("system dark restores and welcomes before App, then leaves only the real App theme listener", () => {
