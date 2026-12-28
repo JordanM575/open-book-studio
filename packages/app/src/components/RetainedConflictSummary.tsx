@@ -45,12 +45,12 @@ export function RetainedConflictSummary({ count, onReveal }: Props) {
         </Button>
       </div>
     ) : (
-      <div data-testid="retained-conflict-summary" className="glass mb-2 rounded-[var(--corner-lg)]">
+      <div data-testid="retained-conflict-summary" className="min-w-0">
         <Button
           ref={compactLauncher}
           variant="ghost"
           size="sm"
-          className="h-auto min-h-11 w-full min-w-0 justify-between gap-2 px-3 py-1.5 text-left whitespace-normal"
+          className="h-auto min-h-11 w-full min-w-0 justify-between gap-2 px-2 py-1 text-left whitespace-normal"
           data-testid="retained-conflict-details"
           aria-haspopup="dialog"
           aria-expanded={open}

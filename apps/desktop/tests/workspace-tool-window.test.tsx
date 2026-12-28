@@ -132,7 +132,12 @@ test("compact retained-copy notice opens details explicitly, keeps the manuscrip
     const launcher = view.getByTestId("retained-conflict-details");
     const manuscript = view.getByRole("textbox", { name: "Synthetic manuscript" }) as HTMLTextAreaElement;
     const body = testing.within(document.body);
+    const summary = view.getByTestId("retained-conflict-summary");
+    expect(summary.firstElementChild === launcher).toBe(true);
+    // Compact history is one quiet 44px-minimum row, not a separate padded glass panel.
+    expect(summary.className).toBe("min-w-0");
     expect(launcher.textContent).toContain("2 saved sync copies");
+    expect(launcher.textContent).toContain("Details");
     expect(launcher.className).toContain("min-h-11");
     expect(launcher.getAttribute("aria-haspopup")).toBe("dialog");
     expect(launcher.getAttribute("aria-expanded")).toBe("false");
@@ -183,6 +188,7 @@ test("retained-copy details dismiss on desktop resize without revealing or reope
     await testing.act(async () => { media.resize(true); });
     await testing.waitFor(() => expect(dialog.isConnected).toBe(false));
     const desktop = view.getByRole("button", { name: "Show in folder" });
+    expect(view.getByTestId("retained-conflict-summary").className).toContain("glass mb-4");
     await testing.waitFor(() => expect(document.activeElement === desktop).toBe(true));
     expect(view.getByText("1 saved copy from earlier sync conflicts.")).toBeDefined();
     expect(view.queryByTestId("retained-conflict-details")).toBeNull();
