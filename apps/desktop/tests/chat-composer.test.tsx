@@ -1093,7 +1093,23 @@ describe("chat composer", () => {
     const { start } = renderComposer();
     const view = testing.within(document.body);
     expect(view.queryAllByTestId("agent-suggestion")).toHaveLength(0);
-    const options = await openTurnOptions(view);
+    let options = await openTurnOptions(view);
+    const disclosure = options.getByTestId("agent-starter-ideas");
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(options.queryAllByTestId("agent-suggestion")).toHaveLength(0);
+    // Optional ideas follow the actual next-turn controls instead of crowding them out.
+    expect(options.getByTestId("agent-turn-model").compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(options.getByTestId("agent-guidance").compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(options.getByTestId("agent-background").compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await testing.act(async () => { testing.fireEvent.click(disclosure); });
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    expect(options.getAllByTestId("agent-suggestion")).toHaveLength(3);
+    await closeTurnOptions(view);
+    options = await openTurnOptions(view);
+    const reopened = options.getByTestId("agent-starter-ideas");
+    expect(reopened.getAttribute("aria-expanded")).toBe("false");
+    expect(options.queryAllByTestId("agent-suggestion")).toHaveLength(0);
+    await testing.act(async () => { testing.fireEvent.click(reopened); });
     expect(options.getAllByTestId("agent-suggestion").map((chip: HTMLElement) => chip.textContent)).toEqual([
       "Draft the next scene",
       "Tighten this paragraph",

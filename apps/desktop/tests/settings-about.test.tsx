@@ -163,6 +163,102 @@ describe("Settings destination focus", () => {
   });
 });
 
+describe("Settings section navigator", () => {
+  test("jumps to every named section without remounting the unsaved key or repeating reads", async () => {
+    const studio = mockStudio({ ok: true, data: buildMetadata("web", { platform: "web", arch: "unknown", webCapabilities: { folderAccess: true, browserStorage: true, connectionStorage: true } }) }, true);
+    renderSettings();
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(studio.voice.speakers).toHaveBeenCalledTimes(1));
+    await testing.act(async () => {});
+    const dialog = view.getByRole("dialog", { name: "Settings" });
+    const inside = testing.within(dialog);
+    const select = inside.getByRole("combobox", { name: "Jump to Settings section" }) as HTMLSelectElement;
+    const go = inside.getByRole("button", { name: "Go to selected Settings section" });
+    const done = inside.getByRole("button", { name: "Done" });
+    const footer = done.closest('[data-slot="dialog-footer-frame"]');
+    expect(footer?.contains(select)).toBe(true);
+    expect(footer?.contains(go)).toBe(true);
+    expect(go.className).toContain("min-h-11");
+    expect(done.className).toContain("min-h-11");
+    const categories = [
+      ["appearance", "Appearance"], ["providers", "Provider connections"],
+      ["connections", "Your connections"], ["voice", "Voice"],
+      ["otherProviders", "Other providers"], ["addKey", "Add a key"],
+      ["library", "Library"], ["about", "About"]
+    ] as const;
+    const regions = categories.map(([, label]) => inside.getByRole("region", { name: label }));
+    expect(Array.from(select.options).map((option) => option.value)).toEqual(categories.map(([id]) => id));
+    const key = inside.getByLabelText("API key") as HTMLInputElement;
+    const label = inside.getByLabelText("Connection label") as HTMLInputElement;
+    testing.fireEvent.input(key, { target: { value: "synthetic-not-a-real-key" } });
+    testing.fireEvent.input(label, { target: { value: "Synthetic label" } });
+    const initialReads = [
+      studio.app.info, studio.library.current, studio.providers.list, studio.connections.list,
+      studio.connections.status, studio.voice.speakers
+    ].map((read) => read.mock.calls.length);
+    const scrolls = regions.map((region) => spyOn(region, "scrollIntoView"));
+    try {
+      for (const [index, [id, name]] of categories.entries()) {
+        select.focus();
+        testing.fireEvent.change(select, { target: { value: id } });
+        expect(document.activeElement === select).toBe(true);
+        expect(scrolls[index]?.mock.calls.length).toBe(0);
+        testing.fireEvent.click(go);
+        const destination = inside.getByRole("region", { name });
+        expect(destination === regions[index]).toBe(true);
+        expect(document.activeElement === destination).toBe(true);
+        expect(scrolls[index]).toHaveBeenCalledWith({ block: "start" });
+        expect(inside.getByLabelText("API key") === key).toBe(true);
+        expect(inside.getByLabelText("Connection label") === label).toBe(true);
+        expect(key.value === "synthetic-not-a-real-key").toBe(true);
+        expect(label.value).toBe("Synthetic label");
+        expect(inside.getByTestId("browser-credential-disclosure").isConnected).toBe(true);
+      }
+      expect([
+        studio.app.info, studio.library.current, studio.providers.list, studio.connections.list,
+        studio.connections.status, studio.voice.speakers
+      ].map((read) => read.mock.calls.length)).toEqual(initialReads);
+      expect(studio.connections.startOpenRouter).not.toHaveBeenCalled();
+      expect(studio.connections.test).not.toHaveBeenCalled();
+    } finally {
+      for (const scroll of scrolls) scroll.mockRestore();
+    }
+  });
+
+  test("the navigator cannot leave an in-flight OAuth operation and its existing disclosure", async () => {
+    const studio = mockStudio({ ok: true, data: buildMetadata("web", {
+      platform: "web", arch: "unknown", webCapabilities: { folderAccess: true, browserStorage: true, connectionStorage: true }
+    }) }, true);
+    const pending = Promise.withResolvers<{ ok: boolean; data: null }>();
+    studio.connections.startOpenRouter.mockImplementation(() => pending.promise);
+    renderSettings();
+    const view = testing.within(document.body);
+    const connect = view.getByRole("button", { name: /^Connect$/ }) as HTMLButtonElement;
+    const select = view.getByRole("combobox", { name: "Jump to Settings section" }) as HTMLSelectElement;
+    const go = view.getByRole("button", { name: "Go to selected Settings section" }) as HTMLButtonElement;
+    const done = view.getByRole("button", { name: "Done" }) as HTMLButtonElement;
+    const disclosure = view.getByTestId("browser-credential-disclosure");
+    await testing.waitFor(() => expect(connect.disabled).toBe(false));
+    testing.fireEvent.change(select, { target: { value: "about" } });
+    testing.fireEvent.click(connect);
+    try {
+      expect(select.disabled).toBe(true);
+      expect(go.disabled).toBe(true);
+      expect(done.disabled).toBe(true);
+      expect(disclosure.isConnected).toBe(true);
+      expect(view.getByText("Finish signing in in your browser. This window will update on its own.").isConnected).toBe(true);
+    } finally {
+      await testing.act(async () => { pending.resolve({ ok: true, data: null }); await pending.promise; });
+    }
+    await testing.waitFor(() => expect(go.disabled).toBe(false));
+    expect(select.disabled).toBe(false);
+    expect(done.disabled).toBe(false);
+    expect(view.getByText("Connected. Your key is in this browser's origin storage.").isConnected).toBe(true);
+    expect(studio.connections.startOpenRouter).toHaveBeenCalledTimes(1);
+    expect(studio.connections.test).not.toHaveBeenCalled();
+  });
+});
+
 describe("About signing status", () => {
   test("an unsigned build says Unsigned in About", async () => {
     mockStudio({ ok: true, data: buildMetadata("desktop", { platform: "darwin", arch: "arm64" }) });

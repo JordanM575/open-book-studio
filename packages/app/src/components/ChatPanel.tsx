@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement } from "react";
-import { Cpu, GitBranch, History, ListChecks, Monitor, Pencil, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { ChevronDown, Cpu, GitBranch, History, ListChecks, Monitor, Pencil, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
 import type { AgentEvent, AgentPlanTurnRef, AgentTurnInput } from "@ai-book-studio/core/agent";
 import { agentModeSchema, agentThreadSchema, AGENT_PLAN_LIMITS, type AgentMode, type AgentPlan, type AgentThread } from "@ai-book-studio/core/agent/messages";
 import type { AgentPlanExpiry, AgentPlanRuntime, AgentThreadRead } from "@ai-book-studio/core/ipc";
@@ -297,6 +297,7 @@ export function ChatPanel({
   const [waiting, setWaiting] = useState(false);
   const [background, setBackground] = useState(false);
   const [turnOptionsOpen, setTurnOptionsOpen] = useState(false);
+  const [starterIdeasOpen, setStarterIdeasOpen] = useState(false);
   const optionsWindowOpen = useRef(false);
   const [handsFreeOpen, setHandsFreeOpen] = useState(false);
   const turnOptionsLauncher = useRef<HTMLButtonElement>(null);
@@ -326,6 +327,7 @@ export function ChatPanel({
       turnOptionsVisit.current = visit;
       optionsWindowVisit.current = visit;
       turnOptionsHandoff.current = null;
+      setStarterIdeasOpen(false);
       setOptionsWindowEpoch(epoch);
     }
     optionsWindowOpen.current = open;
@@ -2436,16 +2438,6 @@ export function ChatPanel({
                 mode === "discuss" ? "Discuss reads your book without changing it. Choose Edit to request changes." :
                 "Changes use checked saves and turn undo. Destructive actions still ask for approval."}
             </p>
-            {messages.length === 0 && !running ? (
-              <div className="space-y-2">
-                <p className="text-xs text-muted-foreground">Starter ideas (optional)</p>
-                <Suggestions>
-                  {SUGGESTIONS.map((suggestion) => (
-                    <Suggestion key={suggestion} suggestion={suggestion} onClick={() => openFromTurnOptions(() => fillSuggestion(suggestion))} data-testid="agent-suggestion" />
-                  ))}
-                </Suggestions>
-              </div>
-            ) : null}
             <div className="flex flex-wrap items-center gap-2">
               <Hint label="Choose a model for the next message only">
                 <Button
@@ -2507,6 +2499,29 @@ export function ChatPanel({
                 </span>
               </label>
             </Hint>
+            {messages.length === 0 && !running ? (
+              <div className="space-y-2 border-t border-[var(--border)] pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto min-h-11 w-full justify-between gap-2 px-2 text-left"
+                  aria-expanded={starterIdeasOpen}
+                  onClick={() => setStarterIdeasOpen((open) => !open)}
+                  data-testid="agent-starter-ideas"
+                >
+                  <span>Starter ideas (optional)</span>
+                  <ChevronDown size={16} aria-hidden="true" className={starterIdeasOpen ? "rotate-180" : undefined} />
+                </Button>
+                {starterIdeasOpen ? (
+                  <Suggestions>
+                    {SUGGESTIONS.map((suggestion) => (
+                      <Suggestion key={suggestion} suggestion={suggestion} onClick={() => openFromTurnOptions(() => fillSuggestion(suggestion))} data-testid="agent-suggestion" />
+                    ))}
+                  </Suggestions>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </DialogContent>
       </Dialog>

@@ -21,6 +21,18 @@ import type { ThemeChoice } from "../hooks/use-theme";
 
 export type SettingsSection = "appearance" | "providers" | "library";
 
+const SETTINGS_DESTINATIONS = [
+  { id: "appearance", label: "Appearance" },
+  { id: "providers", label: "Provider connections" },
+  { id: "connections", label: "Your connections" },
+  { id: "voice", label: "Voice" },
+  { id: "otherProviders", label: "Other providers" },
+  { id: "addKey", label: "Add a key" },
+  { id: "library", label: "Library" },
+  { id: "about", label: "About" }
+] as const;
+type SettingsDestination = (typeof SETTINGS_DESTINATIONS)[number]["id"];
+
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -174,6 +186,21 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
   const appearanceRef = useRef<HTMLElement>(null);
   const providersRef = useRef<HTMLElement>(null);
   const libraryRef = useRef<HTMLElement>(null);
+  const connectionsRef = useRef<HTMLElement>(null);
+  const voiceRef = useRef<HTMLElement>(null);
+  const otherProvidersRef = useRef<HTMLElement>(null);
+  const addKeyRef = useRef<HTMLElement>(null);
+  const aboutRef = useRef<HTMLElement>(null);
+  const [jumpDestination, setJumpDestination] = useState<SettingsDestination>(section ?? "appearance");
+  const jumpToSection = (destination: SettingsDestination) => {
+    const target = {
+      appearance: appearanceRef, providers: providersRef, connections: connectionsRef,
+      voice: voiceRef, otherProviders: otherProvidersRef, addKey: addKeyRef,
+      library: libraryRef, about: aboutRef
+    }[destination].current;
+    target?.scrollIntoView({ block: "start" });
+    target?.focus({ preventScroll: true });
+  };
   const [liveStorage, setLiveStorage] = useState<StorageSummary | undefined>(storage);
   const [build, setBuild] = useState<BuildMetadata | null>(null);
   const browserBuild = (build?.target ?? window.studio?.platform) === "web";
@@ -206,7 +233,9 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
   }, [open]);
 
   useEffect(() => {
-    if (!open || !section) return;
+    if (!open) return;
+    setJumpDestination(section ?? "appearance");
+    if (!section) return;
     const destination = section === "appearance" ? appearanceRef : section === "providers" ? providersRef : libraryRef;
     // Radix mounts the content on open; wait one frame before scrolling inside it.
     const timer = window.setTimeout(() => {
@@ -497,8 +526,26 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
         description="Appearance, provider connections, and where this library lives."
         className="w-[calc(100vw-48px)] max-w-[640px]"
         footer={
-          <DialogFooter className="mt-0">
-            <Button variant="secondary" onClick={() => onOpenChange(false)} disabled={waiting}>
+          <DialogFooter className="mt-0 flex-wrap">
+            {/* Stay in the existing pinned footer. All destinations remain mounted, including
+                forms, disclosure, pending operations and the public connection status. */}
+            <form className="flex min-w-[144px] flex-1 items-center gap-2" onSubmit={(event) => {
+              event.preventDefault();
+              if (!waiting) jumpToSection(jumpDestination);
+            }}>
+              <NativeSelect
+                aria-label="Jump to Settings section"
+                data-testid="settings-section-select"
+                className="min-w-0 flex-1 [&>select]:min-h-11"
+                value={jumpDestination}
+                disabled={waiting}
+                onChange={(event) => setJumpDestination(event.target.value as SettingsDestination)}
+              >
+                {SETTINGS_DESTINATIONS.map(({ id, label }) => <NativeSelectOption key={id} value={id}>{label}</NativeSelectOption>)}
+              </NativeSelect>
+              <Button type="submit" variant="secondary" className="min-h-11 min-w-11 px-3" aria-label="Go to selected Settings section" disabled={waiting}>Go</Button>
+            </form>
+            <Button variant="secondary" className="min-h-11" onClick={() => onOpenChange(false)} disabled={waiting}>
               Done
             </Button>
           </DialogFooter>
@@ -619,7 +666,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
           ) : null}
         </section>
 
-        <section className="mt-6">
+        <section ref={connectionsRef} tabIndex={-1} aria-label="Your connections" className="mt-6 outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Your connections</h3>
           {connections === null ? (
             <p className="mt-2 text-(length:--text-subheadline-size) text-muted-foreground">Reading connections…</p>
@@ -733,7 +780,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
           )}
         </section>
 
-        <section className="mt-6" aria-label="Voice">
+        <section ref={voiceRef} tabIndex={-1} aria-label="Voice" className="mt-6 outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Voice</h3>
           <VoiceStatus voice={voice} preferences={voicePreferences} connections={connections} />
           {build?.target === "web" ? (
@@ -874,7 +921,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
           )}
         </section>
 
-        <section className="mt-6">
+        <section ref={otherProvidersRef} tabIndex={-1} aria-label="Other providers" className="mt-6 outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Other providers</h3>
           <ul className="mt-2 divide-y divide-border rounded-[var(--corner-lg)] border border-border">
             {providers
@@ -904,7 +951,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
           </p>
         </section>
 
-        <section className="mt-6">
+        <section ref={addKeyRef} tabIndex={-1} aria-label="Add a key" className="mt-6 outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Add a key</h3>
           <form className="mt-2 space-y-2" onSubmit={(event) => void addKey(event)}>
             <div className="flex flex-wrap gap-2">
@@ -1027,7 +1074,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
           />
         </section>
 
-        <section className="mt-6" data-testid="about">
+        <section ref={aboutRef} tabIndex={-1} aria-label="About" className="mt-6 outline-none" data-testid="about">
           <h3 className="text-(length:--text-callout-size) font-medium">About</h3>
           <p className="mt-1 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
             Private preview. The manuscript stays a folder of ordinary files; this build never uploads it.
