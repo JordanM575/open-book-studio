@@ -434,6 +434,84 @@ describe("confirmed initial Ambient launcher", () => {
     expect(voiceSpoken).toEqual([]);
   });
 
+  test("saved checkpoint and conversation history remain in explicit details without forcing a permanent idle strip", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const historical: AmbientStatus = {
+      ...status,
+      lastChange: { what: "I changed The Light", at: "2026-10-26T12:00:00.000Z" },
+      lastSaid: "A previous saved conversation, not words captured by this owner.",
+      say: `${status.say} Last change: I changed The Light.`,
+      actions: [...status.actions, { id: "undo", label: "Undo", spoken: "Undo", available: true }]
+    };
+    agent.ambient = async () => ({ ok: true, data: historical });
+    const undo = mock(agent.undoLast);
+    agent.undoLast = undo;
+    const { view } = render();
+    const panel = view.getByTestId("ambient-panel");
+    const toggle = view.getByTestId("ambient-toggle");
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    expect(view.getByTestId("ambient-line").textContent).toBe(historical.say);
+    expect(view.getByTestId("ambient-line").parentElement?.className).toBe("sr-only");
+    expect(view.queryByTestId("ambient-action-undo")).toBeNull();
+    testing.fireEvent.click(toggle);
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(view.getByTestId("ambient-line").textContent).toBe(historical.say);
+    expect(view.getByTestId("ambient-line").parentElement?.className).not.toBe("sr-only");
+    expect(view.getByTestId("ambient-action-undo").hasAttribute("disabled")).toBe(false);
+    testing.fireEvent.click(toggle);
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+    expect(undo).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+    expect(FakeRecorder.instances).toEqual([]);
+  });
+
+  test("unrelated current activity still invalidates idle, and local retained words outrank later historical status", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const { view } = render();
+    const panel = view.getByTestId("ambient-panel");
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    const historical: AmbientStatus = {
+      ...status,
+      lastChange: { what: "I changed The Light", at: "2026-10-26T12:00:00.000Z" },
+      lastSaid: "A stored earlier answer.",
+      say: `${status.say} Last change: I changed The Light.`
+    };
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "text", turnId: "turn_other0001", delta: "Synthetic current activity" });
+    });
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    agent.ambient = async () => ({ ok: true, data: { ...historical, working: true } });
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "done", turnId: "turn_other0001" });
+    });
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    agent.ambient = async () => ({ ok: true, data: historical });
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "done", turnId: "turn_other0002" });
+    });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    expect(view.getByTestId("ambient-line").textContent).toBe(historical.say);
+    const toggle = view.getByTestId("ambient-toggle");
+    testing.fireEvent.click(toggle);
+    const input = view.getByTestId("ambient-input") as HTMLInputElement;
+    testing.fireEvent.change(input, { target: { value: "Synthetic retained unsent words" } });
+    testing.fireEvent.click(toggle);
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ type: "done", turnId: "turn_other0003" });
+    });
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(view.getByTestId("ambient-input") === input).toBe(true);
+    expect(input.value).toBe("Synthetic retained unsent words");
+    expect(view.getByTestId("ambient-line").textContent).toBe(historical.say);
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+    expect(FakeRecorder.instances).toEqual([]);
+  });
+
   test("a prior idle read cannot compact after an unrelated activity event, a failed refresh or a changed scope", async () => {
     const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
     const old = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
