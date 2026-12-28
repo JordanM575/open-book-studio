@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement } from "react";
-import { Cpu, GitBranch, History, ListChecks, Monitor, Pencil, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { ChevronDown, Cpu, GitBranch, History, ListChecks, Monitor, Pencil, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
 import type { AgentEvent, AgentPlanTurnRef, AgentTurnInput } from "@ai-book-studio/core/agent";
 import { agentModeSchema, agentThreadSchema, AGENT_PLAN_LIMITS, type AgentMode, type AgentPlan, type AgentThread } from "@ai-book-studio/core/agent/messages";
 import type { AgentPlanExpiry, AgentPlanRuntime, AgentThreadRead } from "@ai-book-studio/core/ipc";
@@ -91,6 +91,12 @@ import {
 export interface AgentTurnOptionsOrigin {
   readonly isCurrent: () => boolean;
   readonly restore: (closing: EventTarget | null) => boolean;
+}
+
+const BROWSER_AGENT_UNAVAILABLE = "The writing agent is not available in the browser build yet. Use the desktop app.";
+
+function isKnownBrowserAgentUnavailable(error: { code: string; message: string }): boolean {
+  return window.studio.platform === "web" && error.code === "invalid" && error.message === BROWSER_AGENT_UNAVAILABLE;
 }
 
 interface Props {
@@ -229,6 +235,7 @@ export function ChatPanel({
   className
 }: Props) {
   const [messages, setMessages] = useState<PanelMessage[]>([]);
+  const [browserUnavailableBookId, setBrowserUnavailableBookId] = useState<string | null>(null);
   const [ownership, setOwnership] = useState(() => createConversationOwnership({}, bookId, null, { input: "", guidance: "" }));
   const ownershipRef = useRef(ownership);
   const turnOptionsVisit = useRef<object>({});
@@ -290,6 +297,7 @@ export function ChatPanel({
   const [waiting, setWaiting] = useState(false);
   const [background, setBackground] = useState(false);
   const [turnOptionsOpen, setTurnOptionsOpen] = useState(false);
+  const [starterIdeasOpen, setStarterIdeasOpen] = useState(false);
   const optionsWindowOpen = useRef(false);
   const [handsFreeOpen, setHandsFreeOpen] = useState(false);
   const turnOptionsLauncher = useRef<HTMLButtonElement>(null);
@@ -319,6 +327,7 @@ export function ChatPanel({
       turnOptionsVisit.current = visit;
       optionsWindowVisit.current = visit;
       turnOptionsHandoff.current = null;
+      setStarterIdeasOpen(false);
       setOptionsWindowEpoch(epoch);
     }
     optionsWindowOpen.current = open;
@@ -611,6 +620,7 @@ export function ChatPanel({
     planReadToken.current += 1;
     setThreadId(null);
     setMessages([]);
+    setBrowserUnavailableBookId(null);
     setCheckpointTurns([]);
     applyPlans([]);
     clearPlanTurnView();
@@ -621,9 +631,28 @@ export function ChatPanel({
     setGuidance("");
     void (async () => {
       try {
-        const id = openThreadId ?? (await must(window.studio.agent.threads.list(bookId)))[0]?.id;
-        if (!id || token !== loadToken.current) return;
-        const result = await must(window.studio.agent.threads.read(bookId, id));
+        const listing = openThreadId === null || openThreadId === undefined
+          ? await window.studio.agent.threads.list(bookId) : null;
+        if (token !== loadToken.current) return;
+        if (listing && !listing.ok) {
+          if (isKnownBrowserAgentUnavailable(listing.error)) {
+            setBrowserUnavailableBookId(bookId);
+            return;
+          }
+          throw new Error(listing.error.message);
+        }
+        const id = openThreadId ?? listing?.data[0]?.id;
+        if (!id) return;
+        const reading = await window.studio.agent.threads.read(bookId, id);
+        if (token !== loadToken.current) return;
+        if (!reading.ok) {
+          if (isKnownBrowserAgentUnavailable(reading.error)) {
+            setBrowserUnavailableBookId(bookId);
+            return;
+          }
+          throw new Error(reading.error.message);
+        }
+        const result = reading.data;
         const thread = result.thread;
         if (!thread || thread.bookId !== bookId || thread.id !== id || token !== loadToken.current) return;
         const checkpointTurn = thread.checkpointTurns.at(-1);
@@ -691,8 +720,7 @@ export function ChatPanel({
   };
 
   const unavailable = (error: { code: string; message: string }): boolean =>
-    error.code === "unsupported" || (window.studio.platform === "web" && error.code === "invalid" &&
-      error.message === "The writing agent is not available in the browser build yet. Use the desktop app.");
+    error.code === "unsupported" || isKnownBrowserAgentUnavailable(error);
 
   const openHistory = async (opener: HTMLButtonElement): Promise<void> => {
     const opened = openConversationHistory(ownershipRef.current);
@@ -1890,6 +1918,11 @@ export function ChatPanel({
       </header>
 
       {notice}
+      {browserUnavailableBookId === bookId ? (
+        <p role="status" data-testid="agent-browser-unavailable" className="shrink-0 border-b border-[var(--glass-outline)] px-3 py-1 text-xs text-muted-foreground wrap-anywhere">
+          {BROWSER_AGENT_UNAVAILABLE}
+        </p>
+      ) : null}
 
       <Conversation className="chat-sheet-conversation min-h-0 flex-1">
         <ConversationContent>
@@ -2405,16 +2438,6 @@ export function ChatPanel({
                 mode === "discuss" ? "Discuss reads your book without changing it. Choose Edit to request changes." :
                 "Changes use checked saves and turn undo. Destructive actions still ask for approval."}
             </p>
-            {messages.length === 0 && !running ? (
-              <div className="space-y-2">
-                <p className="text-xs text-muted-foreground">Starter ideas (optional)</p>
-                <Suggestions>
-                  {SUGGESTIONS.map((suggestion) => (
-                    <Suggestion key={suggestion} suggestion={suggestion} onClick={() => openFromTurnOptions(() => fillSuggestion(suggestion))} data-testid="agent-suggestion" />
-                  ))}
-                </Suggestions>
-              </div>
-            ) : null}
             <div className="flex flex-wrap items-center gap-2">
               <Hint label="Choose a model for the next message only">
                 <Button
@@ -2476,6 +2499,29 @@ export function ChatPanel({
                 </span>
               </label>
             </Hint>
+            {messages.length === 0 && !running ? (
+              <div className="space-y-2 border-t border-[var(--border)] pt-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-auto min-h-11 w-full justify-between gap-2 px-2 text-left"
+                  aria-expanded={starterIdeasOpen}
+                  onClick={() => setStarterIdeasOpen((open) => !open)}
+                  data-testid="agent-starter-ideas"
+                >
+                  <span>Starter ideas (optional)</span>
+                  <ChevronDown size={16} aria-hidden="true" className={starterIdeasOpen ? "rotate-180" : undefined} />
+                </Button>
+                {starterIdeasOpen ? (
+                  <Suggestions>
+                    {SUGGESTIONS.map((suggestion) => (
+                      <Suggestion key={suggestion} suggestion={suggestion} onClick={() => openFromTurnOptions(() => fillSuggestion(suggestion))} data-testid="agent-suggestion" />
+                    ))}
+                  </Suggestions>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </DialogContent>
       </Dialog>
