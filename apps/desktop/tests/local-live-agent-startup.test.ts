@@ -68,7 +68,7 @@ test("visible native startup environment is exact, explicitly opted in and non-a
 });
 
 test("startup shape rejects wrong executable or child, real profile, or any extra runtime/credential flag", () => {
-  const f = fixture(), refused = { shapeMatched: false, startupAllowed: false };
+  const f = fixture(), refused = { shapeMatched: false, startupAllowed: false } as const;
   for (const observed of [
     { ...f.observed, packaged: true }, { ...f.observed, headless: true }, { ...f.observed, platform: "linux" },
     { ...f.observed, pid: 103 }, { ...f.observed, executable: "/other-electron" },
@@ -90,7 +90,7 @@ test("startup shape rejects wrong executable or child, real profile, or any extr
 });
 
 test("startup shape needs exact fresh bound transport and remote policy; no unknown or extra proof fields", () => {
-  const f = fixture(), refused = { shapeMatched: false, startupAllowed: false };
+  const f = fixture(), refused = { shapeMatched: false, startupAllowed: false } as const;
   for (const proof of [
     { ...f.transport, providerWorkspaceId: "other" }, { ...f.transport, providerKeyRef: "other" },
     { ...f.transport, childPid: 103 }, { ...f.transport, launchChallengeSha256: "b".repeat(64) },
