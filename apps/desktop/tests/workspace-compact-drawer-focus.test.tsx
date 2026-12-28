@@ -442,6 +442,95 @@ function holdDialogClose(dialog: HTMLElement) {
   }
 }
 
+describe("Agent turn-model provider Settings focus", () => {
+  test("transfers the exact options opener across provider Settings and rejects retired close events", async () => {
+    studio();
+    const listConnections = mock(async () => ({ ok: true, data: [] }));
+    const providerTest = mock(async () => ({ ok: true, data: null }));
+    const providerStart = mock(async () => ({ ok: true, data: null }));
+    Object.assign(window.studio, {
+      providers: { list: mock(async () => ({ ok: true, data: [] })) },
+      connections: {
+        list: listConnections,
+        status: mock(async () => ({ ok: true, data: { available: false, backend: "Protected storage", detail: "", connections: 0 } })),
+        test: providerTest, startOpenRouter: providerStart
+      }
+    });
+    const view = renderWorkspace();
+    await openBook(view);
+    testing.fireEvent.click(view.getByTestId("mobile-agent"));
+    await view.findByTestId("chat-panel");
+    const launcher = view.getByTestId("agent-turn-options");
+    const openOptions = async () => {
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      return view.findByRole("dialog", { name: "Turn options" });
+    };
+    const openModel = async () => {
+      const options = await openOptions();
+      testing.fireEvent.click(testing.within(options).getByTestId("agent-turn-model"));
+      const model = await view.findByRole("dialog", { name: "Model for this turn" });
+      await until(() => !options.isConnected && model.contains(document.activeElement), "model handoff focus");
+      await testing.within(model).findByTestId("open-provider-settings");
+      return model;
+    };
+    const openSettings = async (model: HTMLElement) => {
+      testing.fireEvent.click(testing.within(model).getByTestId("open-provider-settings"));
+      const settings = await view.findByRole("dialog", { name: "Settings" });
+      const section = testing.within(settings).getByRole("region", { name: "Provider connections" });
+      await until(() => !model.isConnected && document.activeElement === section, "provider section focus");
+      expect(settings.getAttribute("data-agent-dialog-epoch")).toBe(model.getAttribute("data-agent-dialog-epoch"));
+      return settings;
+    };
+    const holds: Array<ReturnType<typeof holdDialogClose>> = [];
+    const hold = (dialog: HTMLElement) => {
+      const gate = holdDialogClose(dialog);
+      holds.push(gate);
+      return gate;
+    };
+    try {
+      const staleOptions = await openOptions();
+      const optionsClose = hold(staleOptions);
+      testing.fireEvent.click(testing.within(staleOptions).getByTestId("agent-turn-model"));
+      await until(() => !staleOptions.isConnected && optionsClose.ready(), "stale options handoff held");
+      const freshOptions = await openOptions();
+      expect(freshOptions.getAttribute("data-agent-options-epoch")).not.toBe(staleOptions.getAttribute("data-agent-options-epoch"));
+      const freshFocus = document.activeElement;
+      await testing.act(async () => { expect(optionsClose.replay()).toBe(false); });
+      expect(view.queryByRole("dialog", { name: "Model for this turn" })).toBeNull();
+      expect(document.activeElement === freshFocus).toBe(true);
+      testing.fireEvent.click(testing.within(freshOptions).getByTestId("agent-options-done"));
+      await until(() => !freshOptions.isConnected && document.activeElement === launcher, "fresh options return");
+
+      const oldModel = await openModel();
+      const modelClose = hold(oldModel);
+      const oldSettings = await openSettings(oldModel);
+      await until(modelClose.ready, "retired model close held");
+      const providerFocus = document.activeElement;
+      await testing.act(async () => { expect(modelClose.replay()).toBe(false); });
+      expect(document.activeElement === providerFocus).toBe(true);
+      const oldClose = hold(oldSettings);
+      testing.fireEvent.click(testing.within(oldSettings).getByRole("button", { name: "Done" }));
+      await until(() => !oldSettings.isConnected && oldClose.ready(), "retired Settings close held");
+
+      const currentModel = await openModel();
+      expect(currentModel.getAttribute("data-agent-dialog-epoch")).not.toBe(oldModel.getAttribute("data-agent-dialog-epoch"));
+      const currentSettings = await openSettings(currentModel);
+      const before = document.activeElement;
+      await testing.act(async () => { expect(oldClose.replay()).toBe(false); });
+      expect(currentSettings.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement === before).toBe(true);
+      testing.fireEvent.click(testing.within(currentSettings).getByRole("button", { name: "Done" }));
+      await until(() => !currentSettings.isConnected && document.activeElement === launcher, "current Agent options focus return");
+      expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull();
+      expect(providerTest).not.toHaveBeenCalled();
+      expect(providerStart).not.toHaveBeenCalled();
+    } finally {
+      for (const gate of holds) gate.cleanup();
+    }
+  });
+});
+
 describe("More menu Settings and Notebook focus", () => {
   test("late callbacks from old menu and destination instances cannot consume a newer selection or return focus", async () => {
     studio();
