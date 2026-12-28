@@ -439,6 +439,10 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       const controls = Array.from(root.querySelectorAll<HTMLElement>("button,[role=status],h1,p"));
       return controls.find(node => inside(node, x, y)) ?? (header && inside(header, x, y) ? header : root);
     } });
+    // The current More owner checks both the layout viewport and the visual viewport.
+    // Happy DOM otherwise retains its unrelated default window dimensions.
+    override(window, "innerWidth", { value: 393 });
+    override(window, "innerHeight", { value: 852 });
     override(window, "visualViewport", { value: { width: 393, height: 852, scale: 1, offsetLeft: 0, offsetTop: 0,
       addEventListener: () => {}, removeEventListener: () => {} } });
     override(window, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} } });
@@ -469,6 +473,10 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
 
       blockedHeader = true;
+      // Check the modeled target is inside both coordinate spaces before asking the real
+      // observer/owner to publish a receipt; do not manufacture a checked receipt.
+      const moreBounds = more.getBoundingClientRect();
+      expect(moreBounds.right <= window.innerWidth && moreBounds.bottom <= window.innerHeight).toBe(true);
       await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
       await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
       expect(panel.hasAttribute("hidden")).toBe(true);

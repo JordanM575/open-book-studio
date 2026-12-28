@@ -1429,7 +1429,23 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       expect(started).toHaveLength(2);
       testing.fireEvent.click(body.getByTestId("ambient-clear-prior-draft"));
       await testing.waitFor(() => expect(body.queryByTestId("ambient-prior-draft")).toBeNull());
+      // Clearing the last retained draft releases the ordinary action hold. The old
+      // input is unmounted; reopen the current visit explicitly, then read its real field.
+      expect(field.isConnected).toBe(false);
+      expect(body.queryByTestId("ambient-input")).toBeNull();
+      expect(started).toHaveLength(2);
+      const priorField = field;
+      const currentToggle = body.getByTestId("ambient-toggle");
+      expect(currentToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(currentToggle.getAttribute("aria-disabled")).not.toBe("true");
+      testing.fireEvent.click(currentToggle);
+      field = await body.findByTestId("ambient-input") as HTMLInputElement;
+      expect(field === priorField).toBe(false);
+      expect(field.isConnected).toBe(true);
+      expect(body.getByTestId("ambient-panel") === panel).toBe(true);
+      expect(field.readOnly).toBe(false);
       expect(field.value).toBe("");
+      expect(started).toHaveLength(2);
       testing.fireEvent.change(field, { target: { value: "A new explicit request." } });
       turnId = "turn_amb000003";
       await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-send")));
