@@ -34,9 +34,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = efea0fc0821b238c0e31de3f8a35885ccbe8b1e1
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 89d00d538cac2e107fa84060e14a565bbec74efb
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = 562cfa32851b698a74202be6cba8cfe0d9757062
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = dcf8bab681684f34afe39616ec4128b45f2e1988
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 902e29e972c545b6979be65b5af9a6629eeb9d7f
           test ! -e floating-agent-overlay-capture-output
       - uses: oven-sh/setup-bun@v2
         with:
@@ -45,6 +46,21 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Install Chromium
         run: bunx playwright install --with-deps chromium
+      - name: Qualify isolated prose clipping geometry regression
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 902e29e972c545b6979be65b5af9a6629eeb9d7f
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = dcf8bab681684f34afe39616ec4128b45f2e1988
+          log="$(mktemp "$RUNNER_TEMP/floating-overlay-clip-regression.XXXXXX")"
+          trap 'rm -f -- "$log"' EXIT
+          if ! node --test scripts/floating-agent-overlay-prose-clip-check.mjs >"$log" 2>&1; then
+            echo "Isolated prose clipping regression failed; raw output withheld."
+            exit 1
+          fi
+          echo "Isolated prose clipping regression passed."
       - name: Build exact source
         run: |
           set -euo pipefail
@@ -76,14 +92,35 @@ jobs:
           const integer = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max;
           const root = process.cwd(), output = join(root,"floating-agent-overlay-capture-output");
           const scripts = [
-            ["scripts/floating-agent-overlay-capture.mjs",51452,"efea0fc0821b238c0e31de3f8a35885ccbe8b1e1"],
-            ["scripts/floating-agent-overlay-geometry.mjs",33555,"89d00d538cac2e107fa84060e14a565bbec74efb"],
+            ["scripts/floating-agent-overlay-capture.mjs",54574,"562cfa32851b698a74202be6cba8cfe0d9757062"],
+            ["scripts/floating-agent-overlay-geometry.mjs",42463,"dcf8bab681684f34afe39616ec4128b45f2e1988"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
           const cells = [ [320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900] ].flatMap(([width,height]) =>
             ["light","dark"].map(theme => ({ width,height,theme,key:theme+"-"+width+"x"+height })));
           const views = ["idle-avatar","open-draft","streaming","stop-pending","settled-pair","moved-pair","closed","reopened-pair"];
           const diagnostics = ["idle-fallback","open-fallback","active-fallback"];
+          const idleDispositions = ["floating-avatar","more-fallback","launcher","strip"];
+          const layerRefusals = ["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space",
+            "avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
+          const layerRoles = ["status","alert","close","move","composer","send","listening-stop","turn-stop","reading-stop",
+            "retry-listening-stop","retry-turn-stop","pending-listening-stop","pending-turn-stop","details","collapse-blocked"];
+          const layerStages = ["input","owner-dom","viewport","safe-geometry","card-size","editor-surfaces","target-array",
+            "target-record","target-identity","target-shape","collapse-controls","blocking-dialog","protected-bound","text-bound",
+            "selection-bound","strict-search-bound","overlap-refused","protected-space","measure-exception","paint-receipt",
+            "paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
+            "paint-card-hit","paint-exception",...layerRoles.map(role=>"target-bounds-"+role),
+            ...layerRoles.map(role=>"paint-target-exposure-"+role)];
+          const validLayerDiagnostic = e => {
+            if (!e || !same(Object.keys(e).sort(),["disposition","fallbackVisible","layerRefusal","layerRefusalStage","localVisible","refusalExact"]) ||
+                typeof e.localVisible!=="boolean" || typeof e.refusalExact!=="boolean") return false;
+            return e.fallbackVisible===true
+              ? e.disposition==="floating-conversation-fallback" && e.refusalExact===true &&
+                layerRefusals.includes(e.layerRefusal) &&
+                (e.layerRefusalStage===null || layerStages.includes(e.layerRefusalStage))
+              : e.fallbackVisible===false && idleDispositions.includes(e.disposition) &&
+                e.layerRefusal===null && e.layerRefusalStage===null;
+          };
           const expected = cells.flatMap(c => views.map(v => c.key+"-"+v+".png")).sort();
           function read(path,limit) {
             need(realpathSync(path) === path);
@@ -158,7 +195,7 @@ jobs:
               need(key && (diagnostic?diagnostics:views).includes(c.view) &&
                 c.name===key+"-"+(diagnostic?"diagnostic-":"")+c.view+".png" && !names.includes(c.name) &&
                 integer(c.bytes,57,8*1024*1024) && hex(c.sha256) && hex(c.pixelsSha256) &&
-                typeof c.qualified==="boolean" && (!diagnostic || !c.qualified));
+                typeof c.qualified==="boolean" && (!diagnostic || (!c.qualified && validLayerDiagnostic(c.evidence))));
               const png=read(join(output,c.name),Math.min(8*1024*1024,256*1024*1024-total));
               total+=png.length;
               need(png.length===c.bytes && hash(png)===c.sha256 &&
@@ -199,7 +236,8 @@ jobs:
                 s.saved.unchanged===true && s.saved.coldUnchanged===true && s.saved.coldRefusal===true &&
                 hex(s.saved.chapterHash) && integer(s.saved.version,1,Number.MAX_SAFE_INTEGER) &&
                 p?.originalRefusalsRetained===true && p.exactAmbient===true && p.calls?.refused===0 &&
-                integer(p.calls.start,0,1) && integer(p.calls.stop,0,1) && typeof s.qualified==="boolean" &&
+                integer(p.calls.start,0,1) && integer(p.calls.stop,0,1) && idleDispositions.includes(s.idleDisposition) &&
+                typeof s.qualified==="boolean" &&
                 Array.isArray(s.missing) && Array.isArray(s.failures) && Array.isArray(s.diagnosticReasons));
               seenCells.add(key);
               const local=r.captures.filter(c=>keyOf(c.theme,c.viewport)===key);
@@ -207,7 +245,7 @@ jobs:
               const diag=r.diagnosticCaptures.filter(c=>keyOf(c.theme,c.viewport)===key);
               need(same(s.missing,views.filter(v=>!local.some(c=>c.view===v))));
               if(s.qualified) {
-                need(s.missing.length===0 && s.failures.length===0 && s.diagnosticReasons.length===0 &&
+                need(s.idleDisposition==="floating-avatar" && s.missing.length===0 && s.failures.length===0 && s.diagnosticReasons.length===0 &&
                   local.length===8 && local.every(c=>c.qualified===true) && diag.length===0 && p.phase==="stopped" &&
                   p.calls.start===1 && p.calls.stop===1 &&
                   typeof p.bookId==="string" && /^book_[A-Za-z0-9-]{6,}$/.test(p.bookId) &&
@@ -219,6 +257,7 @@ jobs:
                   ["idle","acknowledged","streaming","stop-requested","stopped"].includes(p.phase) &&
                   s.failures.every(f=>{
                     if(f.reason==="zero-flow-idle-avatar-not-qualified") return diag.some(c=>c.view==="idle-fallback" &&
+                      c.evidence?.disposition===s.idleDisposition &&
                       ((c.reason==="checked-more-fallback-not-final-avatar" && c.evidence?.disposition==="more-fallback" && c.evidence.localVisible===false) ||
                        (c.reason==="avatar-unqualified-local-presentation" && ["launcher","strip"].includes(c.evidence?.disposition) && c.evidence.localVisible===true)));
                     if(f.reason==="checked-dedicated-fallback-not-final-bubble") return diag.some(c=>c.view==="open-fallback" && c.evidence?.refusalExact===true && c.evidence.fallbackVisible===true);

@@ -4,7 +4,7 @@ import { ChevronDown, Move, X } from "lucide-react";
 import { Button } from "@ai-book-studio/ui/button";
 import {
   measureAmbientConversationLayer, verifyAmbientConversationLayerPaint,
-  type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
+  type AmbientConversationGeometryStage, type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
 } from "../lib/ambient-conversation-placement";
 import type { VoicePlacementCorner } from "../lib/floating-voice-placement";
 import { checkedAmbientExposedTarget } from "../lib/ambient-idle-more";
@@ -54,6 +54,8 @@ export function FloatingVoiceConversationBubbles({ messages }: { messages: reado
 }
 
 type Placed = Extract<AmbientConversationLayerPlacement, { kind: "placed" }>;
+export type FloatingVoiceLayerRefusal = Extract<AmbientConversationLayerPlacement, { kind: "no-fit" }>["reason"] |
+  "avatar-unavailable" | "owner-protected" | "paint-unqualified" | "targets-unavailable";
 
 interface LayerProps {
   mode: "legacy-reading-actions" | "trusted-discuss";
@@ -80,13 +82,20 @@ interface LayerProps {
   /** Exact current owner required target roles. Each role must be found on the actual card. */
   required: readonly AmbientConversationTargetRole[];
   /** Same-owner concrete fallback, mounted only when no safe expanded card fits. */
-  checkedFallback: ReactElement;
+  checkedFallback: (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage) => ReactElement;
   /** Actual painted evidence only; owner must retain its fallback until this is positive. */
   onPresentation: (receipt: Placed | null) => void;
 }
 
 const CORNERS: readonly VoicePlacementCorner[] = ["top-right", "bottom-right", "bottom-left", "top-left"];
 const targets = "min-h-11 min-w-11 shrink-0";
+// Each probe is the real card with real content and controls. Narrower/shorter layouts
+// are attempted only for an explicitly opened, safely collapsible owner after no fit.
+const PROBES = [
+  { name: "standard", width: 420, height: 520 },
+  { name: "compact", width: 360, height: 440 },
+  { name: "narrow", width: 300, height: 380 }
+] as const;
 const SAFETY_ACTIONS = new Set<AmbientConversationTargetRole>([
   "listening-stop", "turn-stop", "reading-stop", "retry-listening-stop", "retry-turn-stop"
 ]);
@@ -102,6 +111,10 @@ export function FloatingVoiceConversationLayer({
   const requested = open;
   const portalRef = useRef<HTMLElement | null>(null);
   const [placement, setPlacement] = useState<AmbientConversationLayerPlacement | null>(null);
+  const [probeIndex, setProbeIndex] = useState(0);
+  const probe = PROBES[probeIndex] ?? PROBES[0];
+  const [refusal, setRefusal] = useState<FloatingVoiceLayerRefusal | null>(null);
+  const [refusalStage, setRefusalStage] = useState<AmbientConversationGeometryStage | undefined>(undefined);
   const [verified, setVerified] = useState<Placed | null>(null);
   const [corner, setCorner] = useState<VoicePlacementCorner>("top-right");
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -135,12 +148,26 @@ export function FloatingVoiceConversationLayer({
     onPresentation(receipt);
   }, [onPresentation]);
 
+  const trySmallerProbe = useCallback(() => {
+    if (protectedOwner || !collapseAllowed || probeIndex + 1 >= PROBES.length) return false;
+    current.current = null;
+    publish(null);
+    setVerified(null);
+    setPlacement(null);
+    setRefusal(null);
+    setRefusalStage(undefined);
+    setProbeIndex(probeIndex + 1);
+    return true;
+  }, [protectedOwner, collapseAllowed, probeIndex, publish]);
+
   const measure = useCallback(() => {
     const input = collect();
     if (!input) {
       current.current = null;
       publish(null);
       setVerified(null);
+      setRefusal("targets-unavailable");
+      setRefusalStage(undefined);
       setPlacement({ kind: "no-fit", reason: "invalid-geometry", fallback: "checked-dedicated-presentation" });
       return;
     }
@@ -152,11 +179,14 @@ export function FloatingVoiceConversationLayer({
         previous.input.owner === input.owner && previous.input.layoutRevision === input.layoutRevision &&
         previous.input.expandedIntent === input.expandedIntent && previous.input.preferredCorner === input.preferredCorner &&
         verifyAmbientConversationLayerPaint(input, previous.placement)) return;
+    if (next.kind === "no-fit" && (next.reason === "protected-space" || next.reason === "insufficient-space") && trySmallerProbe()) return;
     publish(null);
     setVerified(null);
+    setRefusal(next.kind === "no-fit" ? next.reason : null);
+    setRefusalStage(next.kind === "no-fit" ? next.stage : undefined);
     current.current = next.kind === "placed" ? { input, placement: next } : null;
     setPlacement(next);
-  }, [collect, publish]);
+  }, [collect, publish, trySmallerProbe]);
 
   useLayoutEffect(() => {
     committed.current = requested ? { owner, layoutRevision, expandedIntent, anchor, avatar } : null;
@@ -164,6 +194,9 @@ export function FloatingVoiceConversationLayer({
     publish(null);
     setVerified(null);
     setPlacement(null);
+    setRefusal(null);
+    setRefusalStage(undefined);
+    setProbeIndex(0);
     if (!requested || !anchor || !avatar) return;
     // The actual probe mounts off flow, then its real DOM shape is measured by the effect below.
   }, [requested, anchor, avatar, owner, layoutRevision, expandedIntent, publish]);
@@ -187,11 +220,15 @@ export function FloatingVoiceConversationLayer({
       return;
     }
     let checked = false;
-    try { checked = verifyAmbientConversationLayerPaint(input, placed); } catch { /* leave checked fallback */ }
+    let failedStage: AmbientConversationGeometryStage | undefined;
+    try { checked = verifyAmbientConversationLayerPaint(input, placed, (stage) => { failedStage = stage; }); }
+    catch { /* leave checked fallback */ }
     if (!checked) {
       current.current = null;
       publish(null);
       setVerified(null);
+      setRefusal("paint-unqualified");
+      setRefusalStage(failedStage);
       setPlacement({ kind: "no-fit", reason: "unqualified", fallback: "checked-dedicated-presentation" });
       return;
     }
@@ -233,7 +270,12 @@ export function FloatingVoiceConversationLayer({
     const onResize = () => {
       // A genuine viewport resize can retry an explicit idle expanded intent. Mutation of
       // our own fallback/portal cannot spin repeated probes or manufacture a modal.
-      if (noFit && !protectedOwner) setPlacement(null);
+      if (noFit && !protectedOwner) {
+        setProbeIndex(0);
+        setRefusal(null);
+        setRefusalStage(undefined);
+        setPlacement(null);
+      }
       else schedule();
     };
     view.addEventListener("resize", onResize);
@@ -267,11 +309,13 @@ export function FloatingVoiceConversationLayer({
 
   useLayoutEffect(() => () => { committed.current = null; current.current = null; publish(null); }, [publish]);
 
-  if (!requested) return protectedOwner ? checkedFallback : null;
+  if (!requested) return protectedOwner ? checkedFallback("owner-protected") : null;
   const doc = anchor?.ownerDocument;
   // Never substitute a hidden probe for an already active/uncertain owner. It must have
   // the existing concrete same-owner fallback or a current placed surface while active.
-  if (!doc?.body || !avatar || noFit || (protectedOwner && !placed)) return checkedFallback;
+  if (!doc?.body || !avatar) return checkedFallback("avatar-unavailable");
+  if (noFit) return checkedFallback(refusal ?? "paint-unqualified", refusalStage);
+  if (protectedOwner && !placed) return checkedFallback("owner-protected");
   const canCollapse = collapseAllowed && !protectedOwner;
   const close = () => { if (qualified && canCollapse) onCollapse(); };
   const reachableSafetyAction = (target: EventTarget | null): boolean => {
@@ -292,10 +336,11 @@ export function FloatingVoiceConversationLayer({
     <div className="contents" data-testid="floating-voice-conversation-portal">
       <aside ref={portalRef} tabIndex={-1} aria-label={mode === "legacy-reading-actions" ? "Reading and writing conversation" : "Hands-free Discuss conversation"}
         data-testid="floating-voice-conversation-card" data-voice-mode={mode} data-paint-qualified={qualified ? "true" : "false"}
+        data-voice-layer-probe={probe.name}
         className="glass-strong fixed z-[35] flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--corner-xl)] border border-[var(--glass-outline)] shadow-[var(--elevation-2)]"
         style={placed ? { position: "fixed", zIndex: 35, left: placed.rect.x, top: placed.rect.y, width: placed.rect.width, height: placed.rect.height } :
-          { position: "fixed", zIndex: 35, left: 0, top: 0, width: "min(420px, calc(100vw - 24px))",
-            maxHeight: "min(520px, calc(100dvh - 32px))", visibility: "hidden" }}
+          { position: "fixed", zIndex: 35, left: 0, top: 0, width: `min(${probe.width}px, calc(100vw - 24px))`,
+            maxHeight: `min(${probe.height}px, calc(100dvh - 32px))`, visibility: "hidden" }}
         inert={!placed}
         aria-hidden={!placed || undefined}
         onClickCapture={(event) => { if (!qualified && !reachableSafetyAction(event.target)) { event.preventDefault(); event.stopPropagation(); } }}

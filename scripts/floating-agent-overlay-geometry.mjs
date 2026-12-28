@@ -139,6 +139,12 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
       manuscript.contains(candidateScroller) && scrollers.length === 1 && scrollers[0] === candidateScroller
       ? candidateScroller : null;
     if (!scroller) reasons.push("missing-exact-manuscript-scroller");
+    const outerCandidate = editor?.closest("main.workspace-main > section.thin-scroll");
+    const outerMatches = all("main.workspace-main > section.thin-scroll", workspace);
+    const outerScroller = outerCandidate && scroller && manuscript && workspace.contains(outerCandidate) &&
+      outerCandidate.contains(scroller) && outerCandidate.contains(manuscript) &&
+      outerMatches.length === 1 && outerMatches[0] === outerCandidate ? outerCandidate : null;
+    if (!outerScroller) reasons.push("missing-exact-outer-manuscript-scroller");
     const exactPortal = selector => {
       const nodes = [...document.querySelectorAll(selector)];
       return nodes.length === 1 ? nodes[0] : null;
@@ -193,19 +199,58 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
     const main = exact("main.workspace-main");
     const lines = editor ? [...editor.querySelectorAll(".cm-line")] : [];
     let prose = [], firstTwo = [], firstTwoReadable = [], intentionallyCoveredFragments = 0;
-    if (!editor || !scroller || !manuscript || !main) reasons.push("missing-prose-owner");
+    // A line's Range can extend below a real scrolling client area even when it is
+    // inside the main panel's border box. Use the exact physical outer and inner
+    // scrollports, and every actual clipping ancestor, before sampling visible prose.
+    const clientRect = element => {
+      const style = getComputedStyle(element);
+      if (style.transform !== "none" || (style.clipPath && style.clipPath !== "none") ||
+          (style.maskImage && style.maskImage !== "none")) return null;
+      const box = rect(element);
+      const width = element.clientWidth, height = element.clientHeight;
+      const x = box && box.x + element.clientLeft, y = box && box.y + element.clientTop;
+      return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0
+        ? { x, y, width, height } : null;
+    };
+    const clippedLine = (line, base) => {
+      let clip = base;
+      const clipping = ["hidden", "clip", "auto", "scroll", "overlay"];
+      for (let ancestor = line; ancestor; ancestor = ancestor.parentElement) {
+        const style = getComputedStyle(ancestor);
+        if ((style.clipPath && style.clipPath !== "none") || (style.maskImage && style.maskImage !== "none"))
+          return { known: false, clip: null };
+        const bx = clipping.includes(style.overflowX), by = clipping.includes(style.overflowY);
+        if (!bx && !by) continue;
+        if (style.transform !== "none") return { known: false, clip: null };
+        const box = rect(ancestor);
+        const x = box && box.x + ancestor.clientLeft, y = box && box.y + ancestor.clientTop;
+        if (!box || (bx && (!Number.isFinite(x) || !Number.isFinite(ancestor.clientWidth) || ancestor.clientWidth < 0)) ||
+            (by && (!Number.isFinite(y) || !Number.isFinite(ancestor.clientHeight) || ancestor.clientHeight < 0)))
+          return { known: false, clip: null };
+        if (clip) {
+          clip = intersect(clip, {
+            x: bx ? x : clip.x, y: by ? y : clip.y,
+            width: bx ? ancestor.clientWidth : clip.width,
+            height: by ? ancestor.clientHeight : clip.height
+          });
+        }
+      }
+      return { known: true, clip };
+    };
+    if (!editor || !scroller || !outerScroller || !manuscript || !main) reasons.push("missing-prose-owner");
     else {
       let clip = safe;
-      for (const el of [scroller, manuscript, main]) {
-        clip = clip && intersect(clip, rect(el));
-      }
+      const boxes = [clientRect(outerScroller), clientRect(scroller), rect(manuscript), rect(main)];
+      for (const box of boxes) clip = clip && box && intersect(clip, box);
       if (!clip) reasons.push("missing-prose-clip");
       else for (const [index, line] of lines.entries()) {
+        const clipped = clippedLine(line, clip);
+        if (!clipped.known) { reasons.push("unqualified-prose-ancestor-clip"); break; }
         const range = document.createRange();
         range.selectNodeContents(line);
         const fragments = [...range.getClientRects()].map(r => ({ x: r.x, y: r.y, width: r.width, height: r.height }))
           .filter(r => r.width > 0 && r.height > 0);
-        const visibleFragments = fragments.map(r => intersect(r, clip)).filter(Boolean);
+        const visibleFragments = clipped.clip ? fragments.map(r => intersect(r, clipped.clip)).filter(Boolean) : [];
         if (prose.length + visibleFragments.length > 512) { reasons.push("prose-fragment-limit"); break; }
         prose.push(...visibleFragments);
         for (const r of visibleFragments) {
@@ -216,7 +261,8 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
         }
         if (index < 2) {
           const expectedLine = index === 0 ? expected.firstLine : expected.secondLine;
-          const full = line.textContent === expectedLine && fragments.length > 0 && fragments.every(r => inside(r, clip));
+          const full = !!clipped.clip && line.textContent === expectedLine && fragments.length > 0 &&
+            fragments.every(r => inside(r, clipped.clip));
           firstTwo.push(full);
           firstTwoReadable.push(full && fragments.every(r => hit(line, r.x + r.width / 2, r.y + r.height / 2)));
         }
@@ -228,6 +274,96 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
     // Include live viewport-visible caret/selection, all header/nav/action controls, chat composer,
     // explicit approvals, notices and Stop targets. Do not expand an entire paragraph's block box.
     const protectedRects = [], bubblePlacementRects = [];
+    // The compact avatar may use a measured vacant manuscript-meta gutter, never
+    // the actual chapter/word/line text or the native title field just below it.
+    // Chrome scrolls with the exact outer manuscript scrollport, not the inner
+    // CodeMirror body. Protect only actually visible fragments/field bounds.
+    const pageOwner = editor?.closest(".manuscript-page");
+    const pageMatches = all(".manuscript-page", workspace);
+    const metaMatches = pageOwner ? all(".manuscript-meta", pageOwner) : [];
+    const titleMatches = pageOwner ? all('input.chapter-title[aria-label="Chapter title"]', pageOwner) : [];
+    const meta = metaMatches.length === 1 ? metaMatches[0] : null;
+    const chapterTitle = titleMatches.length === 1 ? titleMatches[0] : null;
+    let metadataFragments = 0, titleVisibleRect = null;
+    if (!outerScroller || !main || !pageOwner || pageMatches.length !== 1 || pageMatches[0] !== pageOwner ||
+        !outerScroller.contains(pageOwner) || !meta || !chapterTitle || chapterTitle.tagName !== "INPUT")
+      reasons.push("missing-exact-manuscript-chrome-owner");
+    else {
+      const boxes = [clientRect(outerScroller), rect(pageOwner), rect(main)];
+      let chromeClip = safe;
+      for (const box of boxes) chromeClip = chromeClip && box && intersect(chromeClip, box);
+      const top = outerScroller.scrollTop === 0;
+      if (!Number.isFinite(outerScroller.scrollTop) || outerScroller.scrollTop < 0 ||
+          ((expected.state === "idle-avatar" || expected.state === "owner-absent") && !top))
+        reasons.push("initial-manuscript-chrome-not-at-top");
+      if (!chromeClip) reasons.push("missing-manuscript-chrome-clip");
+      else {
+        // A truly screen-reader-only, noninteractive node is accessible content,
+        // not painted metadata. Do not infer that from a CSS class or aria-hidden.
+        const screenReaderOnly = parent => {
+          for (let el = parent; el && el !== meta; el = el.parentElement) {
+            const style = getComputedStyle(el), box = rect(el);
+            const zeroClip = /^rect\(0(?:px)?[, ]+0(?:px)?[, ]+0(?:px)?[, ]+0(?:px)?\)$/.test(style.clip ?? "");
+            if (style.position === "absolute" && zeroClip && box && box.width >= 0 && box.height >= 0 &&
+                box.width <= 1 && box.height <= 1 && ["hidden","clip"].includes(style.overflowX) &&
+                ["hidden","clip"].includes(style.overflowY) &&
+                !el.matches('button,input,select,textarea,a[href],[role="button"],[tabindex],[contenteditable="true"]') &&
+                !el.querySelector('button,input,select,textarea,a[href],[role="button"],[tabindex],[contenteditable="true"]'))
+              return true;
+          }
+          return false;
+        };
+        const walker = document.createTreeWalker(meta, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode(), visited = 0, textNodes = 0;
+        while (node) {
+          if (++visited > 128) { reasons.push("metadata-text-bound"); break; }
+          const parent = node.parentElement;
+          // Actual controls in this row are already protected separately below.
+          if (parent && visible(parent) && node.textContent?.trim() && !screenReaderOnly(parent) &&
+              !parent.closest('button,input,textarea,select,[role="button"]')) {
+            textNodes++;
+            const clipped = clippedLine(parent, chromeClip);
+            if (!clipped.known) { reasons.push("unqualified-metadata-ancestor-clip"); break; }
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const fragments = [...range.getClientRects()].map(r => ({ x:r.x,y:r.y,width:r.width,height:r.height }));
+            if (!fragments.some(r => r.width > 0 && r.height > 0) || fragments.length > 128 ||
+                fragments.some(r => ![r.x,r.y,r.width,r.height].every(Number.isFinite))) {
+              reasons.push("unqualified-metadata-text-range"); break;
+            }
+            if (clipped.clip) for (const fragment of fragments) {
+              if (fragment.width <= 0 || fragment.height <= 0) continue;
+              const part = intersect(fragment, clipped.clip);
+              if (!part) continue;
+              if (++metadataFragments > 128) { reasons.push("metadata-fragment-bound"); break; }
+              protectedRects.push(part);
+              if (!hit(parent, part.x + part.width / 2, part.y + part.height / 2))
+                reasons.push("metadata-text-pointer-obstructed");
+            }
+          }
+          node = walker.nextNode();
+        }
+        if (!textNodes) reasons.push("missing-metadata-text");
+        if (top && metadataFragments === 0) reasons.push("top-manuscript-metadata-not-visible");
+        // Title is an interactive element, so protect its full visible border box,
+        // not only its own inner client/text clipping area.
+        const titleClip = clippedLine(chapterTitle.parentElement, chromeClip), titleBox = rect(chapterTitle);
+        if (!titleClip.known || !titleBox || titleBox.width <= 0 || titleBox.height <= 0)
+          reasons.push("unqualified-manuscript-title-clip");
+        else {
+          if (top && (!titleClip.clip || !inside(titleBox,titleClip.clip)))
+            reasons.push("top-manuscript-title-not-fully-visible");
+          if (titleClip.clip) titleVisibleRect = intersect(titleBox, titleClip.clip);
+          if (titleVisibleRect) {
+            protectedRects.push(titleVisibleRect);
+            const r = titleVisibleRect, x = r.x + r.width / 2, y = r.y + r.height / 2;
+            const dx = Math.min(2,r.width/2), dy = Math.min(2,r.height/2);
+            if (![[x,y],[r.x+dx,y],[r.x+r.width-dx,y],[x,r.y+dy],[x,r.y+r.height-dy]]
+                .every(([px,py])=>hit(chapterTitle,px,py))) reasons.push("manuscript-title-pointer-obstructed");
+          }
+        }
+      }
+    }
     const pushProtected = (el) => {
       const box = rect(el);
       const clipped = box && intersect(box, safe);
@@ -455,7 +591,8 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
     if (!wantedBubble && Object.values(messages).flat().length !== 0) reasons.push("closed-bubble-retained-painted-text");
     return { state: expected.state, theme: expected.theme, viewport: { width: innerWidth, height: innerHeight },
       safe, documentFlow, flow, firstTwo, firstTwoReadable, intentionallyCoveredFragments,
-      proseFragments: prose.length, protectedCount: protectedRects.length,
+      proseFragments: prose.length, manuscriptChrome: { metadataFragments, titleVisibleRect },
+      protectedCount: protectedRects.length,
       avatar: avatarLayer, avatarTarget, bubble: bubbleLayer, bubbleTarget, moveTarget, strictFitExists,
       collapseBlockedVisible, messages, stops, composerTarget, sendTarget,
       reasons: [...new Set(reasons)].sort() };

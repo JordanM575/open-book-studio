@@ -1,0 +1,144 @@
+/** Isolated browser geometry regression only. No app/provider/owner/screenshot authority.
+ * Run explicitly after installing the repository's pinned Chromium: node --test scripts/floating-agent-overlay-prose-clip-check.mjs */
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chromium } from "playwright";
+import { measureFloatingAgentOverlay } from "./floating-agent-overlay-geometry.mjs";
+
+const contract = Object.fromEntries([
+  "avatarPortal","bubblePortal","avatarSurface","avatarButton","bubbleSurface","humanMessage",
+  "assistantMessage","statusMessage","bubbleClose","bubbleMove","collapseBlocked","legacyFlow",
+  "listeningStop","turnStop","readingStop","retryListeningStop","retryTurnStop","composer","send"
+].map(role => [role, '[data-regression-role="' + role + '"]']));
+const expected = {
+  width: 320, height: 568, theme: "light", state: "owner-absent",
+  firstLine: "First readable line.", secondLine: "Second readable line.",
+  explicitBubbleOpen: false, editorComposing: false, collapseAllowed: false,
+  collapseBlockedText: null, proseOverlapReceipt: "none", messages: { human: [], assistant: [], status: [] },
+  composerAvailable: false, sendAvailable: false, eligibleStops: []
+};
+
+test("actual outer client clipping excludes only unseen prose; visible blocked prose still fails", async () => {
+  const browser = await chromium.launch({ args: ["--disable-background-networking"] });
+  try {
+    const context = await browser.newContext({ viewport: { width: 320, height: 568 }, deviceScaleFactor: 1,
+      serviceWorkers: "block", acceptDownloads: false });
+    try {
+      await context.route("**/*", route => route.abort());
+      const page = await context.newPage();
+      await page.setContent(`<!doctype html><html data-theme="light"><head><style>
+        html, body { margin:0; width:100%; height:100%; overflow:hidden; }
+        #root { width:320px; height:568px; padding:0px; --space-1:4px; }
+        [data-testid="workspace-view"] { width:320px; height:568px; }
+        [data-testid="workspace-header"] { height:56px; width:320px; }
+        .workspace-main { width:320px; height:200px; }
+        .workspace-main > section.thin-scroll { box-sizing:content-box; width:280px; height:96px; border:2px solid black; overflow:hidden; }
+        .manuscript-page, .manuscript-body, .cm-scroller, .cm-content { width:280px; }
+        .cm-scroller { overflow:auto; }
+        .manuscript-meta { height:24px; font:16px/24px sans-serif; }
+        .sr-only { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden;
+          clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+        .chapter-title { box-sizing:border-box; display:block; width:280px; height:24px; font:16px sans-serif; }
+        .cm-line { height:24px; font:16px/24px sans-serif; white-space:nowrap; }
+        #block { position:fixed; z-index:30; background:white; pointer-events:auto; }
+      </style></head><body><div id="root"><div data-testid="workspace-view">
+        <header data-testid="workspace-header"></header>
+        <main class="workspace-main"><section class="thin-scroll">
+          <div class="manuscript-page"><div class="manuscript-meta"><span>Chapter 1 · 4 lines</span><span class="sr-only">Accessible unpainted metadata</span></div>
+            <input class="chapter-title" aria-label="Chapter title" value="Synthetic chapter">
+            <div class="manuscript-body"><div class="cm-scroller"><div class="cm-content" data-testid="manuscript-text">
+            <div class="cm-line">First readable line.</div><div class="cm-line">Second readable line.</div>
+            <div class="cm-line">Third clipped line.</div><div class="cm-line">Fourth clipped line.</div>
+          </div></div></div></div>
+        </section></main>
+      </div></div></body></html>`);
+      const geometry = await page.evaluate(() => {
+        const outer = document.querySelector("main.workspace-main > section.thin-scroll");
+        const lines = [...document.querySelectorAll(".cm-line")];
+        const boxes = lines.map(line => {
+          const range = document.createRange(); range.selectNodeContents(line);
+          const r = range.getBoundingClientRect();
+          return { x:r.x,y:r.y,width:r.width,height:r.height };
+        });
+        const top = outer.getBoundingClientRect().top + outer.clientTop;
+        const bottom = top + outer.clientHeight;
+        const third = boxes[2];
+        const metadata = document.querySelector(".manuscript-meta span");
+        const range = document.createRange(); range.selectNodeContents(metadata);
+        const m = range.getBoundingClientRect(), t = document.querySelector(".chapter-title").getBoundingClientRect();
+        const simple = r => ({ x:r.x,y:r.y,width:r.width,height:r.height });
+        return { boxes, metadata:simple(m), title:simple(t), top, bottom,
+          hiddenThirdNotHit: !lines[2].contains(document.elementFromPoint(third.x+third.width/2,third.y+third.height/2)) };
+      });
+      assert.ok(geometry.boxes[1].y+geometry.boxes[1].height <= geometry.bottom);
+      assert.ok(geometry.boxes[2].y >= geometry.bottom);
+      assert.equal(geometry.hiddenThirdNotHit,true);
+      const clean = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.deepEqual(clean.reasons,[]);
+      assert.equal(clean.proseFragments,2);
+      assert.deepEqual(clean.firstTwoReadable,[true,true]);
+      assert.equal(clean.manuscriptChrome.metadataFragments,1);
+      assert.deepEqual(clean.manuscriptChrome.titleVisibleRect,geometry.title);
+
+      // A blocker over text which is outside the actual outer scrollport cannot
+      // masquerade as a visible prose obstruction.
+      const putBlock = async rect => page.evaluate(r => {
+        const existing = document.getElementById("block");
+        const block = existing ?? document.createElement("div");
+        block.id="block"; Object.assign(block.style,{left:r.x+"px",top:r.y+"px",width:r.width+"px",height:r.height+"px"});
+        if (!existing) document.body.append(block);
+        return document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===block;
+      },rect);
+      assert.equal(await putBlock(geometry.boxes[2]),true);
+      const outside = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.deepEqual(outside.reasons,[]);
+      assert.equal(outside.proseFragments,2);
+
+      // The same physical blocking element over a fully visible line must fail.
+      assert.equal(await putBlock(geometry.boxes[1]),true);
+      const blocked = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.ok(blocked.reasons.includes("visible-prose-pointer-obstructed"));
+      assert.ok(blocked.reasons.includes("first-two-prose-lines-not-fully-readable"));
+      assert.equal(blocked.proseFragments,2);
+      assert.deepEqual(blocked.firstTwoReadable,[true,false]);
+
+      // The same actual blocker on visible chrome must also fail even while both
+      // first prose lines and the overall workspace dimensions are unchanged.
+      assert.equal(await putBlock(geometry.metadata),true);
+      const metadataBlocked = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.ok(metadataBlocked.reasons.includes("metadata-text-pointer-obstructed"));
+      assert.deepEqual(metadataBlocked.firstTwoReadable,[true,true]);
+      assert.equal(await putBlock(geometry.title),true);
+      const titleBlocked = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.ok(titleBlocked.reasons.includes("manuscript-title-pointer-obstructed"));
+      assert.deepEqual(titleBlocked.firstTwoReadable,[true,true]);
+
+      await page.evaluate(() => { document.getElementById("block").remove(); });
+      // Initial top writing evidence cannot silently accept absent painted metadata or
+      // a title whose full actual field extends outside the scroll client.
+      await page.evaluate(() => {
+        const meta = document.querySelector(".manuscript-meta");
+        Object.assign(meta.style,{position:"relative",top:"-100px"});
+      });
+      const missingMeta = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.ok(missingMeta.reasons.includes("top-manuscript-metadata-not-visible"));
+      assert.equal(missingMeta.manuscriptChrome.metadataFragments,0);
+      await page.evaluate(() => {
+        const meta = document.querySelector(".manuscript-meta");
+        Object.assign(meta.style,{position:"",top:""});
+        const title = document.querySelector(".chapter-title");
+        Object.assign(title.style,{position:"relative",top:"-36px"});
+      });
+      const clippedTitle = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.ok(clippedTitle.reasons.includes("top-manuscript-title-not-fully-visible"));
+      await page.evaluate(() => {
+        const title = document.querySelector(".chapter-title");
+        Object.assign(title.style,{position:"",top:""});
+      });
+      const restored = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.deepEqual(restored.reasons,[]);
+      assert.equal(restored.proseFragments,2);
+      assert.deepEqual(restored.firstTwoReadable,[true,true]);
+    } finally { await context.close(); }
+  } finally { await browser.close(); }
+});

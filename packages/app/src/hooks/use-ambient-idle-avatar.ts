@@ -20,6 +20,11 @@ function hasCompetingDialog(anchor: HTMLElement): boolean {
   });
 }
 
+function sameGeometry(a: AmbientAvatarGeometry, b: AmbientAvatarGeometry): boolean {
+  return a.signature === b.signature && a.header === b.header && a.region === b.region &&
+    a.sourceNodes.length === b.sourceNodes.length && a.sourceNodes.every((node, index) => node === b.sourceNodes[index]);
+}
+
 interface Candidate {
   readonly bookId: string;
   readonly chapterId: string | null;
@@ -34,7 +39,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
   const [owner] = useState<object>(() => Object.freeze({}));
   const host = useRef<HTMLDivElement | null>(null);
   const current = useRef<Candidate | null>(null);
-  const blocked = useRef<string | null>(null);
+  const blocked = useRef<AmbientAvatarGeometry | null>(null);
   const scopeVisit = useRef<object>(Object.freeze({}));
   const focusTransfer = useRef<{
     readonly kind: "from-local" | "from-avatar";
@@ -99,10 +104,10 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       let geometry: AmbientAvatarGeometry | null;
       try { geometry = measureAmbientIdleAvatar(element, host.current); }
       catch { geometry = null; }
-      if (!geometry || geometry.signature === blocked.current) { clear(); return; }
-      if (current.current?.geometry.signature === geometry.signature) {
+      if (!geometry || (blocked.current && sameGeometry(geometry, blocked.current))) { clear(); return; }
+      if (current.current && sameGeometry(current.current.geometry, geometry)) {
         if (host.current && !verifyAmbientIdleAvatarPaint(host.current, geometry)) {
-          blocked.current = geometry.signature;
+          blocked.current = geometry;
           clear();
         }
         return;
@@ -116,6 +121,12 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       setCandidate(next);
       observe.observe(geometry.header);
       for (const child of geometry.header.querySelectorAll("*")) observe.observe(child);
+      // The compact alternative owns exact metadata/title/body and clipping nodes. Observe
+      // those physical boundaries, never every descendant of a potentially 70k-word chapter.
+      for (const source of geometry.sourceNodes) observe.observe(source);
+      if (geometry.region !== geometry.header) {
+        for (const child of geometry.region.querySelectorAll("*")) observe.observe(child);
+      }
     };
     const schedule = () => {
       if (!live || frame) return;
@@ -172,12 +183,12 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
     let button: HTMLButtonElement | null = null;
     try {
       geometry = anchor.current ? measureAmbientIdleAvatar(anchor.current, node) : null;
-      if (geometry && geometry.signature === liveCandidate.geometry.signature) {
+      if (geometry && sameGeometry(geometry, liveCandidate.geometry)) {
         button = verifyAmbientIdleAvatarPaint(node, geometry);
       }
     } catch { /* an unqualified measurement retains the ordinary launcher */ }
     if (!button) {
-      blocked.current = liveCandidate.geometry.signature;
+      blocked.current = liveCandidate.geometry;
       current.current = null;
       setCandidate(null);
       setVerified(null);
@@ -217,7 +228,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
         let button: HTMLButtonElement | null = null;
         try { button = verifyAmbientIdleAvatarPaint(node, liveCandidate.geometry); } catch { /* retain fallback */ }
         if (!button) {
-          blocked.current = liveCandidate.geometry.signature;
+          blocked.current = liveCandidate.geometry;
           current.current = null;
           setCandidate(null);
           setVerified(null);
@@ -242,7 +253,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       const geometry = measureAmbientIdleAvatar(element, node);
       // Recheck actual geometry on explicit click/read; a displaced/stale portal cannot act
       // during the brief interval before the next observer pass.
-      return geometry && geometry.signature === existing.geometry.signature ? verifyAmbientIdleAvatarPaint(node, geometry) : null;
+      return geometry && sameGeometry(geometry, existing.geometry) ? verifyAmbientIdleAvatarPaint(node, geometry) : null;
     } catch { return null; }
   }, [anchor, owner]);
   const owns = useCallback((requestOwner: object, measured: VoiceAvatarMeasurement) =>

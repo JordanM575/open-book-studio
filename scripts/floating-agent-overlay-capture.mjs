@@ -26,6 +26,29 @@ const dist = resolve(root, "apps", "web", "dist");
 const OUTPUT = resolve(root, "floating-agent-overlay-capture-output");
 const VIEWS = ["idle-avatar", "open-draft", "streaming", "stop-pending", "settled-pair", "moved-pair", "closed", "reopened-pair"];
 const DIAGNOSTICS = ["idle-fallback", "open-fallback", "active-fallback"];
+// Actual product diagnostic enums only. Never preserve arbitrary DOM attribute or exception text.
+const IDLE_DISPOSITIONS = ["floating-avatar","more-fallback","launcher","strip"];
+const LAYER_REFUSALS = ["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space",
+  "avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
+const LAYER_ROLES = ["status","alert","close","move","composer","send","listening-stop","turn-stop","reading-stop",
+  "retry-listening-stop","retry-turn-stop","pending-listening-stop","pending-turn-stop","details","collapse-blocked"];
+const LAYER_STAGES = ["input","owner-dom","viewport","safe-geometry","card-size","editor-surfaces","target-array",
+  "target-record","target-identity","target-shape","collapse-controls","blocking-dialog","protected-bound","text-bound",
+  "selection-bound","strict-search-bound","overlap-refused","protected-space","measure-exception","paint-receipt",
+  "paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
+  "paint-card-hit","paint-exception",...LAYER_ROLES.map(role=>"target-bounds-"+role),
+  ...LAYER_ROLES.map(role=>"paint-target-exposure-"+role)];
+function validLayerDiagnostic(value) {
+  if (!value || !isDeepStrictEqual(Object.keys(value).sort(),
+      ["disposition","fallbackVisible","layerRefusal","layerRefusalStage","localVisible","refusalExact"]) ||
+      typeof value.localVisible !== "boolean" || typeof value.refusalExact !== "boolean") return false;
+  return value.fallbackVisible === true
+    ? value.disposition === "floating-conversation-fallback" && value.refusalExact === true &&
+      LAYER_REFUSALS.includes(value.layerRefusal) &&
+      (value.layerRefusalStage === null || LAYER_STAGES.includes(value.layerRefusalStage))
+    : value.fallbackVisible === false && IDLE_DISPOSITIONS.includes(value.disposition) &&
+      value.layerRefusal === null && value.layerRefusalStage === null;
+}
 const TITLE = "Synthetic Floating Conversation";
 const CHAPTER = "The Ferry";
 const LINES = ["The ferry crossed.", "The lantern burned.", ...Array.from({ length: 22 }, (_, i) =>
@@ -328,7 +351,10 @@ async function waitForAvatar(page) {
       return mode === "floating-avatar";
     }, null, { timeout: 10000 });
   } catch {}
-  return panel.getAttribute("data-ambient-presentation");
+  refuse(await panel.count() === 1,"ambiguous-idle-owner");
+  const disposition = await panel.getAttribute("data-ambient-presentation");
+  refuse(IDLE_DISPOSITIONS.includes(disposition),"unqualified-idle-disposition");
+  return disposition;
 }
 
 async function cardOutcome(page) {
@@ -390,12 +416,22 @@ async function walk(browser, port, size, theme, commit) {
       refuse(DIAGNOSTICS.includes(view) && !diagnostics.some(x => x.view === view), "diagnostic-name");
       const panel = page.getByTestId("ambient-panel");
       const fallback = page.getByTestId("ambient-floating-conversation-fallback");
-      const evidence = { disposition: await panel.getAttribute("data-ambient-presentation"),
-        localVisible: await panel.isVisible(), fallbackVisible: await fallback.isVisible(),
-        refusalExact: await page.getByTestId("ambient-floating-conversation-refusal").count() === 1 &&
-          await page.getByTestId("ambient-floating-conversation-refusal").textContent() ===
-          "No checked floating slot is available. Reading and writing controls remain here." };
+      const observe = async () => {
+        refuse(await panel.count() === 1 && await fallback.count() <= 1, "ambiguous-diagnostic-owner");
+        const fallbackVisible = await fallback.isVisible();
+        const refusal = fallback.getByTestId("ambient-floating-conversation-refusal");
+        const evidence = { disposition: await panel.getAttribute("data-ambient-presentation"),
+          localVisible: await panel.isVisible(), fallbackVisible,
+          refusalExact: await refusal.count() === 1 && await refusal.textContent() ===
+            "No checked floating slot is available. Reading and writing controls remain here.",
+          layerRefusal: fallbackVisible ? await fallback.getAttribute("data-voice-layer-refusal") : null,
+          layerRefusalStage: fallbackVisible ? await fallback.getAttribute("data-voice-layer-refusal-stage") : null };
+        refuse(validLayerDiagnostic(evidence), "unqualified-layer-diagnostic-enum");
+        return evidence;
+      };
+      const evidence = await observe();
       const png = await page.screenshot({ animations: "disabled", caret: "hide", scale: "css" });
+      refuse(isDeepStrictEqual(await observe(),evidence), "diagnostic-owner-changed-across-screenshot");
       checkSafe();
       diagnostics.push({ view, reason, evidence, png });
     };
@@ -650,7 +686,8 @@ function verifyPng(png, size, total) {
  * actual source/build/cold-readback and synthetic port custody independently intact.
  * Unknown browser actions, arbitrary exceptions or incomplete readback get no manifest. */
 function expectedSafeDiagnostic(scenario, captures, diagnostics) {
-  if (scenario.qualified) return true;
+  if (!IDLE_DISPOSITIONS.includes(scenario.idleDisposition)) return false;
+  if (scenario.qualified) return scenario.idleDisposition === "floating-avatar";
   if (!scenario.failures.length || !scenario.saved?.unchanged || !scenario.saved?.coldUnchanged ||
       !scenario.saved?.coldRefusal || !scenario.saved?.coldBuild ||
       !scenario.portReceipt?.originalRefusalsRetained || scenario.portReceipt.calls.refused !== 0 ||
@@ -661,9 +698,11 @@ function expectedSafeDiagnostic(scenario, captures, diagnostics) {
     (item.evidence?.reasons?.length || item.matchedFlow === false));
   const localDiagnostics = diagnostics.filter(item => item.theme === scenario.theme &&
     isDeepStrictEqual(item.viewport, scenario.size));
+  if (!localDiagnostics.every(item => validLayerDiagnostic(item.evidence))) return false;
   return scenario.failures.every(failure => {
     if (failure.reason === "zero-flow-idle-avatar-not-qualified")
       return localDiagnostics.some(item => item.view === "idle-fallback" &&
+        item.evidence.disposition === scenario.idleDisposition &&
         ((item.reason === "checked-more-fallback-not-final-avatar" && item.evidence.disposition === "more-fallback" &&
           item.evidence.localVisible === false) ||
         (item.reason === "avatar-unqualified-local-presentation" && ["launcher","strip"].includes(item.evidence.disposition) &&
@@ -775,7 +814,7 @@ async function main() {
   }
   const qualified = isDeepStrictEqual(names,expectedNames) && !diagnosticCaptures.length &&
     captures.every(item => item.qualified && item.matchedFlow && item.occurrence.sameEditor && item.occurrence.sameOwner) &&
-    scenarios.every(s => s.qualified && s.buildIdentity?.commit === commit &&
+    scenarios.every(s => s.qualified && s.idleDisposition === "floating-avatar" && s.buildIdentity?.commit === commit &&
       s.saved?.coldBuild?.commit === commit && s.saved.unchanged && s.saved.coldUnchanged && s.saved.coldRefusal);
   const safeDiagnostic = !qualified && scenarios.every(s => s.buildIdentity?.commit === commit &&
     s.saved?.coldBuild?.commit === commit && s.saved?.unchanged && s.saved?.coldUnchanged && s.saved?.coldRefusal &&
