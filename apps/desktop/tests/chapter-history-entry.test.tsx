@@ -227,12 +227,15 @@ function conflictReply(): Result<SaveChapterResult> {
 }
 
 /** The other chapter's rail control, then the confirm button. The open chapter stays selected. */
-function deleteOtherChapter(view: ReturnType<typeof renderWorkspace>): void {
-  const row = document.querySelector("[data-chapter-id='ch_hist0002']");
-  const control = row?.parentElement?.querySelector("[data-testid='delete-chapter']");
-  if (!(control instanceof HTMLElement)) throw new Error("The other chapter has no delete control.");
+async function deleteOtherChapter(view: ReturnType<typeof renderWorkspace>): Promise<void> {
+  const control = document.querySelector("[data-testid='chapter-actions-launcher'][data-chapter-id='ch_hist0002']");
+  if (!(control instanceof HTMLElement)) throw new Error("The other chapter has no actions launcher.");
+  control.focus();
   testing.fireEvent.click(control);
-  testing.fireEvent.click(view.getByRole("button", { name: "Delete chapter" }));
+  const actions = await view.findByRole("dialog", { name: "Chapter actions" });
+  testing.fireEvent.click(testing.within(actions).getByTestId("delete-chapter"));
+  const confirmation = await view.findByRole("dialog", { name: "Delete this chapter?" });
+  testing.fireEvent.click(testing.within(confirmation).getByRole("button", { name: "Delete chapter" }));
 }
 
 function pageText(): string {
@@ -449,9 +452,23 @@ describe("desktop chapter history entry", () => {
     const refused = async (view: ReturnType<typeof renderWorkspace>, remove: ReturnType<typeof studio>["remove"],
       editor: HTMLElement, words: string, status: string) => {
       const priorNotices = notices.mock.calls.length;
-      deleteOtherChapter(view);
+      const visit = viewId();
+      const api = workspace().historyApi;
+      if (!api) throw new Error("The original open history has no adapter.");
+      // The original synthetic background rail click is no longer an ordinary route while
+      // Chapter history is modal. Prove it cannot stack another action window, then close it.
+      const history = view.getByRole("dialog", { name: "Chapter history" });
+      const control = document.querySelector("[data-testid='chapter-actions-launcher'][data-chapter-id='ch_hist0002']");
+      if (!(control instanceof HTMLElement)) throw new Error("The other chapter has no actions launcher.");
+      testing.fireEvent.click(control);
+      expect(view.queryByRole("dialog", { name: "Chapter actions" })).toBeNull();
+      expect(view.getByRole("dialog", { name: "Chapter history" })).toBe(history);
+      expect(remove).not.toHaveBeenCalled();
+      testing.fireEvent.click(testing.within(history).getByRole("button", { name: "Close" }));
+      await until(() => !view.queryByRole("dialog", { name: "Chapter history" }), "history did not close");
+      await deleteOtherChapter(view);
       await until(() => notices.mock.calls.slice(priorNotices).some(([notice]) =>
-        String(notice).includes("The chapter change was not made.")) && pageText().includes(status),
+        String(notice).includes("The chapter change was not made.")),
       "the unsafe delete was not explicitly refused");
       expect(remove).not.toHaveBeenCalled();
       expect(otherChapterPresent()).toBe(true);
@@ -463,6 +480,14 @@ describe("desktop chapter history entry", () => {
       await until(() => !view.queryByRole("dialog", { name: "Delete this chapter?" }), "delete confirmation did not close");
       expect(remove).not.toHaveBeenCalled();
       expect(otherChapterPresent()).toBe(true);
+      // Reopen the original history visit after the ordinary refusal. Closing presentation
+      // must not replace the selected editor, reset its provenance, or invent a clean state.
+      expect(openHistory(view)).toBe(api);
+      await until(() => pageText().includes(status), "the original unsafe history state was not retained");
+      expect(viewId()).toBe(visit);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect((editor as HTMLTextAreaElement).value).toBe(words);
+      expect(pageText().includes(CLEAN_HISTORY)).toBe(false);
       expect(dialogTitles()).toContain("Chapter history");
     };
 
