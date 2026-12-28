@@ -30,6 +30,7 @@ const ACTIONS = [
   { key: "theme" },
   { key: "back", more: "more-back", compact: true }
 ];
+const MODEL_SETTINGS_ACTION = { key: "model-settings", more: "more-model-picker", direct: "open-model-picker", title: "Model for this book" };
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 
@@ -319,15 +320,51 @@ async function walk(browser, port, scenario) {
         assert((await note.innerText()) === "Exporting is available in the desktop app.", "Format refusal differs");
         const status = note.locator("xpath=..");
         assert((await status.getAttribute("tabindex")) === (size.width < 1000 ? "0" : null), "Format status focus contract differs");
-      } else if (action.key === "model") {
+      } else if (action.key === "model" || action.key === "model-settings") {
         await dialog.getByText("No provider is connected yet. Add a key in Settings to choose a model.", { exact: true }).waitFor();
         await visibleControl(dialog.getByTestId("open-provider-settings"));
       }
-      stage = "capture " + action.title;
-      png = await shot();
-      stage = "ordinary close and exact launcher focus";
-      await closeWindow(page, dialog, handle, action.close);
-      evidence = { dedicatedWindow: action.title, focusReturned: true };
+      if (action.key === "model-settings") {
+        stage = "open nested provider settings";
+        const emptyConnections = () => page.evaluate(async () => {
+          const result = await window.studio.connections.list();
+          return result.ok && result.data.length === 0;
+        });
+        assert(await emptyConnections(), "synthetic connection list not empty");
+        await clickControl(dialog.getByTestId("open-provider-settings"));
+        await dialog.waitFor({ state: "hidden" });
+        const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+        await focusInside(settings);
+        const providerSection = settings.locator('section[aria-label="Provider connections"]');
+        assert(await providerSection.count() === 1, "ambiguous provider section");
+        stage = "nested provider section focus";
+        await page.waitForFunction(() => {
+          const dialogs = document.querySelectorAll('[role="dialog"][data-state="open"]');
+          const focused = document.activeElement;
+          return dialogs.length === 1 && !!focused && dialogs[0].contains(focused) &&
+            focused.matches('section[aria-label="Provider connections"]');
+        });
+        const disclosure = providerSection.getByTestId("browser-credential-disclosure");
+        await visibleControl(disclosure);
+        assert((await disclosure.innerText()) ===
+          "Provider credentials live in this browser's origin storage, not the operating system keychain. Same-origin scripts can read them, and clearing site data removes them. They are never written into the library, logs or archives.",
+        "browser credential disclosure differs");
+        assert(await providerSection.evaluate((node) => document.activeElement === node),
+          "provider section lost focus");
+        stage = "capture nested provider settings";
+        png = await shot();
+        stage = "nested Settings Done and exact launcher focus";
+        await closeWindow(page, settings, handle, "Done");
+        assert(await emptyConnections(), "nested Settings changed synthetic connections");
+        evidence = { dedicatedWindow: "Settings", handoffFrom: action.title, providerSectionFocused: true,
+          browserCredentialDisclosure: true, focusReturned: true, noConnections: true };
+      } else {
+        stage = "capture " + action.title;
+        png = await shot();
+        stage = "ordinary close and exact launcher focus";
+        await closeWindow(page, dialog, handle, action.close);
+        evidence = { dedicatedWindow: action.title, focusReturned: true };
+      }
     } else if (action.refusal) {
       if (menu) await menu.waitFor({ state: "hidden" });
       stage = "actual browser refusal";
@@ -397,9 +434,15 @@ async function main() {
   if (!/^[a-f0-9]{40}$/.test(commit) || !clean() || (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== commit)) {
     throw new Error("action capture requires exact clean selected commit");
   }
-  const scenarios = SIZES.flatMap((size) => ACTIONS.flatMap((action) =>
+  const baselineScenarios = SIZES.flatMap((size) => ACTIONS.flatMap((action) =>
     [{ size, action, route: "more" }, ...(size.width >= 700 || action.compact ? [{ size, action, route: "direct" }] : [])]));
-  assert(scenarios.length === 35, "unexpected action capture matrix");
+  assert(baselineScenarios.length === 35, "unexpected action capture matrix");
+  const nestedScenarios = SIZES.flatMap((size) => [
+    { size, action: MODEL_SETTINGS_ACTION, route: "more" },
+    ...(size.width >= 700 ? [{ size, action: MODEL_SETTINGS_ACTION, route: "direct" }] : [])
+  ]);
+  assert(nestedScenarios.length === 3, "unexpected nested action capture matrix");
+  const scenarios = [...baselineScenarios, ...nestedScenarios];
   const build = await captureBuild();
   await mkdir(OUTPUT, { mode: 0o700 });
   assert(await realpath(OUTPUT) === OUTPUT, "unexpected action capture output");
@@ -451,9 +494,10 @@ async function main() {
     commit, tree, lockSha256: sha256(await readFile(join(root, "bun.lock"))),
     artifact: { digest: build.digest, files: build.files }, browserVersion,
     surface: "Synthetic web Chromium CSS viewports; no native Files, provider, physical device, keyboard or VoiceOver qualification",
-    expected: scenarios.length, status: failures.length ? "failed" : "passed", captures, failures,
+    expected: scenarios.length, baselineExpected: baselineScenarios.length, nestedExpected: nestedScenarios.length,
+    status: failures.length ? "failed" : "passed", captures, failures,
     notRun: ["History writes/restore/delete", "Search navigation including dirty drafts or exact line jump",
-      "Nested Settings handoff", "Actual provider, paid tools, image generation or export publication",
+      "Other Settings handoffs from Illustration or chat", "Actual provider, paid tools, image generation or export publication",
       "Additional sizes, contrast, and physical accessibility"]
   };
   await writeFile(join(OUTPUT, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });

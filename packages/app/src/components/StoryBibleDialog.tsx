@@ -36,6 +36,13 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
   const [arc, setArc] = useState<StoryArc>(book.storyArc ?? EMPTY_ARC);
   const [characters, setCharacters] = useState<Character[]>(book.characters);
   const [memories, setMemories] = useState<Memory[]>(book.memories);
+  const touchedNotes = useRef(new Set<string>());
+  const [noteError, setNoteError] = useState<{ id: string } | null>(null);
+  const noteErrorId = useId();
+  const invalidNoteRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    if (noteError) invalidNoteRef.current?.focus();
+  }, [noteError]);
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<{ id: string } | null>(null);
   const [profile, setProfile] = useState<{ id: string; original: Character | null } | null>(null);
@@ -75,6 +82,8 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
     setArc(book.storyArc ?? EMPTY_ARC);
     setCharacters(book.characters);
     setMemories(book.memories);
+    touchedNotes.current.clear();
+    setNoteError(null);
     setNameError(null);
     setProfile(null);
     setProfileSection("identity");
@@ -97,6 +106,17 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
       return;
     }
     setNameError(null);
+    const notes = memories.filter((memory) => !unusedMemory(memory, book.memories, touchedNotes.current));
+    const invalidNote = notes.find((memory) => {
+      const original = book.memories.find((entry) => entry.id === memory.id);
+      // Preserve untouched legacy text and unknown fields, including an importance-only edit.
+      return (!original || original.text !== memory.text) && !memory.text.trim();
+    });
+    if (invalidNote) {
+      setNoteError({ id: invalidNote.id });
+      return;
+    }
+    setNoteError(null);
     setSaving(true);
     try {
       // Only what the author changed is sent, with what it was when the dialog opened, and merged onto
@@ -110,11 +130,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
         outline,
         storyArc: arc,
         characters: cast.map((character) => book.characters.includes(character) ? character : { ...character, name: character.name.trim() }),
-        memories: memories.flatMap((memory) => {
-          if (book.memories.includes(memory)) return [memory];
-          const text = memory.text.trim();
-          return text ? [{ ...memory, text }] : [];
-        })
+        memories: notes
       });
       onSaved(result.book);
       if (result.status === "saved") return onClose();
@@ -356,48 +372,74 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
           </section>
 
           <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <h3 className="text-(length:--text-callout-size) font-semibold">Memories</h3>
-              <Button variant="ghost" size="sm" onClick={() => setMemories((current) => [...current, blankMemory()])}>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-(length:--text-callout-size) font-semibold">Notes &amp; reference</h3>
+              <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setMemories((current) => [...current, blankMemory()])}>
                 <Plus size={14} />
-                Add memory
+                Add note
               </Button>
             </div>
-            {memories.length === 0 ? (
-              <p className="text-(length:--text-subheadline-size) text-muted-foreground">
-                Small facts worth remembering: a nickname, a promise, the weather on the day it happened.
-              </p>
-            ) : (
+            <p className="text-(length:--text-subheadline-size) text-muted-foreground">
+              Keep short notes, reminders and reference facts for this writing project (up to 180 characters each). The writing agent can read these notes.
+            </p>
+            {memories.length === 0 ? null : (
               <div className="space-y-2">
                 {memories.map((memory, index) => (
-                  <div key={memory.id} className="flex items-start gap-2">
-                    <textarea
-                      aria-label={`Memory ${index + 1}`}
-                      value={memory.text}
-                      onChange={(event) => updateMemory(index, { text: event.target.value }, setMemories)}
-                      rows={2}
-                      maxLength={180}
-                      className="min-w-0 flex-1 resize-none rounded-[var(--corner-sm)] bg-card px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
-                    />
-                    <NativeSelect
-                      size="sm"
-                      value={memory.importance}
-                      onChange={(event) => updateMemory(index, { importance: event.target.value as Memory["importance"] }, setMemories)}
-                      className="shrink-0"
-                      aria-label={`Importance of memory ${index + 1}`}
-                    >
-                      <NativeSelectOption value="low">Low</NativeSelectOption>
-                      <NativeSelectOption value="medium">Medium</NativeSelectOption>
-                      <NativeSelectOption value="high">High</NativeSelectOption>
-                    </NativeSelect>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Remove memory ${index + 1}`}
-                      onClick={() => setMemories((current) => current.filter((_, at) => at !== index))}
-                    >
-                      <Trash2 size={14} />
-                    </Button>
+                  <div key={memory.id} className="rounded-[var(--corner-md)] bg-card p-3 shadow-[inset_0_0_0_1px_var(--border)]">
+                    <label className="block space-y-1">
+                      <span className="block text-(length:--text-caption-size) font-medium">Note {index + 1}</span>
+                      <textarea
+                        ref={noteError?.id === memory.id ? invalidNoteRef : undefined}
+                        aria-invalid={noteError?.id === memory.id ? true : undefined}
+                        aria-describedby={noteError?.id === memory.id ? noteErrorId : undefined}
+                        value={memory.text}
+                        onChange={(event) => {
+                          touchedNotes.current.add(memory.id);
+                          updateMemory(index, { text: event.target.value }, setMemories);
+                          if (noteError?.id === memory.id && event.target.value.trim()) setNoteError(null);
+                        }}
+                        rows={3}
+                        maxLength={180}
+                        className="w-full resize-y rounded-[var(--corner-sm)] bg-background px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                      />
+                    </label>
+                    {noteError?.id === memory.id && (
+                      <p id={noteErrorId} role="alert" className="mt-1 text-sm text-destructive-text">
+                        Enter text for this note or use Remove to leave it out.
+                      </p>
+                    )}
+                    <div className="mt-2 flex flex-wrap items-end justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <label htmlFor={`${noteErrorId}-importance-${memory.id}`} className="block text-(length:--text-caption-size) font-medium">Importance<span className="sr-only"> of note {index + 1}</span></label>
+                        <NativeSelect
+                          id={`${noteErrorId}-importance-${memory.id}`}
+                          size="sm"
+                          value={memory.importance}
+                          onChange={(event) => {
+                            touchedNotes.current.add(memory.id);
+                            updateMemory(index, { importance: event.target.value as Memory["importance"] }, setMemories);
+                          }}
+                          className="[&>select]:min-h-11"
+                        >
+                          <NativeSelectOption value="low">Low</NativeSelectOption>
+                          <NativeSelectOption value="medium">Medium</NativeSelectOption>
+                          <NativeSelectOption value="high">High</NativeSelectOption>
+                        </NativeSelect>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Remove note ${index + 1}`}
+                        className="min-h-11 min-w-11"
+                        onClick={() => {
+                          touchedNotes.current.delete(memory.id);
+                          setMemories((current) => current.filter((_, at) => at !== index));
+                          if (noteError?.id === memory.id) setNoteError(null);
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -421,6 +463,13 @@ function unusedCharacter(character: Character, saved: Character[]): boolean {
 
 function blankCharacter(): Character {
   return { id: `char_${randomId()}`, name: "", role: "", description: "", motivations: "", notes: "" };
+}
+
+function unusedMemory(memory: Memory, saved: Memory[], touched: ReadonlySet<string>): boolean {
+  if (touched.has(memory.id) || saved.some((entry) => entry.id === memory.id)) return false;
+  // Only a never-touched, truly empty new default placeholder can be omitted without explicit Remove.
+  return memory.text === "" && memory.importance === "medium" &&
+    Object.keys(memory).every((key) => ["id", "text", "importance", "createdAt", "updatedAt"].includes(key));
 }
 
 function blankMemory(): Memory {

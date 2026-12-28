@@ -241,6 +241,63 @@ describe("StoryBibleDialog", () => {
     expect(edit).toHaveBeenCalledTimes(1);
   });
 
+  test("an existing note is removed only by its explicit Remove action", async () => {
+    const saved = { ...bibleBook(), memories: [] };
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: saved } });
+    const { onClose } = renderDialog(bibleBook());
+    const page = testing.within(document.body);
+    const note = page.getByRole("textbox", { name: "Note 1" });
+    testing.fireEvent.change(note, { target: { value: " " } });
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
+    expect(document.activeElement === note).toBe(true);
+    expect(edit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Remove note 1" }));
+    expect(page.queryByRole("alert")).toBeNull();
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
+    await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(edit.mock.calls[0]?.[1]).toEqual({ memories: { from: bibleBook().memories, to: [] } });
+  });
+
+  test("a new note touched and returned to its default shape still requires text or explicit Remove", async () => {
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
+    const { onClose } = renderDialog(bibleBook());
+    const page = testing.within(document.body);
+    const save = page.getByTestId("save-story-bible");
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    const text = page.getByRole("textbox", { name: "Note 2" });
+    testing.fireEvent.change(text, { target: { value: "A draft note" } });
+    testing.fireEvent.change(text, { target: { value: "" } });
+    testing.fireEvent.click(save);
+    expect(document.activeElement === text).toBe(true);
+    expect(text.getAttribute("aria-invalid")).toBe("true");
+    expect(edit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Remove note 2" }));
+    expect(page.queryByRole("alert")).toBeNull();
+
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    const importance = page.getByRole("combobox", { name: "Importance of note 2" });
+    testing.fireEvent.change(importance, { target: { value: "high" } });
+    testing.fireEvent.change(importance, { target: { value: "medium" } });
+    const blank = page.getByRole("textbox", { name: "Note 2" });
+    testing.fireEvent.click(save);
+    expect(document.activeElement === blank).toBe(true);
+    expect(blank.getAttribute("aria-invalid")).toBe("true");
+    expect(edit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Remove note 2" }));
+    expect(page.queryByRole("alert")).toBeNull();
+
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    testing.fireEvent.click(save);
+    // Only this never-touched placeholder may be omitted; nothing else changed.
+    await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(edit.mock.calls[0]?.[1]).toEqual({});
+  });
+
   test("dark primary Save changes keeps an AA night label", () => {
     renderDialog(bibleBook());
     const save = testing.within(document.body).getByTestId("save-story-bible");
@@ -260,7 +317,7 @@ describe("StoryBibleDialog", () => {
     testing.fireEvent.change(testing.within(document.body).getByDisplayValue("The lighthouse went dark once.") as HTMLTextAreaElement, {
       target: { value: "The lighthouse went dark twice." }
     });
-    testing.fireEvent.change(testing.within(document.body).getByRole("combobox", { name: "Importance of memory 1" }), {
+    testing.fireEvent.change(testing.within(document.body).getByRole("combobox", { name: "Importance of note 1" }), {
       target: { value: "low" }
     });
     testing.fireEvent.click(testing.within(document.body).getByTestId("save-story-bible"));
@@ -329,9 +386,9 @@ describe("StoryBibleDialog", () => {
 
     const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Story Bible" }));
     function expectMemory(number: number, text: string, value: string) {
-      const textbox = dialog.getByRole("textbox", { name: `Memory ${number}` }) as HTMLTextAreaElement;
-      const importance = dialog.getByRole("combobox", { name: `Importance of memory ${number}` }) as HTMLSelectElement;
-      const remove = dialog.getByRole("button", { name: `Remove memory ${number}` });
+      const textbox = dialog.getByRole("textbox", { name: `Note ${number}` }) as HTMLTextAreaElement;
+      const importance = dialog.getByRole("combobox", { name: `Importance of note ${number}` }) as HTMLSelectElement;
+      const remove = dialog.getByRole("button", { name: `Remove note ${number}` });
       expect(textbox.value).toBe(text);
       expect(importance.value).toBe(value);
       return { textbox, importance, remove };
@@ -345,7 +402,7 @@ describe("StoryBibleDialog", () => {
     expectMemory(1, "The lighthouse went dark twice.", "high");
     expectMemory(2, "Mara keeps a spare key.", "medium");
 
-    testing.fireEvent.click(dialog.getByRole("button", { name: "Add memory" }));
+    testing.fireEvent.click(dialog.getByRole("button", { name: "Add note" }));
     expectMemory(1, "The lighthouse went dark twice.", "high");
     expectMemory(2, "Mara keeps a spare key.", "medium");
     expectMemory(3, "", "medium");
@@ -353,9 +410,9 @@ describe("StoryBibleDialog", () => {
     testing.fireEvent.click(first.remove);
     expectMemory(1, "Mara keeps a spare key.", "medium");
     expectMemory(2, "", "medium");
-    expect(dialog.queryByRole("textbox", { name: "Memory 3" })).toBeNull();
-    expect(dialog.queryByRole("combobox", { name: "Importance of memory 3" })).toBeNull();
-    expect(dialog.queryByRole("button", { name: "Remove memory 3" })).toBeNull();
+    expect(dialog.queryByRole("textbox", { name: "Note 3" })).toBeNull();
+    expect(dialog.queryByRole("combobox", { name: "Importance of note 3" })).toBeNull();
+    expect(dialog.queryByRole("button", { name: "Remove note 3" })).toBeNull();
   });
 });
 
@@ -486,6 +543,59 @@ describe("StoryBibleDialog over a book another writer changes", () => {
     const reopened = (await fresh.readBook(book.id)).book;
     expect(reopened.characters).toEqual(disk.characters);
     expect(reopened.outline).toBe("Two sisters and a letter.");
+  });
+
+  test("clearing a saved note refuses without writing; corrected notes reopen with original IDs and unknown fields", async () => {
+    const { root, library, book, path } = await realStudio();
+    await writtenElsewhere(path, (raw) => {
+      raw.memories[0].futureReference = { category: "Research", source: "Synthetic reference" };
+      raw.memories.push({ id: "mem_legacy000001", text: " ", importance: "low", createdAt: NOW, updatedAt: NOW, futureReference: { retained: true } });
+      raw.memories.push({ id: "mem_legacy000002", text: "Long retained reference ".repeat(12), importance: "medium", createdAt: NOW, updatedAt: NOW, futureReference: { retained: true } });
+    });
+    const { book: opened } = await library.readBook(book.id);
+    const original = await readFile(path);
+    const { onSaved, onClose } = renderDialog(opened);
+    const page = testing.within(document.body);
+    const first = page.getByRole("textbox", { name: "Note 1" }) as HTMLTextAreaElement;
+    expect(first.getAttribute("maxlength")).toBe("180");
+    testing.fireEvent.change(first, { target: { value: "" } });
+    typeOutline("Two sisters.", "A reference index.");
+    const save = page.getByTestId("save-story-bible");
+    testing.fireEvent.click(save);
+    expect(document.activeElement === first).toBe(true);
+    expect(first.getAttribute("aria-invalid")).toBe("true");
+    expect(first.getAttribute("aria-describedby")).toBe(page.getByRole("alert").id);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await readFile(path)).toEqual(original);
+
+    testing.fireEvent.change(first, { target: { value: "  Research source: archive 7.\nFollow up.  " } });
+    testing.fireEvent.change(page.getByRole("combobox", { name: "Importance of note 2" }), { target: { value: "medium" } });
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    const fourth = page.getByRole("textbox", { name: "Note 4" }) as HTMLTextAreaElement;
+    testing.fireEvent.change(page.getByRole("combobox", { name: "Importance of note 4" }), { target: { value: "high" } });
+    testing.fireEvent.click(save);
+    expect(document.activeElement === fourth).toBe(true);
+    expect(fourth.getAttribute("aria-invalid")).toBe("true");
+    expect(await readFile(path)).toEqual(original);
+    testing.fireEvent.change(fourth, { target: { value: "Reference citation" } });
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    // A truly empty new default placeholder has no authored data.
+    testing.fireEvent.click(save);
+    await testing.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const disk = await readRaw(path);
+    expect(disk.memories).toHaveLength(4);
+    expect(disk.memories[0]).toMatchObject({ id: opened.memories[0]?.id, text: "  Research source: archive 7.\nFollow up.  ", importance: "high", futureReference: { category: "Research", source: "Synthetic reference" } });
+    expect(disk.memories[1]).toMatchObject({ ...opened.memories[1], importance: "medium", updatedAt: expect.any(String) });
+    expect(disk.memories[2]).toEqual(opened.memories[2]);
+    expect(disk.memories[3]).toMatchObject({ text: "Reference citation", importance: "high" });
+    expect(disk.memories[3].id).toMatch(/^mem_[a-f0-9]{12}$/);
+    expect(disk.characters).toEqual(opened.characters);
+    const fresh = await Library.open(root);
+    const reopened = (await fresh.readBook(book.id)).book;
+    expect(reopened.memories).toEqual(disk.memories);
+    expect(reopened.outline).toBe("A reference index.");
   });
 
   test("a character another device added while the dialog was open survives the author's outline edit", async () => {
