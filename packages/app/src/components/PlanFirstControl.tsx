@@ -119,6 +119,7 @@ export function PlanFirstControl({
   const stepsId = useId();
   const guidanceId = useId();
   const purposeCountId = useId();
+  const purposeRefusalId = useId();
   const stepLimitId = useId();
   const guidanceCountId = useId();
   const askRef = useRef<HTMLButtonElement>(null);
@@ -195,38 +196,46 @@ export function PlanFirstControl({
     }
   };
 
+  const inWindow = Boolean(renderForm);
+  const requestRefusal = requestTooLong ? (
+    <p id={purposeRefusalId} role="alert" data-testid="plan-refusal">Shorten the request to 2,000 characters. Your text is kept.</p>
+  ) : null;
+  const context = <>
+    <p>
+      Ask the agent for an ordered plan before any change. The agent proposes it in one Edit turn;
+      you review the stored plan before starting it.
+    </p>
+    <p data-testid="plan-turn-model">{modelLabel}</p>
+    {mode !== "edit" ? (
+      <p role="status">Plan first is only available for an Edit turn.</p>
+    ) : null}
+    {proposing || submitting ? (
+      <p role="status" data-testid="plan-proposing">Proposing a plan…</p>
+    ) : running ? (
+      <p role="status">A turn is running. Plan controls stay off until it stops.</p>
+    ) : openPlan ? (
+      stale ? (
+        notice ? (
+          <p data-testid="plan-open">{notice}</p>
+        ) : (
+          <p role="status" data-testid="plan-open">
+            This plan's runtime is no longer available, but the plan could not be marked expired. It remains at its last confirmed state. Nothing was replayed.
+          </p>
+        )
+      ) : (
+        <p role="status" data-testid="plan-open">Start the stored plan before asking for another.</p>
+      )
+    ) : null}
+  </>;
+
   const form = (
     <section
       data-testid="plan-first"
       aria-labelledby={headingId}
-      className="space-y-2 rounded-[var(--corner-md)] border border-[var(--border)] bg-[var(--secondary)] p-2 text-xs text-muted-foreground"
+      className={inWindow ? "min-w-0 space-y-2 text-xs text-muted-foreground" : "space-y-2 rounded-[var(--corner-md)] border border-[var(--border)] bg-[var(--secondary)] p-2 text-xs text-muted-foreground"}
     >
-      <h2 id={headingId} className="text-sm font-medium text-foreground">Plan first</h2>
-      <p>
-        Ask the agent for an ordered plan before any change. The agent proposes it in one Edit turn;
-        you review the stored plan before starting it.
-      </p>
-      <p data-testid="plan-turn-model">{modelLabel}</p>
-      {mode !== "edit" ? (
-        <p role="status">Plan first is only available for an Edit turn.</p>
-      ) : null}
-      {proposing || submitting ? (
-        <p role="status" data-testid="plan-proposing">Proposing a plan…</p>
-      ) : running ? (
-        <p role="status">A turn is running. Plan controls stay off until it stops.</p>
-      ) : openPlan ? (
-        stale ? (
-          notice ? (
-            <p data-testid="plan-open">{notice}</p>
-          ) : (
-            <p role="status" data-testid="plan-open">
-              This plan's runtime is no longer available, but the plan could not be marked expired. It remains at its last confirmed state. Nothing was replayed.
-            </p>
-          )
-        ) : (
-          <p role="status" data-testid="plan-open">Start the stored plan before asking for another.</p>
-        )
-      ) : null}
+      <h2 id={headingId} className={inWindow ? "sr-only" : "text-sm font-medium text-foreground"}>Plan first</h2>
+      {!inWindow || !editable ? context : null}
       {mode === "edit" ? (
         <>
           <label className="block" htmlFor={requestId}>
@@ -236,14 +245,16 @@ export function PlanFirstControl({
               value={request}
               onChange={(event) => setRequest(event.target.value)}
               disabled={!editable}
-              rows={3}
+              rows={inWindow ? 2 : 3}
               aria-invalid={requestTooLong}
-              aria-describedby={purposeCountId}
+              aria-describedby={inWindow && requestTooLong ? `${purposeCountId} ${purposeRefusalId}` : purposeCountId}
               data-testid="plan-purpose"
-              className={fieldClass}
+              className={inWindow ? `${fieldClass} min-h-11` : fieldClass}
             />
           </label>
           <p id={purposeCountId}>{request.length.toLocaleString()} / {AGENT_PLAN_LIMITS.purpose.toLocaleString()} characters</p>
+          {inWindow ? requestRefusal : null}
+          {inWindow && editable ? context : null}
           <div className="space-y-2">
             <p id={stepsId}>Steps to consider (optional)</p>
             <p>The agent may propose different or better-ordered steps.</p>
@@ -311,9 +322,7 @@ export function PlanFirstControl({
           <p id={guidanceCountId}>
             {guidance.length.toLocaleString()} / {AGENT_PLAN_LIMITS.guidance.toLocaleString()} characters · This request only
           </p>
-          {requestTooLong ? (
-            <p role="alert" data-testid="plan-refusal">Shorten the request to 2,000 characters. Your text is kept.</p>
-          ) : null}
+          {!inWindow ? requestRefusal : null}
           {stepTooLong ? (
             <p role="alert" data-testid="plan-refusal">Shorten each step to 2,000 characters. Your text is kept.</p>
           ) : null}
