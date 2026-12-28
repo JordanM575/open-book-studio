@@ -1,4 +1,9 @@
 import { LibraryError } from "../library/errors";
+import type { AvatarPublicationIntent } from "./avatar-picker-attempt";
+import {
+  AVATAR_PIN_MAX_BYTES, AVATAR_MANIFEST_WRITE_MAX_BYTES, avatarPublicationPinSchema,
+  avatarPinDirectory, avatarPinPath, type AvatarPublicationPin
+} from "./avatar-publication-intent";
 import { libraryPathToArchivePath, toLibraryPath } from "../library/path";
 import type { CommitFileResult, FileExpectation, LibraryEnvironment, LibraryFileSnapshot, LibraryPath, LibraryWriteHost } from "../library/port";
 import { readHistoryEnvelope } from "../library/history";
@@ -339,6 +344,158 @@ export class ImageStore {
     };
   }
 
+  /**
+   * One checked local portrait + role publication. Disconnected until a trusted native owner
+   * supplies the #avatar-picker intent and an actual shared writer. Never chain add/assign:
+   * both target files are prepared from one manifest revision inside one book queue.
+   */
+  async publishSelectedAvatar(intent: AvatarPublicationIntent): Promise<CharacterAvatarSaveResult> {
+    const host = this.host;
+    const create = host?.createImmutableFile;
+    // A new pin, bitmap or manifest must never overwrite a file created by another
+    // process after preflight. Adapters without actual exclusive creation refuse up front.
+    if (!host || typeof create !== "function" || typeof intent.isCurrent !== "function") return { status: "refused" };
+    const check = intent.isCurrent;
+    const current = () => { try { return check() === true; } catch { return false; } };
+    const { bookId, characterId } = intent.visit;
+    const expected = characterAvatarEditSchema.shape.expected.safeParse(intent.expected);
+    const preview = { ...intent.preview };
+    const altText = intent.altText;
+    if (!expected.success || !current() ||
+        !characterAvatarEditSchema.shape.bookId.safeParse(bookId).success ||
+        !characterAvatarEditSchema.shape.characterId.safeParse(characterId).success ||
+        !characterAvatarEditSchema.shape.avatar.unwrap().shape.altText.safeParse(altText).success ||
+        !(intent.bytes instanceof Uint8Array) || intent.bytes.byteLength === 0 ||
+        intent.bytes.byteLength > MAX_LOCAL_PORTRAIT_BYTES) return { status: "refused" };
+    const owned = new Uint8Array(intent.bytes);
+    const inspection = inspectPngContainer(owned);
+    if (!inspection || inspection.width > MAX_LOCAL_PORTRAIT_DIMENSION ||
+        inspection.height > MAX_LOCAL_PORTRAIT_DIMENSION || preview.width !== inspection.width ||
+        preview.height !== inspection.height || preview.byteLength !== owned.length ||
+        typeof preview.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(preview.sha256)) return { status: "refused" };
+    let pinEntered = false;
+    try {
+      return await this.serialize(bookId, async (): Promise<CharacterAvatarSaveResult> => {
+        if (!current()) return { status: "stale" };
+        const bookHash = await this.avatarBookScope(bookId, characterId);
+        const state = await this.readManifest(bookId, AVATAR_MANIFEST_WRITE_MAX_BYTES);
+        if (!current() || bookHash !== expected.data.bookHash || state.hash !== expected.data.manifestHash) return { status: "stale" };
+        if (state.warning || (state.manifest.schemaVersion === IMAGE_SCHEMA_VERSION && state.raw &&
+            (Object.hasOwn(state.raw, "avatars") || Object.hasOwn(state.raw, "avatarContract")))) return { status: "refused" };
+        if (await this.env.runtime.sha256(owned) !== preview.sha256 || !current()) return { status: "refused" };
+
+        // A saved receipt may be replaced only if its current manifest and exact role/asset
+        // remain independently verifiable. Unknown, changed, malformed or pending pins block.
+        const pinPath = avatarPinPath(bookId);
+        let previous: LibraryFileSnapshot | null;
+        try { previous = await this.env.storage.readFile(pinPath, { maxBytes: AVATAR_PIN_MAX_BYTES }); }
+        catch { return { status: "unresolved" }; }
+        if (previous) {
+          let prior: AvatarPublicationPin;
+          try {
+            const source = new TextDecoder("utf-8", { fatal: true }).decode(previous.bytes);
+            const raw = JSON.parse(source);
+            if (await this.env.runtime.sha256(previous.bytes) !== previous.sha256 ||
+                !sameValue(readHistoryEnvelope(`---\n${source}\n---\n`).metadata, raw)) return { status: "unresolved" };
+            prior = avatarPublicationPinSchema.parse(raw);
+          } catch { return { status: "unresolved" }; }
+          if (prior.state !== "saved" || prior.bookId !== bookId || prior.manifestHash !== state.hash) return { status: "unresolved" };
+          const priorRole = state.avatars.find((role) => role.characterId === prior.characterId && role.imageId === prior.asset.id);
+          const priorAsset = priorRole ? await this.verifiedAvatarImage(bookId, state, prior.asset.id) : null;
+          if (!priorAsset || priorAsset.sha256 !== prior.asset.sha256 || priorAsset.bytes !== prior.asset.bytes ||
+              priorAsset.width !== prior.asset.width || priorAsset.height !== prior.asset.height) return { status: "unresolved" };
+          try { await this.avatarBookScope(bookId, prior.characterId); }
+          catch { return { status: "unresolved" }; }
+        }
+
+        const id = this.env.runtime.newId("img");
+        const edit = characterAvatarEditSchema.safeParse({ bookId, characterId, expected: expected.data, avatar: { imageId: id, altText } });
+        const fileName = id + ".png";
+        if (!edit.success || state.manifest.images.some((image) => image.id === id ||
+            image.fileName.toLowerCase() === fileName.toLowerCase())) return { status: "refused" };
+        const record: ImageRecord = {
+          id, kind: "character", chapterId: null, characterId: null, fileName,
+          mimeType: "image/png", width: inspection.width, height: inspection.height,
+          bytes: owned.length, sha256: preview.sha256, prompt: "", provider: "local",
+          model: "local-file", size: "", source: "imported", createdAt: this.env.runtime.now(),
+          cutoutOf: null, costUsd: null, revisedPrompt: null, confidence: null
+        };
+        const role: CharacterAvatarRole = { characterId, imageId: id, altText };
+        const avatars = state.avatars.some((entry) => entry.characterId === characterId)
+          ? state.avatars.map((entry) => entry.characterId === characterId ? role : entry)
+          : [...state.avatars, role];
+        const manifest: ImageManifest = { ...state.manifest, schemaVersion: AVATAR_MANIFEST_SCHEMA_VERSION,
+          images: [...state.manifest.images, record] };
+        if (!avatarManifestSchema.safeParse({ ...manifest, avatarContract: AVATAR_MANIFEST_CONTRACT, avatars }).success) return { status: "refused" };
+        const manifestBytes = this.manifestBytes(manifest, state, avatars);
+        if (manifestBytes.length > AVATAR_MANIFEST_WRITE_MAX_BYTES) return { status: "refused" };
+        const manifestHash = await this.env.runtime.sha256(manifestBytes);
+        const pin = avatarPublicationPinSchema.parse({ version: 1, state: "pending", bookId, characterId,
+          expected: expected.data, asset: { id, sha256: preview.sha256, width: record.width, height: record.height, bytes: record.bytes },
+          manifestHash });
+        const pinBytes = new TextEncoder().encode(JSON.stringify(pin) + "\n");
+        const pinHash = await this.env.runtime.sha256(pinBytes);
+        const exact = (snapshot: LibraryFileSnapshot | null, bytes: Uint8Array, hash: string) =>
+          snapshot !== null && snapshot.sha256 === hash && snapshot.bytes.length === bytes.length &&
+          snapshot.bytes.every((byte, index) => byte === bytes[index]);
+        const commit = async (path: LibraryPath, bytes: Uint8Array, hash: string, expectation: FileExpectation) => {
+          if (!current()) return false;
+          const result = expectation.kind === "absent"
+            ? await create.call(host, path, bytes, current)
+            : await host.commitFile(path, bytes, expectation, current);
+          return result.status === "written" && exact(result.snapshot, bytes, hash) &&
+            exact(await this.env.storage.readFile(path, { maxBytes: bytes.length }), bytes, hash);
+        };
+        const stillBase = async () => {
+          const liveBook = await this.avatarBookScope(bookId, characterId);
+          const liveManifest = await this.readManifest(bookId, AVATAR_MANIFEST_WRITE_MAX_BYTES);
+          return current() && liveBook === bookHash && !liveManifest.warning && liveManifest.hash === state.hash;
+        };
+        if (!(await stillBase())) return { status: "stale" };
+        await this.env.storage.ensureDirectory(avatarPinDirectory());
+        if (!current()) return { status: "stale" };
+        // From this point any unknown publication retains the pin/asset. No deletion, replay
+        // or retry, even if the next target check definitely refuses. Existing pin/manifest
+        // replacement uses the adapter's expected-hash check, not a cross-process transaction.
+        pinEntered = true;
+        if (!(await commit(pinPath, pinBytes, pinHash, previous ? { kind: "sha256", value: previous.sha256 } : { kind: "absent" }))) {
+          return { status: "unresolved" };
+        }
+        const stillPinnedBase = async () => await stillBase() &&
+          exact(await this.env.storage.readFile(pinPath, { maxBytes: AVATAR_PIN_MAX_BYTES }), pinBytes, pinHash) && current();
+        if (!(await stillPinnedBase())) return { status: "unresolved" };
+        await this.env.storage.ensureDirectory(imagesPath(bookId));
+        if (!(await stillPinnedBase())) return { status: "unresolved" };
+        const imagePath = imageFilePath(bookId, fileName);
+        if (!(await commit(imagePath, owned, preview.sha256, { kind: "absent" }))) return { status: "unresolved" };
+        if (!(await stillPinnedBase()) ||
+            !exact(await this.env.storage.readFile(imagePath, { maxBytes: MAX_LOCAL_PORTRAIT_BYTES }), owned, preview.sha256) ||
+            !current()) return { status: "unresolved" };
+        if (!(await commit(imageManifestPath(bookId), manifestBytes, manifestHash,
+          state.hash ? { kind: "sha256", value: state.hash } : { kind: "absent" }))) return { status: "unresolved" };
+
+        const verified = async (): Promise<CharacterAvatarSnapshot | null> => {
+          const liveBook = await this.avatarBookScope(bookId, characterId);
+          const liveManifest = await this.readManifest(bookId, AVATAR_MANIFEST_WRITE_MAX_BYTES);
+          const avatar = await this.projectAvatar(bookId, characterId, liveManifest);
+          if (!current() || liveBook !== bookHash || liveManifest.hash !== manifestHash ||
+              avatar.status !== "ready" || avatar.role.imageId !== id || avatar.role.altText !== altText ||
+              avatar.image.sha256 !== preview.sha256 || avatar.image.width !== record.width ||
+              avatar.image.height !== record.height || avatar.image.bytes !== record.bytes) return null;
+          return { bookId, characterId, bookHash: liveBook, manifestHash, avatar };
+        };
+        if (!(await verified())) return { status: "unresolved" };
+        const terminalBytes = new TextEncoder().encode(JSON.stringify({ ...pin, state: "saved" }) + "\n");
+        const terminalHash = await this.env.runtime.sha256(terminalBytes);
+        if (!(await commit(pinPath, terminalBytes, terminalHash, { kind: "sha256", value: pinHash }))) return { status: "unresolved" };
+        const snapshot = await verified();
+        return snapshot ? { status: "saved", snapshot } : { status: "unresolved" };
+      });
+    } catch {
+      return { status: pinEntered ? "unresolved" : "refused" };
+    }
+  }
+
   /** Only an explicit, expected-revision role assignment can upgrade a legacy gallery. */
   async saveCharacterAvatar(input: CharacterAvatarEdit): Promise<CharacterAvatarSaveResult> {
     const parsed = characterAvatarEditSchema.safeParse(input);
@@ -454,8 +611,10 @@ export class ImageStore {
     }
   }
 
-  private async readManifest(bookId: string): Promise<ManifestState> {
-    const snapshot = await this.env.storage.readFile(imageManifestPath(bookId));
+  private async readManifest(bookId: string, maxBytes?: number): Promise<ManifestState> {
+    const snapshot = maxBytes === undefined
+      ? await this.env.storage.readFile(imageManifestPath(bookId))
+      : await this.env.storage.readFile(imageManifestPath(bookId), { maxBytes });
     const empty = { manifest: { schemaVersion: IMAGE_SCHEMA_VERSION, images: [] }, avatars: [], raw: null };
     if (!snapshot) return { ...empty, hash: null, warning: null };
     let parsed: unknown;
