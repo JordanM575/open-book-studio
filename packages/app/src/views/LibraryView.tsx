@@ -492,7 +492,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
           >
             {archiveNote ? <span key={archiveNoteSequence}>{archiveNote}</span> : null}
           </p>
-          <div className="flex flex-wrap items-end justify-between gap-4 pt-5 pb-5 min-[700px]:pt-6 min-[700px]:pb-6">
+          <div className="flex flex-wrap items-end justify-between gap-3 pt-4 pb-4 min-[700px]:gap-4 min-[700px]:pt-6 min-[700px]:pb-6">
             <div className="min-w-0">
               <h1 className="text-[30px] leading-[36px] font-semibold tracking-[-0.4px] min-[700px]:text-(length:--text-large-title-size) min-[700px]:leading-[var(--text-large-title-leading)]">Library</h1>
               <p className="mt-1.5 flex min-w-0 items-center gap-1.5 text-(length:--text-subheadline-size) text-muted-foreground">
@@ -507,22 +507,20 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
               </p>
               {health ? (
                 <p
-                  className="mt-1.5 flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
+                  className="mt-1.5 min-w-0 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground"
                   data-testid="location-health"
                 >
                   <span className={health.severity === "danger" ? "font-medium text-destructive" : "font-medium"}>
                     {health.label}
                   </span>
-                  <span aria-hidden="true" className="opacity-50">
-                    ·
-                  </span>
-                  <span className="min-w-0 truncate" title={health.message}>
+                  {" "}<span aria-hidden="true" className="opacity-50">·</span>{" "}
+                  <span title={health.message}>
                     {health.message}
                   </span>
                 </p>
               ) : null}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1 min-[520px]:gap-2">
               {isWeb ? null : (
                 <Button variant="ghost" size="sm" onClick={() => void reveal()}>
                   <FolderSearch size={14} />
@@ -530,14 +528,14 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
                 </Button>
               )}
               {canChooseFolder ? (
-                <Button variant="ghost" size="sm" onClick={() => void onChooseLibrary()}>
+                <Button variant="ghost" size="sm" className="max-[999px]:min-h-11 max-[999px]:min-w-11 max-[519px]:px-2" onClick={() => void onChooseLibrary()}>
                   Change folder…
                 </Button>
               ) : null}
               <Button
                 variant="ghost"
                 size="sm"
-                className="aria-disabled:[&>*]:opacity-40"
+                className="max-[999px]:min-h-11 max-[999px]:min-w-11 max-[519px]:gap-1 max-[519px]:px-2 aria-disabled:[&>*]:opacity-40"
                 ref={exportArchiveButton}
                 onClick={(event) => void exportArchive(event.currentTarget)}
                 onBlur={releaseArchiveFocus}
@@ -545,15 +543,16 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
                 aria-disabled={keepExportFocus || undefined}
                 tabIndex={keepExportFocus ? -1 : undefined}
                 data-testid="export-archive"
+                aria-label={archiving === "export" ? "Exporting library archive" : "Export library archive"}
                 title="Export library archive"
               >
                 <Download size={14} />
-                <span className="hidden min-[520px]:inline">{archiving === "export" ? "Exporting…" : "Export archive…"}</span>
+                <span>{archiving === "export" ? "Exporting…" : <>Export<span className="hidden min-[520px]:inline"> archive…</span></>}</span>
               </Button>
               <Button
                 variant="ghost"
                 size="sm"
-                className="aria-disabled:[&>*]:opacity-40"
+                className="max-[999px]:min-h-11 max-[999px]:min-w-11 max-[519px]:gap-1 max-[519px]:px-2 aria-disabled:[&>*]:opacity-40"
                 ref={importArchiveButton}
                 onClick={(event) => void importArchive(event.currentTarget)}
                 onBlur={releaseArchiveFocus}
@@ -561,10 +560,11 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
                 aria-disabled={keepImportFocus || undefined}
                 tabIndex={keepImportFocus ? -1 : undefined}
                 data-testid="import-archive"
+                aria-label={archiving === "import" ? "Importing library archive" : "Import library archive"}
                 title="Import library archive"
               >
                 <ArchiveRestore size={14} />
-                <span className="hidden min-[520px]:inline">{archiving === "import" ? "Importing…" : "Import archive…"}</span>
+                <span>{archiving === "import" ? "Importing…" : <>Import<span className="hidden min-[520px]:inline"> archive…</span></>}</span>
               </Button>
             </div>
           </div>
@@ -576,7 +576,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
               ))}
             </div>
           ) : books.length === 0 && issues.length === 0 ? (
-            <div className="glass mt-10 rounded-[var(--corner-xl)] px-8 py-14 text-center">
+            <div data-testid="library-empty" className="glass mt-4 rounded-[var(--corner-xl)] px-4 py-8 text-center min-[700px]:mt-10 min-[700px]:px-8 min-[700px]:py-14">
               <h2 className="text-(length:--text-title-3-size) font-semibold">No books yet</h2>
               <p className="mx-auto mt-2 max-w-[38ch] text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
                 Start with a title and a one-line idea. You can change both later, or replace them as the story takes shape.
@@ -653,7 +653,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
             </ul>
           )}
 
-          <p className="mt-10 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground">
+          <p className="mt-6 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground min-[700px]:mt-10">
             {isBrowserStorage ? (
               <>
                 Each book is kept in this browser's storage: <span className="font-mono">book.json</span> for the idea and
