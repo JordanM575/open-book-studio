@@ -41,6 +41,7 @@
     "tests/continuation-checkin-presenter.test.tsx",
     "tests/continuation-checkin-measurement.test.tsx",
     "tests/story-bible-dialog.test.tsx",
+    "tests/portable-voice-intent-notice.test.tsx",
     "tests/planning-dialogs.test.tsx",
     "tests/manual-planning.test.tsx",
     "tests/settings-status.test.tsx",
