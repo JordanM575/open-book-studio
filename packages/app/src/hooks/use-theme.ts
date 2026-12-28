@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 
 export type ThemeChoice = "system" | "light" | "dark";
 const STORAGE_KEY = "ai-book-studio.theme";
@@ -8,13 +8,20 @@ function apply(choice: ThemeChoice): void {
   document.documentElement.dataset["theme"] = dark ? "dark" : "light";
 }
 
-export function useTheme(): { choice: ThemeChoice; set: (choice: ThemeChoice) => void; cycle: () => void } {
-  const [choice, setChoice] = useState<ThemeChoice>(() => {
+function readThemeChoice(): ThemeChoice {
+  try {
     const stored = localStorage.getItem(STORAGE_KEY);
     return stored === "light" || stored === "dark" ? stored : "system";
-  });
+  } catch {
+    // A fresh browser may refuse preference storage; the Library welcome must still render.
+    return "system";
+  }
+}
 
-  useEffect(() => {
+export function useTheme(): { choice: ThemeChoice; set: (choice: ThemeChoice) => void; cycle: () => void } {
+  const [choice, setChoice] = useState<ThemeChoice>(readThemeChoice);
+
+  useLayoutEffect(() => {
     apply(choice);
     if (choice !== "system") return;
     const query = window.matchMedia("(prefers-color-scheme: dark)");
