@@ -265,7 +265,7 @@ describe("reader disclosure and explicit authority", () => {
     expect(scope.querySelectorAll("pre")).toHaveLength(3);
     expect(scope.textContent).toContain("UTF-16 range [0, 7)");
     expect(scope.textContent).toContain("UTF-16 range [8, 13)");
-    expect(scope.textContent).toContain("Story Bible · Selected outline");
+    expect(scope.textContent).toContain("Notebook · Selected outline");
     expect(scope.querySelector("script")).toBeNull();
   });
 
@@ -651,6 +651,8 @@ describe("results, exact historical evidence and explicit reruns", () => {
     await complete();
     await checkSources();
     expect(body().getByRole("article").querySelector("blockquote")?.textContent).toBe(bible.text);
+    expect(body().getByRole("article").textContent).toContain("Synthetic book · Notebook · Selected outline");
+    expect(body().getByRole("article").textContent).not.toContain("Synthetic book · Story Bible · Selected outline");
     expect((evidenceButton() as HTMLButtonElement).disabled).toBe(true);
     expect(body().getByText(/This source kind has no editor navigation/)).toBeTruthy();
     expect(view.onNavigate).not.toHaveBeenCalled();

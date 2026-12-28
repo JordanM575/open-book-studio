@@ -445,10 +445,6 @@ app.whenReady().then(async () => {
         return true;
       })()`);
       if (!reopenConflicted) throw new Error("the book is gone after the conflict");
-      await waitPage(
-        `document.querySelector('[data-testid="retained-conflict-details"]')`,
-        "retained conflict copy details"
-      );
       const backed = await readConflictState();
       if (!backed || backed.version !== other.version || backed.hash !== other.hash || backed.content !== other.content ||
           backed.copies.length !== before.copies.length + 1 ||
@@ -458,18 +454,44 @@ app.whenReady().then(async () => {
       const copies = backed.copies.length;
       const compactSummary = copies + " saved sync " + (copies === 1 ? "copy" : "copies");
       const fullSummary = copies + " saved " + (copies === 1 ? "copy" : "copies") + " from earlier sync conflicts.";
-      const openedDetails = await window.webContents.executeJavaScript(`(() => {
+      // A mounted button is not necessarily a painted, reachable button. Use the original
+      // ten-second page wait for the complete exact readiness check, not DOM presence alone.
+      const detailsProbe = `(() => {
         const button = document.querySelector('[data-testid="retained-conflict-details"]');
-        if (!(button instanceof HTMLButtonElement) || button.disabled ||
-            button.querySelector("span")?.textContent?.trim() !== ${JSON.stringify(compactSummary)}) return false;
+        if (!(button instanceof HTMLButtonElement)) return { reason: "absent" };
         const r = button.getBoundingClientRect();
-        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        if (r.width <= 0 || r.height < 44 || !hit || !button.contains(hit)) return false;
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        const hit = document.elementFromPoint(x, y);
+        const hitKind = !hit ? "none" : button.contains(hit) ? "button" :
+          hit.closest('[data-testid="app-notice"]') ? "notice" :
+          hit.closest('[role="dialog"], [data-slot="dialog-overlay"]') ? "modal" : "other";
+        const visible = button.getClientRects().length > 0 &&
+          getComputedStyle(button).visibility === "visible" && getComputedStyle(button).display !== "none";
+        const reason = button.disabled ? "disabled" :
+          button.querySelector("span")?.textContent?.trim() !== ${JSON.stringify(compactSummary)} ? "label" :
+          !visible ? "not-rendered" :
+          r.width <= 0 || r.height < 44 ? "target-size" :
+          x < 0 || y < 0 || x >= innerWidth || y >= innerHeight ? "out-of-viewport" :
+          hitKind !== "button" ? "center-obstructed" : "ready";
+        // Fixed categories and synthetic CSS geometry only; never print the text or hit node.
+        return { reason, hitKind, x: Math.round(r.left * 100) / 100, y: Math.round(r.top * 100) / 100,
+          width: Math.round(r.width * 100) / 100, height: Math.round(r.height * 100) / 100,
+          viewport: [innerWidth, innerHeight] };
+      })()`;
+      if (!await pollPage(`(${detailsProbe}).reason === "ready"`)) {
+        const observed = await window.webContents.executeJavaScript(detailsProbe);
+        throw new Error("the visible retained conflict Details control is absent: " + JSON.stringify(observed));
+      }
+      const openedDetails = await window.webContents.executeJavaScript(`(() => {
+        const observed = ${detailsProbe};
+        if (observed.reason !== "ready") return observed;
+        const button = document.querySelector('[data-testid="retained-conflict-details"]');
         button.focus();
         button.click();
-        return true;
+        return observed;
       })()`);
-      if (!openedDetails) throw new Error("the visible retained conflict Details control is absent");
+      if (openedDetails.reason !== "ready") throw new Error("the visible retained conflict Details control changed: " + JSON.stringify(openedDetails));
       const listed = await waitPage(
         `(() => {
           const dialog = document.querySelector('[data-slot="dialog-content"][data-state="open"]');

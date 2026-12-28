@@ -1128,7 +1128,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       return result;
     });
 
-    await check("the Story Bible opens", async () => {
+    await check("the Notebook opens", async () => {
       const clicked = await evaluate<boolean>(
         win,
         `(() => {
@@ -1138,10 +1138,10 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           return true;
         })()`
       );
-      if (!clicked) throw new Error("the Story Bible button was not found");
+      if (!clicked) throw new Error("the Notebook button was not found");
       await waitUntil(
-        () => evaluate<boolean>(win, inPage(`(document.body.innerText || "").includes("Story Bible")`)),
-        "the Story Bible dialog"
+        () => evaluate<boolean>(win, inPage(`Array.from(document.querySelectorAll('[role="dialog"] [data-slot="dialog-title"]')).some((title) => title.textContent?.trim() === "Notebook")`)),
+        "the Notebook dialog"
       );
       const closed = await evaluate<boolean>(
         win,
@@ -1152,7 +1152,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           return true;
         })()`
       );
-      if (!closed) throw new Error("the Story Bible had no Cancel button");
+      if (!closed) throw new Error("the Notebook had no Cancel button");
       return "book fields, cast and memories in one place";
     });
 

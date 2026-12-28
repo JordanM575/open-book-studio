@@ -51,6 +51,7 @@ interface Workspace {
   bookId: string;
   chapters: Chapter[];
   notices: unknown[];
+  saveReceipts: Chapter[];
   start: ReturnType<typeof mock>;
   reorder: ReturnType<typeof mock>;
   move: ReturnType<typeof mock>;
@@ -92,6 +93,7 @@ async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD 
     bookId: created.id,
     chapters,
     notices: [],
+    saveReceipts: [],
     start,
     reorder: mock(async (bookId: string, chapterId: string, direction: ReorderDirection) =>
       reply(await (reorder ? reorder(workspace, chapterId, direction) : library.reorderChapter(bookId, chapterId, direction)))
@@ -108,13 +110,14 @@ async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD 
     platform: "darwin",
     books: { open: async (bookId: string) => ok(await library.readBook(bookId)) },
     chapters: {
-      save: async (input: SaveChapterInput) =>
-        ok(
-          await library.saveChapter(input.bookId, input.chapterId, input.content, {
-            baseVersion: input.baseVersion,
-            baseHash: input.baseHash
-          })
-        ),
+      save: async (input: SaveChapterInput) => {
+        const result = await library.saveChapter(input.bookId, input.chapterId, input.content, {
+          baseVersion: input.baseVersion,
+          baseHash: input.baseHash
+        });
+        if (result.status === "saved") workspace.saveReceipts.push(result.chapter);
+        return ok(result);
+      },
       create: async (bookId: string) => ok(await library.createChapter(bookId, {})),
       reorder: workspace.reorder,
       move: workspace.move,
@@ -222,6 +225,9 @@ async function conflictFiles(workspace: Workspace): Promise<string[]> {
 async function expectSavedNormally(workspace: Workspace, chapter: Chapter, text: string): Promise<void> {
   await testing.waitFor(
     async () => {
+      // The chapter file can be visible while the checked save is still rebuilding its catalog.
+      // Require the actual saved bridge receipt as well as disk bytes within the same deadline.
+      expect(workspace.saveReceipts.some((saved) => saved.id === chapter.id && saved.content.includes(text))).toBe(true);
       expect(await chapterFile(workspace, chapter)).toContain(text);
     },
     { timeout: 4000 }
