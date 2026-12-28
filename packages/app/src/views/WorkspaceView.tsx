@@ -814,9 +814,10 @@ export function WorkspaceView({
     pending?.finish(dirtyEdit && pending.saved ? "stale" : result);
   }, []);
 
-  const invalidateReview = useCallback((keepReportLifetime = false) => {
-    // An explicit competing author action also retires any pending ordinary selection.
-    retireOrdinaryAttempt();
+  const invalidateReview = useCallback((keepReportLifetime = false, preserveOrdinarySelection = false) => {
+    // A competing author action retires a pending ordinary selection. Passively reopening
+    // an existing saved report is only a read; it does not replace the selected editor.
+    if (!preserveOrdinarySelection) retireOrdinaryAttempt();
     reviewApplyEpoch.current += 1;
     reviewGeneration.current++;
     if (!keepReportLifetime) reportLifetime.current++;
@@ -1947,7 +1948,7 @@ export function WorkspaceView({
   );
 
   const openReview = useCallback(() => {
-    invalidateReview();
+    invalidateReview(false, reviewView.kind === "report");
     setReviewOpen(true);
     // Read the live buffer status: the mirrored state can lag a fast keystroke by an effect.
     const live = editorRef.current?.getStatus() ?? status;

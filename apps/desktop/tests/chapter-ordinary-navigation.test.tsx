@@ -298,7 +298,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
       expect(saved.chapterReadIssues).toEqual([]);
       const conflict = fixture.saveOutcomes.find((outcome) => outcome.status === "conflict");
       expect(conflict?.status).toBe("conflict");
-      if (!conflict || conflict.status !== "conflict") throw new Error("No actual checked conflict");
+      if (conflict?.status !== "conflict") throw new Error("No actual checked conflict");
       const copies = await fixture.library.listConflicts(fixture.bookId);
       expect(copies.map((copy) => copy.savedAs)).toEqual([conflict.conflict.savedAs]);
       expect(await readFile(join(fixture.root, conflict.conflict.savedAs), "utf8")).toContain(OWN);
