@@ -17,6 +17,7 @@ import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 
 let testing!: typeof import("@testing-library/react/pure");
 let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientPanel;
+let AmbientToolWindow!: typeof import("@ai-book-studio/app/components/AmbientToolWindow").AmbientToolWindow;
 
 /** The globals this file replaces, so the next file finds the ones this file found. */
 const realGlobals = {
@@ -28,6 +29,7 @@ const realGlobals = {
 beforeAll(async () => {
   testing = await mountDom();
   ({ AmbientPanel } = await import("@ai-book-studio/app/components/AmbientPanel"));
+  ({ AmbientToolWindow } = await import("@ai-book-studio/app/components/AmbientToolWindow"));
 });
 afterAll(async () => {
   await unmountDom();
@@ -1594,5 +1596,134 @@ describe("the voice receipt line", () => {
     });
     await testing.waitFor(() => expect(view.getByTestId("ambient-voice-receipt").textContent).toContain("The voice was rejected."));
     expect(FakeAudio.instances.length).toBe(0);
+  });
+});
+
+describe("detached reading and quick-action surface (visual owner seam only)", () => {
+  test("ordinary open, close and reopen preserve the actual Ambient child without starting anything", async () => {
+    function Harness() {
+      const [open, setOpen] = React.useState(false);
+      const launcher = React.useRef<HTMLButtonElement>(null);
+      return React.createElement(AmbientToolWindow, {
+        open, activityKnown: true, activities: [], launcherRef: launcher,
+        onOpen: () => setOpen(true),
+        onRequestClose: () => setOpen(false),
+        onCloseAutoFocus: (event) => {
+          event.preventDefault();
+          launcher.current?.focus({ preventScroll: true });
+        }
+      }, React.createElement(AmbientPanel, {
+        bookId: BOOK, chapterId: status.chapter?.id ?? null, chapterTitle: "The Light",
+        chapterContent: "The storm came in low.", onNextChapter: () => {}, onNotice: mock(() => {})
+      }));
+    }
+    const view = testing.render(React.createElement(Harness));
+    const body = testing.within(document.body);
+    const launcher = view.getByTestId("open-ambient-window");
+    expect(launcher.className).toContain("min-h-11");
+    expect(launcher.getAttribute("aria-expanded")).toBe("false");
+    expect(body.queryByRole("dialog")).toBeNull();
+    expect(body.queryByTestId("ambient-panel")).toBeNull();
+    expect(view.queryByTestId("ambient-detached-activity")).toBeNull();
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(0);
+
+    launcher.focus();
+    testing.fireEvent.click(launcher);
+    let dialog = await body.findByRole("dialog", { name: "Reading & quick actions" });
+    await testing.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+    const panel = testing.within(dialog);
+    await testing.waitFor(() => expect(panel.getByTestId("ambient-line").textContent).toBe(status.say));
+    testing.fireEvent.click(panel.getByTestId("ambient-toggle"));
+    for (const id of ["ambient-action-read_aloud", "ambient-action-where_am_i", "ambient-action-keep_going",
+      "ambient-mic", "ambient-send", "ambient-reading-speed", "ambient-reading-voice"]) {
+      expect(panel.getByTestId(id)).toBeDefined();
+    }
+    const input = panel.getByTestId("ambient-input") as HTMLInputElement;
+    const speed = panel.getByTestId("ambient-reading-speed") as HTMLInputElement;
+    testing.fireEvent.change(input, { target: { value: "Keep this unsent draft" } });
+    testing.fireEvent.change(speed, { target: { value: "1.25" } });
+    testing.fireEvent.click(panel.getByRole("button", { name: "Close" }));
+    await testing.waitFor(() => expect(dialog.isConnected).toBe(false));
+    await testing.waitFor(() => expect(document.activeElement === launcher).toBe(true));
+    expect(input.isConnected).toBe(false);
+    expect(body.queryByTestId("ambient-panel")).toBeNull();
+
+    testing.fireEvent.click(launcher);
+    dialog = await body.findByRole("dialog", { name: "Reading & quick actions" });
+    const reopened = testing.within(dialog);
+    expect(reopened.getByTestId("ambient-input") === input).toBe(true);
+    expect(reopened.getByTestId("ambient-reading-speed") === speed).toBe(true);
+    expect(input.value).toBe("Keep this unsent draft");
+    expect(speed.value).toBe("1.25");
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+    expect(FakeRecorder.instances).toHaveLength(0);
+  });
+
+  test("detached activity stays visible without an invented Stop; exact owner actions are explicit", async () => {
+    const onOpen = mock(() => {});
+    const onRequestClose = mock(() => {});
+    const onCloseAutoFocus = mock(() => {});
+    const stop = mock(() => {});
+    const base = { open: false, onOpen, onRequestClose, onCloseAutoFocus };
+    const view = testing.render(React.createElement(AmbientToolWindow, {
+      ...base, activityKnown: false, activities: [{ id: "agent", label: "Waiting for the turn acknowledgement" }]
+    }));
+    const activity = testing.within(view.getByTestId("ambient-detached-activity"));
+    expect(activity.getByText("Activity is not confirmed. Open Reading & quick actions for details.")).toBeDefined();
+    expect(activity.getByText("Waiting for the turn acknowledgement")).toBeDefined();
+    expect(activity.queryByRole("button")).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(onRequestClose).not.toHaveBeenCalled();
+    expect(testing.within(document.body).queryByRole("dialog")).toBeNull();
+
+    view.rerender(React.createElement(AmbientToolWindow, {
+      ...base, activityKnown: true, activities: [{ id: "agent", label: "The turn is working",
+        stop: { label: "Stop this turn", request: stop, disabled: false } }]
+    }));
+    const stopButton = view.getByRole("button", { name: "Stop this turn" });
+    expect(stopButton.className).toContain("min-h-11");
+    expect(stop).not.toHaveBeenCalled();
+    testing.fireEvent.click(stopButton);
+    expect(stop).toHaveBeenCalledTimes(1);
+    view.rerender(React.createElement(AmbientToolWindow, {
+      ...base, activityKnown: true, activities: [{ id: "agent", label: "Stopping…",
+        stop: { label: "Stop this turn", request: stop, disabled: true } }]
+    }));
+    expect(view.getByText("Stopping…")).toBeDefined();
+    expect(view.getByRole("button", { name: "Stop this turn" })).toHaveProperty("disabled", true);
+    testing.fireEvent.click(view.getByRole("button", { name: "Stop this turn" }));
+    expect(stop).toHaveBeenCalledTimes(1);
+    testing.fireEvent.click(view.getByTestId("open-ambient-window"));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onRequestClose).not.toHaveBeenCalled();
+    view.rerender(React.createElement(AmbientToolWindow, {
+      ...base, open: true, activityKnown: true, activities: [{ id: "agent", label: "Stopping…",
+        stop: { label: "Stop this turn", request: stop, disabled: true } }]
+    }));
+    const dialog = await testing.within(document.body).findByRole("dialog", { name: "Reading & quick actions" });
+    expect(view.queryByTestId("ambient-detached-activity")).toBeNull();
+    const active = testing.within(dialog).getByTestId("ambient-window-activity");
+    expect(testing.within(active).getByText("Stopping…")).toBeDefined();
+    expect(testing.within(active).getByRole("button", { name: "Stop this turn" })).toHaveProperty("disabled", true);
+    expect(testing.within(document.body).getAllByRole("button", { name: "Stop this turn" })).toHaveLength(1);
+    expect(stop).toHaveBeenCalledTimes(1);
+    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Close" }));
+    expect(onRequestClose).toHaveBeenCalledTimes(1);
+    view.rerender(React.createElement(AmbientToolWindow, {
+      ...base, activityKnown: true, activities: [{ id: "agent", label: "Stopping…",
+        stop: { label: "Stop this turn", request: stop, disabled: true } }]
+    }));
+    await testing.waitFor(() => expect(dialog.isConnected).toBe(false));
+    expect(view.getByTestId("ambient-detached-activity").textContent).toContain("Stopping…");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
   });
 });
