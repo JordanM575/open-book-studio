@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import type { SearchHit } from "@ai-book-studio/core/schema";
 import { Button } from "@ai-book-studio/ui/button";
@@ -9,38 +9,53 @@ interface Props {
   open: boolean;
   bookId: string;
   onClose: () => void;
+  /** The workspace owns checked navigation, and closes only after it commits. */
   onOpenChapter: (chapterId: string) => void;
+  navigationNotice?: string | undefined;
+  onRetireNavigation?: (() => void) | undefined;
 }
 
-export function SearchDialog({ open, bookId, onClose, onOpenChapter }: Props) {
+export function SearchDialog({ open, bookId, onClose, onOpenChapter, navigationNotice, onRetireNavigation }: Props) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [ran, setRan] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const searchScopeKey = JSON.stringify([bookId, open]);
+  const searchScope = useRef({ key: searchScopeKey, revision: 0 });
+  if (searchScope.current.key !== searchScopeKey) searchScope.current = { key: searchScopeKey, revision: 0 };
+  useEffect(() => () => { searchScope.current.revision++; }, []);
 
+  // Results and pending choices belong to this exact opened book/search visit.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: bookId deliberately resets an open search.
   useEffect(() => {
     if (!open) return;
     setQuery("");
     setHits([]);
     setRan(false);
     setError(null);
-  }, [open]);
+    setSearching(false);
+  }, [open, bookId]);
 
   const submit = async (event?: FormEvent): Promise<void> => {
     event?.preventDefault();
     const needle = query.trim();
     if (!needle || searching) return;
+    onRetireNavigation?.();
+    const scope = searchScope.current;
+    const revision = ++scope.revision;
+    const current = () => open && searchScope.current === scope && scope.revision === revision;
     setSearching(true);
     setError(null);
     try {
       const found = await must(window.studio.books.search(bookId, needle));
+      if (!current()) return;
       setHits(found);
       setRan(true);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The search could not run.");
+      if (current()) setError(caught instanceof Error ? caught.message : "The search could not run.");
     } finally {
-      setSearching(false);
+      if (current()) setSearching(false);
     }
   };
 
@@ -53,7 +68,15 @@ export function SearchDialog({ open, bookId, onClose, onOpenChapter }: Props) {
             <input
               autoFocus
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                onRetireNavigation?.();
+                searchScope.current.revision++;
+                setQuery(event.target.value);
+                setHits([]);
+                setRan(false);
+                setError(null);
+                setSearching(false);
+              }}
               placeholder="A word or phrase"
               aria-label="Search this book"
               data-testid="search-input"
@@ -65,6 +88,12 @@ export function SearchDialog({ open, bookId, onClose, onOpenChapter }: Props) {
           </Button>
         </form>
 
+        {navigationNotice ? (
+          <p role="alert" data-testid="chapter-navigation-notice"
+            className="mt-2 wrap-anywhere text-(length:--text-caption-size) text-destructive-text">
+            {navigationNotice}
+          </p>
+        ) : null}
         <div className="thin-scroll mt-4 max-h-[48vh] overflow-y-auto">
           {error ? <p className="text-(length:--text-subheadline-size) text-[var(--destructive-text)]">{error}</p> : null}
           {!error && ran && hits.length === 0 ? (
@@ -87,10 +116,7 @@ export function SearchDialog({ open, bookId, onClose, onOpenChapter }: Props) {
                   <li key={`${hit.chapterId}-${hit.line}`}>
                     <button
                       type="button"
-                      onClick={() => {
-                        onOpenChapter(hit.chapterId);
-                        onClose();
-                      }}
+                      onClick={() => onOpenChapter(hit.chapterId)}
                       data-testid="search-result"
                       className="w-full rounded-[var(--corner-md)] px-3 py-2 text-left hover:bg-[var(--accent)]"
                     >

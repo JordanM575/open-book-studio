@@ -265,7 +265,7 @@ function Studio() {
           libraryStorage={library.storage}
           deviceName={library.deviceName}
           chapterRequest={chapterRequest}
-          onChapterRequestHandled={() => setChapterRequest(null)}
+          onChapterRequestHandled={(handled) => setChapterRequest((current) => current === handled ? null : current)}
           conversationRequest={conversationRequest}
           onConversationRequestHandled={() => setConversationRequest(null)}
           onCheckForChanges={checkForChanges}
