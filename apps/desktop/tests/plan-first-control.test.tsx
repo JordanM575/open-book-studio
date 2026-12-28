@@ -648,7 +648,7 @@ describe("plan first control", () => {
     expect(section.classList.contains("p-2")).toBe(false);
     const label = purpose.closest("label");
     expect(label?.previousElementSibling).toBe(heading);
-    expect(purpose.rows).toBe(2);
+    expect(purpose.getAttribute("rows")).toBe("2");
     expect(purpose.classList.contains("min-h-11")).toBe(true);
     expect(plan.getByText(/Ask the agent for an ordered plan before any change/)).toBeDefined();
     expect(plan.getByTestId("plan-turn-model").textContent).toBe("Model: book default");
