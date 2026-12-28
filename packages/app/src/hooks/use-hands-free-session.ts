@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { initialTransportLedger, reduceTransport, safeCounter, sameToken, type SessionToken,
   type TransportLedger } from "../../../core/src/voice-session";
 import {
@@ -51,6 +51,8 @@ export interface UseHandsFreeSessionOptions {
 export interface HandsFreeSessionApi {
   readonly state: HandsFreeState;
   readonly phase: ReturnType<typeof handsFreePhase>;
+  readonly startingRequest: boolean;
+  hasBlockingSession(): boolean;
   start(): void;
   stop(): void;
   confirm(): void;
@@ -645,6 +647,8 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
   }
   const store = storeRef.current;
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const startTicket = useRef<object | null>(null);
+  const [startingRequest, setStartingRequest] = useState(false);
 
   useLayoutEffect(() => {
     if (optionsRef.current.port !== options.port || !sameScope(scopeRef.current, scope)) {
@@ -670,10 +674,43 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
     });
   }, [port, store, scope, state.session.token]);
 
-  useLayoutEffect(() => () => store.dispose(), [store]);
+  useLayoutEffect(() => () => {
+    startTicket.current = null;
+    store.dispose();
+  }, [store]);
 
-  const start = useCallback(() => void store.start(), [store]);
-  const stop = useCallback(() => void store.stop(), [store]);
+  // Start may still be checking fresh host facts while the reducer is idle. Treat that
+  // intent as owned synchronously so a modal cannot close and let capture start unseen.
+  const start = useCallback(() => {
+    if (startTicket.current) return;
+    const ticket = {};
+    startTicket.current = ticket;
+    setStartingRequest(true);
+    const finish = () => {
+      if (startTicket.current !== ticket) return;
+      startTicket.current = null;
+      setStartingRequest(false);
+    };
+    void store.start().then(finish, (error: unknown) => {
+      if (startTicket.current !== ticket) return;
+      finish();
+      optionsRef.current.onNotice?.(error);
+    });
+  }, [store]);
+  const stop = useCallback(() => {
+    // Existing Stop invalidates the store epoch and aborts pending fact reads before returning.
+    store.stop();
+    if (startTicket.current) {
+      startTicket.current = null;
+      setStartingRequest(false);
+    }
+  }, [store]);
+  const hasBlockingSession = useCallback(() => {
+    const latest = store.get();
+    const latestPhase = handsFreePhase(latest);
+    return startTicket.current !== null || latest.session.active || latestPhase === "stopping" ||
+      latestPhase === "stop-unconfirmed" || latest.send.status === "sending";
+  }, [store]);
   const confirm = useCallback(() => void store.confirm(), [store]);
   const correct = useCallback((text: string) => void store.correct(text), [store]);
   const discard = useCallback(() => void store.discard(), [store]);
@@ -683,6 +720,8 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
   return {
     state,
     phase: handsFreePhase(state),
+    startingRequest,
+    hasBlockingSession,
     start,
     stop,
     confirm,
