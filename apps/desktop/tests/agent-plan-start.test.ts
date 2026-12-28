@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { simulateReadableStream } from "ai";
@@ -97,11 +97,11 @@ function stats() {
   return { name: "chapter_stats", input: { chapterId } };
 }
 
-function runtimeFor(model: MockLanguageModelV4) {
+function runtimeFor(model: MockLanguageModelV4, selected: () => Library = () => library) {
   const events: AgentEvent[] = [];
   let factoryCalls = 0;
   const runtime = new AgentRuntime(
-    { library, requireLibrary: () => library } as unknown as Studio,
+    { get library() { return selected(); }, requireLibrary: selected } as unknown as Studio,
     {
       credential: async () => {
         providerReads++;
@@ -253,6 +253,45 @@ describe("start acknowledgement and step progress", () => {
 
     const thread = await library.threads.read(bookId, threadId);
     expect(thread?.checkpointTurns).toEqual([]);
+  });
+
+  test("setup compensation fails only the plan in the captured library", async () => {
+    const threadId = await seedPlan([PLAN_PURPOSE]);
+    const otherRoot = await mkdtemp(join(tmpdir(), "studio-plan-setup-other-"));
+    let selected = library;
+    let other: Library | undefined;
+    let before: Buffer<ArrayBuffer> | undefined;
+    const store = library.threads;
+    const append = store.appendMessage;
+    const model = modelFor([]);
+    const { runtime, events } = runtimeFor(model, () => selected);
+    store.appendMessage = async () => {
+      // Start already committed running in A. Clone that exact plan revision to B
+      // and switch the selected root at the failing setup write, before compensation.
+      await Library.open(otherRoot);
+      await cp(join(root, "books", bookId), join(otherRoot, "books", bookId), { recursive: true });
+      other = await Library.open(otherRoot);
+      before = await readFile(join(otherRoot, "books", bookId, "threads", threadId + ".json"));
+      selected = other;
+      throw new ThreadStoreError("io", "Synthetic setup failure.");
+    };
+    try {
+      await expect(runtime.start({
+        bookId, threadId, mode: "edit", prompt: "Start the reviewed plan.",
+        plan: { id: PLAN_ID, revision: 1, action: "start" }
+      })).rejects.toThrow("Its plan was marked failed");
+      expect(other).toBeDefined();
+      expect(before).toBeDefined();
+      expect((await planOf(threadId))?.status).toBe("failed");
+      expect((await other!.threads.read(bookId, threadId))?.plans.find((plan) => plan.id === PLAN_ID)?.status).toBe("running");
+      expect(await readFile(join(otherRoot, "books", bookId, "threads", threadId + ".json"))).toEqual(before!);
+      expect(model.doStreamCalls).toHaveLength(0);
+      expect(events).toEqual([]);
+    } finally {
+      store.appendMessage = append;
+      selected = library;
+      await rm(otherRoot, { recursive: true, force: true });
+    }
   });
 
   test("a successful step closes only when the next boundary follows observed work", async () => {
