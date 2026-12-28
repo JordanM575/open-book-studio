@@ -1,14 +1,14 @@
 import {
   MATTER_STYLE,
-  matterPlan,
-  readMatter,
   sectionName,
   type MatterPlan,
   type MatterSection
 } from "@ai-book-studio/core/matter";
 import type { BookDetail, Chapter, ManuscriptSettings } from "@ai-book-studio/core/schema";
 import type { DocxImage } from "./export";
-import { LibraryError } from "./library/errors";
+import { exportPlan } from "@ai-book-studio/core/manuscript-export";
+
+export { exportPlan } from "@ai-book-studio/core/manuscript-export";
 
 /*
  * The manuscript as HTML, for the PDF export and for the EPUB's chapter files.
@@ -68,21 +68,6 @@ export function chapterHeading(chapter: Chapter): string {
 
 export function bookTitle(detail: BookDetail): string {
   return detail.book.title.trim() || "Untitled book";
-}
-
-/**
- * What goes around the chapters in every export (spec 035, D-169). Matter the studio cannot read
- * stops the export rather than being left out of it.
- */
-export function exportPlan(detail: BookDetail): MatterPlan {
-  const { matter, issue } = readMatter(detail.book);
-  if (issue) {
-    throw new LibraryError(
-      "format",
-      `The front and back matter in book.json could not be read, so nothing was exported. Correct the file, then export again. (${issue})`
-    );
-  }
-  return matterPlan(detail.book, matter);
 }
 
 /** The title page's lines under the title: the subtitle (or, without matter, the description) and the author. */
