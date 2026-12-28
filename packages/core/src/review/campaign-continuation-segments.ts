@@ -74,8 +74,7 @@ export function preflightContinuationPacking(plan: CampaignPlan, checkpoint: unk
     let sequence = 0;
     let currentBytes = 0;
     let currentTokens = 0;
-    return (token: ContinuationToken, ordinal: number): void => {
-      const tokenBytes = visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
+    return (_token: ContinuationToken, ordinal: number, tokenBytes: number): void => {
       if (currentTokens && currentBytes + 1 + tokenBytes > CONTINUATION_SEGMENT_LIMITS.documentBytes) {
         currentBytes = 0;
         currentTokens = 0;

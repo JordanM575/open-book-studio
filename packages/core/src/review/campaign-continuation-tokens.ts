@@ -69,7 +69,7 @@ export interface TokenizedContinuation {
 }
 
 function preflight(root: unknown, stream: "plan" | "checkpoint", tokenLimit: number,
-  onToken?: (token: ContinuationToken, ordinal: number) => void) {
+  onToken?: (token: ContinuationToken, ordinal: number, canonicalBytes: number) => void) {
   requireToken(Number.isSafeInteger(tokenLimit) && tokenLimit >= 0 && tokenLimit <= CONTINUATION_TOKEN_LIMITS.tokens, "corrupt");
   // Check the virtual value, every token, and every hole occurrence before allocating the complete
   // bytes for Web Crypto. In particular, an oversized scalar/key cannot hide in a smaller plan.
@@ -78,8 +78,8 @@ function preflight(root: unknown, stream: "plan" | "checkpoint", tokenLimit: num
   let preflightHoleBytes = 0;
   const check = (token: ContinuationToken): void => {
     requireToken(preflightTokens < tokenLimit, "too-large");
-    visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
-    onToken?.(token, preflightTokens);
+    const canonicalBytes = visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
+    onToken?.(token, preflightTokens, canonicalBytes);
     preflightTokens++;
   };
   const preflight = (value: unknown, path: (string | number)[], depth: number): void => {
@@ -118,7 +118,7 @@ function preflight(root: unknown, stream: "plan" | "checkpoint", tokenLimit: num
 
 /** Count the actual plan tokens before making a checkpoint snapshot. This is not an encoding. */
 export function preflightCampaignPlanTokenCount(plan: CampaignPlan,
-  onToken?: (token: ContinuationToken, ordinal: number) => void): number {
+  onToken?: (token: ContinuationToken, ordinal: number, canonicalBytes: number) => void): number {
   requireCampaignPlan(plan);
   const { digest: _digest, ...content } = plan;
   return preflight(content, "plan", CONTINUATION_TOKEN_LIMITS.tokens, onToken).tokens;
@@ -126,7 +126,7 @@ export function preflightCampaignPlanTokenCount(plan: CampaignPlan,
 
 /** Count a checkpoint against the aggregate budget already consumed by the plan. */
 export function preflightCheckpointTokenCount(value: unknown, planTokens: number,
-  onToken?: (token: ContinuationToken, ordinal: number) => void): number {
+  onToken?: (token: ContinuationToken, ordinal: number, canonicalBytes: number) => void): number {
   requireToken(Number.isSafeInteger(planTokens) && planTokens >= 0 && planTokens <= CONTINUATION_TOKEN_LIMITS.tokens, "corrupt");
   return preflight(value, "checkpoint", CONTINUATION_TOKEN_LIMITS.tokens - planTokens, onToken).tokens;
 }
