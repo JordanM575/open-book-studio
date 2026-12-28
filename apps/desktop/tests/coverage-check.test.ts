@@ -267,6 +267,61 @@ describe("coverage failure diagnostics", () => {
 
   const failed = (title: string) => `(fail) rectangle > ${title} [0.51ms]`;
 
+  function groupedOutput(primary: string[], recap: string[], count: number, path = file): string {
+    const records = [`::group::${path}:`, ...primary, "::endgroup::", "", ...recap, ""];
+    return failedOutput([], count).replace(`${file}:\n`, records.join("\n") + "\n");
+  }
+
+  test("identifies primary GitHub Actions grouped failures only after exact final recap reconciliation", () => {
+    const first = failed(name);
+    const second = failed(cases[1]!);
+    for (const [records, summary, count] of [
+      [[first], ["1 test failed:", first], 1],
+      [[first, second], ["2 tests failed:", first, second], 2],
+      [[first, second], ["2 tests failed:", second, first], 2],
+      [[first], [], 1]
+    ] as const) {
+      const stderr = groupedOutput([...records], [...summary], count);
+      const titles = count === 1 ? [name] : [name, cases[1]!];
+      expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [...generic.messages, ...titles.map((title): ["error", string] =>
+          ["error", `[coverage] failed test in ${file} · ${title}`])]
+      });
+    }
+  });
+
+  test("unverified grouped recaps or ambiguous records never expose a candidate identity", () => {
+    const record = failed(name);
+    const other = failed("synthetic arbitrary child text");
+    const valid = groupedOutput([record], ["1 test failed:", record], 1);
+    for (const stderr of [
+      groupedOutput([record], ["2 tests failed:", record], 1),
+      groupedOutput([record], ["1 test failed:", other], 1),
+      groupedOutput([record], ["1 test failed:", record.replace("0.51ms", "0.52ms")], 1),
+      groupedOutput([record], ["1 test failed:"], 1),
+      groupedOutput([record], ["1 test failed:", record, record], 1),
+      groupedOutput([record], [record], 1),
+      groupedOutput([record, record], ["2 tests failed:", record, record], 2),
+      groupedOutput([record, record], [], 2),
+      groupedOutput([record, record.replace("0.51ms", "0.52ms")], [], 2),
+      groupedOutput([record, record.replace("0.51ms", "0.52ms")], ["2 tests failed:", record, record.replace("0.51ms", "0.52ms")], 2),
+      groupedOutput([record, other], ["1 test failed:", record], 1),
+      valid.replace("::endgroup::", ""),
+      valid.replace("::endgroup::", "::endgroup::synthetic"),
+      valid.replace("::endgroup::", `::group::${file}:\n::endgroup::`),
+      valid.replace("1 test failed:", `1 test failed:\n::group::${file}:`),
+      groupedOutput([record], ["1 test failed:", record], 1, "../" + file)
+    ]) {
+      expect(check.judge({ status: 1, stderr }, root)).toEqual(generic);
+      expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [...generic.messages, ["error", "[coverage] failure diagnostic: grouped-results-unverified"],
+          ["error", `[coverage] child: status=1 signal=none error=none stdoutBytes=0 stderrBytes=${Buffer.byteLength(stderr, "utf8")}`]]
+      });
+    }
+  });
+
   test("prints the declared test identity with its relative path and no assertion details", () => {
     const stderr = failedOutput([
       "synthetic console text",
