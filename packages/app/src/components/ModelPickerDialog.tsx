@@ -20,6 +20,8 @@ export interface TurnHandoff {
 
 interface Props {
   open: boolean;
+  agentFocusEpoch?: number | undefined;
+  onCloseAutoFocus?: ((event: Event) => void) | undefined;
   book: BookMeta;
   onClose: () => void;
   /** Save the book default. Omit when choosing a one-off model. */
@@ -44,12 +46,12 @@ export function ModelPickerDialog(props: Props) {
   const { open, book, onPick, handoff } = props;
   // The workspace preview keeps settled catalogues across picker visits.
   const cataloguesRef = useRef<CataloguesByProvider>(new Map());
-  const visitKey = JSON.stringify([open, book.id, Boolean(onPick), handoff?.provider, handoff?.modelId, handoff?.connectionId]);
+  const visitKey = JSON.stringify([open, book.id, Boolean(onPick), handoff?.provider, handoff?.modelId, handoff?.connectionId, props.agentFocusEpoch]);
   return <ModelPickerVisit key={visitKey} {...props} cataloguesRef={cataloguesRef} />;
 }
 
 function ModelPickerVisit({
-  open, book, onClose, onSaved, onPick, initial, handoff, onCataloguesLoaded, onOpenSettings, onConflictCopy, cataloguesRef
+  open, agentFocusEpoch, onCloseAutoFocus, book, onClose, onSaved, onPick, initial, handoff, onCataloguesLoaded, onOpenSettings, onConflictCopy, cataloguesRef
 }: Props & { cataloguesRef: RefObject<CataloguesByProvider> }) {
   const turnMode = Boolean(onPick);
   const initialConnectionId = initial?.connectionId ?? book.defaultConnectionId;
@@ -381,6 +383,8 @@ function ModelPickerVisit({
     <Dialog open={open} onOpenChange={(next) => !next && closeVisit()}>
       <DialogContent
         title={turnMode ? "Model for this turn" : "Model for this book"}
+        data-agent-dialog-epoch={agentFocusEpoch}
+        onCloseAutoFocus={onCloseAutoFocus}
         description={`${
           turnMode
             ? "Use this model for the next message only. The book default stays the same."

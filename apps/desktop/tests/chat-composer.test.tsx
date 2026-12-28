@@ -60,6 +60,7 @@ function renderComposer(
     readThread?: (bookId: string, threadId: string) => Promise<Result<AgentThreadRead>>;
     platform?: "darwin" | "web";
     onCommit?: React.ProfilerOnRenderCallback;
+    onChooseTurnModel?: (origin: import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin) => void;
   }
 ): ComposerMocks & {
   onChooseModel: ReturnType<typeof mock>;
@@ -140,7 +141,7 @@ function renderComposer(
     onChanged,
     onReconnect: () => {},
     onChooseModel,
-    onChooseTurnModel: () => {},
+    onChooseTurnModel: fixture?.onChooseTurnModel ?? (() => {}),
     ...(onPreviewModels ? { onPreviewModels } : {}),
     turnModel,
     onTurnModelUsed,
@@ -183,6 +184,132 @@ async function closeTurnOptions(view: ReturnType<typeof testing.within>): Promis
 }
 
 describe("chat composer", () => {
+  test("turn-model focus ownership cannot survive a chapter A to B to A visit or a reopened options window", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const origins: Origin[] = [];
+    const onChooseTurnModel = mock((origin: Origin) => { origins.push(origin); });
+    const { visit, start } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [] }), onChooseTurnModel
+    });
+    const { view, input } = composer();
+    const launcher = view.getByTestId("agent-turn-options");
+    const handoff = async () => {
+      const options = await openTurnOptions(view);
+      testing.fireEvent.click(options.getByTestId("agent-turn-model"));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+      await testing.waitFor(() => expect(origins.length).toBeGreaterThan(0));
+      const receipt = origins.at(-1);
+      if (!receipt) throw new Error("Missing current Agent origin");
+      expect(receipt.isCurrent()).toBe(true);
+      expect(document.activeElement === launcher).toBe(true);
+      return receipt;
+    };
+    const first = await handoff();
+    visit(BOOK, "ch_cmp000002");
+    visit(BOOK, CHAPTER);
+    expect(first.isCurrent()).toBe(false);
+    input.focus();
+    expect(first.restore(null)).toBe(false);
+    expect(document.activeElement === input).toBe(true);
+
+    const options = await openTurnOptions(view);
+    testing.fireEvent.click(options.getByTestId("agent-turn-model"));
+    await testing.waitFor(() => expect(origins).toHaveLength(2));
+    const second = origins[1];
+    if (!second) throw new Error("Missing second Agent origin");
+    expect(second.isCurrent()).toBe(true);
+    await openTurnOptions(view);
+    expect(second.isCurrent()).toBe(false);
+    expect(second.restore(null)).toBe(false);
+    await closeTurnOptions(view);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  test("an exact initial saved-thread read can bind the still-open options window without reviving an earlier handoff", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const thread = emptyThread();
+    let finishRead!: (value: Result<AgentThreadRead>) => void;
+    const heldRead = new Promise<Result<AgentThreadRead>>((resolve) => { finishRead = resolve; });
+    const onChooseTurnModel = mock((_origin: Origin) => {});
+    const { readThread, start } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [{
+        id: thread.id, title: thread.title, createdAt: AT, updatedAt: AT, messageCount: 0, preview: ""
+      }] }),
+      readThread: () => heldRead, onChooseTurnModel
+    });
+    const { view } = composer();
+    await testing.waitFor(() => expect(readThread).toHaveBeenCalledTimes(1));
+    const options = await openTurnOptions(view);
+    await testing.act(async () => { finishRead({ ok: true, data: { thread, planRuntime: null } }); });
+    expect(view.getByRole("dialog", { name: "Turn options" })).toBeDefined();
+    await testing.act(async () => { testing.fireEvent.click(options.getByTestId("agent-turn-model")); });
+    await testing.waitFor(() => expect(onChooseTurnModel).toHaveBeenCalledTimes(1));
+    const origin = onChooseTurnModel.mock.calls[0]?.[0];
+    expect(origin?.isCurrent()).toBe(true);
+    expect(document.activeElement).toBe(view.getByTestId("agent-turn-options"));
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  test("an initial saved-thread read never revives a queued handoff after its options close", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const thread = emptyThread();
+    let finishRead!: (value: Result<AgentThreadRead>) => void;
+    const heldRead = new Promise<Result<AgentThreadRead>>((resolve) => { finishRead = resolve; });
+    const onChooseTurnModel = mock((_origin: Origin) => {});
+    const { readThread, start } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [{
+        id: thread.id, title: thread.title, createdAt: AT, updatedAt: AT, messageCount: 0, preview: ""
+      }] }),
+      readThread: () => heldRead, onChooseTurnModel
+    });
+    const { view } = composer();
+    await testing.waitFor(() => expect(readThread).toHaveBeenCalledTimes(1));
+    const options = await openTurnOptions(view);
+    await testing.act(async () => {
+      testing.fireEvent.click(options.getByTestId("agent-turn-model"));
+      finishRead({ ok: true, data: { thread, planRuntime: null } });
+    });
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+    // Open a fresh options owner; the retired close callback cannot act on this window.
+    const fresh = await openTurnOptions(view);
+    expect(onChooseTurnModel).not.toHaveBeenCalled();
+    await testing.act(async () => { testing.fireEvent.click(fresh.getByTestId("agent-turn-model")); });
+    await testing.waitFor(() => expect(onChooseTurnModel).toHaveBeenCalledTimes(1));
+    expect(onChooseTurnModel.mock.calls[0]?.[0]?.isCurrent()).toBe(true);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  test("an initial saved-thread read cannot bind options opened after a chapter-only A to B to A visit", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const thread = emptyThread();
+    let finishRead!: (value: Result<AgentThreadRead>) => void;
+    const heldRead = new Promise<Result<AgentThreadRead>>((resolve) => { finishRead = resolve; });
+    const onChooseTurnModel = mock((_origin: Origin) => {});
+    const { readThread, start, visit } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [{
+        id: thread.id, title: thread.title, createdAt: AT, updatedAt: AT, messageCount: 0, preview: ""
+      }] }),
+      readThread: () => heldRead, onChooseTurnModel
+    });
+    const { view } = composer();
+    await testing.waitFor(() => expect(readThread).toHaveBeenCalledTimes(1));
+    visit(BOOK, "ch_cmp000002");
+    visit(BOOK, CHAPTER);
+    expect(readThread).toHaveBeenCalledTimes(1);
+    const stale = await openTurnOptions(view);
+    await testing.act(async () => { finishRead({ ok: true, data: { thread, planRuntime: null } }); });
+    await testing.act(async () => { testing.fireEvent.click(stale.getByTestId("agent-turn-model")); });
+    expect(onChooseTurnModel).not.toHaveBeenCalled();
+    expect(view.getByRole("dialog", { name: "Turn options" })).toBeDefined();
+    await testing.act(async () => { testing.fireEvent.click(stale.getByTestId("agent-options-done")); });
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+    const fresh = await openTurnOptions(view);
+    await testing.act(async () => { testing.fireEvent.click(fresh.getByTestId("agent-turn-model")); });
+    await testing.waitFor(() => expect(onChooseTurnModel).toHaveBeenCalledTimes(1));
+    expect(onChooseTurnModel.mock.calls[0]?.[0]?.isCurrent()).toBe(true);
+    expect(start).not.toHaveBeenCalled();
+  });
+
   test("Turn options contains the preview and settings, and preserves dirty composer state across handoff", async () => {
     let focusAtHandoff: string | null | undefined;
     const onPreviewModels = mock(() => { focusAtHandoff = document.activeElement?.getAttribute("data-testid"); });
