@@ -209,7 +209,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
         onCloseAutoFocus={onCloseAutoFocus}
         data-more-dialog-epoch={moreFocusEpoch}
         description={profile ? "Draft only until Save changes." : "Project notes and references. The writing agent can read them."}
-        className={`w-[calc(100vw-48px)] max-w-[680px] h-[75dvh] max-h-full [@media(max-width:360px)]:h-full [@media(max-width:360px)]:p-4 [@media(max-height:480px)]:h-full [@media(max-height:480px)]:p-4 [&_[data-slot=dialog-heading-row]>button]:grid [&_[data-slot=dialog-heading-row]>button]:min-h-11 [&_[data-slot=dialog-heading-row]>button]:min-w-11 [&_[data-slot=dialog-heading-row]>button]:shrink-0 [&_[data-slot=dialog-heading-row]>button]:place-items-center${profile ? " [@media(min-width:800px)_and_(min-height:600px)]:h-auto [@media(min-width:800px)_and_(min-height:600px)]:max-h-[75dvh]" : ""}`}
+        className={`w-[calc(100vw-48px)] max-w-[680px] h-[75dvh] max-h-full [@media(max-width:360px)]:h-full [@media(max-width:360px)]:p-4 [@media(max-height:480px)]:h-full [@media(max-height:480px)]:p-4 [&_[data-slot=dialog-heading-row]>button]:grid [&_[data-slot=dialog-heading-row]>button]:min-h-11 [&_[data-slot=dialog-heading-row]>button]:min-w-11 [&_[data-slot=dialog-heading-row]>button]:shrink-0 [&_[data-slot=dialog-heading-row]>button]:place-items-center${profile ? " [@media(min-width:600px)_and_(min-height:600px)]:h-auto [@media(min-width:600px)_and_(min-height:600px)]:max-h-[75dvh]" : ""}`}
         footer={profile ? (
           <DialogFooter className="mt-0 flex-wrap [&_button]:h-auto [&_button]:min-h-11 [&_button]:min-w-0 [&_button]:whitespace-normal [&_button]:py-2 [@media(max-width:360px)]:grid [@media(max-width:360px)]:grid-cols-2">
             {discardProfile ? <>
@@ -258,7 +258,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
             }} />
         ) : (
         <div className="min-w-0 space-y-3">
-          <fieldset ref={notebookNavigation} data-notebook-section={notebookSection} className="sticky top-0 z-10 grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,4rem),1fr))] gap-1 border-0 bg-background p-0 pb-1">
+          <fieldset ref={notebookNavigation} data-notebook-section={notebookSection} className="sticky top-0 z-10 grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,4rem),1fr))] gap-1 border-0 bg-card p-0 pb-1">
             <legend className="sr-only">Notebook sections</legend>
             {NOTEBOOK_SECTIONS.map(({ id, label }) => (
               <Button key={id} variant={notebookSection === id ? "secondary" : "ghost"}
