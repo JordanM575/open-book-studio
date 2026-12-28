@@ -47,6 +47,17 @@ const severities = [
   { severity: "danger", icon: "Danger", role: "alert" }
 ] as const;
 
+function WorkspaceNoticeFixture({ message }: { message: string }) {
+  const [notice, setNotice] = React.useState<string | null>(message);
+  return <NoticePresentationProvider message={notice} onDismiss={() => setNotice(null)}>
+    <main data-testid="workspace-fixture">
+      <textarea aria-label="Manuscript" defaultValue="Keep these words." />
+      <NoticeOutsideDialog placement="workspace" />
+      <nav aria-label="Workspace actions"><button type="button">More</button></nav>
+    </main>
+  </NoticePresentationProvider>;
+}
+
 describe("Notice", () => {
   test("positions the card itself and inherits the surrounding pointer policy", () => {
     const view = renderNotice({ message: "Choose a model first.", onDismiss: () => {} });
@@ -72,18 +83,8 @@ describe("Notice", () => {
       } as unknown as MediaQueryList;
     }) as typeof window.matchMedia;
     const message = "Markdown export is available in the desktop app. Export the library archive instead.";
-    function WorkspaceFixture() {
-      const [notice, setNotice] = React.useState<string | null>(message);
-      return <NoticePresentationProvider message={notice} onDismiss={() => setNotice(null)}>
-        <main data-testid="workspace-fixture">
-          <textarea aria-label="Manuscript" defaultValue="Keep these words." />
-          <NoticeOutsideDialog placement="workspace" />
-          <nav aria-label="Workspace actions"><button type="button">More</button></nav>
-        </main>
-      </NoticePresentationProvider>;
-    }
     try {
-      const view = testing.render(<WorkspaceFixture />);
+      const view = testing.render(<WorkspaceNoticeFixture message={message} />);
       const card = view.getByRole("alert");
       const manuscript = view.getByRole("textbox", { name: "Manuscript" }) as HTMLTextAreaElement;
       const more = view.getByRole("button", { name: "More" });
