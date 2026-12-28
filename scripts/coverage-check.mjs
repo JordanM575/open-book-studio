@@ -177,7 +177,16 @@ function failedTests(stderr, root) {
     candidates.push({ file, name: label.split(" > ").at(-1) });
   }
   // An assertion or console write can look exactly like a result on stderr.
-  if (count !== Number(footer[1])) return { identities: [], reason: "result-count-mismatch" };
+  if (count !== Number(footer[1])) {
+    // A count mismatch does not establish any failed test identity. Retain only bounded
+    // numeric process diagnostics, never a child line, label, path or exception.
+    const bounded = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 1_000_000
+      ? String(value) : "other";
+    const errors = [...footer[0].matchAll(/^[ ]*(\d+) errors?\r?$/gm)];
+    const footerErrors = errors.length === 0 ? "none" : errors.length === 1 ? bounded(Number(errors[0][1])) : "other";
+    const counts = `[coverage] result counts: footerFail=${bounded(Number(footer[1]))} stderrFail=${bounded(count)} footerErrors=${footerErrors}`;
+    return { identities: [], reason: "result-count-mismatch", counts };
+  }
   if (candidates.length === 0) return { identities: [], reason: "safe-candidates-unavailable" };
 
   const sources = new Map();
@@ -244,16 +253,19 @@ export function judge(run, root, { raise = false, floor = FLOOR, diagnostics = f
     const messages = [["error", message]];
     let reason = run.error ? "child-capture-error" : run.signal ? "child-signal" :
       run.status !== 1 ? "child-exit" : "stderr-unavailable";
+    let counts;
     if (run.status === 1 && !run.error && !run.signal && run.stderr) {
       const failure = failedTests(run.stderr, root);
       for (const identity of failure.identities) messages.push(["error", identity]);
       reason = failure.reason;
+      counts = failure.counts;
     }
     // A fixed reason is useful when a trustworthy committed identity cannot be recovered.
     // Never print raw child output, error messages, unverified test names or paths.
     if (diagnostics && reason) {
       messages.push(["error", `[coverage] failure diagnostic: ${reason}`]);
       messages.push(["error", childExecutionMetadata(run)]);
+      if (counts) messages.push(["error", counts]);
     }
     return { code: 1, messages };
   }
