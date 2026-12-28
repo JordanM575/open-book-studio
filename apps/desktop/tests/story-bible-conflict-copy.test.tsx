@@ -120,6 +120,7 @@ describe("a Story Bible save that overlaps another writer", () => {
     expect(notebook.getAttribute("title")).toBe("Notebook");
     testing.fireEvent.click(notebook);
     expect(view.getByRole("dialog", { name: "Notebook" })).toBeTruthy();
+    testing.fireEvent.click(view.getByRole("button", { name: "Structure" }));
     testing.fireEvent.change(await testing.waitFor(() => view.getByDisplayValue("Two sisters.")), {
       target: { value: "Two sisters and a letter." }
     });
