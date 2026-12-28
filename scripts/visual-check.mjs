@@ -677,6 +677,15 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       await openStoryBible(page);
     }
     if (captureOnly) {
+      const readSavedBook = () => page.evaluate(async (bookId) => {
+        const opened = await window.studio.books.open(bookId);
+        if (!opened.ok) throw new Error("could not read the synthetic book");
+        return JSON.stringify({
+          book: opened.data.book,
+          chapters: opened.data.chapters.map(({ id, version, hash }) => ({ id, version, hash }))
+        });
+      }, created.bookId);
+      const beforeBible = await readSavedBook();
       const bibleWindow = await openCaptureWindow(page, "Story Bible", "more-story-bible", null, "open-story-bible");
       const bible = bibleWindow.dialog;
       await bible.getByLabel("What it is about", { exact: true }).fill("A fictional river crossing and a missing letter.");
@@ -685,12 +694,43 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       await bible.getByLabel("Title", { exact: true }).scrollIntoViewIfNeeded();
       await shot("story-bible");
       await bible.getByRole("button", { name: "Add character", exact: true }).click();
-      await bible.getByPlaceholder("Name", { exact: true }).fill("Ada Vale");
-      await bible.getByPlaceholder("Role", { exact: true }).fill("Pilot");
-      await bible.getByPlaceholder("Who they are, what they want, what they hide").fill("Wants to finish the crossing and find the letter.");
-      await bible.getByPlaceholder("Name", { exact: true }).scrollIntoViewIfNeeded();
+      // The same modal changes title and content; the Notebook locator no longer names it.
+      const profile = page.getByRole("dialog", { name: "Character profile", exact: true });
+      await profile.waitFor({ state: "visible" });
+      await assertCaptureWindowFocus(page, "Character profile");
+      if (await page.locator('[role="dialog"]:visible').count() !== 1) throw new Error("character profile stacked an extra dialog");
+      const name = profile.getByPlaceholder("Name", { exact: true });
+      const role = profile.getByPlaceholder("Role", { exact: true });
+      const description = profile.getByPlaceholder("Who they are, what they want, what they hide");
+      await name.fill("Ada Vale");
+      await role.fill("Pilot");
+      await description.fill("Wants to finish the crossing and find the letter.");
+      await profile.getByRole("button", { name: "Motivation & notes", exact: true }).click();
+      await profile.getByRole("textbox", { name: "Motivations of character 1", exact: true }).fill("Find the missing letter.");
+      await profile.getByRole("textbox", { name: "Notes of character 1", exact: true }).fill("Keeps a worn map.");
+      await profile.getByRole("button", { name: "Identity", exact: true }).click();
+      if (await name.inputValue() !== "Ada Vale" || await role.inputValue() !== "Pilot" ||
+          await description.inputValue() !== "Wants to finish the crossing and find the letter.") throw new Error("character draft identity was lost");
+      await name.scrollIntoViewIfNeeded();
       await shot("story-bible-characters");
+      await profile.getByRole("button", { name: "Done editing", exact: true }).click();
+      await profile.waitFor({ state: "hidden" });
+      await bible.waitFor({ state: "visible" });
+      const roster = bible.getByRole("button", { name: "Edit character Ada Vale", exact: true });
+      await roster.waitFor({ state: "visible" });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Edit character Ada Vale", null, { timeout: 10_000 });
+      if (await readSavedBook() !== beforeBible) throw new Error("Done editing persisted an unconfirmed Notebook draft");
+      // Reopen the same draft to verify the other section survived, then exit without Save.
+      await roster.click();
+      await profile.waitFor({ state: "visible" });
+      await profile.getByRole("button", { name: "Motivation & notes", exact: true }).click();
+      if (await profile.getByRole("textbox", { name: "Motivations of character 1", exact: true }).inputValue() !== "Find the missing letter." ||
+          await profile.getByRole("textbox", { name: "Notes of character 1", exact: true }).inputValue() !== "Keeps a worn map.") throw new Error("character draft motivation or notes were lost");
+      await profile.getByRole("button", { name: "Done editing", exact: true }).click();
+      await profile.waitFor({ state: "hidden" });
+      await bible.waitFor({ state: "visible" });
       await closeCaptureWindow(page, bible, bibleWindow.launcher, "Cancel");
+      if (await readSavedBook() !== beforeBible) throw new Error("Cancelled Notebook draft changed the saved book");
     } else {
       await shot("story-bible");
       await closeDialog(page);
