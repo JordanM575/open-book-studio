@@ -4,8 +4,10 @@ import { ToolLoopAgent } from "ai";
 import type { StoredCredential } from "@ai-book-studio/core/providers/types";
 import { modelFor } from "../src/main/agent/transport";
 import {
-  createLocalLiveEnvelopeCheck, evaluateLocalLiveEvidence, LOCAL_LIVE_EXPECTED_SYSTEM, LOCAL_LIVE_FIXTURE
+  createLocalLiveEnvelopeCheck, evaluateLocalLiveEvidence, LOCAL_LIVE_EXPECTED_SYSTEM, LOCAL_LIVE_FIXTURE,
+  type LocalLiveExpected
 } from "./support/local-live-agent-shape";
+import { normalizeLocalSdkEnvelopeShape } from "./support/local-live-sdk-normalization";
 
 /**
  * Offline characterization of the exact pinned OpenRouter SDK wire, not a live trial or provider
@@ -29,10 +31,10 @@ const PROVIDER = {
   max_price: { prompt: 0, completion: 0, request: 0 }
 };
 
-function shapeCandidate() {
-  const keyScope = { workspaceScope: SCOPE.workspaceScope, keyScope: SCOPE.keyScope };
+function shapeCandidate(scope: LocalLiveExpected = SCOPE) {
+  const keyScope = { workspaceScope: scope.workspaceScope, keyScope: scope.keyScope };
   const candidate = evaluateLocalLiveEvidence({
-    ...SCOPE, observedAt: NOW,
+    ...scope, observedAt: NOW,
     systemPromptSha256: createHash("sha256").update(LOCAL_LIVE_EXPECTED_SYSTEM).digest("hex"),
     key: { ...keyScope, authenticated: true, limitUsd: 0, remainingUsd: 0, includeByokInLimit: true },
     byok: { ...keyScope, configured: 0, absentAtDispatch: true },
@@ -41,7 +43,7 @@ function shapeCandidate() {
       prices: { prompt: 0, completion: 0, request: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
       allChargeUpperBoundUsd: 0, requestTimeBound: true, providerEnforcedNoFallback: true
     }
-  }, SCOPE, NOW);
+  }, scope, NOW);
   if (!candidate.shapeMatched || candidate.dispatchAllowed) throw new Error("Synthetic shape was not matched");
   return candidate.candidate;
 }
@@ -135,5 +137,128 @@ describe("offline actual modelFor OpenRouter wire characterization", () => {
     expect(gate({ ...request, wire: { ...actual, redirect: "error" } }, NOW)).toEqual({
       shapeMatched: false, dispatchAllowed: false, reason: "malformed"
     });
+  });
+
+  test("actual SDK normalization consumes a local transport attempt before parsing and constructs only an offline redirect-error request", async () => {
+    // This is still synthetic and test-owned. The production AgentRuntime, legacy floating
+    // Edit owner, provider admission and real screenshot publication are not exercised.
+    for (const invalidLimit of [false, true]) {
+      const selectedScope: LocalLiveExpected = {
+        ...SCOPE, trialId: invalidLimit ? "synthetic-sdk-integration-refusal" : "synthetic-sdk-integration-shape"
+      };
+      const candidate = shapeCandidate(selectedScope);
+      const originalFetch = globalThis.fetch;
+      let attempts = 0;
+      let fallbackAttempts = 0;
+      let syntheticResponses = 0;
+      let refusalObserved = false;
+      let replayRefused = false;
+      const captured: { retry?: Request; originalBody?: string; normalizedBody?: string } = {};
+      const sha256 = (value: string) => createHash("sha256").update(value, "utf8").digest("hex");
+      const denyNetwork = (): never => {
+        fallbackAttempts += 1;
+        throw new Error("Network forbidden during offline normalization integration");
+      };
+      const denied: typeof fetch = Object.assign(async () => denyNetwork(), { preconnect: denyNetwork });
+      const fake: typeof fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+        // This local effect boundary is stricter than the shape predicate: even a malformed
+        // first observation consumes the sole transport attempt. Never retry/forward it.
+        attempts += 1;
+        if (attempts !== 1) {
+          replayRefused = true;
+          throw new Error("Synthetic transport attempt already consumed");
+        }
+        const observed = input instanceof Request
+          ? new Request(input, init)
+          : new Request(typeof input === "string" ? input : input.href, init);
+        const bodyText = await observed.text();
+        captured.originalBody = bodyText;
+        expect(observed.headers.get("authorization")).toBe(`Bearer ${DUMMY}`);
+        expect(observed.redirect).toBe("follow");
+        expect(observed.method).toBe("POST");
+        expect(observed.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+        // A later corrected request would still be refused by this same local effect latch.
+        const retryBody = invalidLimit
+          ? bodyText.replace(`"max_tokens":${LOCAL_LIVE_FIXTURE.maxTokens + 1}`, `"max_tokens":${LOCAL_LIVE_FIXTURE.maxTokens}`)
+          : bodyText;
+        if (invalidLimit) expect(retryBody).not.toBe(bodyText);
+        captured.retry = new Request(observed.url, {
+          method: "POST", redirect: "follow", headers: observed.headers, body: retryBody
+        });
+        const normalized = normalizeLocalSdkEnvelopeShape(candidate, {
+          ...selectedScope, bookId: LOCAL_LIVE_FIXTURE.bookId, chapterId: LOCAL_LIVE_FIXTURE.chapterId,
+          connectionId: LOCAL_LIVE_FIXTURE.connectionId, mode: "discuss", background: false,
+          wire: { url: observed.url, method: observed.method, redirect: observed.redirect, bodyText }
+        }, NOW);
+        expect(normalized.dispatchAllowed).toBe(false);
+        if (!normalized.normalizationShapeMatched) {
+          expect(normalized.reason).toBe("sdk-shape");
+          refusalObserved = true;
+          throw new Error("Synthetic normalization shape refused");
+        }
+        // Construct a Request only. No original/global fetch, sockets, HTTP or provider call.
+        const checked = new Request(normalized.checkedEnvelope.url, {
+          method: normalized.checkedEnvelope.method, redirect: normalized.checkedEnvelope.redirect,
+          headers: observed.headers, body: normalized.checkedEnvelope.bodyText
+        });
+        expect(checked.redirect).toBe("error");
+        expect(checked.method).toBe("POST");
+        expect(checked.url).toBe(observed.url);
+        expect(checked.headers.get("authorization")).toBe(`Bearer ${DUMMY}`);
+        expect([...checked.headers.entries()]).toEqual([...observed.headers.entries()]);
+        const normalizedBody = await checked.text();
+        captured.normalizedBody = normalizedBody;
+        expect(normalized.originalBodySha256).toBe(sha256(bodyText));
+        expect(normalized.normalizedBodySha256).toBe(sha256(normalizedBody));
+        expect(normalizedBody).toBe(normalized.checkedEnvelope.bodyText);
+        const systemPart = JSON.stringify({ role: "system", content: [{ type: "text", text: LOCAL_LIVE_EXPECTED_SYSTEM }] });
+        const systemString = JSON.stringify({ role: "system", content: LOCAL_LIVE_EXPECTED_SYSTEM });
+        expect(bodyText.split(systemPart)).toHaveLength(2);
+        expect(normalizedBody).toBe(bodyText.replace(systemPart, () => systemString));
+        syntheticResponses += 1;
+        return fakeStream();
+      }, { preconnect: denyNetwork });
+      const credential: StoredCredential = {
+        id: LOCAL_LIVE_FIXTURE.connectionId, provider: "openrouter", label: "Synthetic normalization integration",
+        kind: "api-key", createdAt: "2026-11-03T00:00:00.000Z", secret: DUMMY
+      };
+      let answer = "";
+      let streamError = false;
+      globalThis.fetch = denied;
+      try {
+        const agent = new ToolLoopAgent({
+          id: "offline-synthetic-normalization", model: modelFor(credential, MODEL, fake),
+          instructions: LOCAL_LIVE_EXPECTED_SYSTEM, tools: {},
+          maxOutputTokens: LOCAL_LIVE_FIXTURE.maxTokens + (invalidLimit ? 1 : 0), maxRetries: 0,
+          stopWhen: ({ steps }) => steps.length >= 1,
+          providerOptions: { openrouter: { provider: PROVIDER } }
+        });
+        try {
+          const result = await agent.stream({
+            messages: [{ role: "user", content: LOCAL_LIVE_FIXTURE.prompt }],
+            abortSignal: AbortSignal.timeout(3000)
+          });
+          for await (const part of result.fullStream) {
+            if (part.type === "text-delta") answer += part.text;
+            if (part.type === "error") streamError = true;
+          }
+        } catch { streamError = true; }
+        expect(attempts).toBe(1);
+        expect(refusalObserved).toBe(invalidLimit);
+        expect(streamError).toBe(invalidLimit);
+        expect(syntheticResponses).toBe(invalidLimit ? 0 : 1);
+        expect(answer).toBe(invalidLimit ? "" : ANSWER);
+        expect(typeof captured.originalBody).toBe("string");
+        expect(typeof captured.normalizedBody).toBe(invalidLimit ? "undefined" : "string");
+        if (!captured.retry) throw new Error("Synthetic retry fixture missing");
+        await expect(fake(captured.retry)).rejects.toThrow("Synthetic transport attempt already consumed");
+        expect(attempts).toBe(2);
+        expect(replayRefused).toBe(true);
+        expect(syntheticResponses).toBe(invalidLimit ? 0 : 1);
+        expect(fallbackAttempts).toBe(0);
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    }
   });
 });
