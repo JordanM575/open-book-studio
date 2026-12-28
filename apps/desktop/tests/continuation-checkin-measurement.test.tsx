@@ -141,6 +141,15 @@ describe("accessibility of the mounted presenter (DOM level, happy-dom)", () => 
     const panel = view.container.querySelector('[data-testid="continuation-checkin-panel"]') as HTMLElement;
     expect(panel.className).toContain("glass");
     expect(panel.className).toContain("rounded-[var(--corner-lg)]");
+    const input = body().getByRole("textbox", { name: "Campaign identity" });
+    for (const token of ["min-h-11", "w-full", "rounded-[var(--corner-md)]", "bg-card", "px-3", "py-2",
+      "text-(length:--text-body-size)", "text-foreground", "shadow-[inset_0_0_0_1px_var(--input-border)]",
+      "focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"]) {
+      expect(input.classList.contains(token)).toBe(true);
+    }
+    expect(input.classList.contains("field")).toBe(false);
+    input.focus();
+    expect(document.activeElement === input).toBe(true);
     const status = body().getByTestId("continuation-checkin-status");
     expect(status.className).toContain("focus-visible:outline-[var(--ring)]");
     for (const element of view.container.querySelectorAll("[class]")) {

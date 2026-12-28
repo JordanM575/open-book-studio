@@ -2490,7 +2490,10 @@ export function WorkspaceView({
             ) : null}
           </span>
 
-          <div className="titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[1000px]:basis-full">
+          <div
+            data-testid="workspace-tool-strip"
+            className="titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[1000px]:basis-full min-[700px]:max-[1000px]:gap-0! min-[700px]:max-[1000px]:[&>button]:shrink-0 min-[700px]:max-[1000px]:[&>button]:min-h-[var(--touch-target)] min-[700px]:max-[1000px]:[&>button]:min-w-[var(--touch-target)]"
+          >
             <Button
               variant="ghost"
               size="icon"
@@ -2627,7 +2630,13 @@ export function WorkspaceView({
             <Button
               variant="secondary"
               size="sm"
+              className="min-[700px]:max-[1000px]:w-[88px] min-[700px]:max-[1000px]:gap-1 min-[700px]:max-[1000px]:px-2"
               onClick={() => openModelPicker("book")}
+              aria-label={
+                detail?.book.defaultModelId
+                  ? `${modelDisplayName(detail.book.defaultModelId)}. Choose the model for this book`
+                  : "Choose a model"
+              }
               title={
                 detail?.book.defaultModelId
                   ? `${modelDisplayName(detail.book.defaultModelId)}. Choose the model for this book`
@@ -2636,7 +2645,8 @@ export function WorkspaceView({
               data-testid="open-model-picker"
             >
               <Cpu size={15} />
-              <span className="max-w-[208px] truncate">{detail?.book.defaultModelId ? modelDisplayName(detail.book.defaultModelId) : "Choose a model"}</span>
+              <span className="max-w-[208px] truncate min-[700px]:max-[1000px]:sr-only">{detail?.book.defaultModelId ? modelDisplayName(detail.book.defaultModelId) : "Choose a model"}</span>
+              <span aria-hidden="true" className="hidden min-[700px]:max-[1000px]:inline">Model</span>
             </Button>
           </div>
         </div>
@@ -2708,7 +2718,7 @@ export function WorkspaceView({
         </p>
       ) : null}
 
-      <main className="relative flex min-h-0 flex-1 gap-3 px-3 pb-3 min-[700px]:gap-4 min-[700px]:px-4 min-[700px]:pb-4">
+      <main className="workspace-main relative flex min-h-0 flex-1 gap-3 px-3 pb-3 min-[700px]:gap-4 min-[700px]:px-4 min-[700px]:pb-4">
         <div className="hidden min-[700px]:flex">
           <ChapterRail
             chapters={detail?.chapters ?? []}
@@ -2917,7 +2927,7 @@ export function WorkspaceView({
       />
 
       <nav
-        className="glass mx-3 mb-3 flex items-center justify-around gap-2 rounded-[var(--corner-xl)] px-1.5 py-1.5 min-[700px]:hidden"
+        className="workspace-mobile-actions glass mx-3 mb-3 flex items-center justify-around gap-2 rounded-[var(--corner-xl)] px-1.5 py-1.5 min-[700px]:hidden"
         aria-label="Workspace actions"
       >
         <MobileTab icon={List} label="Chapters" testid="mobile-chapters" onClick={openRail} />

@@ -2139,7 +2139,7 @@ export function ChatPanel({
         </p>
         <span className="sr-only" data-testid="agent-turn-model-summary">{modelLabel}</span>
         <span className="sr-only" data-testid="agent-background-summary">Background: {background ? "On" : "Off"}</span>
-        <div className="px-3 py-2">
+        <div className="chat-sheet-composer-body px-3 py-2">
           {guidanceTooLong ? <p id="agent-turn-options-error" role="alert" className="mb-1 text-xs text-destructive-text">Open Turn options and shorten guidance to 2,000 characters before sending. Your text is kept.</p> : null}
           <p id="chat-keyboard-help" className="sr-only">Enter sends · Shift Enter adds a line</p>
           <PromptInput onSubmit={(event) => void send(event)} groupClassName="rounded-[var(--corner-lg)]">

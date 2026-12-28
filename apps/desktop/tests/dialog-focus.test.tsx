@@ -174,6 +174,51 @@ describe("dialog safe-area frame", () => {
     }
   });
 
+  test("keeps an autofocus field and all footer choices in distinct mounted modal slots", async () => {
+    const view = testing.within(document.body);
+    let saved = 0;
+    testing.render(React.createElement(ui.Dialog, { open: true },
+      React.createElement(ui.DialogContent, {
+        title: "Plan first",
+        description: "Prepare a proposal for review.",
+        footer: React.createElement(ui.DialogFooter, null,
+          React.createElement("button", { type: "button" }, "Cancel"),
+          React.createElement("button", { type: "button", onClick: () => { saved += 1; } }, "Done"))
+      },
+      React.createElement("textarea", { "aria-label": "Guidance", autoFocus: true, defaultValue: "Synthetic guidance" }),
+      React.createElement("button", { type: "button" }, "Add step"))));
+    const dialog = view.getByRole("dialog");
+    const body = dialog.querySelector(':scope > [data-slot="dialog-scroll-body"]');
+    const heading = dialog.querySelector(':scope > [data-slot="dialog-heading-row"]');
+    const footer = dialog.querySelector(':scope > [data-slot="dialog-footer-frame"]');
+    const guidance = view.getByRole("textbox", { name: "Guidance" });
+    expect(heading?.contains(view.getByRole("button", { name: "Close" }))).toBe(true);
+    expect(body?.contains(guidance)).toBe(true);
+    expect(body?.contains(view.getByRole("button", { name: "Add step" }))).toBe(true);
+    expect(body?.className).toContain("overflow-y-auto");
+    expect(footer?.contains(view.getByRole("button", { name: "Cancel" }))).toBe(true);
+    const done = view.getByRole("button", { name: "Done" });
+    expect(footer?.contains(done)).toBe(true);
+    expect(body?.contains(done)).toBe(false);
+    await testing.waitFor(() => expect(document.activeElement).toBe(guidance));
+    done.focus();
+    testing.fireEvent.click(done);
+    expect(saved).toBe(1);
+  });
+
+  test("scopes compact recovery to dialog slots while preserving a scrollable body and touch targets", () => {
+    const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    const compact = css.split("@media (max-height: 480px), (max-width: 360px) {")[1]?.split("@media (max-width: 360px) {")[0] ?? "";
+    for (const edge of ["top", "right", "bottom", "left"]) {
+      expect(compact).toContain(`${edge}: max(var(--space-2), env(safe-area-inset-${edge}, 0px));`);
+    }
+    expect(compact).toContain('> [data-slot="dialog-content"] {\n    padding: var(--space-3);\n    overflow-y: auto;');
+    expect(compact).toContain('> [data-slot="dialog-scroll-body"] {\n    margin-top: var(--space-2);\n    min-inline-size: 0;\n    min-block-size: min(4.5rem, 28dvh);');
+    expect(compact).toContain('> [data-slot="dialog-footer"] {\n    margin-top: 0;\n    flex-wrap: wrap;');
+    expect(compact).toContain('[data-slot="dialog-footer-frame"] button {\n    min-block-size: var(--touch-target);');
+    expect(compact).toContain('max-block-size: 3.25rem;');
+  });
+
   test("reserves at least the standard token gutter or the safe-area inset on all four edges", () => {
     const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
     const frameRule = css.match(/\.dialog-safe-frame\s*\{([^}]+)\}/)?.[1] ?? "";
