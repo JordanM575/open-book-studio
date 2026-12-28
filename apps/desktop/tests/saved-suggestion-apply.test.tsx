@@ -39,14 +39,14 @@ function renderWorkspace(bookId: string) {
     onBack={() => {}} onNotice={(error) => errors.push(error)} onSchemaRefusal={() => {}} />);
   return errors;
 }
-async function openSavedWindow() {
-  testing.fireEvent.click(await page().findByRole("button", { name: "Book tools" }));
+async function openSavedWindow(launcher?: HTMLElement) {
+  testing.fireEvent.click(launcher ?? await page().findByRole("button", { name: "Book tools" }));
   const more = await page().findByRole("dialog", { name: "More" });
   testing.fireEvent.click(testing.within(more).getByRole("button", { name: "Saved reviews" }));
   return page().findByRole("dialog", { name: "Saved reviews" });
 }
-async function openSavedReview(id: string) {
-  const savedWindow = await openSavedWindow();
+async function openSavedReview(id: string, launcher?: HTMLElement) {
+  const savedWindow = await openSavedWindow(launcher);
   const opener = await testing.within(savedWindow).findByRole("button", { name: "Saved reviews" });
   testing.fireEvent.click(opener);
   await testing.waitFor(() => { if (opener.getAttribute("aria-expanded") !== "true") throw new Error("not open: " + opener.getAttribute("aria-expanded")); }, { timeout: 3000 });
@@ -74,42 +74,69 @@ async function fixture(replacement = "Selected 😀 replacement.") {
 
 describe("mounted suggestion preview and apply", () => {
   test("previews exact text and applies one replacement through the ordinary checked save", async () => {
-    const f = await fixture();
-    const errors = renderWorkspace(f.book.id);
-    await openSavedReview(f.run.runId);
-    const before = f.chapter.content;
-    const quote = f.citation.quote;
-    const expected = before.slice(0, f.citation.start) + f.replacement + before.slice(f.citation.end);
+    let phase = "fixture";
+    try {
+      const f = await fixture();
+      phase = "editor-ready";
+      const errors = renderWorkspace(f.book.id);
+      const launcher = await testing.waitFor(() => {
+        const row = page().getByTestId("chapter-row");
+        expect(row.getAttribute("data-chapter-id")).toBe(f.chapter.id);
+        expect(row.getAttribute("aria-current")).toBe("page");
+        const editor = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+        expect(editor.isConnected).toBe(true);
+        expect(editor.value).toBe(f.chapter.content);
+        expect(page().getByTestId("save-status").getAttribute("aria-label")).toMatch(/^Saved /);
+        return page().getByRole("button", { name: "Book tools" });
+      });
+      phase = "open-review";
+      await openSavedReview(f.run.runId, launcher);
+      const before = f.chapter.content;
+      const quote = f.citation.quote;
+      const expected = before.slice(0, f.citation.start) + f.replacement + before.slice(f.citation.end);
 
-    click("Preview suggested replacement for finding-1");
-    const dialog = await page().findByRole("dialog", { name: /Preview suggested replacement/ });
-    expect(testing.within(dialog).getByText(quote)).toBeTruthy();
-    expect(testing.within(dialog).getByText(f.replacement)).toBeTruthy();
+      phase = "preview";
+      click("Preview suggested replacement for finding-1");
+      const dialog = await page().findByRole("dialog", { name: /Preview suggested replacement/ });
+      expect(testing.within(dialog).getByText(quote)).toBeTruthy();
+      expect(testing.within(dialog).getByText(f.replacement)).toBeTruthy();
 
-    click("Apply replacement");
-    await page().findByText(new RegExp(`Replacement saved · Chapter 1 · version ${f.chapter.version + 1} · review report is unchanged`));
+      phase = "apply";
+      click("Apply replacement");
+      await page().findByText(new RegExp(`Replacement saved · Chapter 1 · version ${f.chapter.version + 1} · review report is unchanged`));
 
-    const after = await f.studio.books.open(f.book.id);
-    if (!after.ok) throw new Error(JSON.stringify(after.error));
-    const chapter = required(after.data.chapters.find((item) => item.id === f.chapter.id));
-    expect(chapter.content).toBe(expected);
-    expect(chapter.title).toBe(f.chapter.title);
-    expect(chapter.version).toBe(f.chapter.version + 1);
-    expect(chapter.hash).not.toBe(f.chapter.hash);
+      phase = "chapter-readback";
+      const after = await f.studio.books.open(f.book.id);
+      if (!after.ok) throw new Error(JSON.stringify(after.error));
+      const chapter = required(after.data.chapters.find((item) => item.id === f.chapter.id));
+      expect(chapter.content).toBe(expected);
+      expect(chapter.title).toBe(f.chapter.title);
+      expect(chapter.version).toBe(f.chapter.version + 1);
+      expect(chapter.hash).not.toBe(f.chapter.hash);
 
-    // The report is historical and unchanged; no applied marker is written.
-    const reloaded = value(await f.api.read(f.scope, f.run.runId, f.saved.report.hash));
-    expect(reloaded.hash).toBe(f.saved.report.hash);
-    expect(reloaded.rawJson).toBe(f.saved.report.rawJson);
-    const receipt = page().getByRole("dialog", { name: "Preview suggested replacement" });
-    testing.fireEvent.click(testing.within(receipt).getByText("Close", { exact: true }));
-    await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Preview suggested replacement" })).toBeNull());
-    await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull());
-    await testing.waitFor(() => expect(document.activeElement === page().getByTestId("manuscript-text")).toBe(true));
-    const manuscript = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
-    expect(manuscript.selectionStart).toBe(f.citation.start + f.replacement.length);
-    expect(manuscript.selectionEnd).toBe(f.citation.start + f.replacement.length);
-    expect(errors).toEqual([]);
+      // The report is historical and unchanged; no applied marker is written.
+      phase = "report-readback";
+      const reloaded = value(await f.api.read(f.scope, f.run.runId, f.saved.report.hash));
+      expect(reloaded.hash).toBe(f.saved.report.hash);
+      expect(reloaded.rawJson).toBe(f.saved.report.rawJson);
+      phase = "receipt-close";
+      const receipt = page().getByRole("dialog", { name: "Preview suggested replacement" });
+      testing.fireEvent.click(testing.within(receipt).getByText("Close", { exact: true }));
+      await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Preview suggested replacement" })).toBeNull());
+      phase = "review-close";
+      await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull());
+      phase = "editor-focus";
+      await testing.waitFor(() => expect(document.activeElement === page().getByTestId("manuscript-text")).toBe(true));
+      phase = "caret";
+      const manuscript = page().getByTestId("manuscript-text") as HTMLTextAreaElement;
+      expect(manuscript.selectionStart).toBe(f.citation.start + f.replacement.length);
+      expect(manuscript.selectionEnd).toBe(f.citation.start + f.replacement.length);
+      phase = "notices";
+      expect(errors).toEqual([]);
+    } catch (error) {
+      console.error("studio-saved-suggestion-phase:" + phase);
+      throw error;
+    }
   });
 
   test("an empty replacement deletes the exact quotation and saves", async () => {
