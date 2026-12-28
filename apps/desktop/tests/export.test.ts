@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Library } from "../src/main/library/store";
 import { buildEpub } from "../src/main/epub";
+import { buildManuscriptHtml } from "../src/main/manuscript-html";
 import {
   buildDocx,
   buildMarkdown,
@@ -70,6 +71,53 @@ async function snapshotBook(root: string): Promise<Record<string, string>> {
   await walk(root, "");
   return snapshot;
 }
+
+describe("portable narration confidentiality", () => {
+  test("ordinary Markdown, DOCX, EPUB and PDF source HTML contain prose, never hidden author cues or voice references", async () => {
+    const at = "2026-12-01T00:00:00.000Z";
+    const hidden = "PRIVATE_NARRATION_CUE_SENTINEL";
+    const narratorVoice = "PRIVATE_NARRATOR_VOICE_SENTINEL";
+    const characterVoice = "PRIVATE_CHARACTER_VOICE_SENTINEL";
+    const tags = ["PRIVATE_AUTHOR_TAG_SENTINEL"];
+    const book = bookSchema.parse({
+      id: "book_portable01", title: "The Ferry", createdAt: at, updatedAt: at,
+      studioMetadata: {
+        version: 1, tags,
+        narrator: { kind: "provider", provider: "synthetic", model: "speech", voice: narratorVoice }
+      },
+      characters: [{
+        id: "char_portable01", name: "Ada",
+        studioMetadata: { version: 1, voice: { kind: "device", voiceURI: characterVoice, localService: true } }
+      }]
+    });
+    const chapter = chapterMetaSchema.parse({
+      id: "ch_portable0001", title: "The Door", order: 1, createdAt: at, updatedAt: at,
+      studioMetadata: { version: 1, narration: [{ id: "cue_portable01", speaker: { kind: "narrator" }, text: hidden }] }
+    });
+    const prose = "The ferry left.";
+    const detail: BookDetail = {
+      book,
+      chapters: [{ ...chapter, content: `${prose}\n`, path: "0001-the-door.md", wordCount: 3, hash: "a".repeat(64) }],
+      chapterReadIssues: []
+    };
+    const decoder = new TextDecoder();
+    const zipText = (bytes: Uint8Array): string =>
+      Object.values(unzipSync(bytes)).map((entry) => decoder.decode(entry)).join("\n");
+    const outputs = [
+      buildMarkdown(detail),
+      zipText(new Uint8Array(await buildDocx(detail))),
+      zipText(buildEpub(detail)),
+      buildManuscriptHtml(detail)
+    ];
+    for (const output of outputs) {
+      expect(output).toContain(prose);
+      for (const metadata of [hidden, narratorVoice, characterVoice, ...tags]) {
+        expect(output).not.toContain(metadata);
+      }
+    }
+    expect(detail.chapters[0]?.studioMetadata).toEqual(chapter.studioMetadata);
+  });
+});
 
 describe("docx export", () => {
   test("builds a Word document for a book", async () => {

@@ -34,6 +34,10 @@
       "types": "./src/schema.ts",
       "default": "./src/schema.ts"
     },
+    "./portable-metadata": {
+      "types": "./src/portable-metadata.ts",
+      "default": "./src/portable-metadata.ts"
+    },
     "./build": {
       "types": "./src/build.ts",
       "default": "./src/build.ts"

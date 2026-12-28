@@ -47,7 +47,9 @@ export const characterSchema = z.looseObject({
   description: z.string().default(""),
   motivations: z.string().default(""),
   /** Free-form extra facts the author wants remembered about this person. */
-  notes: z.string().default("")
+  notes: z.string().default(""),
+  /** Optional versioned portable author metadata; read with readCharacterStudioMetadata. */
+  studioMetadata: z.unknown().optional()
 });
 
 export const memorySchema = z.looseObject({
@@ -100,6 +102,8 @@ export const bookSchema = z.looseObject({
   description: z.string().default(""),
   genres: z.array(z.string()).default([]),
   influences: z.array(z.string()).default([]),
+  /** Optional portable author tags and narrator intent; preserve raw extensions on ordinary open. */
+  studioMetadata: z.unknown().optional(),
   isErotica: z.boolean().default(false),
   chapterRange: z
     .looseObject({
@@ -162,6 +166,8 @@ export const chapterMetaSchema = z.looseObject({
   purpose: z.string().default(""),
   synopsis: z.string().default(""),
   notes: z.string().default(""),
+  /** Optional chapter tags and hidden narration cues. They are metadata, never manuscript prose. */
+  studioMetadata: z.unknown().optional(),
   isPrologue: z.boolean().default(false),
   color: z.string().nullable().default(null),
   /** Incremented on every accepted save. Used to detect concurrent writers. */
