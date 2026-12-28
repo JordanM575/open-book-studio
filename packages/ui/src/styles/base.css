@@ -211,6 +211,26 @@
   }
 }
 
+/* On a short, wide-enough compact canvas, keep the title and save state together with
+   full touch targets while reclaiming decorative header/footer height. Labels stay visible. */
+@media (min-width: 480px) and (max-width: 699px) and (max-height: 480px) and (orientation: landscape) {
+  [data-testid="workspace-header"] {
+    height: auto;
+    min-block-size: var(--touch-target);
+    padding-block: 0;
+  }
+  .workspace-mobile-actions {
+    padding-block: 0;
+  }
+  .workspace-mobile-actions > button {
+    flex-direction: row;
+    justify-content: center;
+    gap: var(--space-2);
+    padding-block: 0;
+    min-block-size: var(--touch-target);
+  }
+}
+
 /* A short desktop side panel must still contain a transcript above its pinned composer.
    In an auto-height flex input group, the textarea's rows can otherwise expand its basis.
    Limit the writing field itself, not the conversation, warning, or Send/Stop hit area. */
