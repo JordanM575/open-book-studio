@@ -308,7 +308,7 @@ export function AmbientPanel({
 
   return (
     <section
-      className="glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
+      className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
       aria-label="The writing agent, in brief"
       data-testid="ambient-panel"
     >

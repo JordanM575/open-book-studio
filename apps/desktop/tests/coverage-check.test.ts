@@ -356,7 +356,8 @@ describe("coverage failure diagnostics", () => {
       { stderr: complete.slice(0, complete.lastIndexOf("Ran ")), reason: "footer-unavailable" },
       { stderr: complete.replace("% Lines", "% Stmts"), reason: "table-unavailable" },
       { stderr: failedOutput([`(fail) rectangle > ${name} [unfinished`]), reason: "result-unreadable" },
-      { stderr: failedOutput([failed("synthetic lookalike"), failed(name)], 1), reason: "result-count-mismatch" },
+      { stderr: failedOutput([failed("synthetic lookalike"), failed(name)], 1), reason: "result-count-mismatch",
+        counts: "[coverage] result counts: footerFail=1 stderrFail=2 footerErrors=none" },
       { stderr: failedOutput([failed(secretName)]), reason: "safe-candidates-unavailable" },
       { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable" },
       { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable" },
@@ -365,17 +366,42 @@ describe("coverage failure diagnostics", () => {
       { stderr: complete, signal: "SIGTERM", reason: "child-signal" },
       { stderr: complete, status: 2, reason: "child-exit" }
     ];
-    for (const { reason, ...run } of cases) {
+    for (const { reason, counts, ...run } of cases) {
       const metadata = `[coverage] child: status=${run.status ?? 1} signal=${run.signal ?? "none"} error=${run.error ? "other" : "none"} stdoutBytes=${Buffer.byteLength(run.stdout ?? "", "utf8")} stderrBytes=${Buffer.byteLength(run.stderr ?? "", "utf8")}`;
-      expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({
-        code: 1,
-        messages: [...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`], ["error", metadata]]
-      });
+      const messages: ReturnType<CoverageCheck["judge"]>["messages"] = [
+        ...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`], ["error", metadata]
+      ];
+      if (counts) messages.push(["error", counts]);
+      expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({ code: 1, messages });
     }
     expect(check.judge({ status: 1, stderr: complete }, root, { diagnostics: true })).toEqual({
       code: 1,
       messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
     });
+  });
+
+  test("a count mismatch reports only bounded counts and never a candidate identity", () => {
+    const cases = [
+      { stderr: failedOutput([], 1), counts: "footerFail=1 stderrFail=0 footerErrors=none" },
+      { stderr: failedOutput([failed(secretName)], 2).replace(" 2 expect() calls", " 1 error\n 2 expect() calls"),
+        counts: "footerFail=2 stderrFail=1 footerErrors=1" },
+      { stderr: failedOutput([failed(name)], 1_000_001).replace(" 2 expect() calls", " 1000001 errors\n 2 expect() calls"),
+        counts: "footerFail=other stderrFail=1 footerErrors=other" },
+      { stderr: failedOutput([failed(name), failed(secretName)], 1).replace(" 2 expect() calls", " 1 error\n 2 errors\n 2 expect() calls"),
+        counts: "footerFail=1 stderrFail=2 footerErrors=other" }
+    ];
+    for (const { stderr, counts } of cases) {
+      expect(check.judge({ status: 1, stderr }, root)).toEqual(generic);
+      expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [
+          ...generic.messages,
+          ["error", "[coverage] failure diagnostic: result-count-mismatch"],
+          ["error", `[coverage] child: status=1 signal=none error=none stdoutBytes=0 stderrBytes=${Buffer.byteLength(stderr, "utf8")}`],
+          ["error", `[coverage] result counts: ${counts}`]
+        ]
+      });
+    }
   });
 
   test("reports bounded child exit metadata without exposing messages, arbitrary codes or output", () => {

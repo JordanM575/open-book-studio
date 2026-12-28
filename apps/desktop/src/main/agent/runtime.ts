@@ -161,6 +161,8 @@ interface TurnState {
   steps: number;
   /** Stable for the whole turn so the paused and finished messages share one id. */
   createdAt: string;
+  /** Usage settlement belongs to the library captured when the turn began. */
+  readonly usageStore: UsageStore;
   checkpoint: CheckpointProgress;
   /** What each paused destructive call was proposed against, noted before the author is asked. */
   proposed: ProposedBases;
@@ -176,6 +178,8 @@ interface TurnState {
 
 /** How far the turn's one checkpoint file has caught up with the chapters the turn changed. */
 interface CheckpointProgress {
+  /** Every queued checkpoint write/removal belongs to the library captured when this turn began. */
+  readonly store: CheckpointStore;
   /** Moves on each time the turn records a change. */
   revision: number;
   /** The revision the file on disk holds. */
@@ -835,7 +839,8 @@ export class AgentRuntime {
         context,
         steps: 0,
         createdAt: new Date().toISOString(),
-        checkpoint: { revision: 0, saved: 0, at: null, file: null, queue: Promise.resolve() },
+        usageStore: new UsageStore(library.root),
+        checkpoint: { store: new CheckpointStore(library), revision: 0, saved: 0, at: null, file: null, queue: Promise.resolve() },
         proposed: new ProposedBases(library, input.bookId),
         running: new Set(),
         executions: new Set()
@@ -1329,7 +1334,8 @@ export class AgentRuntime {
    */
   async undoLast(bookId: string, turnId?: string): Promise<AgentUndoResult> {
     const library = this.studio.requireLibrary();
-    const store = new CheckpointStore(() => this.studio.library);
+    // The checked undo and its consumed checkpoint belong to the same captured library.
+    const store = new CheckpointStore(library);
     const checkpoint = await store.latest(bookId);
     if (turnId !== undefined && checkpoint?.turnId !== turnId) {
       throw new ProviderError("not-found", staleUndoMessage(checkpoint));
@@ -1372,7 +1378,7 @@ export class AgentRuntime {
     const saving = progress.queue.then(async () => {
       if (progress.saved === progress.revision) return checkpointCovers(state);
       const revision = progress.revision;
-      const store = new CheckpointStore(() => this.studio.library);
+      const store = progress.store;
       try {
         if (state.changes.length === 0) {
           // The turn's changes cancelled out, such as a chapter it created and then deleted.
@@ -1731,7 +1737,7 @@ export class AgentRuntime {
       };
 
       try {
-        await new UsageStore(() => this.studio.library?.root ?? null).append({
+        await state.usageStore.append({
           at: new Date().toISOString(),
           bookId: input.bookId,
           provider,
