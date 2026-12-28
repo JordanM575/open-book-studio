@@ -40,7 +40,9 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
   const [notebookSection, setNotebookSection] = useState<NotebookSection>("overview");
   const notebookNavigation = useRef<HTMLFieldSetElement>(null);
   useLayoutEffect(() => {
-    const body = notebookNavigation.current?.closest(".thin-scroll");
+    const navigation = notebookNavigation.current;
+    if (navigation?.dataset.notebookSection !== notebookSection) return;
+    const body = navigation.closest(".thin-scroll");
     if (body) body.scrollTop = 0;
   }, [notebookSection]);
   const [title, setTitle] = useState(book.title);
@@ -56,7 +58,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
   const noteErrorId = useId();
   const invalidNoteRef = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
-    if (noteError) invalidNoteRef.current?.focus();
+    if (noteError && notebookSection === "notes") invalidNoteRef.current?.focus();
   }, [noteError, notebookSection]);
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<{ id: string } | null>(null);
@@ -255,7 +257,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
             }} />
         ) : (
         <div className="min-w-0 space-y-4">
-          <fieldset ref={notebookNavigation} className="sticky top-0 z-10 grid min-w-0 grid-cols-2 gap-1 border-0 bg-background p-0 pb-2 min-[380px]:grid-cols-4">
+          <fieldset ref={notebookNavigation} data-notebook-section={notebookSection} className="sticky top-0 z-10 grid min-w-0 grid-cols-2 gap-1 border-0 bg-background p-0 pb-2 min-[380px]:grid-cols-4">
             <legend className="sr-only">Notebook sections</legend>
             {NOTEBOOK_SECTIONS.map(({ id, label }) => (
               <Button key={id} variant={notebookSection === id ? "secondary" : "ghost"}
