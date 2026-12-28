@@ -73,11 +73,16 @@ function receipt(trialId = TRIAL) {
   };
 }
 
-function wireInput(input: ReturnType<typeof request> | { wire: unknown }) {
+type TestWireInput = Omit<ReturnType<typeof request>, "bookId" | "wire"> & {
+  bookId: string;
+  wire: { url: string; method: string; redirect: string; body: unknown };
+};
+function wireInput(input: TestWireInput) {
   // Test helper only. The future host must capture original SDK wire text, not reconstruct it.
-  const raw = input as ReturnType<typeof request>;
-  const { body, ...rest } = raw.wire;
-  return { ...raw, wire: { ...rest, bodyText: JSON.stringify(body) } };
+  const { body, ...rest } = input.wire;
+  const bodyText = JSON.stringify(body);
+  if (typeof bodyText !== "string") throw new Error("Synthetic request body did not serialize");
+  return { ...input, wire: { ...rest, bodyText } };
 }
 function responseShape(trialId: string) {
   return {
@@ -131,7 +136,7 @@ describe("non-dispatching local live Discuss contract", () => {
     expect(() => createLocalLiveEnvelopeCheck({ ...chosen })).toThrow("Local live candidate did not come from the shape check.");
     const rawGate = createLocalLiveEnvelopeCheck(chosen);
     const otherGate = createLocalLiveEnvelopeCheck(candidate());
-    const gate = (input: ReturnType<typeof request> | { wire: unknown }, now: number) => rawGate(wireInput(input), now);
+    const gate = (input: TestWireInput, now: number) => rawGate(wireInput(input), now);
     const baseline = request();
     expect(gate({ ...baseline, mode: "edit" }, NOW)).toEqual({ shapeMatched: false, dispatchAllowed: false, reason: "ownership" });
     expect(gate({ ...baseline, bookId: "another-book" }, NOW)).toEqual({ shapeMatched: false, dispatchAllowed: false, reason: "ownership" });
@@ -160,7 +165,10 @@ describe("non-dispatching local live Discuss contract", () => {
     const checked = gate(baseline, NOW);
     expect(checked).toMatchObject({ shapeMatched: true, dispatchAllowed: false });
     if (!checked.shapeMatched) throw new Error("Synthetic envelope refused");
-    expect(checked.checkedEnvelope).toEqual(encoded.wire);
+    expect(checked.checkedEnvelope).toEqual({
+      url: "https://openrouter.ai/api/v1/chat/completions", method: "POST", redirect: "error",
+      bodyText: encoded.wire.bodyText
+    });
     expect(Object.isFrozen(checked.checkedEnvelope)).toBe(true);
     baseline.wire.body.provider.only[0] = "mutated";
     expect(checked.checkedEnvelope.bodyText).toBe(encoded.wire.bodyText);
