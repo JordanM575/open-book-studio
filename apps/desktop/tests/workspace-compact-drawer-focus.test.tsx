@@ -1,6 +1,7 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import React from "react";
+import { NoticePresentationProvider } from "@ai-book-studio/ui/notice";
 import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
 import { bookSchema, chapterMetaSchema } from "@ai-book-studio/core/schema";
@@ -111,16 +112,26 @@ function studio(remove: StudioMocks["delete"] = mock(async () => ({ ok: true, da
   return { create, reorder, move, delete: remove };
 }
 
-function renderWorkspace() {
-  testing.render(React.createElement(WorkspaceView, {
+function WarningHost({ children, onPublish, onDismiss }: {
+  children: React.ReactNode; onPublish: (setter: (message: string | null) => void) => void; onDismiss: () => void;
+}) {
+  const [message, setMessage] = React.useState<string | null>("Synthetic browser warning");
+  React.useLayoutEffect(() => { onPublish(setMessage); }, [onPublish]);
+  return React.createElement(NoticePresentationProvider, { message, onDismiss: () => { onDismiss(); setMessage(null); }, children });
+}
+
+function renderWorkspace(extra: Partial<React.ComponentProps<typeof WorkspaceView>> = {}, wrap?: (child: React.ReactElement) => React.ReactElement) {
+  const child = React.createElement(WorkspaceView, {
     bookId: BOOK,
     theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
     libraryRoot: LIBRARY,
     libraryStorage: undefined,
     onBack: () => {},
     onNotice: () => {},
-    onSchemaRefusal: () => {}
-  }));
+    onSchemaRefusal: () => {},
+    ...extra
+  });
+  testing.render(wrap ? wrap(child) : child);
   return testing.within(document.body);
 }
 
@@ -610,18 +621,79 @@ describe("compact Agent sheet layout contract", () => {
     expect(desktop).toContain("padding: 0;");
     expect(desktop).toContain("max-height: none;");
     const compact = css.slice(css.indexOf("@media not all and (min-width: 1000px)"), css.indexOf("@media (min-width: 1000px)"));
-    expect(compact.match(/\.chat-sheet \.chat-sheet-conversation\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.5rem;");
-    expect(compact.match(/\.chat-sheet \.chat-sheet-composer\s*\{([^}]+)\}/)?.[1]).toContain("max-height: none;");
-    expect(compact.match(/\.chat-sheet \.chat-sheet-composer-options\s*\{([^}]+)\}/)?.[1]).toContain("max-height: min(20vh, 10rem);");
-    const shortIndex = compact.indexOf("@media (max-height: 480px)");
-    expect(shortIndex).toBeGreaterThan(0);
-    const regular = compact.slice(0, shortIndex);
-    const short = compact.slice(shortIndex);
-    const supportedOptions = /@supports \(height: 100dvh\)\s*\{\s*\.chat-sheet \.chat-sheet-composer-options\s*\{([^}]+)\}/;
-    expect(regular.match(supportedOptions)?.[1]).toContain("max-height: min(20dvh, 10rem);");
-    expect(short.match(/\.chat-sheet \.chat-sheet-composer-options\s*\{([^}]+)\}/)?.[1]).toContain("max-height: min(20vh, 2.5rem);");
-    expect(short.match(supportedOptions)?.[1]).toContain("max-height: min(20dvh, 2.5rem);");
-    expect(compact.match(/\.chat-sheet \.chat-sheet-submit\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.75rem;");
+    expect(compact).toContain("overflow: hidden;");
+    expect(compact).not.toContain("overflow-y: auto;");
+    const conversation = css.match(/\.chat-sheet \.chat-sheet-conversation\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(conversation).toContain("min-height: 0;");
+    expect(conversation).toContain("flex: 1 1 0%;");
+    const composer = css.match(/\.chat-sheet \.chat-sheet-composer\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(composer).toContain("flex: 0 0 auto;");
+    expect(composer).toContain("max-height: none;");
+    const input = css.match(/\.chat-sheet \.chat-sheet-input\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(input).toContain("min-height: 2.75rem;");
+    expect(input).toContain("height: clamp(3rem, 12vh, 6rem);");
+    expect(css.match(/@supports \(height: 100dvh\)\s*\{\s*\.chat-sheet \.chat-sheet-input\s*\{([^}]+)\}/)?.[1]).toContain("height: clamp(3rem, 12dvh, 6rem);");
+    expect(css.match(/\.chat-sheet \.chat-sheet-submit\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.75rem;");
+  });
+
+  test("an active warning has one dismissible surface and does not overlay the Agent composer", async () => {
+    studio();
+    const dismiss = mock(() => {});
+    let publish!: (message: string | null) => void;
+    const view = renderWorkspace({}, (children) => React.createElement(WarningHost, {
+      children, onPublish: (setter) => { publish = setter; }, onDismiss: dismiss
+    }));
+    await openBook(view);
+    expect(view.getAllByTestId("app-notice")).toHaveLength(1);
+    expect(view.getByTestId("app-notice").className).toContain("fixed!");
+    testing.fireEvent.click(view.getByTestId("mobile-agent"));
+    const chat = await view.findByTestId("chat-panel");
+    const inline = testing.within(chat).getByTestId("app-notice");
+    expect(view.getAllByTestId("app-notice")).toHaveLength(1);
+    expect(inline.textContent).toContain("Synthetic browser warning");
+    expect(inline.getAttribute("role")).toBe("alert");
+    expect(testing.within(inline).getByRole("region", { name: "Notice message" })).toHaveProperty("tabIndex", 0);
+    expect(inline.className).not.toContain("fixed!");
+    expect(inline.className).not.toContain("bottom-6");
+    const composer = chat.querySelector(".chat-sheet-composer");
+    expect(composer?.contains(view.getByTestId("chat-input"))).toBe(true);
+    expect(composer?.contains(view.getByTestId("chat-send"))).toBe(true);
+    expect(composer?.contains(inline)).toBe(false);
+    const launcher = testing.within(chat).getByTestId("agent-turn-options");
+    launcher.focus();
+    testing.fireEvent.click(launcher);
+    const modal = await view.findByRole("dialog", { name: "Turn options" });
+    const modalWarning = await testing.within(modal).findByTestId("app-notice");
+    expect(view.getAllByTestId("app-notice")).toHaveLength(1);
+    expect(modalWarning.textContent).toContain("Synthetic browser warning");
+    expect(modalWarning.closest('[aria-hidden="true"]')).toBeNull();
+    expect(modal.contains(document.activeElement)).toBe(true);
+    testing.fireEvent.pointerDown(modalWarning);
+    testing.fireEvent.pointerUp(modalWarning);
+    testing.fireEvent.click(modalWarning);
+    expect(view.getByRole("dialog", { name: "Turn options" }) === modal).toBe(true);
+    testing.fireEvent.click(testing.within(modal).getByTestId("agent-options-done"));
+    const returned = await testing.within(chat).findByTestId("app-notice");
+    await testing.waitFor(() => expect(document.activeElement === launcher).toBe(true));
+    expect(view.getAllByTestId("app-notice")).toHaveLength(1);
+    const close = testing.within(returned).getByRole("button", { name: "Dismiss" });
+    expect(close.classList.contains("size-11")).toBe(true);
+    testing.fireEvent.click(close);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    await testing.waitFor(() => expect(view.queryByTestId("app-notice") === null).toBe(true));
+    testing.act(() => publish("A second synthetic warning"));
+    testing.fireEvent.click(launcher);
+    const reopened = await view.findByRole("dialog", { name: "Turn options" });
+    const nextWarning = await testing.within(reopened).findByTestId("app-notice");
+    const dismissInside = testing.within(nextWarning).getByRole("button", { name: "Dismiss" });
+    dismissInside.focus();
+    testing.fireEvent.pointerDown(dismissInside);
+    testing.fireEvent.pointerUp(dismissInside);
+    testing.fireEvent.click(dismissInside);
+    expect(dismiss).toHaveBeenCalledTimes(2);
+    await testing.waitFor(() => expect(view.queryByTestId("app-notice") === null).toBe(true));
+    expect(view.getByRole("dialog", { name: "Turn options" }) === reopened).toBe(true);
+    await testing.waitFor(() => expect(reopened.contains(document.activeElement)).toBe(true));
   });
 
   test("resize keeps one mounted composer, unsent draft and active turn Stop", async () => {

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { CircleAlert, Info, TriangleAlert, X } from "lucide-react";
 
 export type NoticeSeverity = "info" | "warning" | "danger";
@@ -15,6 +15,7 @@ export interface NoticeProps {
   severity?: NoticeSeverity;
   /** Keep the safest action first. Only the first two actions are shown. */
   actions?: readonly NoticeAction[];
+  placement?: "overlay" | "inline";
 }
 
 const severityPresentation = {
@@ -33,12 +34,75 @@ const severityPresentation = {
   }
 } as const;
 
+interface NoticePresentation {
+  scope: string;
+  message: string | null;
+  onDismiss: () => void;
+  activeDialog: HTMLElement | null;
+}
+
+const NoticePresentationContext = createContext<NoticePresentation | null>(null);
+
+function activeNoticeDialog(node: HTMLElement | null): node is HTMLElement {
+  return !!node?.isConnected && node.getAttribute("data-state") === "open" && !node.closest('[aria-hidden="true"]');
+}
+
+/** One app-owned warning follows the actual modal layer; this is presentation, never action authority. */
+export function NoticePresentationProvider({
+  message, onDismiss, children
+}: { message: string | null; onDismiss: () => void; children: ReactNode }) {
+  const scope = useId();
+  const [activeDialog, setActiveDialog] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (!message) {
+      setActiveDialog(null);
+      return;
+    }
+    const update = () => {
+      const dialogs = Array.from(document.querySelectorAll<HTMLElement>('[data-slot="dialog-content"][data-state="open"]'));
+      const active = dialogs.reverse().find((node) => activeNoticeDialog(node) &&
+        Array.from(node.children).some((child) => child instanceof HTMLElement && child.dataset.noticeScope === scope)) ?? null;
+      setActiveDialog((current) => current === active ? current : active);
+    };
+    update();
+    const observer = new MutationObserver(update);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-state", "aria-hidden"] });
+    return () => observer.disconnect();
+  }, [message, scope]);
+  return <NoticePresentationContext.Provider value={{ scope, message, onDismiss, activeDialog }}>{children}</NoticePresentationContext.Provider>;
+}
+
+/** The active modal owns the notice as a real child in its focus/dismissal scope, not an external portal. */
+export function NoticeDialogSlot() {
+  const presentation = useContext(NoticePresentationContext);
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  if (!presentation) return null;
+  const active = presentation.activeDialog;
+  const here = activeNoticeDialog(active) && host?.parentElement === active;
+  return <div ref={setHost} data-notice-scope={presentation.scope} className="shrink-0">
+    {here ? <Notice message={presentation.message} placement="inline" onDismiss={() => {
+      // A focused dismiss/action is about to disappear. Keep focus in this actual modal, without
+      // moving it when the author is already using another control.
+      if (activeNoticeDialog(active) && host?.contains(document.activeElement)) active.focus({ preventScroll: true });
+      presentation.onDismiss();
+    }} /> : null}
+  </div>;
+}
+
+/** Non-modal placement; never duplicate a notice inside a modal. */
+export function NoticeOutsideDialog({ placement = "overlay" }: { placement?: "overlay" | "inline" }) {
+  const presentation = useContext(NoticePresentationContext);
+  if (!presentation || activeNoticeDialog(presentation.activeDialog)) return null;
+  return <Notice message={presentation.message} onDismiss={presentation.onDismiss} placement={placement} />;
+}
+
 /** A brief notice; danger notices stay visible until the author acknowledges them. */
 export function Notice({
   message,
   onDismiss,
   severity = "warning",
-  actions = []
+  actions = [],
+  placement = "overlay"
 }: NoticeProps) {
   useEffect(() => {
     if (!message || severity === "danger") return;
@@ -56,7 +120,10 @@ export function Notice({
     <div
       role={role}
       aria-live={severity === "info" ? "polite" : "assertive"}
-      className="glass-strong fixed! inset-x-0 bottom-6 z-[60] mx-auto flex w-[calc(100%-2rem)] max-w-[560px] items-start gap-3 rounded-[var(--corner-lg)] py-3 pr-2 pl-4 shadow-[var(--elevation-overlay)]"
+      data-testid="app-notice"
+      className={placement === "inline"
+        ? "mx-3 mt-2 flex max-h-[clamp(3.25rem,20dvh,6rem)] shrink-0 items-start gap-2 overflow-hidden rounded-[var(--corner-md)] bg-[var(--secondary)] px-2 py-1"
+        : "glass-strong fixed! inset-x-0 bottom-6 z-[60] mx-auto flex w-[calc(100%-2rem)] max-w-[560px] items-start gap-3 rounded-[var(--corner-lg)] py-3 pr-2 pl-4 shadow-[var(--elevation-overlay)]"}
     >
       <Icon
         size={18}
@@ -64,7 +131,9 @@ export function Notice({
         aria-label={iconLabel}
         className={`mt-0.5 shrink-0 ${iconClassName}`}
       />
-      <div className="min-w-0 flex-1">
+      <section aria-label={placement === "inline" ? "Notice message" : undefined}
+        tabIndex={placement === "inline" ? 0 : undefined}
+        className={placement === "inline" ? "thin-scroll min-w-0 flex-1 self-stretch overflow-y-auto wrap-anywhere" : "min-w-0 flex-1"}>
         <p className="text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-foreground">
           {message}
         </p>
@@ -86,12 +155,14 @@ export function Notice({
             ))}
           </div>
         )}
-      </div>
+      </section>
       <button
         type="button"
         onClick={onDismiss}
         aria-label="Dismiss"
-        className="inline-flex size-[24px] shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        className={placement === "inline"
+          ? "inline-flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          : "inline-flex size-[24px] shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"}
       >
         <X size={14} />
       </button>

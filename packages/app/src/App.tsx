@@ -7,7 +7,7 @@ import { useLibraryArchive } from "./hooks/use-library-archive";
 import { LibraryView } from "./views/LibraryView";
 import { WorkspaceView, type ChapterRequest, type ConversationRequest } from "./views/WorkspaceView";
 import { WelcomeView } from "./views/WelcomeView";
-import { Notice } from "@ai-book-studio/ui/notice";
+import { NoticeOutsideDialog, NoticePresentationProvider } from "@ai-book-studio/ui/notice";
 import { DriftReportDialog, type DriftReviewTarget } from "./components/DriftReportDialog";
 import { SchemaRefusalDialog } from "./components/SchemaRefusalDialog";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -252,7 +252,7 @@ function Studio() {
   }
 
   return (
-    <>
+    <NoticePresentationProvider message={notice} onDismiss={() => setNotice(null)}>
       {library === null ? (
         <WelcomeView onChooseLibrary={chooseLibrary} />
       ) : screen.kind === "workspace" ? (
@@ -287,7 +287,7 @@ function Studio() {
           onNotice={report}
         />
       )}
-      <Notice message={notice} onDismiss={() => setNotice(null)} />
+      {library === null || screen.kind !== "workspace" ? <NoticeOutsideDialog /> : null}
       {drift ? (
         <DriftReportDialog
           open
@@ -312,6 +312,6 @@ function Studio() {
           }}
         />
       ) : null}
-    </>
+    </NoticePresentationProvider>
   );
 }
