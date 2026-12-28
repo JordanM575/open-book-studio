@@ -488,6 +488,17 @@ async function savedStructure(workspace: Workspace) {
   return book.chapters.map(({ id, order, version, hash, content }) => ({ id, order, version, hash, content }));
 }
 
+// Keep the identity assertion exact, but avoid recursively formatting an entire HappyDOM
+// element while Radix's deferred close-focus callback is still waiting to run.
+function waitForExactFocus(target: HTMLElement, label: string): Promise<void> {
+  return testing.waitFor(() => {
+    const active = document.activeElement;
+    if (active === target) return;
+    const observed = active?.getAttribute("aria-label") ?? active?.getAttribute("data-testid") ?? active?.tagName ?? "none";
+    throw new Error(`Expected focus on ${label}; found ${observed.slice(0, 120)}.`);
+  });
+}
+
 function expectNoStructuralWrites(workspace: Workspace): void {
   expect(workspace.create).not.toHaveBeenCalled();
   expect(workspace.reorder).not.toHaveBeenCalled();
@@ -512,7 +523,7 @@ describe("structural chapter actions require a checked current saved source", ()
       expect(menu.getByTestId(action).classList.contains("min-h-11")).toBe(true);
     }
     testing.fireEvent.click(menu.getByRole("button", { name: "Done" }));
-    await testing.waitFor(() => expect(document.activeElement).toBe(first));
+    await waitForExactFocus(first, "Actions for One");
     expectNoStructuralWrites(workspace);
 
     const last = view().getByRole("button", { name: "Actions for Three" });
@@ -527,7 +538,7 @@ describe("structural chapter actions require a checked current saved source", ()
     expect(view().queryByRole("dialog", { name: "Chapter actions" })).toBeNull();
     expectNoStructuralWrites(workspace);
     testing.fireEvent.click(testing.within(confirmation).getByRole("button", { name: "Keep chapter" }));
-    await testing.waitFor(() => expect(document.activeElement).toBe(last));
+    await waitForExactFocus(last, "Actions for Three");
     expectNoStructuralWrites(workspace);
     expect(await savedStructure(workspace)).toEqual(before);
 
@@ -536,7 +547,7 @@ describe("structural chapter actions require a checked current saved source", ()
     await testing.waitFor(() => expect(workspace.remove).toHaveBeenCalledTimes(1));
     const selected = view().getAllByTestId("chapter-row").find((row: HTMLElement) => row.getAttribute("aria-current") === "page");
     if (!selected) throw new Error("Missing surviving selected chapter");
-    await testing.waitFor(() => expect(document.activeElement).toBe(selected));
+    await waitForExactFocus(selected, "the surviving selected chapter");
     expect(last.isConnected).toBe(false);
     expect((await savedStructure(workspace)).map((entry) => entry.id)).toEqual(before.slice(0, 2).map((entry) => entry.id));
   }, 15_000);
@@ -549,7 +560,7 @@ describe("structural chapter actions require a checked current saved source", ()
     await testing.waitFor(() => expect(workspace.remove).toHaveBeenCalledTimes(1));
     await testing.waitFor(() => expect(view().queryAllByTestId("chapter-row")).toHaveLength(0));
     const railAdd = testing.within(view().getByTestId("chapter-rail")).getByRole("button", { name: "Add chapter" });
-    await testing.waitFor(() => expect(document.activeElement).toBe(railAdd));
+    await waitForExactFocus(railAdd, "the rail Add chapter button");
     expect(await savedStructure(workspace)).toEqual([]);
   }, 15_000);
 
