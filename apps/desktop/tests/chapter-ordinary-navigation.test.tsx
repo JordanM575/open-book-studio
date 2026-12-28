@@ -83,7 +83,7 @@ function NavigationHost({ bookId, root, initialRequest, onHandledRequest, onPubl
   );
 }
 
-async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
+async function mountWorkspace(options: { initialRequest?: boolean; secondContent?: string } = {}) {
   const root = await mkdtemp(join(tmpdir(), "studio-ordinary-navigation-"));
   const tasks = new Set<Promise<unknown>>();
   const releases: Array<() => void> = [];
@@ -96,7 +96,7 @@ async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
   const library = await Library.open(root);
   const created = await library.createBook({ title: "Synthetic navigation" });
   const first = await library.createChapter(created.id, { title: "One", content: A });
-  const second = await library.createChapter(created.id, { title: "Two", content: B });
+  const second = await library.createChapter(created.id, { title: "Two", content: options.secondContent ?? B });
   const drafts = new DraftBuffer();
   const saveOutcomes: SaveChapterResult[] = [];
   const providerStarts = mock(async () => { throw new Error("No provider execution in this fixture"); });
@@ -196,7 +196,7 @@ async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
       await testing.act(async () => { initialHold.release.resolve(); await drain(); });
     }
   }
-  await testing.waitFor(() => expect(editorText()).toBe(initialRequest ? B : A));
+  await testing.waitFor(() => expect(editorText()).toBe(initialRequest ? (options.secondContent ?? B) : A));
   return { root, library, bookId: created.id, first, second, saveOutcomes, providerStarts, holdNextRead, holdNextSearchFailure, drain,
     initialRequest, handledRequests, publishRequest: (request: ChapterRequest) => publishRequest(request) };
 }
@@ -373,12 +373,11 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
   }
 
   test("Search presents the complete saved snippet in the dialog body without a nested scrollport", async () => {
-    const fixture = await mountWorkspace();
     const line = `Mara ${"longword".repeat(22)} نهاية`;
-    const saved = await fixture.library.saveChapter(fixture.bookId, fixture.second.id, `${line}\n`, {
-      baseVersion: fixture.second.version, baseHash: fixture.second.hash
-    });
-    if (saved.status !== "saved") throw new Error("The synthetic search fixture did not save");
+    // Seed before the initial mounted library read. Changing the saved target after mount
+    // would correctly refuse navigation when the checked target receipt differs.
+    const fixture = await mountWorkspace({ secondContent: `${line}\n` });
+    expect(fixture.second.content).toBe(`${line}\n`);
     const before = await fixture.library.readBook(fixture.bookId);
     testing.fireEvent.click(view().getByTestId("mobile-search"));
     const dialog = view().getByRole("dialog", { name: "Search this book" });
