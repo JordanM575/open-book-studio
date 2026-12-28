@@ -28,7 +28,8 @@ const input = (overrides: Partial<FloatingVoicePlacementInput> = {}): FloatingVo
   preferredCorner: "bottom-right",
   ...overrides
 });
-const noFit = (reason: string) => ({ kind: "no-fit", reason, fallback: "checked-dedicated-presentation" });
+type ExpectedNoFit = Extract<ReturnType<typeof placeFloatingVoice>, { kind: "no-fit" }>;
+const noFit = (reason: ExpectedNoFit["reason"]): ExpectedNoFit => ({ kind: "no-fit", reason, fallback: "checked-dedicated-presentation" });
 
 function placed(result: ReturnType<typeof placeFloatingVoice>) {
   if (result.kind !== "placed") throw new Error("Expected a measured placement");
