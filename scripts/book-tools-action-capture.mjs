@@ -344,6 +344,8 @@ async function walk(browser, port, scenario, commit) {
   const origin = "http://127.0.0.1:" + port;
   let violation = false;
   let stage = "fixture";
+  let outcome;
+  let cleanupFailed = false;
   try {
     await context.route("**/*", async (request) => {
       if (new URL(request.request().url()).origin === origin) await request.continue();
@@ -592,17 +594,21 @@ async function walk(browser, port, scenario, commit) {
         before.chapterHash === after.chapterHash && before.content === after.content, "saved book projection changed");
     }
     assert(!violation, "outbound, popup or download attempted");
-    return { png, evidence, actualTheme, observedBuild: fixture.observedBuild, saved: { projectionSha256: sha256(after.projection), chapterHash: after.chapterHash,
+    outcome = { png, evidence, actualTheme, observedBuild: fixture.observedBuild, saved: { projectionSha256: sha256(after.projection), chapterHash: after.chapterHash,
       version: after.version, bodySha256: sha256(after.content) } };
   } catch (error) {
     // Never retain screenshots from a failed or unverified action. Only our fixed assertion
     // messages and finite stage are safe diagnostics; never serialize browser exception details.
-    if (violation) throw new CaptureAssertion("outbound, popup or download forbidden");
-    return { failure: { stage, reason: error instanceof CaptureAssertion ? error.message : "browser-operation-failed" } };
+    outcome = { failure: { stage, reason: error instanceof CaptureAssertion ? error.message : "browser-operation-failed" } };
   } finally {
-    await context.close();
-    if (violation) throw new CaptureAssertion("outbound, popup or download forbidden");
+    try { await context.close(); }
+    catch { cleanupFailed = true; }
   }
+  // Closing may report a late popup, download, or outbound request. Never publish an outcome
+  // after such a violation or after an uncertain browser-context cleanup.
+  if (violation) throw new CaptureAssertion("outbound, popup or download forbidden");
+  if (cleanupFailed) throw new Error("capture failed before verified receipt");
+  return outcome;
 }
 
 async function main() {
