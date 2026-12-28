@@ -82,10 +82,12 @@ describe("isolated saved chapter history UI", () => {
     const host = setup();
     await host.loaded();
     host.click("Open record");
-    await testing.waitFor(() => expect(host.view.getByLabelText("Snapshot body").textContent).toBe(record().content));
+    await testing.waitFor(() => {
+      expect(host.view.getByLabelText("Snapshot body").textContent).toBe(record().content);
+      expect(document.activeElement?.textContent).toBe("Read-only history · first");
+    });
     expect(document.querySelector("img")).toBeNull();
     expect(host.view.getAllByRole("button", { name: "Open record" })[0]?.getAttribute("aria-pressed")).toBe("true");
-    expect(document.activeElement?.textContent).toBe("Read-only history · first");
     expect(host.api.capture).not.toHaveBeenCalled();
     expect(host.api.read).toHaveBeenCalledWith(target, { bookId: target.bookId, chapterId: target.chapterId, fileName: "first.md" });
   });

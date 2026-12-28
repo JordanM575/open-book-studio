@@ -280,12 +280,23 @@ async function runJourney(page, application, libraryRoot, candidate, record) {
   assert.equal(initial.catalogues + initial.preparations + initial.starts + initial.readerCredentialReads + initial.completionPosts, 0);
 
   record.phase = "open reader with keyboard focus";
+  const readerWindow = page.getByRole("dialog", { name: "Reader review", exact: true });
+  const openReaderWindow = async () => {
+    await activate(exactButton("Book tools"));
+    await activate(page.getByRole("dialog", { name: "More" }).getByRole("button", { name: "Reader review", exact: true }));
+    await readerWindow.waitFor();
+  };
   const opener = exactButton("Open reader review");
   const closeReview = async () => {
+    if (!(await readerWindow.isVisible())) await openReaderWindow();
     await activate(exactButton("Close review"));
     await opener.waitFor();
     await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Open reader review");
+    await activate(readerWindow.getByRole("button", { name: "Close", exact: true }));
+    await readerWindow.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("data-testid") === "open-book-tools");
   };
+  await openReaderWindow();
   await activate(opener);
   await page.waitForFunction(() => document.activeElement?.hasAttribute("data-reader-review-heading"));
   if (record.scenario === sample.scenario) {
@@ -526,6 +537,7 @@ async function runJourney(page, application, libraryRoot, candidate, record) {
       editorOffset(range.endContainer, range.endOffset) === end &&
       document.querySelector('[data-testid="save-status"]')?.textContent?.trim() === "Saved";
   }, sample.quote);
+  await readerWindow.waitFor({ state: "detached" });
   record.selection = { start: sample.quote.start, end: sample.quote.end, saved: true };
   await closeReview();
   assert.deepEqual(await fingerprint(libraryRoot), before);

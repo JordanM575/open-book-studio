@@ -733,6 +733,11 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       const dialog = `[...document.querySelectorAll('[data-slot="dialog-title"]')]
         .find((title) => title.textContent?.trim() === "Chapter history")?.closest('[role="dialog"]')`;
       try {
+        // Electron can acknowledge the content-size request before the renderer observes it.
+        await waitUntil(
+          () => evaluate<boolean>(win, `window.innerWidth === 1024 && window.innerHeight === 672`),
+          "the renderer viewport to reach exactly 1024x672"
+        );
         const viewport = await evaluate<{ w: number; h: number }>(win, `({ w: window.innerWidth, h: window.innerHeight })`);
         if (viewport.w !== 1024 || viewport.h !== 672) {
           throw new Error(`expected a 1024x672 viewport, got ${viewport.w}x${viewport.h}`);
@@ -747,7 +752,15 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           return document.activeElement === opener;
         })()`);
         if (!opened) throw new Error("the Chapter history button is unavailable at 1024 by 672");
-        await waitUntil(() => evaluate<boolean>(win, inPage(dialog)), "the history dialog to open");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`(() => {
+            const dialogEl = (${dialog});
+            const compare = [...(dialogEl?.querySelectorAll("button") ?? [])]
+              .find((button) => button.textContent?.trim() === "Compare saved text");
+            return !!dialogEl && !!compare && !compare.disabled;
+          })()`)),
+          "the history dialog to open with an enabled Compare saved text row"
+        );
         const overflowOpen = await evaluate<boolean>(win, `document.documentElement.scrollWidth > window.innerWidth`);
         if (overflowOpen) throw new Error("the page overflows horizontally at 1024 wide with history open");
 
@@ -829,8 +842,33 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       }
     });
 
+    const openWorkspaceTool = async (entry: string, windowId: string): Promise<void> => {
+      const opened = await evaluate<boolean>(win, `(() => {
+        const desktop = document.querySelector('[data-testid="open-book-tools"]');
+        const launcher = desktop?.checkVisibility() ? desktop : document.querySelector('[data-testid="mobile-more"]');
+        if (!launcher?.checkVisibility()) return false;
+        launcher.click();
+        return true;
+      })()`);
+      if (!opened) throw new Error("the Book tools launcher is unavailable");
+      await waitUntil(() => evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="${entry}"]')?.checkVisibility()`)), "the workspace tool action");
+      await evaluate(win, `document.querySelector('[data-testid="${entry}"]').click()`);
+      await waitUntil(() => evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="${windowId}"]')?.checkVisibility()`)), "the dedicated workspace tool window");
+    };
+    const closeWorkspaceTool = async (windowId: string): Promise<void> => {
+      const closed = await evaluate<boolean>(win, `(() => {
+        const close = document.querySelector('[data-testid="${windowId}"] button[aria-label="Close"]');
+        if (!close?.checkVisibility() || close.disabled) return false;
+        close.click();
+        return true;
+      })()`);
+      if (!closed) throw new Error("the workspace tool window cannot close");
+      await waitUntil(() => evaluate<boolean>(win, inPage(`!document.querySelector('[data-testid="${windowId}"]')`)), "the workspace tool window to close");
+    };
+
     await check("the continuation check-in panel reads nothing until asked", async () => {
-      const panel = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="continuation-checkin-panel"]')`));
+      await openWorkspaceTool("more-continuation", "continuation-window");
+      const panel = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="continuation-checkin-panel"]')?.checkVisibility()`));
       if (!panel) throw new Error("the continuation check-in panel is missing");
       const status = await evaluate<string>(
         win,
@@ -875,6 +913,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       if (!notice.includes("active coordinator run")) throw new Error(`check-in notice read: ${JSON.stringify(notice)}`);
       const counted = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="continuation-checkin-counts"]')`));
       if (counted) throw new Error("a refused check-in showed counted inputs");
+      await closeWorkspaceTool("continuation-window");
       return "no coordinator run, saved campaign unchanged";
     });
 
@@ -951,13 +990,26 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           !copy.includes("destructive changes still ask for approval.")) {
         throw new Error(`panel did not explain Discuss/Edit permissions: ${JSON.stringify(copy.slice(0, 300))}`);
       }
-      const turnModel = await evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="agent-turn-model"]')`));
-      if (!turnModel) throw new Error("the one-off model control was not found");
+      const openedOptions = await evaluate<boolean>(
+        win,
+        `(() => {
+          const button = document.querySelector('[data-testid="agent-turn-options"]');
+          if (!(button instanceof HTMLElement) || !button.checkVisibility()) return false;
+          button.focus();
+          button.click();
+          return true;
+        })()`
+      );
+      if (!openedOptions) throw new Error("the Turn options launcher was not available");
+      await waitUntil(
+        () => evaluate<boolean>(win, inPage(`document.querySelector('[role="dialog"] [data-testid="agent-turn-model"]')`)),
+        "the one-off model control in Turn options"
+      );
       const openedTurnPicker = await evaluate<boolean>(
         win,
         `(() => {
-          const button = document.querySelector('[data-testid="agent-turn-model"]');
-          if (!button) return false;
+          const button = document.querySelector('[role="dialog"] [data-testid="agent-turn-model"]');
+          if (!(button instanceof HTMLElement) || !button.checkVisibility()) return false;
           button.click();
           return true;
         })()`
@@ -977,6 +1029,10 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         })()`
       );
       if (!closedTurnPicker) throw new Error("the one-off model picker had no Cancel button");
+      await waitUntil(
+        () => evaluate<boolean>(win, inPage(`document.activeElement?.getAttribute("data-testid") === "agent-turn-options"`)),
+        "focus to return to Turn options after the picker closes"
+      );
       const closed = await evaluate<boolean>(
         win,
         `(() => {
@@ -991,10 +1047,11 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
     }));
 
     await check("planning uses the checked preload journey", async () => {
-      return evaluate<string>(win, `(async () => {
+      await openWorkspaceTool("more-planning", "planning-window");
+      const result = await evaluate<string>(win, `(async () => {
         const api = window.studio.planning;
         if (!api) throw new Error("Planning API unavailable");
-        if (![...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Set saved-word goal')) throw new Error("Planning controls missing");
+        if (![...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Set saved-word goal' && button.checkVisibility())) throw new Error("Planning controls missing");
         const value = result => { if (!result.ok) throw new Error(result.error.message); return result.data; };
         const book = value(await window.studio.books.list())[0];
         if (!book) throw new Error("Synthetic book missing");
@@ -1018,6 +1075,8 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         if (value(await api.read(book.id)).data.worldbuilding.find(entry => entry.id === record.id)?.notes !== 'Reopened and checked') throw new Error("World edit did not reopen");
         return 'goal set/reopen/clear, complete saved progress, world create/edit/reopen through preload';
       })()`);
+      await closeWorkspaceTool("planning-window");
+      return result;
     });
 
     await check("the Story Bible opens", async () => {

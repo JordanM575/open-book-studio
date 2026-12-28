@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { AgentMode, AgentPlan } from "@ai-book-studio/core/agent/messages";
 import { AGENT_PLAN_LIMITS } from "@ai-book-studio/core/agent/messages";
 import { Button } from "@ai-book-studio/ui/button";
@@ -68,6 +68,9 @@ interface Props {
   readonly refreshing?: boolean;
   /** The conversation owns the one plan card; the composer keeps its guard without a second card. */
   readonly showStoredPlan?: boolean;
+  /** The proposal owner stays mounted while its optional visual window is dismissed. */
+  readonly renderForm?: (form: ReactNode) => ReactNode;
+  readonly formVisible?: boolean;
 }
 
 interface DraftStep {
@@ -107,7 +110,9 @@ export function PlanFirstControl({
   onCancel,
   onRefreshGuidance,
   refreshing = false,
-  showStoredPlan = true
+  showStoredPlan = true,
+  renderForm,
+  formVisible = true
 }: Props) {
   const headingId = useId();
   const requestId = useId();
@@ -141,9 +146,9 @@ export function PlanFirstControl({
     editable && request.trim().length > 0 && !requestTooLong && !guidanceTooLong && !stepTooLong;
 
   useEffect(() => {
-    if (!failure || submitting) return;
+    if (!failure || submitting || !formVisible) return;
     askRef.current?.focus();
-  }, [failure, submitting]);
+  }, [failure, submitting, formVisible]);
 
   // Add and Remove replace the pressed button with another row. Focus stays in the step list.
   useEffect(() => {
@@ -190,7 +195,7 @@ export function PlanFirstControl({
     }
   };
 
-  return (
+  const form = (
     <section
       data-testid="plan-first"
       aria-labelledby={headingId}
@@ -353,4 +358,5 @@ export function PlanFirstControl({
       ) : null}
     </section>
   );
+  return renderForm ? renderForm(form) : form;
 }

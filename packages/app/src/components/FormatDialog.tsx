@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Download, Trash2 } from "lucide-react";
 import type {
   ManuscriptExportOutcome,
@@ -231,6 +231,7 @@ export function FormatDialog({
   const shownBookId = useRef(bookId);
   shownBookId.current = bookId;
   const [note, setNote] = useState<ExportNote | null>(null);
+  const [compactStatus, setCompactStatus] = useState(false);
   const [folder, setFolder] = useState<FolderPhase>({ kind: "idle" });
   const folderPending = useRef<string | null>(null);
   const folderPublication = useRef<FolderPublication | null>(null);
@@ -261,10 +262,29 @@ export function FormatDialog({
   isOpen.current = open;
   // Exports write files through the main process, which the browser build does not have.
   const canExport = window.studio.platform !== "web";
+  const focusableStatus = open && compactStatus && (!canExport || note !== null);
   const unreadable = readMatter(book).issue;
   const current = matter ?? NO_MATTER;
   const plan = matterPlan(book, matter);
   const legacy = unreadable ? [] : pendingLegacyMatter(book.frontMatter, matter);
+
+  // Only the compact footer can scroll independently. Make its status keyboard reachable
+  // while it contains feedback, without adding a tab stop on desktop or in an empty footer.
+  useLayoutEffect(() => {
+    if (!open) {
+      setCompactStatus(false);
+      return;
+    }
+    const media = window.matchMedia?.("(width < 1000px)");
+    if (!media) {
+      setCompactStatus(false);
+      return;
+    }
+    const update = () => setCompactStatus(media.matches);
+    update();
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, [open]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: each dialog/book visit owns its export continuation
   useEffect(() => {
@@ -755,12 +775,16 @@ export function FormatDialog({
         description={`Typography, preview and export for ${bookTitle}. An export is a copy; the book's own files do not change.`}
         className="w-[720px]"
         footer={
-          <DialogFooter className="mt-0 justify-between gap-3">
-            <div className="min-w-0 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)]">
+          <DialogFooter className="mt-0 justify-between gap-3 max-[1000px]:flex-col max-[1000px]:items-stretch">
+            <section
+              className="min-w-0 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] max-[1000px]:wrap-anywhere max-[1000px]:max-h-[min(25dvh,12rem)] max-[1000px]:overflow-y-auto max-[1000px]:overscroll-contain"
+              tabIndex={focusableStatus ? 0 : undefined}
+              aria-label={focusableStatus ? "Export status and details" : undefined}
+            >
               <p
                 role="status"
                 data-testid="format-export-note"
-                className={canExport ? "truncate" : "break-words whitespace-normal"}
+                className={canExport ? "truncate max-[1000px]:overflow-visible max-[1000px]:text-clip max-[1000px]:whitespace-normal" : "break-words whitespace-normal"}
                 title={note?.kind === "saved" ? note.path : undefined}
               >
                 {canExport ? (note?.kind === "saved" ? note.message : "") : "Exporting is available in the desktop app."}
@@ -789,8 +813,8 @@ export function FormatDialog({
                   {note.message}
                 </p>
               ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
+            </section>
+            <div className="flex shrink-0 items-center gap-2 max-[1000px]:min-w-0 max-[1000px]:flex-wrap max-[1000px]:justify-end max-[1000px]:[&_button]:h-auto max-[1000px]:[&_button]:min-h-[var(--touch-target)] max-[1000px]:[&_button]:max-w-full max-[1000px]:[&_button]:whitespace-normal max-[1000px]:[&_button]:wrap-anywhere max-[1000px]:[&_button]:py-[var(--space-2)]">
               {target !== "Markdown folder" && singleAttemptActive ? (
                 <Button
                   data-testid="format-export-cancel"

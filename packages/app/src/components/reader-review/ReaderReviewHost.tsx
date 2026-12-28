@@ -23,6 +23,8 @@ export interface ReaderReviewHostProps {
   loadBook?: (bookId: string) => Promise<BookDetail>;
   /** The workspace's existing editor selection seam; absent hosts cannot navigate. */
   onNavigate?: ReaderReviewProps["onNavigate"] | undefined;
+  /** The enclosing dedicated window keeps a live reader session reachable. */
+  onOpenChange?: (open: boolean) => void;
   /** Injected in focused tests; the workspace uses the preload `reviewRecords` surface. */
   reviewRecords?: ReviewPersistence["api"] | undefined;
 }
@@ -171,6 +173,7 @@ export function ReaderReviewHost(props: ReaderReviewHostProps) {
   function openReview() {
     setViewKey(newViewKey());
     setOpen(true);
+    props.onOpenChange?.(true);
   }
 
   function closeReview() {
@@ -178,6 +181,7 @@ export function ReaderReviewHost(props: ReaderReviewHostProps) {
     pendingPrepare.current = null;
     if (prepareId) void apiRef.current?.cancelPrepare({ prepareId }).catch(() => undefined);
     setOpen(false);
+    props.onOpenChange?.(false);
     setSurface("closed");
     setDetail(null);
   }
@@ -282,6 +286,7 @@ export function ReaderReviewHost(props: ReaderReviewHostProps) {
         onStop={(input) => stopReview(input.requestId)} onNavigate={navigate} onCheckSources={checkSources} onClose={closeReview} /> : null}
       {surface === "error" ? <p role="status" className="text-muted-foreground">{LOAD_FAILED}</p> : null}
       {surface === "checking" ? <p className="text-muted-foreground">Reading the saved chapter list…</p> : null}
+      {surface === "checking" || surface === "error" ? <Button variant="ghost" className={reviewActionClass} onClick={closeReview}>Close review</Button> : null}
       {surface === "ready" && detail ? <>
         <fieldset className="space-y-2">
           <legend className="font-semibold">Reader lens</legend>

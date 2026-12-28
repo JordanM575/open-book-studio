@@ -37,6 +37,7 @@
     "tests/reader-review-host.test.tsx",
     "tests/reader-review-journey.test.tsx",
     "tests/saved-review-ui.test.tsx",
+    "tests/saved-suggestion-apply.test.tsx",
     "tests/continuation-checkin-presenter.test.tsx",
     "tests/continuation-checkin-measurement.test.tsx",
     "tests/story-bible-dialog.test.tsx",
@@ -79,6 +80,7 @@
     "tests/task-preview-access.test.tsx",
     "tests/chapter-read-issues.test.tsx",
     "tests/chapter-rail.test.tsx",
+    "tests/workspace-compact-drawer-focus.test.tsx",
     "tests/chapter-history-ui.test.tsx",
     "tests/chapter-history-entry.test.tsx",
     "tests/chapter-reorder-conflict.test.tsx",
@@ -104,6 +106,7 @@
     "tests/move-open-chapter.test.tsx",
     "tests/failed-save.test.tsx",
     "tests/agent-author-journey.test.tsx",
+    "tests/workspace-tool-window.test.tsx",
     "tests/support/dom.ts"
   ]
 }

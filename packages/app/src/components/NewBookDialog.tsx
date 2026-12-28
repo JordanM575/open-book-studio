@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type FormEvent } from "react";
 import { Button } from "@ai-book-studio/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@ai-book-studio/ui/dialog";
 import { must } from "../lib/utils";
@@ -11,6 +11,7 @@ interface Props {
 }
 
 export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props) {
+  const formId = useId();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
@@ -41,8 +42,18 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
       <DialogContent
         title="New book"
         description="A title and one line are enough to begin. The rest can come as you write."
+        footer={(
+          <DialogFooter className="mt-0 flex-wrap">
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" form={formId} variant="primary" disabled={!title.trim() || busy}>
+              {busy ? "Creating…" : "Create book"}
+            </Button>
+          </DialogFooter>
+        )}
       >
-        <form onSubmit={(event) => void submit(event)} className="space-y-4">
+        <form id={formId} onSubmit={(event) => void submit(event)} className="space-y-4">
           <label className="block space-y-1.5">
             <span className="text-(length:--text-subheadline-size) font-medium">Title</span>
             <input
@@ -73,14 +84,6 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
             This creates a new folder inside your library. Nothing leaves this computer.
           </p>
 
-          <DialogFooter>
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" disabled={!title.trim() || busy}>
-              {busy ? "Creating…" : "Create book"}
-            </Button>
-          </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>

@@ -177,6 +177,9 @@ T001 was reconciled and recorded 2026-11-20.
 - [ ] T013 Mount accessible findings/sidebar/underlines/filters; hide current marks on edit, preserve
   historical explanations, handle overlaps/repeated passages and asynchronous navigation ABA.
 - [ ] T014 Specify field-level report/profile/disposition/campaign and continuation formats/recovery first.
+  - 2026-12-11: the T016 suggestion change updates only the prompt schema flow. A response-policy or
+    schema-only change is not independently attributed in this slice; T014 stays open for the
+    remaining field-level format and recovery work.
 - [ ] T015 Implement explicit save, recoverable related-file trash/restore, archive and safe Markdown export;
   stale no-op, collision, readback/disk-full/partial-save tests, no eviction or silent truncation.
   Source/test-level slice 2026-11-28: `review/report-markdown.ts` renders one verified saved report
@@ -197,6 +200,13 @@ T001 was reconciled and recorded 2026-11-20.
   preview also refuses a success-like settlement without claiming a save. This task stays unchecked
   for mounted Preview/Apply, the clean-source recheck, checked publication evidence, one in-editor
   undo unit, persistence, durable undo, author-facing refusal copy and independent mounted review.
+  Mounted slice implemented at the candidate head: a stored-report **Preview suggested replacement**
+  action re-reads the report and chapter, resolves the synchronous `citationKey` to one verified
+  citation, maps every pure/host refusal through total author copy, and applies through one isolated
+  `review-suggestion` editor unit and the ordinary checked save, settling only on exact body,
+  forward version and changed hash. Durable applied state, durable undo, a live provider run,
+  packaged/device/author acceptance and independent exact-head review remain open, so T016 stays
+  unchecked.
 - [ ] T017 Add a pure all-range campaign planner, versioned source/category union coverage, boundary and
   attributed synthesis stages; test 70k/250k/oversized chapters under all per-request bounds.
   - November 8, W10 v19: new pure `review/campaign-planner.ts` and `campaign-coverage.ts` implement

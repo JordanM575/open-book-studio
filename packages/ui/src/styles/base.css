@@ -114,9 +114,74 @@
   position: fixed;
   inset: 0;
   z-index: 50;
-  width: 100%;
-  height: 100%;
+  width: auto;
+  height: auto;
+  min-width: 0;
+  min-height: 0;
+  max-height: 100vh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
   border-radius: 0;
+}
+
+@supports (height: 100dvh) {
+  .chat-sheet {
+    max-height: 100dvh;
+  }
+}
+
+@media not all and (min-width: 1000px) {
+  /* The sheet covers the viewport, outside #root's own padded content box. Keep
+     the message input and its Send/Stop footer together, even in a short frame. */
+  .chat-sheet {
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .chat-sheet > header {
+    flex-shrink: 0;
+    min-width: 0;
+  }
+  .chat-sheet > header > div:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .chat-sheet .chat-sheet-conversation {
+    min-height: 2.5rem;
+  }
+  .chat-sheet .chat-sheet-composer {
+    flex: 0 0 auto;
+    max-height: none;
+  }
+  .chat-sheet .chat-sheet-composer-options {
+    flex: 0 1 auto;
+    max-height: min(20vh, 10rem);
+    overscroll-behavior: contain;
+  }
+  .chat-sheet .chat-sheet-submit {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+  @supports (height: 100dvh) {
+    .chat-sheet .chat-sheet-composer-options {
+      max-height: min(20dvh, 10rem);
+    }
+  }
+  @media (max-height: 480px) {
+    .chat-sheet .chat-sheet-composer-options {
+      max-height: min(20vh, 2.5rem);
+    }
+    @supports (height: 100dvh) {
+      .chat-sheet .chat-sheet-composer-options {
+        max-height: min(20dvh, 2.5rem);
+      }
+    }
+    .chat-sheet .chat-sheet-keyboard-hint {
+      display: none;
+    }
+  }
 }
 
 @media (min-width: 1000px) {
@@ -125,6 +190,8 @@
     z-index: auto;
     width: clamp(320px, 30vw, 400px);
     height: auto;
+    max-height: none;
+    padding: 0;
     border-radius: var(--corner-xl);
   }
 }
@@ -193,6 +260,16 @@
   max-height: calc(100dvh - max(var(--space-6), env(safe-area-inset-top, 0px)) - max(var(--space-6), env(safe-area-inset-bottom, 0px)));
 }
 
+/* The fixed Chapters overlay covers the viewport, rather than inheriting #root
+   padding. Move the existing 12px rail margin to its safe frame, keeping the
+   absolute backdrop full-bleed and the rail inside the available content box. */
+.chapter-drawer-safe-frame {
+  padding-top: max(var(--space-3), env(safe-area-inset-top, 0px));
+  padding-right: max(var(--space-3), env(safe-area-inset-right, 0px));
+  padding-bottom: max(var(--space-3), env(safe-area-inset-bottom, 0px));
+  padding-left: max(var(--space-3), env(safe-area-inset-left, 0px));
+}
+
 .scrim {
   position: fixed;
   inset: 0;
@@ -248,24 +325,34 @@
   }
 }
 
-/* Give chapter selection and its actions separate hit areas in the compact drawer and on touch. */
+/* Keep chapter selection and its actions in separate hit areas at every viewport width. */
+.chapter-rail-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.chapter-rail-item > .chapter-rail-row {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.chapter-actions {
+  position: static;
+  flex: 0 0 auto;
+  pointer-events: none;
+}
+
+.chapter-rail-item:hover .chapter-actions,
+.chapter-actions:focus-within {
+  pointer-events: auto;
+}
+
 @media (width < 700px), (pointer: coarse) {
-  .chapter-rail-item {
-    display: flex;
-    align-items: flex-start;
-    gap: 4px;
-  }
-
-  .chapter-rail-item > .chapter-rail-row {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-  }
-
   .chapter-actions {
-    position: static;
-    flex: 0 0 auto;
     opacity: 0.65;
+    pointer-events: auto;
   }
 
   .chapter-actions:focus-within,

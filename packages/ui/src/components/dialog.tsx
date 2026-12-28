@@ -65,8 +65,9 @@ export function DialogContent({
   footer,
   onOpenAutoFocus,
   onCloseAutoFocus,
+  closeDisabled = false,
   ...props
-}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: ReactNode; footer?: ReactNode }) {
+}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: ReactNode; footer?: ReactNode; closeDisabled?: boolean }) {
   // The control that opened the dialog. The studio opens dialogs from plain buttons rather than a
   // DialogTrigger, so Radix has nothing to return focus to; closing goes back here instead of the page.
   // It is read each time the dialog opens, because a workspace keeps its dialogs mounted while closed.
@@ -96,11 +97,14 @@ export function DialogContent({
             onCloseAutoFocus?.(event);
             if (event.defaultPrevented) return;
             const target = opener.current;
+            const closing = event.currentTarget;
             // Radix returns focus to a DialogTrigger itself. Only when there is none does focus fall to
-            // the page, and only then does it go back to the opener.
+            // the page, and only then does it go back to the opener. A closing dialog can still be the
+            // active element when this callback runs, so treat its own subtree as no landing.
             window.setTimeout(() => {
               const landed = document.activeElement;
-              if (landed !== null && landed !== document.body) return;
+              const insideClosing = closing instanceof Node && landed !== null && closing.contains(landed);
+              if (landed !== null && landed !== document.body && landed.isConnected && !insideClosing) return;
               if (target instanceof HTMLElement && target.isConnected && target !== document.body) target.focus();
             }, 0);
           }}
@@ -112,8 +116,9 @@ export function DialogContent({
               {description ? <DialogDescription>{description}</DialogDescription> : null}
             </DialogHeader>
             <DialogPrimitive.Close
-              className="rounded-full p-1.5 text-muted-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent hover:text-foreground"
+              className={cn("rounded-full p-1.5 text-muted-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent hover:text-foreground", closeDisabled && "disabled:opacity-40")}
               aria-label="Close"
+              disabled={closeDisabled}
             >
               <X size={16} />
             </DialogPrimitive.Close>

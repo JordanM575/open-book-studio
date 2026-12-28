@@ -19,6 +19,8 @@ import type {
   InlineInspection,
   InlineSnapshot,
   InlineSource,
+  ReviewApplyExpectation,
+  ReviewLiveSnapshot,
   TextSelection,
   ValidatedEvidencePort,
   ValidatedInlineLayer
@@ -43,12 +45,26 @@ export interface EditorHandle {
   flush: () => Promise<SaveStatus>;
   /** The live buffer status, without waiting for the mirrored React state to land. */
   getStatus: () => SaveStatus;
+  /** Monotonic text-only transitions for this mounted editor visit. */
+  getTextEditGeneration: () => number;
   /** The hash of the chapter file this editor last loaded or saved. */
   getBaseHash: () => string;
-  /** A live, clean visit token for a later exact evidence-selection check. */
+  /** A live visit token for a later exact evidence-selection check. */
   getEvidenceSnapshot: () => InlineSnapshot | null;
+  /**
+   * Raw live facts for suggestion readiness, including dirty, composing, held, draft and epoch
+   * facts. Unlike `getEvidenceSnapshot` this is never clean-gated; the caller decides.
+   */
+  getReviewSnapshot: () => ReviewLiveSnapshot | null;
+  /**
+   * One exact compare-and-set replacement as a single isolated `review-suggestion` undo unit.
+   * False (and no write) when the live text, revision, saved identity or visit epoch moved.
+   */
+  applyExactReplacement: (expected: ReviewApplyExpectation, resultingBody: string, selection?: TextSelection) => boolean;
   /** Refuse even an ABA edit, composition or hold since the captured visit. */
   isEvidenceCurrent: (snapshot: InlineSnapshot) => boolean;
+  /** Focus an already selected, still-exact passage after a tool window closes. Never reselect or edit. */
+  focusEvidence: (snapshot: InlineSnapshot) => boolean;
   /**
    * Run `write`, such as a move, with this editor's saves held until it ends: saves already on their
    * way finish first, and one asked for meanwhile is checked against the base `write` leaves.
@@ -78,7 +94,11 @@ interface Props {
   chapter: Chapter;
   ordinal: number;
   onSaved: (chapter: Chapter) => void;
+  /** A checked text save, not a metadata acknowledgement. */
+  onTextSaved?: (chapter: Chapter, submission: { submitted: string; viewGeneration: string; editGeneration: number }) => void;
   onStatus: (status: SaveStatus) => void;
+  /** Visit-bound provenance of actual status transitions, separate from the ordinary status callback. */
+  onStatusProvenance?: (status: SaveStatus, provenance: { viewGeneration: string; editGeneration: number }) => void;
   /** The chapter illustration, served from the book folder. */
   illustration?: ImageRecord | null;
   illustrationData?: string | null;
@@ -131,7 +151,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     chapter,
     ordinal,
     onSaved,
+    onTextSaved,
     onStatus,
+    onStatusProvenance,
     illustration,
     illustrationData,
     selection,
@@ -166,6 +188,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const base = useRef<Base>({ version: chapter.version, hash: chapter.hash, content: chapter.content, title: chapter.title });
   const latest = useRef(content);
+  const textEditGeneration = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const editorRef = useRef<InlineEditor | null>(null);
@@ -183,6 +206,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const failures = useRef(0);
   /** Saves on their way; a source is only clean when none is, and the buffer matches the base. */
   const savesInFlight = useRef(0);
+  /** A draft/conflict copy is retained for unsaved words, or a draft write is pending. */
+  const draftPresent = useRef(false);
 
   /** Every save-state or saved-base change is a source transition, including A → B → A. */
   const touchSource = useCallback(() => {
@@ -191,6 +216,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const onStatusRef = useRef(onStatus);
   onStatusRef.current = onStatus;
+  const onStatusProvenanceRef = useRef(onStatusProvenance);
+  onStatusProvenanceRef.current = onStatusProvenance;
 
   const updateStatus = useCallback((next: SaveStatus): SaveStatus => {
     statusRef.current = next;
@@ -198,9 +225,11 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     touchSource();
     // Report now, not from an effect on the rendered status. A later effect sees only the
     // last status of a batch, so an intermediate saved, dirty, or failed state would be lost.
+    const provenance = { viewGeneration, editGeneration: textEditGeneration.current };
     onStatusRef.current(next);
+    onStatusProvenanceRef.current?.(next, provenance);
     return next;
-  }, [touchSource]);
+  }, [touchSource, viewGeneration]);
 
   // The first paint is already saved, before any transition has called updateStatus.
   useLayoutEffect(() => {
@@ -266,6 +295,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   /** Nothing is left to write: drop the pending draft copy, here and in the main process. */
   const dropDraft = useCallback(() => {
+    draftPresent.current = false;
     if (draftTimer.current) {
       clearTimeout(draftTimer.current);
       draftTimer.current = null;
@@ -274,7 +304,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   }, [bookId, chapter.id]);
 
   const saveNow = useCallback(
-    async (text: string): Promise<SaveStatus> => {
+    async (text: string, editGeneration: number): Promise<SaveStatus> => {
       // A superseded malformed draft cannot be published. Leave the current buffer's status alone.
       if (text !== latest.current && !isWellFormedScalarText(text)) return statusRef.current;
 
@@ -322,8 +352,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           const conflictStatus = updateStatus({ kind: "conflict", conflict: result.data.conflict });
           kept.current = { text, hash: base.current.hash, status: conflictStatus };
           // The copy holds these words, so no draft of them may be saved again at quit. Words typed
-          // while the copy was written keep their draft until they are saved too.
+          // while the copy was written keep their draft until they are saved too. The conflict copy
+          // itself is a retained reason to refuse review apply until the author settles it.
           if (latest.current === text) dropDraft();
+          draftPresent.current = true;
           return conflictStatus;
         }
 
@@ -339,6 +371,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           settleSavedNewline();
         }
         onSaved(saved);
+        onTextSaved?.(saved, { submitted: text, viewGeneration, editGeneration });
         const afterRetry = failures.current > 0;
         failures.current = 0;
         if (latest.current !== text && latest.current !== saved.content) return updateStatus({ kind: "dirty" });
@@ -356,7 +389,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         if (current) void Promise.resolve().then(() => current.syncSource());
       }
     },
-    [bookId, chapter.id, dropDraft, onSaved, settleSavedNewline, touchSource, updateStatus]
+    [bookId, chapter.id, dropDraft, onSaved, onTextSaved, settleSavedNewline, touchSource, updateStatus, viewGeneration]
   );
 
   // One save at a time. A save that started while another was on its way would carry the old base
@@ -368,7 +401,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         clearTimeout(timer.current);
         timer.current = null;
       }
-      const run = queue.current.then(() => saveNow(text));
+      const editGeneration = textEditGeneration.current;
+      const run = queue.current.then(() => saveNow(text, editGeneration));
       queue.current = run.catch(() => {});
       return run;
     },
@@ -387,9 +421,41 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     () => ({
       flush: () => saveRef.current(latest.current),
       getStatus: () => statusRef.current,
+      getTextEditGeneration: () => textEditGeneration.current,
       getBaseHash: () => base.current.hash,
       getEvidenceSnapshot: evidenceSnapshot,
+      getReviewSnapshot: (): ReviewLiveSnapshot | null => {
+        const snapshot = editorRef.current?.getSnapshot();
+        if (!snapshot) return null;
+        return {
+          identity: {
+            bookId: snapshot.bookId,
+            chapterId: snapshot.chapterId,
+            version: snapshot.version,
+            hash: snapshot.rawHash
+          },
+          clean: snapshot.clean,
+          pending: snapshot.pending,
+          composing: snapshot.composing,
+          held: snapshot.held,
+          draftPresent: draftPresent.current,
+          sourceEpoch: snapshot.sourceEpoch,
+          viewGeneration: snapshot.viewGeneration,
+          body: snapshot.body,
+          revision: snapshot.revision
+        };
+      },
+      applyExactReplacement: (expected: ReviewApplyExpectation, resultingBody: string, selection?: TextSelection) =>
+        editorRef.current?.applyExactReplacement(expected, resultingBody, selection) ?? false,
       isEvidenceCurrent: evidenceCurrent,
+      focusEvidence: (expected) => {
+        const current = evidenceSnapshot();
+        const leaf = editorRef.current;
+        if (!leaf || !current || !evidenceCurrent(expected) ||
+            current.selection.anchor !== expected.selection.anchor || current.selection.head !== expected.selection.head) return false;
+        leaf.focus();
+        return true;
+      },
       hold: <T,>(write: () => Promise<T>): Promise<T> => {
         const release = editorRef.current?.hold();
         const run = queue.current.then(write);
@@ -468,8 +534,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   }, []);
 
   const applyText = (next: string): void => {
+    if (next !== latest.current) textEditGeneration.current += 1;
     setContent(next);
     latest.current = next;
+    draftPresent.current = next !== base.current.content;
     updateStatus({ kind: "dirty" });
 
     if (timer.current) clearTimeout(timer.current);

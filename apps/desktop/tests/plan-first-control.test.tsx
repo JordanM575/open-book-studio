@@ -201,6 +201,23 @@ function cardOf(view: { container: HTMLElement }) {
   return testing.within(testing.within(view.container).getByTestId("plan-current"));
 }
 
+async function openPlanFirstWindow(view: ReturnType<typeof testing.within>): Promise<HTMLElement> {
+  const launcher = view.getByTestId("open-plan-first");
+  launcher.focus();
+  await testing.act(async () => { testing.fireEvent.click(launcher); });
+  const dialog = await view.findByRole("dialog", { name: "Plan first" });
+  await testing.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+  return dialog;
+}
+
+async function closePlanFirstWindow(view: ReturnType<typeof testing.within>, dialog: HTMLElement): Promise<void> {
+  await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByTestId("plan-window-done")); });
+  await testing.waitFor(() => {
+    expect(view.queryByRole("dialog", { name: "Plan first" })).toBeNull();
+    expect(document.activeElement === view.getByTestId("open-plan-first")).toBe(true);
+  });
+}
+
 function fillPlan(
   view: ReturnType<typeof testing.within>,
   request: string,
@@ -541,12 +558,32 @@ describe("plan first control", () => {
     const view = chat.view;
     await view.findByTestId("chat-input");
     expect(view.queryByTestId("plan-first")).toBeNull();
+    const expectEmptyTurnGuidance = async () => {
+      const launcher = view.getByTestId("agent-turn-options");
+      launcher.focus();
+      await testing.act(async () => { testing.fireEvent.click(launcher); });
+      const options = testing.within(await view.findByRole("dialog", { name: "Turn options" }));
+      expect(options.getByTestId("agent-guidance")).toHaveProperty("value", "");
+      await testing.act(async () => { testing.fireEvent.click(options.getByTestId("agent-options-done")); });
+      await testing.waitFor(() => {
+        expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true);
+        expect(document.activeElement === launcher).toBe(true);
+      });
+    };
 
     testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
-    const plan = testing.within(view.getByTestId("plan-first"));
+    let planDialog = await openPlanFirstWindow(view);
+    let plan = testing.within(planDialog);
     expect(plan.getByTestId("plan-turn-model").textContent).toBe("Model: book default");
     fillPlan(plan, "Revise the opening chapter", ["Read the opening"], "Keep the names");
-    expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    await closePlanFirstWindow(view, planDialog);
+    await expectEmptyTurnGuidance();
+    planDialog = await openPlanFirstWindow(view);
+    plan = testing.within(planDialog);
+    expect(plan.getByTestId("plan-purpose")).toHaveProperty("value", "Revise the opening chapter");
+    expect(plan.getByTestId("plan-step")).toHaveProperty("value", "Read the opening");
+    expect(plan.getByTestId("plan-guidance")).toHaveProperty("value", "Keep the names");
+    expect(start).not.toHaveBeenCalled();
 
     await testing.act(async () => testing.fireEvent.click(plan.getByTestId("plan-propose")));
 
@@ -564,7 +601,9 @@ describe("plan first control", () => {
     expect(String(request.prompt)).toContain("Revise the opening chapter");
     expect(String(request.prompt)).toContain("Steps to consider:");
     expect(String(request.prompt)).toContain("Read the opening");
-    expect(view.getByTestId("agent-guidance")).toHaveProperty("value", "");
+    await closePlanFirstWindow(view, planDialog);
+    await expectEmptyTurnGuidance();
+    planDialog = await openPlanFirstWindow(view);
     expect(view.getByTestId("plan-purpose")).toHaveProperty("value", "Revise the opening chapter");
     expect(view.getByTestId("plan-proposing").textContent).toBe("Proposing a plan…");
     expect(view.getByTestId("agent-mode")).toHaveProperty("value", "edit");
@@ -592,6 +631,55 @@ describe("plan first control", () => {
     expect(view.queryByText("propose_plan")).toBeNull();
     expect(view.queryByText("plan_step")).toBeNull();
     expect(document.body.textContent).not.toContain(PLAN_ID);
+  });
+
+  test("closing the Plan first window keeps its draft only in the same conversation visit", async () => {
+    const chat = renderChat();
+    const view = chat.view;
+    await view.findByTestId("chat-input");
+    testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
+    const first = await openPlanFirstWindow(view);
+    fillPlan(testing.within(first), "Keep this request", ["Read first", "Then review"], "Only this proposal");
+    await closePlanFirstWindow(view, first);
+    const reopened = await openPlanFirstWindow(view);
+    expect(testing.within(reopened).getByTestId("plan-purpose")).toHaveProperty("value", "Keep this request");
+    expect(testing.within(reopened).getAllByTestId("plan-step").map((node) => (node as HTMLInputElement).value))
+      .toEqual(["Read first", "Then review"]);
+    expect(testing.within(reopened).getByTestId("plan-guidance")).toHaveProperty("value", "Only this proposal");
+    await closePlanFirstWindow(view, reopened);
+    testing.fireEvent.click(view.getByTestId("agent-new-thread"));
+    testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
+    const fresh = await openPlanFirstWindow(view);
+    expect(testing.within(fresh).getByTestId("plan-purpose")).toHaveProperty("value", "");
+    expect(testing.within(fresh).getAllByTestId("plan-step")).toHaveLength(1);
+    expect(testing.within(fresh).getByTestId("plan-step")).toHaveProperty("value", "");
+    expect(testing.within(fresh).getByTestId("plan-guidance")).toHaveProperty("value", "");
+    expect(chat.start).not.toHaveBeenCalled();
+  });
+
+  test("an active proposal window has the same Stop turn and returns to the conversation", async () => {
+    const start = mock(async (_request: CapturedTurn) => ({
+      ok: true,
+      data: { turnId: PROPOSAL_TURN, threadId: THREAD, mode: "edit" }
+    }));
+    const chat = renderChat({ thread: planThread(null), start });
+    const view = chat.view;
+    await view.findByTestId("chat-input");
+    testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
+    const dialog = await openPlanFirstWindow(view);
+    const plan = testing.within(dialog);
+    fillPlan(plan, "Revise the opening chapter", ["Read the opening"]);
+    await testing.act(async () => testing.fireEvent.click(plan.getByTestId("plan-propose")));
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(view.getByTestId("plan-proposing").textContent).toBe("Proposing a plan…");
+    expect(view.queryByTestId("plan-region")).toBeNull();
+    const stop = await plan.findByTestId("plan-window-stop");
+    await testing.act(async () => { testing.fireEvent.click(stop); });
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Plan first" })).toBeNull());
+    expect(chat.stop).toHaveBeenCalledTimes(1);
+    expect(chat.stop).toHaveBeenCalledWith(PROPOSAL_TURN);
+    expect(view.getByTestId("chat-stop")).toBeDefined();
+    expect(view.queryByTestId("plan-region")).toBeNull();
   });
 
   test("Start sends the fixed prompt and empty guidance, then waits for the acknowledgement", async () => {
@@ -1179,7 +1267,7 @@ describe("plan pause and resume controls", () => {
     const chatView = chat.view;
     await chatView.findByTestId("plan-region");
     testing.fireEvent.change(chatView.getByTestId("agent-mode"), { target: { value: "edit" } });
-    const composer = testing.within(chatView.getByTestId("plan-first"));
+    const composer = testing.within(await openPlanFirstWindow(chatView));
     fillPlan(composer, "Plan the next revision", ["Read the opening"]);
     await testing.act(async () => testing.fireEvent.click(composer.getByTestId("plan-propose")));
     expect(start).toHaveBeenCalledTimes(1);
@@ -1850,7 +1938,9 @@ describe("plan guidance refresh", () => {
     const chatView = chat.view;
     await chatView.findByTestId("plan-region");
     testing.fireEvent.change(chatView.getByTestId("agent-mode"), { target: { value: "edit" } });
-    expect(chatView.getByTestId("plan-guidance")).toHaveProperty("disabled", true);
+    const planDialog = await openPlanFirstWindow(chatView);
+    expect(testing.within(planDialog).getByTestId("plan-guidance")).toHaveProperty("disabled", true);
+    await closePlanFirstWindow(chatView, planDialog);
     expect(chatView.getAllByTestId("plan-card")).toHaveLength(1);
   });
 });
