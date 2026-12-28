@@ -193,12 +193,12 @@ async function openDialog(page, launcher, title) {
   return dialog;
 }
 
-async function tabTo(page, dialog, target) {
+async function tabTo(page, dialog, target, key = "Tab") {
   if (await target.count() !== 1 || !(await target.isVisible())) throw new CaptureRefusal("keyboard-target-missing");
   for (let i = 0; i < 80; i++) {
     if (!(await dialog.evaluate((node) => node.contains(document.activeElement)))) throw new CaptureRefusal("dialog-focus-escaped");
     if (await target.evaluate((node) => document.activeElement === node)) return;
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(key);
   }
   throw new CaptureRefusal("keyboard-target-unreachable");
 }
@@ -212,7 +212,7 @@ async function closeDialog(page, dialog, button, target) {
 }
 
 async function inspectDialog(page, title, view, size, theme) {
-  return page.evaluate(({ title, view, size, theme }) => {
+  return page.evaluate(({ title, view, size, theme, browserRefusal }) => {
     const reasons = [];
     const rectangles = [];
     const visible = (node) => node instanceof HTMLElement && node.checkVisibility({ checkVisibilityCSS: true });
@@ -255,6 +255,12 @@ async function inspectDialog(page, title, view, size, theme) {
     const dialogs = [...document.querySelectorAll('[role="dialog"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])')].filter(visible);
     const dialog = dialogs.find((node) => node.querySelector('[data-slot="dialog-title"]')?.textContent?.trim() === title);
     if (!dialog || dialogs.length !== 1) reasons.push("modal:wrong-or-duplicate");
+    const capability = [...document.querySelectorAll('[data-testid="agent-browser-unavailable"]')];
+    if (capability.length !== 1 || capability[0]?.textContent?.trim() !== browserRefusal ||
+        capability[0]?.getAttribute("role") !== "status" || !capability[0]?.closest('[data-testid="chat-panel"]') ||
+        capability[0]?.closest('[role="dialog"]')) reasons.push("agent:browser-capability-scope");
+    if ([...document.querySelectorAll('[data-testid="app-notice"]')].some((node) =>
+        node.textContent?.includes(browserRefusal))) reasons.push("agent:duplicate-browser-notice");
     let body = null;
     let focused = false;
     if (dialog) {
@@ -303,7 +309,7 @@ async function inspectDialog(page, title, view, size, theme) {
       record("primary-evidence", primary, !!primary?.matches("button,input,textarea,select"));
     }
     return { reasons, rectangles, body, focused, viewport };
-  }, { title, view, size, theme });
+  }, { title, view, size, theme, browserRefusal: BROWSER_REFUSAL });
 }
 
 async function closeDialogAgent(page, panel, launcher) {
@@ -415,7 +421,12 @@ async function walk(browser, port, size, theme, view, commit) {
       await panel.waitFor({ state: "visible" });
       const input = panel.getByTestId("chat-input");
       await input.waitFor({ state: "visible" });
-      await panel.getByTestId("app-notice").filter({ hasText: BROWSER_REFUSAL }).waitFor({ state: "visible" });
+      const capability = panel.getByTestId("agent-browser-unavailable");
+      await capability.waitFor({ state: "visible" });
+      assert(await capability.count() === 1 && await capability.getAttribute("role") === "status" &&
+        (await capability.textContent())?.trim() === BROWSER_REFUSAL &&
+        await page.getByTestId("app-notice").filter({ hasText: BROWSER_REFUSAL }).count() === 0,
+        "initial-browser-capability-not-truthful");
       const options = panel.getByTestId("agent-turn-options");
       const optionsHandle = await options.elementHandle();
       if (!optionsHandle) throw new CaptureRefusal("options-launcher-missing");
@@ -533,7 +544,10 @@ async function walk(browser, port, size, theme, view, commit) {
         await d.getByTestId("task-preview-no-catalogues").waitFor({ state: "visible" });
         assert(await d.getByText("No model list is loaded yet.", { exact: true }).count() === 1 &&
           await d.getByTestId("task-preview-use-next").count() === 0, "preview-not-truthful");
-        await tabTo(page, d, d.getByTestId("task-preview-open-picker"));
+        // The footer is pinned. Reverse keyboard traversal reaches it without scrolling past
+        // the first no-catalogue explanation to visit optional task controls.
+        await tabTo(page, d, d.getByTestId("task-preview-open-picker"), "Shift+Tab");
+        actions.push("reverse-keyboard-preview-footer");
         await shot(view);
         const footerClose = d.locator('[data-slot="dialog-footer"]').getByRole("button", { name: "Close", exact: true });
         await closeDialog(page, d, footerClose, optionsHandle);
@@ -571,6 +585,15 @@ async function walk(browser, port, size, theme, view, commit) {
             await d.getByText("Shorten the request to 2,000 characters. Your text is kept.", { exact: true }).count() === 1,
             "plan-limit-not-reported");
           actions.push("ordinary-step-added-no-proposal");
+          // The refusal belongs beside the invalid purpose. Return by ordinary reverse keyboard
+          // navigation after checking the optional fields, and measure that same focused field/status.
+          await tabTo(page, d, purpose, "Shift+Tab");
+          const refusal = d.getByTestId("plan-refusal");
+          assert(await purpose.inputValue() === LONG_TEXT && await guidance.inputValue() === GUIDANCE &&
+            await purpose.getAttribute("aria-invalid") === "true" && await ask.isDisabled() &&
+            (await purpose.getAttribute("aria-describedby"))?.split(" ").includes(await refusal.getAttribute("id")),
+            "plan-invalid-purpose-return-differs");
+          actions.push("ordinary-keyboard-invalid-purpose-return");
         }
         await shot(view);
         await closeDialog(page, d, d.getByTestId("plan-window-done"), origin);
@@ -589,6 +612,10 @@ async function walk(browser, port, size, theme, view, commit) {
       }
 
       stage = "saved-readback";
+      await capability.waitFor({ state: "visible" });
+      assert(await capability.count() === 1 && (await capability.textContent())?.trim() === BROWSER_REFUSAL &&
+        await page.getByTestId("app-notice").filter({ hasText: BROWSER_REFUSAL }).count() === 0,
+        "browser-capability-not-preserved");
       assert(await readNoConnections(page), "synthetic-connections-changed");
       assert(await panel.locator('[data-slot="message"]').count() === 0 &&
         await panel.getByTestId("plan-region").count() === 0, "unexpected-agent-message-or-plan");
