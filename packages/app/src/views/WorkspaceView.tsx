@@ -2117,7 +2117,21 @@ export function WorkspaceView({
     if (landed instanceof HTMLElement && landed !== document.body && landed !== target &&
         landed.isConnected && !landed.closest('[aria-hidden="true"]') && isRendered(landed) && !insideClosing) return false;
     target.focus({ preventScroll: true });
-    return document.activeElement === target;
+    if (document.activeElement !== target) return false;
+    // The exact surviving row or action may be above or below a long chapter list's viewport.
+    // Reveal it only within the rail's own scrollport, never the editor or other ancestor windows.
+    const scrollport = ticket.rail.querySelector<HTMLElement>('[data-testid="chapter-list-scroll"]');
+    if (scrollport?.contains(target) && scrollport.clientHeight > 0) {
+      const top = scrollport.getBoundingClientRect().top + scrollport.clientTop;
+      const bottom = top + scrollport.clientHeight;
+      const bounds = target.getBoundingClientRect();
+      if (bounds.height > 0) {
+        // If an enlarged control spans both edges, it is already as visible as the viewport allows.
+        if (bounds.top < top && bounds.bottom <= bottom) scrollport.scrollTop += bounds.top - top;
+        else if (bounds.bottom > bottom && bounds.top >= top) scrollport.scrollTop += bounds.bottom - bottom;
+      }
+    }
+    return true;
   };
 
   const openChapterActions = (chapterId: string, launcher: HTMLButtonElement): void => {

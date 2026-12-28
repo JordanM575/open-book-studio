@@ -543,11 +543,27 @@ describe("structural chapter actions require a checked current saved source", ()
     expect(await savedStructure(workspace)).toEqual(before);
 
     await requestChapterDelete("Three");
+    const selectedBefore = view().getAllByTestId("chapter-row").find((row: HTMLElement) => row.getAttribute("aria-current") === "page");
+    if (!selectedBefore) throw new Error("Missing selected chapter before deleting another");
+    const scrollport = view().getByTestId("chapter-list-scroll");
+    // Happy DOM has no layout. Model a long rail scrolled away from the surviving selection,
+    // while retaining real focus, dialog, and checked-delete behavior.
+    Object.defineProperties(scrollport, {
+      clientHeight: { configurable: true, value: 200 },
+      clientTop: { configurable: true, value: 0 },
+      scrollTop: { configurable: true, writable: true, value: 1000 }
+    });
+    scrollport.getBoundingClientRect = () => new DOMRect(0, 100, 200, 200);
+    selectedBefore.getBoundingClientRect = () => new DOMRect(0, 100 - scrollport.scrollTop, 140, 44);
+    expect(selectedBefore.getBoundingClientRect().bottom < scrollport.getBoundingClientRect().top).toBe(true);
     testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
     await testing.waitFor(() => expect(workspace.remove).toHaveBeenCalledTimes(1));
     const selected = view().getAllByTestId("chapter-row").find((row: HTMLElement) => row.getAttribute("aria-current") === "page");
     if (!selected) throw new Error("Missing surviving selected chapter");
+    expect(selected === selectedBefore).toBe(true);
     await waitForExactFocus(selected, "the surviving selected chapter");
+    expect(scrollport.scrollTop).toBe(0);
+    expect(selected.getBoundingClientRect().top).toBe(scrollport.getBoundingClientRect().top);
     expect(last.isConnected).toBe(false);
     expect((await savedStructure(workspace)).map((entry) => entry.id)).toEqual(before.slice(0, 2).map((entry) => entry.id));
   }, 15_000);
