@@ -45,6 +45,7 @@ let utterances: Utterance[] = [];
 let spoken: Array<{ text: string; speed?: number }> = [];
 let providerAvailable = false;
 let providerAudio: Array<{ src: string; playbackRate: number }> = [];
+const voiceListeners = new Set<() => void>();
 
 class FakeUtterance implements Utterance {
   lang = "en-US";
@@ -84,6 +85,7 @@ beforeEach(() => {
   spoken = [];
   providerAudio = [];
   providerAvailable = false;
+  voiceListeners.clear();
   (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = FakeUtterance;
   const nativeAudio = (globalThis as { Audio?: unknown }).Audio;
   (globalThis as { Audio?: unknown }).Audio = FakeAudio;
@@ -96,8 +98,12 @@ beforeEach(() => {
       cancel: () => {},
       pause: () => {},
       resume: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {}
+      addEventListener: (event: string, listener: () => void) => {
+        if (event === "voiceschanged") voiceListeners.add(listener);
+      },
+      removeEventListener: (event: string, listener: () => void) => {
+        if (event === "voiceschanged") voiceListeners.delete(listener);
+      }
     },
     configurable: true
   });
@@ -202,7 +208,15 @@ describe("read-aloud options", () => {
   for (const [name, replacement] of [
     ["removed", []],
     ["same name but different URI", [{ voiceURI: "device-b:Daniel", name: "Daniel", lang: "en_GB", localService: true, default: false }]],
-    ["same URI now remote", [{ voiceURI: "com.apple.ttsbundle.Daniel-compact", name: "Daniel", lang: "en_GB", localService: false, default: false }]]
+    ["same URI now remote", [{ voiceURI: "com.apple.ttsbundle.Daniel-compact", name: "Daniel", lang: "en_GB", localService: false, default: false }]],
+    ["same URI duplicated by local entries", [
+      { voiceURI: "com.apple.ttsbundle.Daniel-compact", name: "Daniel", lang: "en_GB", localService: true, default: false },
+      { voiceURI: "com.apple.ttsbundle.Daniel-compact", name: "Daniel alternate", lang: "en_GB", localService: true, default: false }
+    ]],
+    ["same URI advertised by local and remote entries", [
+      { voiceURI: "com.apple.ttsbundle.Daniel-compact", name: "Daniel", lang: "en_GB", localService: true, default: false },
+      { voiceURI: "com.apple.ttsbundle.Daniel-compact", name: "Daniel remote", lang: "en_GB", localService: false, default: false }
+    ]]
   ] as const) {
     test(`a selected voice ${name} after opening the chooser refuses without fallback`, async () => {
       const view = await openOptions();
@@ -215,9 +229,149 @@ describe("read-aloud options", () => {
       expect(utterances).toHaveLength(0);
       expect(spoken).toHaveLength(0);
       expect(choice.value).toBe("com.apple.ttsbundle.Daniel-compact");
+      expect(view.getByRole("option", { name: "Selected voice unavailable" })).toHaveProperty("disabled", true);
+      expect(view.getByTestId("ambient-reading-voice-status").textContent).toContain("Your choice is kept");
+      expect([...choice.options].filter((option) => option.value === choice.value)).toHaveLength(1);
+      expect(providerAudio).toHaveLength(0);
       expect(view.getByTestId("ambient-note").textContent).toContain("Your choice is kept");
     });
   }
+
+  test("catalog changes keep the unavailable selected URI and explicitly choosing another local voice never starts speech", async () => {
+    const view = await openOptions();
+    const choice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    const defaultVoice = DEVICE_VOICES[0];
+    const original = DEVICE_VOICES[1];
+    if (!defaultVoice || !original) throw new Error("synthetic voices missing");
+    const replacement = { ...original, voiceURI: "device-b:Daniel" };
+    testing.fireEvent.change(choice, { target: { value: original.voiceURI } });
+    choice.focus();
+    const updateCatalog = async (voices: typeof DEVICE_VOICES) => {
+      (window.speechSynthesis as { getVoices: () => unknown }).getVoices = () => voices;
+      expect(voiceListeners.size).toBeGreaterThan(0);
+      await testing.act(async () => {
+        for (const listener of [...voiceListeners]) listener();
+      });
+    };
+
+    for (const voices of [
+      [defaultVoice, replacement],
+      [original, { ...original, name: "Duplicate local" }],
+      [original, { ...original, name: "Duplicate remote", localService: false }],
+      [],
+      [{ ...original, localService: false }]
+    ]) {
+      await updateCatalog(voices);
+      expect(view.getByLabelText("Computer voice for reading") === choice).toBe(true);
+      expect(choice.value).toBe(original.voiceURI);
+      expect(document.activeElement === choice).toBe(true);
+      const unavailable = view.getByRole("option", { name: "Selected voice unavailable" });
+      expect(unavailable).toHaveProperty("disabled", true);
+      expect(unavailable).toHaveProperty("value", original.voiceURI);
+      expect([...choice.options].filter((option) => option.value === original.voiceURI)).toHaveLength(1);
+      const status = view.getByTestId("ambient-reading-voice-status");
+      expect(status.getAttribute("role")).toBe("status");
+      expect(status.textContent).toContain("Your choice is kept");
+      expect(choice.getAttribute("aria-describedby")).toBe(status.id);
+      expect(utterances).toHaveLength(0);
+      expect(spoken).toHaveLength(0);
+    }
+
+    view.getByTestId("ambient-action-read_aloud").click();
+    await testing.act(async () => { await Promise.resolve(); });
+    expect(utterances).toHaveLength(0);
+    expect(spoken).toHaveLength(0);
+    expect(choice.value).toBe(original.voiceURI);
+
+    await updateCatalog([replacement]);
+    testing.fireEvent.change(choice, { target: { value: replacement.voiceURI } });
+    expect(choice.value).toBe(replacement.voiceURI);
+    expect(view.queryByRole("option", { name: "Selected voice unavailable" })).toBeNull();
+    expect(view.getByTestId("ambient-reading-voice-status").textContent).toBe("");
+    expect(choice.getAttribute("aria-describedby")).toBeNull();
+    expect(utterances).toHaveLength(0);
+    expect(spoken).toHaveLength(0);
+    view.getByTestId("ambient-action-read_aloud").click();
+    await testing.act(async () => { await Promise.resolve(); });
+    expect(utterances).toHaveLength(1);
+    expect(utterances[0]?.voice?.voiceURI).toBe(replacement.voiceURI);
+    expect(spoken).toHaveLength(0);
+  });
+
+  test("a closed idle launcher restores the unavailable selected voice warning without starting speech", async () => {
+    const view = await openOptions();
+    const choice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    const panel = view.getByTestId("ambient-panel");
+    const toggle = view.getByTestId("ambient-toggle");
+    const defaultVoice = DEVICE_VOICES[0];
+    const original = DEVICE_VOICES[1];
+    if (!defaultVoice || !original) throw new Error("synthetic voices missing");
+    const replacement = { ...original, voiceURI: "device-b:Daniel" };
+    testing.fireEvent.change(choice, { target: { value: original.voiceURI } });
+    testing.fireEvent.click(toggle);
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+    expect(view.queryByLabelText("Computer voice for reading")).toBeNull();
+    expect(view.queryByTestId("ambient-reading-voice-status")).toBeNull();
+
+    (window.speechSynthesis as { getVoices: () => unknown }).getVoices = () => [defaultVoice, replacement];
+    await testing.act(async () => {
+      for (const listener of [...voiceListeners]) listener();
+    });
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("strip");
+    expect(view.getByTestId("ambient-toggle") === toggle).toBe(true);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(view.queryByLabelText("Computer voice for reading")).toBeNull();
+    const warning = view.getByTestId("ambient-reading-voice-status");
+    expect(warning.getAttribute("role")).toBe("status");
+    expect(warning.textContent).toContain("Your choice is kept");
+    expect(view.getAllByTestId("ambient-reading-voice-status")).toHaveLength(1);
+    expect(utterances).toHaveLength(0);
+    expect(spoken).toHaveLength(0);
+    expect(providerAudio).toHaveLength(0);
+
+    testing.fireEvent.click(toggle);
+    const reopened = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    expect(reopened.value).toBe(original.voiceURI);
+    expect(view.getByRole("option", { name: "Selected voice unavailable" })).toHaveProperty("disabled", true);
+    expect(view.getAllByTestId("ambient-reading-voice-status")).toHaveLength(1);
+    const openWarning = view.getByTestId("ambient-reading-voice-status");
+    expect(openWarning.textContent).toContain("Your choice is kept");
+    expect(reopened.getAttribute("aria-describedby")).toBe(openWarning.id);
+
+    testing.fireEvent.change(reopened, { target: { value: replacement.voiceURI } });
+    expect(reopened.value).toBe(replacement.voiceURI);
+    expect(openWarning.textContent).toBe("");
+    testing.fireEvent.click(toggle);
+    expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+    expect(view.queryByTestId("ambient-reading-voice-status")).toBeNull();
+    testing.fireEvent.click(toggle);
+    expect((view.getByLabelText("Computer voice for reading") as HTMLSelectElement).value).toBe(replacement.voiceURI);
+    expect(utterances).toHaveLength(0);
+    expect(spoken).toHaveLength(0);
+    expect(providerAudio).toHaveLength(0);
+  });
+
+  test("choosing Device default after a catalog removal is explicit and waits for Read aloud", async () => {
+    const view = await openOptions();
+    const choice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    testing.fireEvent.change(choice, { target: { value: "com.apple.ttsbundle.Daniel-compact" } });
+    (window.speechSynthesis as { getVoices: () => unknown }).getVoices = () => [DEVICE_VOICES[0]];
+    await testing.act(async () => {
+      for (const listener of [...voiceListeners]) listener();
+    });
+    expect(choice.value).toBe("com.apple.ttsbundle.Daniel-compact");
+    expect(view.getByRole("option", { name: "Selected voice unavailable" })).toHaveProperty("disabled", true);
+    testing.fireEvent.change(choice, { target: { value: "" } });
+    expect(choice.value).toBe("");
+    expect(view.queryByRole("option", { name: "Selected voice unavailable" })).toBeNull();
+    expect(utterances).toHaveLength(0);
+    expect(spoken).toHaveLength(0);
+    view.getByTestId("ambient-action-read_aloud").click();
+    await testing.act(async () => { await Promise.resolve(); });
+    expect(utterances).toHaveLength(1);
+    expect(utterances[0]?.voice?.voiceURI).toBe("com.apple.ttsbundle.Samantha-compact");
+    expect(spoken).toHaveLength(0);
+  });
 
   test("no selected URI refuses a remote OS default instead of choosing a different local voice", async () => {
     const view = await openOptions();
@@ -231,6 +385,52 @@ describe("read-aloud options", () => {
     expect(spoken).toHaveLength(0);
     expect(view.getByTestId("ambient-note").textContent).toContain("No local default computer voice");
   });
+
+  test("a failed fresh device catalogue read keeps the selected URI unavailable and refuses without falling back", async () => {
+    const view = await openOptions();
+    const choice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+    testing.fireEvent.change(choice, { target: { value: "com.apple.ttsbundle.Daniel-compact" } });
+    (window.speechSynthesis as { getVoices: () => unknown }).getVoices = () => { throw new Error("synthetic catalogue unavailable"); };
+    view.getByTestId("ambient-action-read_aloud").click();
+    await testing.act(async () => { await Promise.resolve(); });
+    expect(utterances).toHaveLength(0);
+    expect(spoken).toHaveLength(0);
+    expect(providerAudio).toHaveLength(0);
+    expect(choice.value).toBe("com.apple.ttsbundle.Daniel-compact");
+    expect(view.getByRole("option", { name: "Selected voice unavailable" })).toHaveProperty("disabled", true);
+    expect(view.getByTestId("ambient-note").textContent).toContain("Your choice is kept");
+  });
+
+  for (const [name, alternative] of [
+    ["another local default", { voiceURI: "other-default", name: "Other local", lang: "en_US", localService: true, default: true }],
+    ["another remote default", { voiceURI: "remote-default", name: "Remote", lang: "en_US", localService: false, default: true }],
+    ["a duplicate local URI", { voiceURI: "com.apple.ttsbundle.Samantha-compact", name: "Duplicate local", lang: "en_US", localService: true, default: false }],
+    ["a duplicate remote URI", { voiceURI: "com.apple.ttsbundle.Samantha-compact", name: "Duplicate remote", lang: "en_US", localService: false, default: false }]
+  ] as const) {
+    test("Device default refuses " + name + " and never silently uses an unrelated voice", async () => {
+      const view = await openOptions();
+      const choice = view.getByLabelText("Computer voice for reading") as HTMLSelectElement;
+      (window.speechSynthesis as { getVoices: () => unknown }).getVoices = () => [...DEVICE_VOICES, alternative];
+      view.getByTestId("ambient-action-read_aloud").click();
+      await testing.act(async () => { await Promise.resolve(); });
+      expect(choice.value).toBe("");
+      expect(utterances).toHaveLength(0);
+      expect(spoken).toHaveLength(0);
+      expect(providerAudio).toHaveLength(0);
+      expect(view.getByTestId("ambient-note").textContent).toContain("No local default computer voice");
+
+      // Explicit selection of a separate, uniquely local voice remains available.
+      testing.fireEvent.change(choice, { target: { value: "com.apple.ttsbundle.Daniel-compact" } });
+      expect(utterances).toHaveLength(0);
+      expect(spoken).toHaveLength(0);
+      view.getByTestId("ambient-action-read_aloud").click();
+      await testing.act(async () => { await Promise.resolve(); });
+      expect(utterances).toHaveLength(1);
+      expect(utterances[0]?.voice?.voiceURI).toBe("com.apple.ttsbundle.Daniel-compact");
+      expect(spoken).toHaveLength(0);
+      expect(providerAudio).toHaveLength(0);
+    });
+  }
 
   test("choosing the device default clears the selected voice", async () => {
     const view = await openOptions();
