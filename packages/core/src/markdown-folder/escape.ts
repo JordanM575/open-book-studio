@@ -57,11 +57,6 @@ function requireWellFormed(value: string): void {
   if (!isWellFormedScalarText(value)) fail("invalid-unicode");
 }
 
-function scalarsOf(value: string): string[] {
-  requireWellFormed(value);
-  return [...value];
-}
-
 /**
  * Stage E. Scalar by scalar, without normalization: a literal backslash doubles, CR/LF/tab
  * use their named forms (which win over the ranges), a space at either edge or in a run of
@@ -69,10 +64,12 @@ function scalarsOf(value: string): string[] {
  * ranges becomes `\u{HEX}` with uppercase hex of at least four digits.
  */
 export function markdownFolderEscapeE(value: string): string {
-  const scalars = scalarsOf(value);
+  requireWellFormed(value);
   let output = "";
-  for (let index = 0; index < scalars.length; index += 1) {
-    const scalar = scalars[index] as string;
+  let offset = 0;
+  // Iterate Unicode scalars without materializing the entire input as a second array.
+  for (const scalar of value) {
+    const next = offset + scalar.length;
     if (scalar === "\\") {
       output += "\\\\";
     } else if (scalar === "\r") {
@@ -82,8 +79,9 @@ export function markdownFolderEscapeE(value: string): string {
     } else if (scalar === "\t") {
       output += "\\t";
     } else if (scalar === " ") {
-      const atEdge = index === 0 || index === scalars.length - 1;
-      const inRun = scalars[index - 1] === " " || scalars[index + 1] === " ";
+      // An ASCII space occupies one code unit, so even adjacent astral scalars are unambiguous.
+      const atEdge = offset === 0 || next === value.length;
+      const inRun = value[offset - 1] === " " || value[next] === " ";
       output += atEdge || inRun ? "\\s" : " ";
     } else {
       const codePoint = scalar.codePointAt(0) as number;
@@ -91,19 +89,16 @@ export function markdownFolderEscapeE(value: string): string {
         ? `\\u{${codePoint.toString(16).toUpperCase().padStart(4, "0")}}`
         : scalar;
     }
+    offset = next;
   }
   return output;
 }
 
 /** Stage M. Prefix every ASCII punctuation scalar with a backslash. */
 export function markdownFolderMarkdownEscapeM(value: string): string {
-  const scalars = scalarsOf(value);
-  let output = "";
-  for (const scalar of scalars) {
-    const codePoint = scalar.codePointAt(0) as number;
-    output += isAsciiPunctuation(codePoint) ? `\\${scalar}` : scalar;
-  }
-  return output;
+  requireWellFormed(value);
+  // These four ASCII ranges are exactly isAsciiPunctuation; all other scalars pass through.
+  return value.replace(/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g, "\\$&");
 }
 
 /** The full metadata encoding: E, then M. Bodies never pass through here. */
