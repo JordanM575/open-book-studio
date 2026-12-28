@@ -568,6 +568,50 @@ describe("structural chapter actions require a checked current saved source", ()
     expect((await savedStructure(workspace)).map((entry) => entry.id)).toEqual(before.slice(0, 2).map((entry) => entry.id));
   }, 15_000);
 
+  test("a repeated chapter is identified by its current position in actions and delete confirmation", async () => {
+    const workspace = await mountWorkspace({ book: [
+      { title: "Shared", content: "First synthetic line.\n" },
+      { title: "Shared", content: "Second synthetic line.\n" },
+      { title: "Distinct", content: "Third synthetic line.\n" }
+    ] });
+    const before = await savedStructure(workspace);
+    const second = workspace.chapters[1];
+    if (!second) throw new Error("Missing second synthetic chapter");
+    const duplicate = view().getByRole("button", { name: "Chapter 2: actions for Shared", exact: true });
+    expect(duplicate.getAttribute("data-chapter-id")).toBe(second.id);
+    duplicate.focus();
+    testing.fireEvent.click(duplicate);
+    let dialog = await view().findByRole("dialog", { name: "Chapter actions" });
+    let menu = testing.within(dialog);
+    expect(menu.getByText("Chapter 2 · Shared", { exact: true })).toBeTruthy();
+    expect(menu.getByRole("button", { name: "Move Chapter 2, Shared up" }).getAttribute("data-testid")).toBe("move-chapter-up");
+    expect(menu.getByRole("button", { name: "Move Chapter 2, Shared down" }).getAttribute("data-testid")).toBe("move-chapter-down");
+    testing.fireEvent.click(menu.getByRole("button", { name: "Delete Chapter 2, Shared" }));
+    const confirmation = await view().findByRole("dialog", { name: "Delete this chapter?" });
+    const confirm = testing.within(confirmation);
+    const context = confirm.getByText("Chapter 2 · Shared", { exact: true });
+    expect(context.id).toBe("chapter-delete-duplicate-context");
+    expect(confirm.getByRole("button", { name: "Delete chapter" }).getAttribute("aria-describedby")).toBe(context.id);
+    expectNoStructuralWrites(workspace);
+    testing.fireEvent.click(confirm.getByRole("button", { name: "Keep chapter" }));
+    await waitForExactFocus(duplicate, "the second Shared chapter actions");
+    expectNoStructuralWrites(workspace);
+    expect(await savedStructure(workspace)).toEqual(before);
+
+    const unique = view().getByRole("button", { name: "Actions for Distinct", exact: true });
+    unique.focus();
+    testing.fireEvent.click(unique);
+    dialog = await view().findByRole("dialog", { name: "Chapter actions" });
+    menu = testing.within(dialog);
+    expect(menu.getByText("Distinct", { exact: true })).toBeTruthy();
+    expect(menu.getByRole("button", { name: "Move Distinct up" }).getAttribute("data-testid")).toBe("move-chapter-up");
+    expect(menu.getByRole("button", { name: "Delete Distinct" }).getAttribute("data-testid")).toBe("delete-chapter");
+    testing.fireEvent.click(menu.getByRole("button", { name: "Done" }));
+    await waitForExactFocus(unique, "Actions for Distinct");
+    expectNoStructuralWrites(workspace);
+    expect(await savedStructure(workspace)).toEqual(before);
+  }, 15_000);
+
   test("deleting the only chapter through the separate confirmation returns focus to Add chapter", async () => {
     const workspace = await mountWorkspace({ book: [{ title: "Only chapter", content: "Synthetic words.\n" }] });
     await requestChapterDelete("Only chapter");

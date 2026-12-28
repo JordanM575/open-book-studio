@@ -227,6 +227,18 @@ const FOCUSABLE_SELECTOR = [
 ].join(",");
 
 /** True when the element is actually painted, so a breakpoint-hidden copy never traps the keyboard. */
+/** Extra position context only when more than one chapter has the same spoken title. */
+function repeatedChapterActionContext(chapter: Chapter, index: number, chapters: readonly Chapter[]): { line: string; action: string } | null {
+  // Keep the same spoken-title normalization as the rail's action labels.
+  const titleOf = (item: Chapter) => item.title.trim() || "Untitled chapter";
+  const keyOf = (item: Chapter) => titleOf(item).normalize("NFC").replace(/\s+/g, " ").toLowerCase();
+  const key = keyOf(chapter);
+  if (!chapters.some((item) => item.id !== chapter.id && keyOf(item) === key)) return null;
+  const position = chapter.isPrologue ? `Prologue (position ${index + 1})` : `Chapter ${index + 1}`;
+  const title = titleOf(chapter);
+  return { line: `${position} · ${title}`, action: `${position}, ${title}` };
+}
+
 function isRendered(element: HTMLElement): boolean {
   if (element.hidden) return false;
   const check = (element as HTMLElement & { checkVisibility?: (options?: { checkVisibilityCSS?: boolean }) => boolean }).checkVisibility;
@@ -2174,6 +2186,18 @@ export function WorkspaceView({
     setPendingDelete(chapter);
   };
 
+  // Presentation only: disambiguate a duplicate in the existing confirmation text when
+  // the captured deletion receipt still owns this exact saved chapter and live position.
+  const pendingDeleteContext = (() => {
+    const receipt = chapterDeleteFocus.current;
+    if (!pendingDelete || !receipt || receipt.outcome !== "pending" || receipt.confirmation !== deleteAttempt.current ||
+        receipt.ticket.serial !== chapterActionsSerial.current || receipt.ticket.chapterId !== pendingDelete.id) return null;
+    const target = chapterActionTarget(receipt.ticket);
+    if (!target || !structuralChapterReceipt(target.chapter, pendingDelete) ||
+        target.chapter.isPrologue !== pendingDelete.isPrologue) return null;
+    return repeatedChapterActionContext(target.chapter, target.index, structuralLive.current.detail?.chapters ?? []);
+  })();
+
   const dismissDeleteConfirmation = (): void => {
     const origin = chapterDeleteFocus.current;
     const current = origin?.confirmation === deleteAttempt.current;
@@ -4119,17 +4143,19 @@ export function WorkspaceView({
               const target = chapterActionTarget(chapterActions.ticket);
               if (!target) return <p role="status">This chapter is no longer available in this view. Close and choose again.</p>;
               const title = target.chapter.title || "Untitled chapter";
+              const context = repeatedChapterActionContext(target.chapter, target.index, structuralLive.current.detail?.chapters ?? []);
+              const actionTitle = context?.action ?? title;
               return <div className="min-w-0 space-y-2">
-                <p className="wrap-anywhere text-(length:--text-subheadline-size) font-medium">{title}</p>
+                <p className="wrap-anywhere text-(length:--text-subheadline-size) font-medium">{context?.line ?? title}</p>
                 <div className="flex min-w-0 flex-wrap gap-2">
                   <Button variant="secondary" className="min-h-11 min-w-11" data-testid="move-chapter-up"
-                    aria-label={`Move ${title} up`} disabled={busy || target.index === 0}
+                    aria-label={`Move ${actionTitle} up`} disabled={busy || target.index === 0}
                     onClick={() => closeChapterActions(chapterActions.ticket, "up")}>Move up</Button>
                   <Button variant="secondary" className="min-h-11 min-w-11" data-testid="move-chapter-down"
-                    aria-label={`Move ${title} down`} disabled={busy || target.index === target.length - 1}
+                    aria-label={`Move ${actionTitle} down`} disabled={busy || target.index === target.length - 1}
                     onClick={() => closeChapterActions(chapterActions.ticket, "down")}>Move down</Button>
                   <Button variant="danger" className="min-h-11 min-w-11" data-testid="delete-chapter"
-                    aria-label={`Delete ${title}`} disabled={busy}
+                    aria-label={`Delete ${actionTitle}`} disabled={busy}
                     onClick={() => closeChapterActions(chapterActions.ticket, "delete")}>Delete chapter…</Button>
                 </div>
               </div>;
@@ -4163,15 +4189,15 @@ export function WorkspaceView({
             launcher.focus();
           }}
         >
-          <p className="rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size)">
-            {pendingDelete?.title || "Untitled chapter"}
+          <p id={pendingDeleteContext ? "chapter-delete-duplicate-context" : undefined} className="rounded-[var(--corner-md)] bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size)">
+            {pendingDeleteContext?.line ?? (pendingDelete?.title || "Untitled chapter")}
             <span className="tabular text-muted-foreground"> · {formatWords(pendingDelete?.wordCount ?? 0)}</span>
           </p>
           <DialogFooter>
             <Button variant="ghost" onClick={dismissDeleteConfirmation}>
               Keep chapter
             </Button>
-            <Button variant="danger" disabled={busy} onClick={() => void confirmDelete()}>
+            <Button variant="danger" disabled={busy} aria-describedby={pendingDeleteContext ? "chapter-delete-duplicate-context" : undefined} onClick={() => void confirmDelete()}>
               Delete chapter
             </Button>
           </DialogFooter>
