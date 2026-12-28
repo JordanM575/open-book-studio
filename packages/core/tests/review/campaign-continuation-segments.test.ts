@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { packContinuationTokenStreams, CONTINUATION_SEGMENT_LIMITS } from "../../src/review/campaign-continuation-segments";
+import { packContinuationTokenStreams, CONTINUATION_SEGMENT_LIMITS, type PackedContinuationStream } from "../../src/review/campaign-continuation-segments";
 import { ContinuationTokenError, CONTINUATION_TOKEN_LIMITS, tokenizeCampaignPlan, tokenizeCheckpointValue, type ContinuationToken } from "../../src/review/campaign-continuation-tokens";
 import { canonicalJsonText, decodeStrictJsonBytes } from "../../src/review/record-json";
 import { campaignInput, planned, withSynthesis } from "./campaign-fixtures";
@@ -11,6 +11,18 @@ const planDigest = "a".repeat(64);
 const base = { ownerBookId, campaignId, planDigest };
 const size = (value: unknown) => Buffer.byteLength(canonicalJsonText(value));
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+// Use the independent whole-object canonical writer as the reference, not the optimized
+// byte assembly. Keep large mismatch diagnostics bounded to avoid printing fixture payloads.
+function expectBoundaryBytes(packed: readonly PackedContinuationStream[], tokens: readonly ContinuationToken[]) {
+  for (const stream of packed) for (const { reference, bytes } of stream.segments) {
+    const body = { schemaVersion: 1, kind: "review-campaign-segment", owner: { bookId: ownerBookId },
+      campaignId, planDigest, revision: 1, stream: stream.stream, sequence: reference.sequence,
+      firstToken: reference.firstToken, tokens: tokens.slice(reference.firstToken, reference.firstToken + reference.tokenCount) };
+    expect(reference.id).toBe(`s-${hash(Buffer.from(canonicalJsonText(body)))}`);
+    expect(Buffer.from(bytes).equals(Buffer.from(canonicalJsonText({ ...body, id: reference.id })))).toBe(true);
+  }
+}
 
 describe("continuation segment packing primitive", () => {
   test("packs plan and checkpoint streams with distinct body IDs and exact raw references", async () => {
@@ -29,6 +41,7 @@ describe("continuation segment packing primitive", () => {
         const { id, ...body } = raw;
         if (typeof id !== "string") throw new Error("Missing segment ID");
         expect(id).toBe(`s-${hash(new TextEncoder().encode(canonicalJsonText(body)))}`);
+        expect(Buffer.from(segment.bytes).equals(Buffer.from(canonicalJsonText(raw)))).toBe(true);
         expect(segment.reference.sha256).toBe(hash(segment.bytes));
         expect(segment.reference.id).toBe(id);
         expect(segment.reference.bytes).toBe(segment.bytes.length);
@@ -53,14 +66,18 @@ describe("continuation segment packing primitive", () => {
     const otherLength = CONTINUATION_SEGMENT_LIMITS.documentBytes - size(header) - size(a) - size(first) - size(close) - 3 - size({ t: "V", value: "" });
     expect(otherLength).toBeGreaterThan(0);
     const tokens = (extra: number): ContinuationToken[] => [a, first, { t: "V", value: "y".repeat(otherLength + extra) }, close];
-    const exact = await packContinuationTokenStreams({ ...base, streams: [{ stream: "checkpoint", tokens: tokens(0) }] });
+    const exactTokens = tokens(0);
+    const exact = await packContinuationTokenStreams({ ...base, streams: [{ stream: "checkpoint", tokens: exactTokens }] });
     expect(exact[0]?.segments).toHaveLength(1);
     expect(exact[0]?.segments[0]?.bytes.length).toBe(CONTINUATION_SEGMENT_LIMITS.documentBytes);
-    const plusOne = await packContinuationTokenStreams({ ...base, streams: [{ stream: "checkpoint", tokens: tokens(1) }] });
+    expectBoundaryBytes(exact, exactTokens);
+    const plusOneTokens = tokens(1);
+    const plusOne = await packContinuationTokenStreams({ ...base, streams: [{ stream: "checkpoint", tokens: plusOneTokens }] });
     expect(plusOne[0]?.segments).toHaveLength(2);
     expect(plusOne[0]?.segments[0]?.reference.tokenCount).toBe(3);
     expect(plusOne[0]?.segments[1]?.reference.firstToken).toBe(3);
     expect(plusOne[0]?.segments.every((segment) => segment.bytes.length <= CONTINUATION_SEGMENT_LIMITS.documentBytes)).toBe(true);
+    expectBoundaryBytes(plusOne, plusOneTokens);
   }, 30_000);
 
   test("enforces the real 33,554,432-byte combined segment budget and its plus one", async () => {
@@ -80,9 +97,11 @@ describe("continuation segment packing primitive", () => {
       { t: "A" }, ...Array.from({ length: 17 }, () => ({ t: "V" as const, value: large })),
       { t: "V", value: "y".repeat(tailLength + extra) }, { t: "]" }
     ];
-    const exact = await packContinuationTokenStreams({ ...base, streams: [{ stream: "checkpoint", tokens: tokens(0) }] });
+    const exactTokens = tokens(0);
+    const exact = await packContinuationTokenStreams({ ...base, streams: [{ stream: "checkpoint", tokens: exactTokens }] });
     expect(exact[0]?.segments).toHaveLength(18);
     expect(exact[0]?.segmentBytes).toBe(CONTINUATION_SEGMENT_LIMITS.bytes);
+    expectBoundaryBytes(exact, exactTokens);
     await expect(packContinuationTokenStreams({ ...base, streams: [{ stream: "checkpoint", tokens: tokens(1) }] })).rejects.toThrow();
   }, 60_000);
 
@@ -123,6 +142,7 @@ describe("continuation segment packing primitive", () => {
     const locations = new Map<string, number[]>();
     for (const [index, segment] of segments.entries()) {
       const raw = decodeStrictJsonBytes(segment.bytes) as { tokens: ContinuationToken[] };
+      expect(Buffer.from(segment.bytes).equals(Buffer.from(canonicalJsonText(raw)))).toBe(true);
       for (const token of raw.tokens) if (token.t === "V" && typeof token.value === "string") {
         const found = locations.get(token.value) ?? [];
         found.push(index);

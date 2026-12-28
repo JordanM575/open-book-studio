@@ -1,6 +1,6 @@
 import { bookIdSchema, hashSchema } from "./contract";
 import { recordIdSchema } from "./record-format";
-import { decodeStrictJsonBytes, encodeCanonicalJson, visitCanonicalJsonBytes } from "./record-json";
+import { bytesEqual, decodeStrictJsonBytes, encodeCanonicalJson, visitCanonicalJsonBytes } from "./record-json";
 import { requireCampaignPlan, type CampaignPlan } from "./campaign-planner";
 import {
   ContinuationTokenError, CONTINUATION_TOKEN_LIMITS, inspectContinuationTokens, preflightCampaignPlanTokenCount,
@@ -56,6 +56,32 @@ async function sha256(bytes: Uint8Array): Promise<string> {
   const copy = new Uint8Array(bytes);
   const hash = await crypto.subtle.digest("SHA-256", copy);
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * A canonical segment body begins with campaignId, firstToken, then kind. The fixed id member
+ * belongs between firstToken and kind. Bind the prefix against the same canonical encoder
+ * instead of searching user-controlled text, and preserve the already checked body bytes verbatim.
+ */
+function withSegmentId(bodyBytes: Uint8Array, campaignId: string, firstToken: number, id: string,
+  expectedBytes: number): Uint8Array {
+  const prefix = encodeCanonicalJson({ campaignId, firstToken }).subarray(0, -1);
+  const next = encodeCanonicalJson({ kind: "review-campaign-segment" }).subarray(1, -1);
+  const nextStart = prefix.length + 1;
+  requireSegment(bytesEqual(bodyBytes.subarray(0, prefix.length), prefix) &&
+    bodyBytes[prefix.length] === 0x2c &&
+    bytesEqual(bodyBytes.subarray(nextStart, nextStart + next.length), next) &&
+    bodyBytes[nextStart + next.length] === 0x2c, "corrupt");
+  const member = encodeCanonicalJson({ id }).subarray(1, -1);
+  const length = bodyBytes.length + 1 + member.length;
+  requireSegment(length <= CONTINUATION_SEGMENT_LIMITS.documentBytes, "too-large");
+  requireSegment(length === expectedBytes, "corrupt");
+  const bytes = new Uint8Array(length);
+  bytes.set(prefix);
+  bytes[prefix.length] = 0x2c;
+  bytes.set(member, prefix.length + 1);
+  bytes.set(bodyBytes.subarray(prefix.length), prefix.length + 1 + member.length);
+  return bytes;
 }
 
 /**
@@ -190,7 +216,7 @@ export async function packContinuationTokenStreams(input: {
       const body = { ...common, stream: item.stream, sequence: item.sequence, firstToken: item.firstToken, tokens: item.tokens };
       const bodyBytes = encodeCanonicalJson(body, { maxBytes: CONTINUATION_SEGMENT_LIMITS.documentBytes });
       const id = `s-${await sha256(bodyBytes)}`;
-      const bytes = encodeCanonicalJson({ ...body, id }, { maxBytes: CONTINUATION_SEGMENT_LIMITS.documentBytes });
+      const bytes = withSegmentId(bodyBytes, common.campaignId, item.firstToken, id, item.expectedBytes);
       requireSegment(bytes.length === item.expectedBytes, "corrupt");
       const reference: ContinuationSegmentReference = { sequence: item.sequence, firstToken: item.firstToken,
         tokenCount: item.tokens.length, id, revision: 1, bytes: bytes.length, sha256: await sha256(bytes) };
