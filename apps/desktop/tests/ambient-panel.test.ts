@@ -4,7 +4,7 @@ import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AmbientIdleMoreAccess, AmbientIdleMoreOffer, AmbientIdleMoreReceipt } from "@ai-book-studio/app/lib/ambient-idle-more";
-import { measureAmbientIdleAvatar } from "@ai-book-studio/app/lib/ambient-idle-avatar";
+import { measureAmbientIdleAvatar, verifyAmbientIdleAvatarPaint } from "@ai-book-studio/app/lib/ambient-idle-avatar";
 import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 
 /**
@@ -1212,7 +1212,11 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
     editor.textContent = "Synthetic manuscript words.";
     inner.append(editor); outer.append(inner); main.append(outer);
     const container = doc.createElement("div");
-    workspace.append(header, main, container);
+    // A measured external safety surface leaves a real narrow right-hand column. The
+    // standard and compact probes cannot fit, but the same 300px card can.
+    const safetySurface = doc.createElement("div");
+    safetySurface.setAttribute("role", "status");
+    workspace.append(header, main, safetySurface, container);
     root.append(workspace);
     doc.body.append(root);
     const restore: Array<() => void> = [];
@@ -1225,11 +1229,23 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       const parsed = Number.parseFloat(value);
       return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
     };
-    const cardBox = (card: HTMLElement) => new DOMRect(Number.parseFloat(card.style.left) || 0,
-      Number.parseFloat(card.style.top) || 0, size(card.style.width, 300), size(card.style.height, 220));
+    const measuredProbes: number[] = [];
+    const cardBox = (card: HTMLElement) => {
+      // Happy DOM has no layout engine. Use the real numeric width declaration and model
+      // its viewport max-width; never substitute one default size for every hidden probe.
+      const declared = Number.parseFloat(card.style.width);
+      if (!Number.isFinite(declared) || declared <= 0) throw new Error("Missing actual floating card width declaration");
+      const hiddenProbe = card.style.visibility === "hidden";
+      if (hiddenProbe && card.style.maxWidth !== "calc(100vw - 24px)") throw new Error("Missing actual floating card viewport clamp");
+      const width = hiddenProbe ? Math.min(declared, 640 - 24) : declared;
+      if (hiddenProbe && measuredProbes.at(-1) !== width) measuredProbes.push(width);
+      return new DOMRect(Number.parseFloat(card.style.left) || 0, Number.parseFloat(card.style.top) || 0,
+        width, size(card.style.height, 220));
+    };
     const fixtureRect = (element: HTMLElement): DOMRect => {
       if (element === root || element === workspace) return new DOMRect(0, 0, 640, 568);
       if (element === header) return new DOMRect(0, 0, 640, 64);
+      if (element === safetySurface) return new DOMRect(0, 64, 320, 504);
       if (element === main || element === outer || element === inner || element === editor) return new DOMRect(12, 76, 300, 470);
       if (element === back) return new DOMRect(8, 10, 44, 44);
       if (element === save) return new DOMRect(580, 10, 44, 44);
@@ -1305,6 +1321,10 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       expect(body.getByTestId("floating-voice-conversation-portal").parentElement === doc.body).toBe(true);
       expect(card.style.position).toBe("fixed");
       expect(card.style.zIndex).toBe("35");
+      expect(measuredProbes.slice(0, 3)).toEqual([420, 360, 300]);
+      expect(card.getAttribute("data-voice-layer-probe")).toBe("narrow");
+      expect(card.getBoundingClientRect().width).toBe(300);
+      expect(card.getBoundingClientRect().left).toBeGreaterThanOrEqual(safetySurface.getBoundingClientRect().right + 4);
       expect(body.getByTestId("floating-voice-avatar").style.zIndex).toBe("30");
       expect(panel.hasAttribute("hidden")).toBe(true);
       expect(body.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
@@ -1347,6 +1367,7 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       expect(body.getByTestId("floating-voice-human-message").textContent).toContain(transcript);
       expect(body.getByTestId("floating-voice-human-message").getAttribute("data-voice-receipt")).toBe("acknowledged-request");
       expect(body.getByTestId("ambient-action-stop").isConnected).toBe(true);
+      expect(body.getByTestId("floating-voice-conversation-card").getAttribute("data-voice-layer-probe")).toBe("narrow");
       expect(body.queryByTestId("floating-voice-conversation-close")).toBeNull();
       await testing.act(async () => { for (const receive of [...listeners]) receive({ type: "text", turnId, delta: "Actual synthetic reply." }); });
       expect(body.getByTestId("floating-voice-assistant-message").textContent).toContain("Actual synthetic reply.");
@@ -2668,4 +2689,245 @@ describe("the voice receipt line", () => {
     await testing.waitFor(() => expect(view.getByTestId("ambient-voice-receipt").textContent).toContain("The voice was rejected."));
     expect(FakeAudio.instances.length).toBe(0);
   });
+});
+
+
+test("compact idle avatar uses actual pre-title metadata whitespace only after titlebar no-fit", async () => {
+  const doc = document;
+  const root = doc.createElement("div");
+  root.id = "root";
+  root.style.padding = "0px";
+  root.style.setProperty("--touch-target", "44px");
+  root.style.setProperty("--space-1", "4px");
+  const workspace = doc.createElement("div");
+  workspace.dataset.testid = "workspace-view";
+  const header = doc.createElement("header");
+  header.dataset.testid = "workspace-header";
+  const back = doc.createElement("button");
+  back.textContent = "Synthetic completely occupied titlebar";
+  header.append(back);
+  const main = doc.createElement("main");
+  main.className = "workspace-main";
+  const outer = doc.createElement("section");
+  outer.className = "thin-scroll";
+  outer.style.overflowY = "auto";
+  const editor = doc.createElement("div");
+  editor.dataset.testid = "manuscript-editor";
+  const page = doc.createElement("div");
+  page.className = "manuscript-page";
+  const meta = doc.createElement("div");
+  meta.className = "manuscript-meta";
+  const counts = doc.createElement("span");
+  counts.textContent = "Chapter 1 · 292 words · 24 lines";
+  const actions = doc.createElement("span");
+  const mic = doc.createElement("button");
+  mic.textContent = "Dictate";
+  const replace = doc.createElement("button");
+  replace.textContent = "Replace selection";
+  replace.hidden = true;
+  actions.append(replace, mic);
+  meta.append(counts, actions);
+  const warning = doc.createElement("p");
+  warning.setAttribute("role", "alert");
+  const title = doc.createElement("input");
+  title.setAttribute("aria-label", "Chapter title");
+  title.value = "The Ferry";
+  const body = doc.createElement("div");
+  body.className = "manuscript-body";
+  const inner = doc.createElement("div");
+  inner.className = "cm-scroller";
+  inner.style.overflowY = "auto";
+  const text = doc.createElement("div");
+  text.dataset.testid = "manuscript-text";
+  text.contentEditable = "true";
+  text.tabIndex = 0;
+  text.textContent = "The ferry crossed. The lantern burned.";
+  inner.append(text);
+  body.append(inner);
+  page.append(meta, warning, title, body);
+  editor.append(page);
+  outer.append(editor);
+  main.append(outer);
+  const container = doc.createElement("div");
+  workspace.append(header, main, container);
+  root.append(workspace);
+  doc.body.append(root);
+  // A lookalike foreign control can appear beneath the portal; the current underlay must be
+  // re-read rather than allowing the existing avatar to conceal an unqualified obstruction.
+  const foreign = doc.createElement("button");
+  foreign.textContent = "Foreign control";
+  let occupied = false, shortClip = false, foreignUnderlay = false;
+  let foreignRect: DOMRect | null = null;
+  const restore: Array<() => void> = [];
+  function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
+    const before = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { ...descriptor, configurable: true });
+    restore.push(() => { if (before) Object.defineProperty(target, key, before); else Reflect.deleteProperty(target, key); });
+  }
+  const fixtureRect = (node: HTMLElement): DOMRect => {
+    if (!node.isConnected) return new DOMRect(0, 0, 0, 0);
+    if (node === doc.body || node === doc.documentElement || node === root || node === workspace) return new DOMRect(0, 0, 393, 852);
+    if (node === header || node === back) return new DOMRect(0, 0, 393, 56);
+    if (node === main || node === outer) return new DOMRect(12, 56, 369, shortClip ? 32 : 704);
+    if (node === editor || node === page) return new DOMRect(12, 56, 369, 900);
+    if (node === meta) return new DOMRect(33, 72, 326, 44);
+    if (node === counts) return new DOMRect(33, 85, 208, 14);
+    if (node === actions) return new DOMRect(occupied ? 244 : 315, 72, occupied ? 115 : 44, 44);
+    if (node === mic) return new DOMRect(315, 72, 44, 44);
+    if (node === replace && occupied) return new DOMRect(244, 72, 67, 44);
+    if (node === title) return new DOMRect(33, 132, 326, 44);
+    if (node === body || node === inner || node === text) return new DOMRect(33, 188, 326, 572);
+    if (node === foreign && foreignRect) return foreignRect;
+    if (node.getAttribute("data-testid") === "floating-voice-avatar-open") {
+      const host = node.closest<HTMLElement>('[data-testid="floating-voice-avatar"]');
+      if (host) {
+        return new DOMRect(Number.parseFloat(host.style.left), Number.parseFloat(host.style.top),
+          Number.parseFloat(host.style.width), Number.parseFloat(host.style.height));
+      }
+    }
+    return new DOMRect(0, 0, 0, 0);
+  };
+  const contains = (node: HTMLElement, x: number, y: number) => {
+    const box = fixtureRect(node);
+    return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+  };
+  const underlying = (x: number, y: number): HTMLElement | null => {
+    if (foreignUnderlay && foreign.isConnected && contains(foreign, x, y)) return foreign;
+    for (const node of [back, replace, mic, title, text, counts, actions, meta, page, header]) {
+      if (contains(node, x, y)) return node;
+    }
+    return null;
+  };
+  override(HTMLElement.prototype, "getBoundingClientRect", { value: function(this: HTMLElement) { return fixtureRect(this); } });
+  override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
+    const box = fixtureRect(this); return box.width > 0 && box.height > 0 ? [box] : [];
+  } });
+  override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) { return fixtureRect(this).width; } });
+  override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return fixtureRect(this).height; } });
+  override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
+  override(HTMLElement.prototype, "clientTop", { get: () => 0 });
+  override(Range.prototype, "getClientRects", { value: function(this: Range) {
+    // The exact existing metadata text node is protected as a visible text fragment,
+    // irrespective of the longer flex wrapper's empty space.
+    return this.startContainer.parentElement === counts ? [fixtureRect(counts)] : [];
+  } });
+  override(doc, "elementsFromPoint", { value: (x: number, y: number) => {
+    const avatar = doc.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
+    const bottom = underlying(x, y);
+    return [avatar && contains(avatar, x, y) ? avatar : null, bottom].filter(Boolean);
+  } });
+  override(doc, "elementFromPoint", { value: (x: number, y: number) => {
+    const avatar = doc.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
+    return avatar && contains(avatar, x, y) ? avatar : underlying(x, y);
+  } });
+  override(window, "innerWidth", { value: 393 });
+  override(window, "innerHeight", { value: 852 });
+  override(window, "visualViewport", { value: { width: 393, height: 852, scale: 1, offsetLeft: 0, offsetTop: 0,
+    addEventListener: () => {}, removeEventListener: () => {} } });
+  const originalMedia = window.matchMedia.bind(window);
+  override(window, "matchMedia", { value: (query: string) => query.includes("min-width: 700px")
+    ? { matches: false, media: query } : originalMedia(query) });
+  override(window, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} } });
+  override(window.studio, "platform", { value: "darwin", writable: true });
+  let unmount: (() => void) | undefined;
+  try {
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    window.studio.platform = "web";
+    const measured = measureAmbientIdleAvatar(container, null);
+    if (!measured) throw new Error("Expected checked compact metadata whitespace");
+    expect(measured.header === header && measured.region === meta).toBe(true);
+    expect(measured.sourceNodes.includes(outer) && measured.sourceNodes.includes(inner) &&
+      measured.sourceNodes.includes(title) && measured.sourceNodes.includes(text)).toBe(true);
+    const candidate = measured.placement.rect;
+    expect(candidate.width).toBe(44);
+    expect(candidate.height).toBe(44);
+    expect(candidate.y + candidate.height <= fixtureRect(title).top - 4).toBe(true);
+    expect(candidate.x >= fixtureRect(counts).right + 4).toBe(true);
+    expect(candidate.x + candidate.width <= fixtureRect(mic).left - 4).toBe(true);
+
+    const view = testing.render(React.createElement(AmbientPanel, {
+      bookId: BOOK, chapterId: "ch_amb00000001", chapterTitle: "The Light", chapterContent: "The ferry crossed.",
+      onNextChapter: () => {}, onNotice: mock(() => {})
+    }), { container });
+    unmount = () => view.unmount();
+    const all = testing.within(doc.body), panel = all.getByTestId("ambient-panel");
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    const portal = all.getByTestId("ambient-idle-avatar-portal");
+    const button = all.getByTestId("floating-voice-avatar-open");
+    expect(panel.hasAttribute("hidden")).toBe(true);
+    expect(verifyAmbientIdleAvatarPaint(portal, measured) === button).toBe(true);
+    expect(portal.parentElement === doc.body).toBe(true);
+    expect(started).toEqual([]); expect(spoken).toEqual([]); expect(FakeRecorder.instances).toEqual([]);
+
+    // The armed replacement control occupies the real remaining gap. No collapsed avatar
+    // may appear over it, title input, or prose; without a checked More owner keep local access.
+    occupied = true;
+    replace.hidden = false;
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    expect(panel.hasAttribute("hidden")).toBe(false);
+    expect(all.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+
+    occupied = false;
+    replace.hidden = true;
+    shortClip = true;
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    shortClip = false;
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+
+    // A small actual foreign control intersects only the avatar corner; none of the five
+    // center/cardinal samples would detect it. Its full physical rect must be protected.
+    const beforeCorner = fixtureRect(all.getByTestId("floating-voice-avatar-open"));
+    foreignRect = new DOMRect(beforeCorner.x, beforeCorner.y, 8, 8);
+    foreignUnderlay = true;
+    doc.body.append(foreign);
+    const cx = beforeCorner.x + beforeCorner.width / 2, cy = beforeCorner.y + beforeCorner.height / 2;
+    const cardinal: ReadonlyArray<readonly [number, number]> = [[cx, cy], [beforeCorner.x + 2, cy], [beforeCorner.right - 2, cy],
+      [cx, beforeCorner.y + 2], [cx, beforeCorner.bottom - 2]];
+    expect(cardinal.every(([x, y]) => !contains(foreign, x, y))).toBe(true);
+    const overlaps = (a: DOMRect, b: DOMRect) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    const cornerMeasured = measureAmbientIdleAvatar(container, all.getByTestId("ambient-idle-avatar-portal"));
+    if (cornerMeasured) {
+      const rect = cornerMeasured.placement.rect;
+      expect(overlaps(new DOMRect(rect.x, rect.y, rect.width, rect.height), fixtureRect(foreign))).toBe(false);
+    }
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => {
+      const current = all.queryByTestId("floating-voice-avatar-open");
+      if (!cornerMeasured) {
+        expect(current === null && panel.getAttribute("data-ambient-presentation") === "launcher").toBe(true);
+        return;
+      }
+      if (!current) throw new Error("Expected actual safe corner-repositioned avatar");
+      expect(overlaps(fixtureRect(current), fixtureRect(foreign))).toBe(false);
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar");
+      const checked = measureAmbientIdleAvatar(container, all.getByTestId("ambient-idle-avatar-portal"));
+      expect(checked !== null && verifyAmbientIdleAvatarPaint(all.getByTestId("ambient-idle-avatar-portal"), checked) === current).toBe(true);
+    });
+    foreignUnderlay = false;
+    foreign.remove();
+    foreignRect = null;
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+
+    // Actual new full underlay cannot be masked by the old fixed portal on remeasurement.
+    // Freeze its physical bounds; the obstacle does not follow a repositioned avatar.
+    foreignRect = fixtureRect(all.getByTestId("floating-voice-avatar-open"));
+    foreignUnderlay = true;
+    doc.body.append(foreign);
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    expect(all.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    expect(all.getByTestId("ambient-panel") === panel).toBe(true);
+    expect(started).toEqual([]); expect(spoken).toEqual([]); expect(FakeRecorder.instances).toEqual([]);
+  } finally {
+    unmount?.();
+    foreign.remove();
+    root.remove();
+    for (const reset of restore.reverse()) reset();
+  }
 });

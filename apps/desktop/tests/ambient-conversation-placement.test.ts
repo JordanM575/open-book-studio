@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mountDom, unmountDom } from "./support/dom";
-import type { AmbientConversationLayerInput, AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/ambient-conversation-placement";
+import type { AmbientConversationGeometryStage, AmbientConversationLayerInput, AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/ambient-conversation-placement";
 
 let measure!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").measureAmbientConversationLayer;
 let verify!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").verifyAmbientConversationLayerPaint;
@@ -144,6 +144,47 @@ describe("independent floating Ambient conversation card geometry", () => {
       f.stop.disabled = true;
       expect(verify(f.input, placed)).toBe(false); // never hide a real independent Stop.
     } finally { f.dispose(); }
+  });
+
+  test("finite geometry stages diagnose the actual refusal without weakening any paint gate", () => {
+    const f = fixture();
+    try {
+      expect(measure({ ...f.input, allowInactiveProseOverlap: false }))
+        .toMatchObject({ kind: "no-fit", reason: "protected-space", stage: "overlap-refused" });
+      f.blockSelection();
+      expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space", stage: "protected-space" });
+      expect(measure({ ...f.input, targets: f.input.targets.filter((target) => target.role !== "move") }))
+        .toMatchObject({ kind: "no-fit", reason: "invalid-geometry", stage: "collapse-controls" });
+    } finally { f.dispose(); }
+    const bounded = fixture();
+    try {
+      bounded.overflowProse();
+      expect(measure(bounded.input)).toMatchObject({ kind: "no-fit", reason: "protected-space", stage: "strict-search-bound" });
+    } finally { bounded.dispose(); }
+    const painted = fixture();
+    try {
+      const stages: AmbientConversationGeometryStage[] = [];
+      const report = (stage: AmbientConversationGeometryStage) => stages.push(stage);
+      const placed = measure(painted.input);
+      expect(placed.kind).toBe("placed");
+      expect(verify(painted.input, placed, report)).toBe(false);
+      expect(stages.splice(0)).toEqual(["paint-card-bounds"]);
+      painted.paint(placed);
+      expect(verify(painted.input, placed, report)).toBe(true);
+      expect(stages).toEqual([]);
+      expect(verify({ ...painted.input, owner: {} }, placed, report)).toBe(false);
+      expect(stages.splice(0)).toEqual(["paint-owner"]);
+      expect(verify(painted.input, { ...placed }, report)).toBe(false);
+      expect(stages.splice(0)).toEqual(["paint-receipt"]);
+      painted.stop.disabled = true;
+      expect(verify(painted.input, placed, report)).toBe(false);
+      expect(stages.splice(0)).toEqual(["paint-target-exposure-turn-stop"]);
+      expect(verify(painted.input, placed, () => { throw new Error("Synthetic diagnostic failure"); })).toBe(false);
+      painted.stop.disabled = false;
+      painted.coverEdge();
+      expect(verify(painted.input, placed, report)).toBe(false);
+      expect(stages.splice(0)).toEqual(["paint-card-hit"]);
+    } finally { painted.dispose(); }
   });
 
   test("active editor focus and actual selection cannot be covered by an expanded overlay", () => {
