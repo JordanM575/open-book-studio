@@ -1,0 +1,271 @@
+name: Synthetic compact manuscript header capture
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed main commit (40 hex)
+        required: true
+        type: string
+      expected_tree:
+        description: Exact reviewed main tree (40 hex)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      EXPECTED_TREE: ${{ inputs.expected_tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Admit exact reviewed main and header capture sources
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_COMMIT" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TREE" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = 3ce381a02dd17125e325eaf5f4478c4fabf5dfe3
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = daa65cab3e229ec7094bdec8559e57de799b745c
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
+          test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
+          test ! -e jmc251-header-capture-output
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Build exact source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          GIT_COMMIT="$EXPECTED_COMMIT" bun run build:web
+      - name: Run and independently validate completed header capture
+        id: capture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$(mktemp "$RUNNER_TEMP/jmc251-header-log.XXXXXX")"
+          trap 'rm -f -- "$log"' EXIT
+          rc=0
+          node scripts/jmc251-header-capture.mjs --capture-only >"$log" 2>&1 || rc=$?
+          CAPTURE_EXIT="$rc" CAPTURE_LOG="$log" node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { execFileSync } from "node:child_process";
+          import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
+          import { join, relative, sep } from "node:path";
+          import { isDeepStrictEqual as same } from "node:util";
+          import { PNG } from "pngjs";
+          const need=v=>{if(!v)throw new Error("invalid exact header capture");};
+          const hash=b=>createHash("sha256").update(b).digest("hex");
+          const git=(...args)=>execFileSync("git",args,{encoding:"utf8"}).trim();
+          const hex=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
+          const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+          const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
+          const scripts=[
+            ["scripts/jmc251-header-capture.mjs",39061,"3ce381a02dd17125e325eaf5f4478c4fabf5dfe3"],
+            ["scripts/jmc251-header-geometry.mjs",17694,"daa65cab3e229ec7094bdec8559e57de799b745c"],
+            ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
+            ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
+          ];
+          const cells=[[320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900]].flatMap(([width,height])=>
+            ["light","dark"].map(theme=>({width,height,theme,key:theme+"-"+width+"x"+height})));
+          const views=["idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal"];
+          const states=["idle","selected","armed","armed","focused-collapsed","idle","refusal"];
+          const reasonCodes=["capture-build-identity","capture-owner-viewport-theme","capture-safe-area","chapter-or-word-label-not-fully-visible","compact-idle-metadata-wrapped","contextual-replace-state","exact-accessible-line-count","exact-chapter-or-word-label","exact-dictation-notice-not-visible","exact-dictation-status-or-receipt-not-visible","first-two-prose-lines-not-fully-readable","full-native-title-unreachable","initial-outer-scroll-not-top","line-count-responsive-semantics","manuscript-header-horizontal-overflow","metadata-mic-overlap","missing-physical-manuscript-header","missing-real-scroll-client-clip","ordinary-scroll-change-not-observed","persistent-dictation-control-unreachable","replace-mic-overlap"];
+          const lines=["The ferry crossed.","The lantern burned.",...Array.from({length:22},(_,i)=>
+            "Synthetic passage "+(i+3)+". The quiet harbor waited as the keeper watched the lantern.")];
+          const body=lines.join("\n")+"\n",fixtureDigest=hash(JSON.stringify(["Synthetic Floating Conversation","The Ferry",body]));
+          function read(path,limit) {
+            need(realpathSync(path) === path);
+            const fd = openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+            try {
+              const before = fstatSync(fd,{bigint:true});
+              need(before.isFile() && before.size >= 0n && before.size <= BigInt(limit));
+              const data = Buffer.alloc(Number(before.size));
+              let offset=0;
+              while(offset<data.length) {
+                const count=readSync(fd,data,offset,data.length-offset,offset);
+                need(count>0);
+                offset+=count;
+              }
+              const after = fstatSync(fd,{bigint:true});
+              need(data.length === Number(before.size) && ["dev","ino","size","mtimeNs","ctimeNs"].every(k=>before[k]===after[k]));
+              return data;
+            } finally { closeSync(fd); }
+          }
+          const keyOf=(theme,size)=>cells.find(c=>c.theme===theme&&c.width===size?.width&&c.height===size?.height)?.key;
+          const boolean=v=>typeof v==="boolean";
+          const number=n=>Number.isFinite(n)&&Math.abs(n)<=1000000;
+          const box=b=>b&&same(Object.keys(b).sort(),["height","width","x","y"])&&[b.x,b.y,b.width,b.height].every(number)&&b.width>0&&b.height>0;
+          const nullableBox=b=>b===null||box(b);
+          const arrayBox=a=>Array.isArray(a)&&a.length<=128&&a.every(box);
+          const inside=(a,b)=>box(a)&&box(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+          const occurrence=o=>o&&same(Object.keys(o).sort(),["counts","end","sameBody","sameEditor","sameMic","sameOwner","sameTitle","sameTitleValue","sameVoice","start"])&&
+            ["sameBody","sameEditor","sameMic","sameOwner","sameTitle","sameTitleValue","sameVoice"].every(k=>o[k]===true)&&
+            integer(o.start,0,body.length)&&integer(o.end,o.start,body.length)&&
+            same(Object.keys(o.counts??{}).sort(),["beforeinput","change","compositionend","compositionstart","compositionupdate","input","keydown","pointerdown"])&&
+            ["beforeinput","change","compositionend","compositionstart","compositionupdate","input"].every(k=>o.counts[k]===0)&&
+            ["keydown","pointerdown"].every(k=>integer(o.counts[k],0,100));
+          const closure=c=>c&&box(c.root)&&["top","bottom","gap","closureError"].every(k=>number(c[k]))&&c.closureError>=0&&c.closureError<=1&&
+            c.anchorZero===true&&c.flowFallback===false&&Array.isArray(c.children)&&
+            same(c.children.map(x=>x.name),c.children.length===2?["header","main"]:["header","main","nav"])&&
+            c.children.every(x=>[x.x,x.y,x.width,x.height,x.before,x.after].every(number)&&x.width>0&&x.height>0);
+          const joint=j=>j&&same(Object.keys(j).sort(),["avatarTarget","closure","firstTwoReadable","geometryRed","mode","qualified","titleVisibleRect"])&&
+            ["floating-avatar","more-fallback","launcher","strip"].includes(j.mode)&&boolean(j.qualified)&&boolean(j.geometryRed)&&
+            (j.closure===null||closure(j.closure))&&nullableBox(j.avatarTarget)&&nullableBox(j.titleVisibleRect)&&
+            (j.firstTwoReadable===null||Array.isArray(j.firstTwoReadable)&&j.firstTwoReadable.length<=2&&j.firstTwoReadable.every(boolean))&&
+            j.qualified===(j.mode==="floating-avatar"&&!!j.closure&&!j.geometryRed)&&
+            (!j.qualified||(box(j.avatarTarget)&&j.avatarTarget.width===44&&j.avatarTarget.height===44&&
+              same(j.firstTwoReadable,[true,true])&&box(j.titleVisibleRect)));
+          const geometry=(g,c,r)=>g&&g.commit===r.commit&&g.fixtureDigest===fixtureDigest&&
+            same(g.viewport,c.viewport)&&g.theme===c.theme&&g.state===states[views.indexOf(c.view)]&&g.layout==="candidate"&&
+            g.frame===c.frame&&(g.frame==="top"?g.scrollFrom===null&&g.outerScrollTop===0:
+              number(g.scrollFrom)&&g.scrollFrom>=0&&g.scrollFrom!==g.outerScrollTop)&&number(g.outerScrollTop)&&g.outerScrollTop>=0&&
+            box(g.safe)&&box(g.outerScroll)&&nullableBox(g.meta)&&nullableBox(g.title)&&nullableBox(g.mic)&&nullableBox(g.replace)&&nullableBox(g.firstProse)&&
+            arrayBox(g.chapterRects)&&arrayBox(g.wordRects)&&arrayBox(g.lineRects)&&
+            ["lineCountVisuallyHidden","oneRow","titleReachable","micReachable","micSemantics","noticeExposed","statusExposed","receiptExposed"].every(k=>boolean(g[k]))&&
+            Array.isArray(g.firstTwoReadable)&&g.firstTwoReadable.length<=2&&g.firstTwoReadable.every(boolean)&&
+            Array.isArray(g.reasons)&&g.reasons.length<=reasonCodes.length&&same([...new Set(g.reasons)].sort(),g.reasons)&&
+            g.reasons.every(x=>reasonCodes.includes(x));
+          const controlsGood=g=>g.micSemantics===true&&g.micReachable===true&&box(g.mic)&&g.mic.width>=44&&g.mic.height>=44&&inside(g.mic,g.safe)&&
+            g.noticeExposed===true&&g.statusExposed===true&&g.receiptExposed===true;
+          const topGood=(g,view,compact)=>g.reasons.length===0&&controlsGood(g)&&g.titleReachable===true&&box(g.title)&&
+            g.chapterRects.length>0&&g.wordRects.length>0&&same(g.firstTwoReadable,[true,true])&&
+            g.lineCountVisuallyHidden===compact&&(!compact||g.lineRects.length===0)&&
+            (compact||g.lineRects.length>0)&&(!(compact&&(view==="idle"||view==="restored-idle"))||g.oneRow===true);
+          try {
+            need(git("rev-parse","HEAD")===process.env.EXPECTED_COMMIT&&process.env.EXPECTED_COMMIT===process.env.GITHUB_SHA&&
+              git("rev-parse","HEAD^{tree}")===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
+            need(lstatSync(output).isDirectory()&&realpathSync(output)===output);
+            const passed=process.env.CAPTURE_EXIT==="0";need(passed||process.env.CAPTURE_EXIT==="1");
+            const manifest=passed?"receipt.json":"diagnostic.json";
+            const r=JSON.parse(read(join(output,manifest),32*1024*1024));
+            need(r.commit===process.env.EXPECTED_COMMIT&&r.tree===process.env.EXPECTED_TREE&&
+              r.lockSha256===hash(read(join(root,"bun.lock"),16*1024*1024))&&r.fixtureDigest===fixtureDigest&&
+              r.expectedCells===12&&same(r.views,views)&&r.qualified===passed&&r.status===(passed?"passed":"not-qualified-diagnostic")&&
+              typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){1,4}$/.test(r.browserVersion)&&
+              same(r.notRun,["Native/macOS/iOS","Dynamic Type","Recording/transcription/cancellation/retained charge receipt","Real audio/provider/model","Measured old-source baseline"]));
+            need(Array.isArray(r.scripts)&&r.scripts.length===scripts.length);
+            for(let i=0;i<scripts.length;i++){
+              const [path,bytes,gitBlob]=scripts[i],actual=read(join(root,path),256*1024);
+              need(actual.length===bytes&&git("rev-parse","HEAD:"+path)===gitBlob&&
+                createHash("sha1").update("blob "+bytes+"\0").update(actual).digest("hex")===gitBlob&&
+                same(r.scripts[i],{path,bytes,sha256:hash(actual),gitBlob}));
+            }
+            // Independently hash every bounded exact artifact file, not only its manifest.
+            const dist=join(root,"apps/web/dist"), files=[];
+            let totalBuild=0, visited=0;
+            function walk(dir) {
+              need(realpathSync(dir)===dir && lstatSync(dir).isDirectory());
+              for (const name of readdirSync(dir)) {
+                need(++visited<=1024);
+                const path=join(dir,name), info=lstatSync(path);
+                need(!info.isSymbolicLink() && path.startsWith(dist+sep));
+                if(info.isDirectory()) { walk(path); continue; }
+                need(info.isFile() && files.length<512);
+                const bytes=read(path,Math.min(32*1024*1024,64*1024*1024-totalBuild));
+                totalBuild+=bytes.length;
+                files.push({path:relative(dist,path).split(sep).join("/"),bytes:bytes.length,sha256:hash(bytes)});
+              }
+            }
+            walk(dist);
+            files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+            need(files.some(x=>x.path==="index.html") && same(r.artifact?.files,files) &&
+              r.artifact.digest===hash(JSON.stringify(files)));
+            need(Array.isArray(r.captures)&&r.captures.length>=84&&r.captures.length<=144&&Array.isArray(r.scenarios)&&r.scenarios.length===12);
+            const names=[],byName=new Map(),seen=new Set();let total=0;
+            for(const c of r.captures){
+              const key=keyOf(c.theme,c.viewport),idle=c.view==="idle"||c.view==="restored-idle";
+              need(key&&views.includes(c.view)&&["top","controls","prose"].includes(c.frame)&&(!idle||c.frame==="top")&&
+                c.name===key+"-"+c.view+"-"+c.frame+".png"&&!byName.has(c.name)&&integer(c.bytes,57,8*1024*1024)&&
+                hex(c.sha256)&&hex(c.pixelsSha256)&&occurrence(c.current)&&geometry(c.geometry,c,r)&&
+                (idle?joint(c.combined):c.combined===null));
+              if(c.view==="selected"||c.view==="armed")need(c.current.start===0&&c.current.end===lines[0].length&&c.current.counts.keydown>=2&&c.current.counts.pointerdown>=1);
+              else if(c.view!=="idle")need(c.current.start===c.current.end);
+              const png=read(join(output,c.name),Math.min(8*1024*1024,256*1024*1024-total));total+=png.length;
+              need(png.length===c.bytes&&hash(png)===c.sha256&&png.subarray(0,8).toString("hex")==="89504e470d0a1a0a");
+              let offset=8,count=0,idat=0,ended=false;
+              while(offset+12<=png.length){const len=png.readUInt32BE(offset),type=png.toString("ascii",offset+4,offset+8);
+                need(++count<=1024&&len<=png.length-offset-12&&["IHDR","IDAT","IEND"].includes(type)&&
+                  (count===1?type==="IHDR"&&len===13:type!=="IHDR"));
+                offset+=12+len;if(type==="IDAT")idat++;if(type==="IEND"){need(len===0);ended=true;break;}
+              }
+              need(ended&&idat>0&&offset===png.length);
+              const decoded=PNG.sync.read(png,{checkCRC:true});
+              need(decoded.width===c.viewport.width&&decoded.height===c.viewport.height&&decoded.data.length===decoded.width*decoded.height*4&&hash(decoded.data)===c.pixelsSha256);
+              names.push(c.name);byName.set(c.name,c);
+            }
+            const expected=[];
+            for(const s of r.scenarios){
+              const key=keyOf(s.theme,s.size),identity={target:"web",platform:"web",commit:r.commit};
+              need(key&&!seen.has(key)&&same(s.buildIdentity,identity)&&same(s.coldBuild,identity)&&hex(s.chapterHash)&&integer(s.version,1,Number.MAX_SAFE_INTEGER)&&
+                s.unchanged===true&&s.coldUnchanged===true&&s.coldRefusal===true&&occurrence(s.finalOccurrence)&&
+                Array.isArray(s.views)&&same(s.views.map(v=>v.view),views)&&boolean(s.restoredFlow)&&boolean(s.qualified));
+              seen.add(key);const local=[];
+              for(const v of s.views){
+                need(boolean(v.paired)&&boolean(v.qualified));const frames=v.paired?["controls","prose"]:["top"];
+                const selected=frames.map(f=>{const name=key+"-"+v.view+"-"+f+".png";expected.push(name);const c=byName.get(name);need(c);return c;});
+                local.push(...selected);
+                const idle=v.view==="idle"||v.view==="restored-idle";
+                let good;
+                if(v.paired){
+                  need(!idle&&s.size.height<=480);const [a,b]=selected.map(c=>c.geometry);
+                  good=a.reasons.length===0&&b.reasons.length===0&&controlsGood(a)&&b.micSemantics===true&&same(b.firstTwoReadable,[true,true])&&
+                    a.outerScrollTop!==b.outerScrollTop&&b.scrollFrom===a.outerScrollTop&&(a.titleReachable||b.titleReachable);
+                }else{
+                  const c=selected[0],g=c.geometry;
+                  good=topGood(g,v.view,s.size.width<700)&&(!idle||c.combined.qualified===true);
+                }
+                need(v.qualified===good);
+              }
+              const a=local.find(x=>x.view==="idle"),b=local.find(x=>x.view==="restored-idle");
+              const restored=!!a&&!!b&&["meta","title","mic","firstProse","outerScroll"].every(k=>same(a.geometry[k],b.geometry[k]))&&same(a.combined.closure,b.combined.closure);
+              need(s.restoredFlow===restored&&s.qualified===(restored&&s.views.every(v=>v.qualified)));
+            }
+            need(seen.size===12&&same(expected.sort(),names.sort())&&r.scenarios.every(s=>s.qualified)===passed&&
+              same(readdirSync(output).sort(),[...names,manifest].sort()));
+            const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
+            need(log==="[jmc251-header] "+r.status+": "+r.scenarios.length+" cells; "+r.captures.length+" frames\n");
+            const {appendFileSync}=await import("node:fs");
+            appendFileSync(process.env.GITHUB_OUTPUT,"kind="+(passed?"qualified":"diagnostic")+"\n");
+            console.log(passed?"Qualified independent header capture custody.":"Complete unqualified header diagnostic custody.");
+          }catch{console.error("Header capture not admitted: incomplete or unsafe custody.");process.exitCode=1;}
+          NODE
+      - name: Retain complete qualified synthetic header capture
+        if: success() && steps.capture.outputs.kind == 'qualified'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualified-synthetic-header-${{ github.sha }}
+          path: |
+            jmc251-header-capture-output/*.png
+            jmc251-header-capture-output/receipt.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain complete unqualified synthetic header diagnostic
+        if: success() && steps.capture.outputs.kind == 'diagnostic'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unqualified-synthetic-header-${{ github.sha }}
+          path: |
+            jmc251-header-capture-output/*.png
+            jmc251-header-capture-output/diagnostic.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Fail the gate for unqualified diagnostic
+        if: success() && steps.capture.outputs.kind == 'diagnostic'
+        run: exit 1
