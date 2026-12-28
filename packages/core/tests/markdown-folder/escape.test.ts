@@ -32,6 +32,19 @@ describe("markdown folder escape notation", () => {
     expect(markdownFolderMarkdownEscapeM("é")).toBe("é");
   });
 
+  test("stage M agrees with the ASCII punctuation oracle for every ASCII scalar and preserves astral text", () => {
+    const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+    const oracle = (value: string) => [...value]
+      .map((scalar) => punctuation.includes(scalar) ? "\\" + scalar : scalar).join("");
+    const ascii = Array.from({ length: 128 }, (_, code) => String.fromCodePoint(code)).join("");
+    for (const scalar of ascii) expect(markdownFolderMarkdownEscapeM(scalar)).toBe(oracle(scalar));
+    const mixed = ascii + "é😀\u{e0100}\u{10ffff}" + punctuation.repeat(128) + ascii;
+    expect(markdownFolderMarkdownEscapeM(mixed)).toBe(oracle(mixed));
+    for (const malformed of ["\ud800", "\udc00", "!\udfff~", "\ud800😀", "😀\udbff"]) {
+      expect(() => markdownFolderMarkdownEscapeM(malformed)).toThrow("invalid-unicode");
+    }
+  });
+
   test("encode is M after E, and backslash-n stays distinct from a line feed", () => {
     const literal = encodeMarkdownFolderMetadata("\\n");
     const lineFeed = encodeMarkdownFolderMetadata("\n");

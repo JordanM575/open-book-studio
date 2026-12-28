@@ -97,13 +97,9 @@ export function markdownFolderEscapeE(value: string): string {
 
 /** Stage M. Prefix every ASCII punctuation scalar with a backslash. */
 export function markdownFolderMarkdownEscapeM(value: string): string {
-  const scalars = scalarsOf(value);
-  let output = "";
-  for (const scalar of scalars) {
-    const codePoint = scalar.codePointAt(0) as number;
-    output += isAsciiPunctuation(codePoint) ? `\\${scalar}` : scalar;
-  }
-  return output;
+  requireWellFormed(value);
+  // These four ASCII ranges are exactly isAsciiPunctuation; all other scalars pass through.
+  return value.replace(/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g, "\\$&");
 }
 
 /** The full metadata encoding: E, then M. Bodies never pass through here. */
