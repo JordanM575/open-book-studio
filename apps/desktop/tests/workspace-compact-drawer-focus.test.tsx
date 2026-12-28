@@ -1,5 +1,5 @@
 /// <reference types="bun" />
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import React from "react";
 import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
@@ -322,6 +322,249 @@ describe("dedicated workspace book tool windows", () => {
     await closeTool(second, desktop);
     expect(view.getByTestId("manuscript-text") === manuscript).toBe(true);
     expect(view.queryByRole("textbox", { name: "Campaign identity" })).toBeNull();
+  });
+});
+
+/**
+ * Hold only the pinned Radix FocusScope close event on this actual DOM instance.
+ * Radix still detaches the scope; a later delivery uses its retained listener on
+ * the old node, with a fresh cancelable event and the original currentTarget.
+ */
+function holdDialogClose(dialog: HTMLElement) {
+  const eventName = "focusScope.autoFocusOnUnmount";
+  const target: Pick<EventTarget, "addEventListener" | "removeEventListener" | "dispatchEvent"> = dialog;
+  const add = target.addEventListener.bind(target);
+  const remove = target.removeEventListener.bind(target);
+  const dispatch = target.dispatchEvent.bind(target);
+  let listener: EventListenerOrEventListenerObject | null = null;
+  let held = false;
+  const addSpy = spyOn(target, "addEventListener").mockImplementation((type, callback, options) => {
+    if (type === eventName) listener = callback;
+    add(type, callback, options);
+  });
+  try {
+    const dispatchSpy = spyOn(target, "dispatchEvent").mockImplementation((event) => {
+      if (event.type === eventName) {
+        held = true;
+        event.preventDefault();
+        return false;
+      }
+      return dispatch(event);
+    });
+    let restored = false;
+    const cleanup = () => {
+      if (restored) return;
+      restored = true;
+      dispatchSpy.mockRestore();
+      addSpy.mockRestore();
+    };
+    return {
+      ready: () => held && listener !== null,
+      replay: () => {
+        const callback = listener;
+        if (!held || !callback) throw new Error("Missing held dialog close");
+        cleanup();
+        add(eventName, callback);
+        try {
+          return dispatch(new window.Event(eventName, { cancelable: true }));
+        } finally {
+          remove(eventName, callback);
+        }
+      },
+      cleanup
+    };
+  } catch (error) {
+    addSpy.mockRestore();
+    throw error;
+  }
+}
+
+describe("More menu Settings and Story Bible focus", () => {
+  test("late callbacks from old menu and destination instances cannot consume a newer selection or return focus", async () => {
+    studio();
+    Object.assign(window.studio, {
+      providers: { list: mock(async () => ({ ok: true, data: [] })) },
+      connections: {
+        list: mock(async () => ({ ok: true, data: [] })),
+        status: mock(async () => ({ ok: true, data: { available: false, backend: "Protected storage", detail: "", connections: 0 } }))
+      }
+    });
+    const view = renderWorkspace();
+    await openBook(view);
+    const compact = view.getByTestId("mobile-more");
+    const desktop = view.getByTestId("open-book-tools");
+    const holds: Array<ReturnType<typeof holdDialogClose>> = [];
+    const hold = (dialog: HTMLElement) => {
+      const gate = holdDialogClose(dialog);
+      holds.push(gate);
+      return gate;
+    };
+    const openMenu = async () => {
+      compact.focus();
+      expect(document.activeElement === compact).toBe(true);
+      testing.fireEvent.click(compact);
+      return view.findByRole("dialog", { name: "More" });
+    };
+    const choose = (menu: HTMLElement, name: string) => {
+      const trigger = testing.within(menu).getByRole("button", { name });
+      trigger.focus();
+      testing.fireEvent.click(trigger);
+    };
+    try {
+      const oldMenu = await openMenu();
+      const oldChoice = hold(oldMenu);
+      choose(oldMenu, "Settings");
+      await until(() => !oldMenu.isConnected && oldChoice.ready(), "old menu close held");
+
+      const newMenu = await openMenu();
+      expect(newMenu.getAttribute("data-more-menu-epoch") === oldMenu.getAttribute("data-more-menu-epoch")).toBe(false);
+      const newChoice = hold(newMenu);
+      choose(newMenu, "Story Bible");
+      await until(() => !newMenu.isConnected && newChoice.ready(), "new menu close held");
+      await testing.act(async () => {
+        expect(oldChoice.replay()).toBe(false);
+      });
+      expect(view.queryByRole("dialog", { name: "Settings" }) === null).toBe(true);
+      expect(view.queryByRole("dialog", { name: "Story Bible" }) === null).toBe(true);
+      await testing.act(async () => {
+        expect(newChoice.replay()).toBe(false);
+      });
+      const bible = await view.findByRole("dialog", { name: "Story Bible" });
+      testing.fireEvent.click(testing.within(bible).getByRole("button", { name: "Cancel" }));
+      await until(() => !bible.isConnected && document.activeElement === compact, "current Bible return");
+
+      const menu = await openMenu();
+      choose(menu, "Settings");
+      const oldSettings = await view.findByRole("dialog", { name: "Settings" });
+      await until(() => !menu.isConnected && oldSettings.contains(document.activeElement), "old Settings focus");
+      const oldClose = hold(oldSettings);
+      testing.fireEvent.click(testing.within(oldSettings).getByRole("button", { name: "Done" }));
+      await until(() => !oldSettings.isConnected && oldClose.ready(), "old Settings close held");
+
+      const nextMenu = await openMenu();
+      choose(nextMenu, "Settings");
+      const currentSettings = await view.findByRole("dialog", { name: "Settings" });
+      await until(() => !nextMenu.isConnected && currentSettings.contains(document.activeElement), "current Settings focus");
+      expect(currentSettings.getAttribute("data-more-dialog-epoch") === oldSettings.getAttribute("data-more-dialog-epoch")).toBe(false);
+      const before = document.activeElement;
+      await testing.act(async () => {
+        expect(oldClose.replay()).toBe(false);
+      });
+      expect(document.activeElement === before).toBe(true);
+      expect(currentSettings.contains(document.activeElement)).toBe(true);
+      await testing.act(async () => {
+        mediaMatches = true;
+        for (const listener of mediaListeners) listener();
+      });
+      testing.fireEvent.click(testing.within(currentSettings).getByRole("button", { name: "Done" }));
+      await until(() => !currentSettings.isConnected && document.activeElement === desktop, "current Settings return after resize");
+      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
+    } finally {
+      for (const gate of holds) gate.cleanup();
+    }
+  });
+
+
+  test("closing either destination returns to the current launcher after resize without reopening More", async () => {
+    studio();
+    const providers = mock(async () => ({ ok: true, data: [] }));
+    const listConnections = mock(async () => ({ ok: true, data: [] }));
+    const status = mock(async () => ({ ok: true, data: { available: false, backend: "Protected storage", detail: "", connections: 0 } }));
+    const openRouter = mock(async () => ({ ok: true, data: null }));
+    const testConnection = mock(async () => ({ ok: true, data: null }));
+    Object.assign(window.studio, {
+      providers: { list: providers },
+      connections: { list: listConnections, status, startOpenRouter: openRouter, test: testConnection }
+    });
+    const edit = window.studio.books.edit;
+    const save = window.studio.chapters.save;
+    const view = renderWorkspace();
+    await openBook(view);
+    const manuscript = view.getByTestId("manuscript-text");
+    const compact = view.getByTestId("mobile-more");
+    const desktop = view.getByTestId("open-book-tools");
+    const initialReads = providers.mock.calls.length;
+    const initialStatus = status.mock.calls.length;
+    const initialConnections = listConnections.mock.calls.length;
+    const menuEpochs = new Set<string>();
+    const destinationEpochs = new Set<string>();
+    const resize = async (wide: boolean) => {
+      await testing.act(async () => {
+        mediaMatches = wide;
+        for (const listener of mediaListeners) listener();
+      });
+    };
+    const fromMenu = async (name: string, launcher: HTMLElement, wide: boolean, closeName: string) => {
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      const more = await view.findByRole("dialog", { name: "More" });
+      const menuEpoch = more.getAttribute("data-more-menu-epoch");
+      if (!menuEpoch) throw new Error("Missing menu focus visit");
+      expect(menuEpochs.has(menuEpoch)).toBe(false);
+      menuEpochs.add(menuEpoch);
+      const trigger = testing.within(more).getByRole("button", { name });
+      trigger.focus();
+      testing.fireEvent.click(trigger);
+      const destination = await view.findByRole("dialog", { name });
+      await until(() => !more.isConnected && destination.contains(document.activeElement), "menu handoff focus");
+      const destinationEpoch = destination.getAttribute("data-more-dialog-epoch");
+      if (!destinationEpoch) throw new Error("Missing destination focus visit");
+      expect(destinationEpochs.has(destinationEpoch)).toBe(false);
+      destinationEpochs.add(destinationEpoch);
+      await resize(wide);
+      testing.fireEvent.click(testing.within(destination).getByRole("button", { name: closeName }));
+      await until(() => !destination.isConnected && document.activeElement === (wide ? desktop : compact), "destination return focus");
+      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      expect((wide ? desktop : compact).closest('[aria-hidden="true"]')).toBeNull();
+    };
+
+    for (const [name, closeName] of [["Settings", "Done"], ["Story Bible", "Cancel"]] as const) {
+      await fromMenu(name, compact, true, closeName);
+      await fromMenu(name, desktop, false, closeName);
+    }
+
+    await resize(true);
+    for (const [name, testId, closeName] of [["Settings", "open-settings", "Done"], ["Story Bible", "open-story-bible", "Cancel"]] as const) {
+      const direct = view.getByTestId(testId);
+      direct.focus();
+      testing.fireEvent.click(direct);
+      const destination = await view.findByRole("dialog", { name });
+      await until(() => destination.contains(document.activeElement), "direct dialog focus");
+      expect(destination.hasAttribute("data-more-dialog-epoch")).toBe(false);
+      testing.fireEvent.click(testing.within(destination).getByRole("button", { name: closeName }));
+      await until(() => !destination.isConnected && document.activeElement === direct, "direct launcher return");
+    }
+
+    const illustration = view.getByTestId("open-illustration");
+    illustration.focus();
+    testing.fireEvent.click(illustration);
+    const imageDialog = await view.findByRole("dialog", { name: "Illustration" });
+    const reconnect = testing.within(imageDialog).getByRole("button", { name: "Open Settings" });
+    reconnect.focus();
+    testing.fireEvent.click(reconnect);
+    const settings = await view.findByRole("dialog", { name: "Settings" });
+    expect(settings.hasAttribute("data-more-dialog-epoch")).toBe(false);
+    const providerSection = testing.within(settings).getByRole("heading", { name: "Provider connections" }).closest("section");
+    if (!providerSection) throw new Error("Missing provider destination");
+    await until(() => !imageDialog.isConnected && document.activeElement === providerSection, "provider handoff focus");
+    testing.fireEvent.click(testing.within(settings).getByRole("button", { name: "Done" }));
+    await until(() => !settings.isConnected, "provider Settings to close");
+    // Drain the existing Radix close and shared focus fallback tasks before checking no stale menu return.
+    await testing.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+    expect(document.activeElement === desktop || document.activeElement === compact).toBe(false);
+
+    expect(providers.mock.calls.length - initialReads).toBe(4);
+    expect(status.mock.calls.length - initialStatus).toBe(4);
+    expect(listConnections.mock.calls.length - initialConnections).toBe(5);
+    expect(openRouter).not.toHaveBeenCalled();
+    expect(testConnection).not.toHaveBeenCalled();
+    expect(edit).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    expect(view.getByTestId("manuscript-text") === manuscript).toBe(true);
   });
 });
 
