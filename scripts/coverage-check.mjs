@@ -17,6 +17,7 @@ import { devNull, homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactLine } from "./failure-artifacts.mjs";
+import { TEST_TIMEOUT_MS } from "./verify-gates.mjs";
 
 /**
  * The floor, kept a little under the current numbers so a refactor does not fail for noise.
@@ -25,6 +26,9 @@ import { redactLine } from "./failure-artifacts.mjs";
  * to 86.0/93.0. The floor moves up with the numbers, which is the whole point of having one.
  */
 export const FLOOR = { functions: 85, lines: 92 };
+
+// Coverage and regular Verify run the same tests with the same bounded per-test deadline.
+export const COVERAGE_TEST_ARGS = Object.freeze(["test", "--coverage", "--timeout", String(TEST_TIMEOUT_MS)]);
 
 /**
  * Owned scratch root for the coverage run's fixtures. Some hosts put the process temporary
@@ -480,7 +484,7 @@ function main() {
 
   let run;
   try {
-    run = spawnSync("bun", ["test", "--coverage"], {
+    run = spawnSync("bun", COVERAGE_TEST_ARGS, {
       cwd: root,
       encoding: "utf8",
       env: coverageScratchEnv(scratchDir)

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { TEST_TIMEOUT_MS } from "../../../scripts/verify-gates.mjs";
 
 /*
  * The coverage ratchet reads bun's per-file table and averages only the repository's own files.
@@ -25,6 +26,7 @@ interface Measured extends Numbers {
 
 interface CoverageCheck {
   FLOOR: Numbers;
+  COVERAGE_TEST_ARGS: readonly string[];
   coverageTempRoot(base?: string): string;
   coverageScratchEnv(
     scratchDir: string | null,
@@ -550,6 +552,13 @@ describe("coverage failure diagnostics", () => {
  * fails with EDQUOT even though the assertions are sound, so the runner gives it an owned local
  * scratch. These cover the pure path and env plumbing, not the filesystem Creation itself.
  */
+describe("coverage test command", () => {
+  test("runs full coverage with the existing bounded Verify per-test timeout", () => {
+    expect(TEST_TIMEOUT_MS).toBe(60_000);
+    expect([...check.COVERAGE_TEST_ARGS]).toEqual(["test", "--coverage", "--timeout", String(TEST_TIMEOUT_MS)]);
+  });
+});
+
 describe("coverage scratch directory", () => {
   test("names a stable root under an owned base", () => {
     expect(check.coverageTempRoot("/home/author")).toBe("/home/author/.open-book-studio/coverage-tmp");
