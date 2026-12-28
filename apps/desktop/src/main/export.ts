@@ -18,11 +18,15 @@ import { kindLabel, MATTER_STYLE, sectionName, type MatterSection } from "@ai-bo
 import type { BookDetail, ManuscriptSettings } from "@ai-book-studio/core/schema";
 import type { ImageList, ImageRecord, StoredImage } from "@ai-book-studio/core/images";
 import { LibraryPortError } from "@ai-book-studio/core/library/errors";
+import { assertNoUnreadableChapters, encodeMarkdownManuscript } from "@ai-book-studio/core/manuscript-export";
 import { LibraryError } from "./library/errors";
 import { writeFileAtomic } from "./library/atomic";
 import { buildEpub } from "./epub";
 import { buildManuscriptHtml, chapterHeading, exportPlan, readingOrder, sanitizeXmlText } from "./manuscript-html";
 import { createExportWriter, DESTINATION_CHANGED, inspectExportDestination, type ExportAtomicOverrides, type ExportInspectionOverrides } from "./export-publication";
+
+// Compatibility exports: the pure manuscript preparation now lives in the shared core.
+export { assertNoUnreadableChapters, buildMarkdown, UNREADABLE_CHAPTERS_EXPORT_MESSAGE } from "@ai-book-studio/core/manuscript-export";
 
 const LINE_SPACING: Record<ManuscriptSettings["lineSpacing"], number> = {
   Single: 240,
@@ -366,35 +370,6 @@ export function suggestEpubName(title: string): string {
 }
 
 /**
- * Builds a Markdown manuscript from the book's files.
- *
- * The Markdown body is already the source of truth, so chapters join in reading order under
- * their own headings with their text unchanged, one blank line between blocks. Front matter comes
- * before them and back matter after, each section under its heading, or its kind when it has
- * none. Nothing is written to the library.
- */
-export function buildMarkdown(detail: BookDetail): string {
-  const { book, chapters } = detail;
-  const plan = exportPlan(detail);
-  const blocks: string[] = [];
-  const add = (heading: string, content: string): void => {
-    blocks.push(`## ${heading}`);
-    const body = content.replace(/\r\n/g, "\n").replace(/^\n+/, "").trimEnd();
-    if (body) blocks.push(body);
-  };
-  if (plan.titlePage) {
-    if (book.title.trim()) blocks.push(`# ${book.title.trim()}`);
-    if (plan.subtitle) blocks.push(`_${plan.subtitle}_`);
-    if (plan.author) blocks.push(plan.author);
-  }
-  for (const section of plan.front) add(sectionName(section), section.text);
-  const ordered = [...chapters].sort((a, b) => a.order - b.order);
-  for (const chapter of ordered) add(chapter.title || `Chapter ${chapter.order}`, chapter.content);
-  for (const section of plan.back) add(sectionName(section), section.text);
-  return `${blocks.join("\n\n")}\n`;
-}
-
-/**
  * True when the candidate destination is the library root or inside it. An export there could
  * alias a source file or land inside the managed source directory, so the boundary refuses it
  * and asks the author to choose another folder. This is a path-prefix check: it does not
@@ -412,19 +387,6 @@ export interface ExportState {
 
 /** Kept for the DOCX journey's existing imports; new code uses ExportDeps. */
 export type DocxExportState = ExportState;
-
-/** What the author reads when an export is refused because some chapter files could not be read. */
-export const UNREADABLE_CHAPTERS_EXPORT_MESSAGE =
-  "The manuscript was not exported because some chapter files could not be read. Reopen the book and review the affected files.";
-
-/**
- * A manuscript export is a statement that this is the book. When some chapter files could not be read
- * the readable chapters are only a subset, so every manuscript export refuses before it asks for a
- * destination, builds a file or writes anything, rather than hand over a book with chapters missing.
- */
-export function assertNoUnreadableChapters(detail: BookDetail): void {
-  if (detail.chapterReadIssues.length > 0) throw new LibraryError("format", UNREADABLE_CHAPTERS_EXPORT_MESSAGE);
-}
 
 export interface ExportDeps {
   pickDestination: (suggestedName: string) => Promise<string | null>;
@@ -514,7 +476,7 @@ export async function exportManuscriptMarkdown(
   assertNoUnreadableChapters(detail);
   const snapshot = structuredClone(detail);
   return publishManuscript(suggestMarkdownName(snapshot.book.title), libraryRoot, deps, async () =>
-    new TextEncoder().encode(buildMarkdown(snapshot))
+    encodeMarkdownManuscript(snapshot)
   );
 }
 
