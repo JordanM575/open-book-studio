@@ -487,7 +487,18 @@ async function capture(page, name, beforeCapture, captureOnly = false) {
   await page.waitForTimeout(500);
   const mask = captureOnly ? [] : await masks(page);
   if (beforeCapture) await beforeCapture();
-  return page.screenshot({ animations: "disabled", caret: "hide", mask });
+  // Strict captures must bind measured CSS geometry to the screenshot transaction.
+  // A delayed status/layout change can otherwise leave a receipt describing a
+  // different frame from the PNG. Keep baseline behavior and masks unchanged.
+  const geometry = captureOnly ? await captureGeometry(page) : undefined;
+  const png = await page.screenshot({ animations: "disabled", caret: "hide", mask });
+  if (captureOnly) {
+    const after = await captureGeometry(page);
+    if (JSON.stringify(geometry) !== JSON.stringify(after)) {
+      throw new Error(`capture geometry changed across screenshot: ${name}`);
+    }
+  }
+  return { png, geometry };
 }
 
 async function walkSize(browser, port, size, variant, shots, runDir, captureOnly = false) {
@@ -515,8 +526,8 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     captureState = captureOnly ? null : await capturePage(page);
     const shot = async (view) => {
       const beforeCapture = !captureOnly ? undefined : view === "workspace" ? () => assertFirstManuscriptLine(page, size, variant) : view === "chat" ? () => assertCaptureChat(page, size, variant) : view === "conflict" && size.width < 700 ? () => assertFirstManuscriptLine(page, size, variant) : undefined;
-      const png = await capture(page, view, beforeCapture, captureOnly);
-      shots.push({ view, png, ...(captureOnly ? { geometry: await captureGeometry(page) } : {}) });
+      const { png, geometry } = await capture(page, view, beforeCapture, captureOnly);
+      shots.push({ view, png, ...(captureOnly ? { geometry } : {}) });
     };
     if (variant.transparency) {
       const session = await context.newCDPSession(page);
