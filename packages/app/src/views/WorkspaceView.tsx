@@ -47,6 +47,7 @@ import {
   type SaveStatus
 } from "../components/ManuscriptEditor";
 import { RecoveryPanel } from "../components/RecoveryPanel";
+import { RetainedConflictSummary } from "../components/RetainedConflictSummary";
 import { ReviewGateDialog, type ReviewGateView } from "../components/ReviewGateDialog";
 import { ReviewReportDialog, type ReviewRunView } from "../components/ReviewReportDialog";
 import { reviewFailureCoverage } from "../lib/review-worker-validation";
@@ -2799,18 +2800,11 @@ export function WorkspaceView({
           ) : null}
 
           {conflicts.length > 0 && !conflict ? (
-            <div className="glass mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--corner-lg)] px-4 py-3">
-              <p className="text-(length:--text-subheadline-size) text-muted-foreground">
-                {formatCount(conflicts.length)} saved {pluralize(conflicts.length, "copy", "copies")} from earlier sync conflicts.
-              </p>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void must(window.studio.conflicts.reveal(bookId, conflicts[0]!.savedAs)).catch((error) => onNotice(error))}
-              >
-                Show in folder
-              </Button>
-            </div>
+            <RetainedConflictSummary
+              key={JSON.stringify([identity, conflicts.length, conflicts[0]!.savedAs])}
+              count={conflicts.length}
+              onReveal={() => void must(window.studio.conflicts.reveal(bookId, conflicts[0]!.savedAs)).catch((error) => onNotice(error))}
+            />
           ) : null}
 
           {externalChange ? (
