@@ -31,13 +31,21 @@ function normalizedToken(token: string): string {
 }
 
 function tokenCharacterAt(body: string, offset: number): boolean {
-  return offset >= 0 && offset < body.length && TOKEN_CHARACTER.test(body.slice(offset, offset + scalarWidth(body, offset)));
+  if (offset < 0 || offset >= body.length) return false;
+  const unit = body.charCodeAt(offset);
+  // The Unicode Letter, Number and Mark categories have exactly these ASCII members.
+  // Avoid allocating a scalar substring and running the Unicode regex for common prose.
+  if (unit <= 0x7f) {
+    return (unit >= 0x30 && unit <= 0x39) || (unit >= 0x41 && unit <= 0x5a) ||
+      (unit >= 0x61 && unit <= 0x7a);
+  }
+  return TOKEN_CHARACTER.test(body.slice(offset, offset + scalarWidth(body, offset)));
 }
 
 function continuesToken(body: string, offset: number, tokenStart: number): boolean {
+  if (tokenCharacterAt(body, offset)) return true;
   const character = body[offset];
-  return tokenCharacterAt(body, offset) ||
-    ((character === "'" || character === "’") && tokenStart >= 0 && tokenCharacterAt(body, offset + 1));
+  return (character === "'" || character === "’") && tokenStart >= 0 && tokenCharacterAt(body, offset + 1);
 }
 
 /** The previous scalar's start; callers have already checked the body's Unicode. */
@@ -125,9 +133,11 @@ export function* scanRepetitionSteps(source: ReviewSourceSnapshot): Generator<vo
       window.push({ key, start: tokenStart });
       tokenStart = -1;
       const first = window[0];
-      if (window.length < 3 || !first) return;
+      const second = window[1];
+      const third = window[2];
+      if (!first || !second || !third) return;
       const start = first.start;
-      const phrase = window.map((token) => token.key).join(" ");
+      const phrase = `${first.key} ${second.key} ${third.key}`;
       const evidence: ReviewEvidenceSpan = {
         chapterId: chapter.chapterId,
         title: chapter.title,
