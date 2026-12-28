@@ -115,7 +115,11 @@ describe("a Story Bible save that overlaps another writer", () => {
     await testing.waitFor(() => expect(view.getAllByTestId("chapter-row")).toHaveLength(1));
     expect(view.queryByText(/saved copy from earlier sync conflicts/u)).toBeNull();
 
-    testing.fireEvent.click(view.getByTestId("open-story-bible"));
+    const notebook = view.getByTestId("open-story-bible");
+    expect(notebook.getAttribute("aria-label")).toBe("Notebook");
+    expect(notebook.getAttribute("title")).toBe("Notebook");
+    testing.fireEvent.click(notebook);
+    expect(view.getByRole("dialog", { name: "Notebook" })).toBeTruthy();
     testing.fireEvent.change(await testing.waitFor(() => view.getByDisplayValue("Two sisters.")), {
       target: { value: "Two sisters and a letter." }
     });
