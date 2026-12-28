@@ -368,11 +368,11 @@ describe("coverage failure diagnostics", () => {
     ];
     for (const { reason, counts, ...run } of cases) {
       const metadata = `[coverage] child: status=${run.status ?? 1} signal=${run.signal ?? "none"} error=${run.error ? "other" : "none"} stdoutBytes=${Buffer.byteLength(run.stdout ?? "", "utf8")} stderrBytes=${Buffer.byteLength(run.stderr ?? "", "utf8")}`;
-      expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({
-        code: 1,
-        messages: [...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`], ["error", metadata],
-          ...(counts ? [["error", counts]] : [])]
-      });
+      const messages: ReturnType<CoverageCheck["judge"]>["messages"] = [
+        ...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`], ["error", metadata]
+      ];
+      if (counts) messages.push(["error", counts]);
+      expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({ code: 1, messages });
     }
     expect(check.judge({ status: 1, stderr: complete }, root, { diagnostics: true })).toEqual({
       code: 1,
