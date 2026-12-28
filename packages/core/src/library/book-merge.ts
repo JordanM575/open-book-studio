@@ -7,6 +7,8 @@
  * read of the file. Nothing here touches storage; `LibraryService` reads, merges and commits.
  */
 
+import { readBookStudioMetadata, readCharacterStudioMetadata } from "../portable-metadata";
+
 type Json = Record<string, unknown>;
 
 /** Equal as JSON values: key order does not matter, and a key holding `undefined` is a missing key. */
@@ -72,6 +74,23 @@ function put(target: Json, key: string, value: unknown): void {
 /** Lists of records that merge one record at a time, by `id`. Every other array is one value. */
 const RECORD_LISTS = new Set(["characters", "memories"]);
 
+/** A portable voice is one exact intent, not independently mergeable provider/model/voice fields. */
+function isPortableVoiceChoice(path: readonly string[]): boolean {
+  return (path.length === 2 && path[0] === "studioMetadata" && path[1] === "narrator") ||
+    (path.length === 4 && path[0] === "characters" && path[2] === "studioMetadata" && path[3] === "voice");
+}
+
+/** Concurrent edits cannot project fields into an unsupported or malformed extension. */
+function isPortableMetadataEnvelope(path: readonly string[]): boolean {
+  return (path.length === 1 && path[0] === "studioMetadata") ||
+    (path.length === 3 && path[0] === "characters" && path[2] === "studioMetadata");
+}
+
+function supportedPortableMetadata(path: readonly string[], values: readonly unknown[]): boolean {
+  const read = path[0] === "studioMetadata" ? readBookStudioMetadata : readCharacterStudioMetadata;
+  return values.every((value) => read(value).status === "supported");
+}
+
 /** A record list by id, or null when it is not a list or two records share an id. */
 function records(list: unknown): Map<string, unknown> | null {
   if (!Array.isArray(list)) return null;
@@ -96,6 +115,11 @@ export interface Merged {
 export function mergeValue(base: unknown, mine: unknown, theirs: unknown, path: string[], overlaps: string[]): Merged {
   if (sameValue(mine, base) || sameValue(mine, theirs)) return { value: theirs, mine: theirs };
   if (sameValue(theirs, base)) return { value: mine, mine };
+  if (isPortableVoiceChoice(path) || (isPortableMetadataEnvelope(path) &&
+      !supportedPortableMetadata(path, [base, mine, theirs]))) {
+    overlaps.push(path.join("."));
+    return { value: theirs, mine };
+  }
   if (isObject(base) && isObject(mine) && isObject(theirs)) {
     const value = { ...theirs };
     const copy = { ...theirs };

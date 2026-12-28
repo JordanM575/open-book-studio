@@ -24,6 +24,38 @@ describe("markdown folder escape notation", () => {
     expect(markdownFolderEscapeE(" ")).toBe("\\s");
   });
 
+  test("stage E scalar iteration preserves every short mixed-space sequence around astral text", () => {
+    const alphabet = [" ", "a", "😀", "\u{e0100}", "\\", "\r", "\n", "\t", "\u0001", "\u00a0"];
+    const reference = (value: string): string => {
+      const scalars = [...value];
+      return scalars.map((scalar, index) => {
+        if (scalar === "\\") return "\\\\";
+        if (scalar === "\r") return "\\r";
+        if (scalar === "\n") return "\\n";
+        if (scalar === "\t") return "\\t";
+        if (scalar === " ") {
+          return index === 0 || index === scalars.length - 1 ||
+            scalars[index - 1] === " " || scalars[index + 1] === " " ? "\\s" : " ";
+        }
+        if (scalar === "\u{e0100}") return "\\u{E0100}";
+        if (scalar === "\u0001") return "\\u{0001}";
+        if (scalar === "\u00a0") return "\\u{00A0}";
+        return scalar;
+      }).join("");
+    };
+    for (const first of alphabet) {
+      for (const middle of alphabet) {
+        for (const last of alphabet) {
+          const value = first + middle + last;
+          expect(markdownFolderEscapeE(value)).toBe(reference(value));
+        }
+      }
+    }
+    for (const invalid of ["\ud800", "\udfff", "😀\udbff ", " \udc00😀"]) {
+      expect(() => markdownFolderEscapeE(invalid)).toThrow("invalid-unicode");
+    }
+  });
+
   test("stage M prefixes only ASCII punctuation", () => {
     expect(markdownFolderMarkdownEscapeM("!")).toBe("\\!");
     expect(markdownFolderMarkdownEscapeM("~")).toBe("\\~");
