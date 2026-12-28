@@ -1470,6 +1470,42 @@ Files with **no** front matter are readable: the app derives an id from the file
 title from the slug, the order from the numeric prefix, and treats the file as version 1. This keeps
 a chapter written in another editor from being invisible.
 
+### Optional portable author metadata (extension version 1)
+
+The `studioMetadata` field is an optional, versioned extension: in `book.json` for a book and each
+character, and in a chapter's YAML front matter. It is not part of manuscript prose or the existing
+free-form notes. Its absence is not a default voice or tag selection. New author inputs are checked
+against the strict V1 schema; existing malformed or future extensions remain raw and readable in
+the owning book/chapter rather than being repaired or discarded on open.
+
+| Owner | V1 fields |
+| --- | --- |
+| Book | `version: 1`, optional `tags`, optional `narrator` |
+| Character | `version: 1`, optional `tags`, optional `voice` |
+| Chapter | `version: 1`, optional `tags`, optional ordered `narration` cues |
+
+Tags are plain author strings (up to 64, 80 characters each), not inferred from Markdown syntax.
+A voice reference is either `{ kind: "provider", provider, model, voice }` with exact stable
+identifiers, or `{ kind: "device", voiceURI, localService: true }` with the exact device voice URI.
+These are portable author intent only, not a connection, key, endpoint, grant, or proof that a
+voice is installed on another device. Author interfaces must use catalog-selected stable ids, not
+arbitrary secret or credential text. No voice by name, default voice or replacement provider
+is inferred. A narrator or character voice is one atomic choice in the checked book merge;
+concurrent changes across unsupported or malformed extensions conflict as a whole rather than
+combining fields into an unrecognized format.
+
+Each hidden narration cue is `{ id, speaker, text }`: a stable `cue_…` id, a narrator speaker
+`{ kind: "narrator" }` or a character speaker `{ kind: "character", characterId }` using the
+stable character id, and nonblank text. Up to 128 cues, 4,096 characters each, with unique cue ids.
+They are ordered chapter metadata, not timed events or body offsets. No automatic narration,
+provider call or new write surface is implied by this format contract.
+
+Ordinary reading, word counts and manuscript exports use the chapter body, not hidden narration
+or portable voice references. A Studio library archive preserves the author files, including this
+metadata, for round-trip transfer; it is not the same thing as an ordinary reader manuscript export.
+Unknown author fields remain author data, so this does not certify arbitrary hand-edited archive
+contents as credential-free.
+
 ### Canonical body text
 
 The checked chapter save refuses a submitted body with an unpaired UTF-16 surrogate before
