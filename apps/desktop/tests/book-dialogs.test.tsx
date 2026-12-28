@@ -82,6 +82,12 @@ describe("search this book", () => {
 
     testing.fireEvent.click(first);
     expect(onOpenChapter).toHaveBeenCalledWith("ch_dialogs01");
+    // The mounted workspace owns the checked selection and closes only after commit.
+    // A standalone result requests navigation without claiming that it succeeded.
+    expect(onClose).not.toHaveBeenCalled();
+    const dialog = page.getByRole("dialog", { name: "Search this book" });
+    expect(dialog.contains(first)).toBe(true);
+    testing.fireEvent.click(testing.within(dialog).getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
