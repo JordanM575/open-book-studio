@@ -427,7 +427,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         button.click();
         return true;
       })()`);
-      const opened = await evaluate<boolean>(win, `(() => {
+      const openerReady = `(() => {
         const selected = document.querySelector('[data-testid="chapter-row"][aria-current="page"]');
         if (selected?.getAttribute("data-chapter-id") !== ${JSON.stringify(historyChapterId)}) return false;
         const opener = document.querySelector('[data-testid="open-chapter-history"]');
@@ -438,6 +438,12 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
             bounds.right > innerWidth || bounds.bottom > innerHeight) return false;
         const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
         if (!hit || !opener.contains(hit)) return false;
+        return true;
+      })()`;
+      await waitUntil(() => evaluate<boolean>(win, openerReady), "the visible selected chapter history toolbar control");
+      const opened = await evaluate<boolean>(win, `(() => {
+        if (!(${openerReady})) return false;
+        const opener = document.querySelector('[data-testid="open-chapter-history"]');
         opener.focus();
         opener.click();
         return true;
@@ -1701,55 +1707,78 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         "the writing agent panel"
       );
 
-      const started = await evaluate<boolean>(
-        win,
-        `(() => {
-          const button = document.querySelector('[data-testid="agent-new-thread"]');
-          if (!button) return false;
-          button.click();
-          return true;
-        })()`
-      );
-      if (!started) throw new Error("the new-conversation button was not found");
+      const historyDialog = `[...document.querySelectorAll('[data-slot="dialog-title"]')]
+        .find((title) => title.textContent?.trim() === "Conversations")?.closest('[role="dialog"]')`;
+      try {
+        const started = await evaluate<boolean>(
+          win,
+          `(() => {
+            const button = document.querySelector('[data-testid="agent-new-thread"]');
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+          })()`
+        );
+        if (!started) throw new Error("the new-conversation button was not found");
 
-      const history = await evaluate<boolean>(
-        win,
-        `(() => {
-          const button = document.querySelector('[data-testid="agent-history"]');
-          if (!button) return false;
-          button.click();
-          return true;
-        })()`
-      );
-      if (!history) throw new Error("the conversation history button was not found");
-      await waitUntil(
-        () => evaluate<boolean>(win, inPage(`document.querySelector('[role="dialog"]')`)),
-        "the conversation history dialog"
-      );
-      const copy = await evaluate<string>(win, `document.querySelector('[role="dialog"]')?.innerText ?? ""`);
-      if (!copy.includes("Conversations") || !copy.includes("No earlier conversations yet")) {
-        throw new Error(`the history dialog did not explain the empty state: ${JSON.stringify(copy.slice(0, 160))}`);
+        const history = await evaluate<boolean>(
+          win,
+          `(() => {
+            const button = document.querySelector('[data-testid="agent-history"]');
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+          })()`
+        );
+        if (!history) throw new Error("the conversation history button was not found");
+        const historyState = `(() => {
+          const dialog = ${historyDialog};
+          if (!dialog) return "closed";
+          if (dialog.innerText.includes("Loading conversations…")) return "loading";
+          if (dialog.querySelector('[data-testid="agent-history-unavailable"]')) return "unavailable";
+          if (dialog.querySelector('[data-testid="agent-history-failed"]')) return "failed";
+          if (dialog.querySelector('[data-testid="thread-option"]')) return "loaded";
+          if ([...dialog.querySelectorAll("p")].some((p) =>
+            p.textContent?.trim() === "No earlier conversations yet. Send a message to start one.")) return "empty";
+          return "unsettled";
+        })()`;
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`["empty", "loaded", "failed", "unavailable"].includes(${historyState})`)),
+          "the named conversation history to finish loading"
+        );
+        const state = await evaluate<string>(win, historyState);
+        if (state !== "empty") {
+          throw new Error("the history dialog did not explain the empty state (observed " + state + ")");
+        }
+      } finally {
+        // Do not leave a failed assertion obstructing the chapter-history controls.
+        // Close only the named conversation dialog through its actual Close action.
+        const historyPresent = await evaluate<boolean>(win, inPage(historyDialog));
+        if (historyPresent) {
+          const closed = await evaluate<boolean>(win, `(() => {
+            const close = (${historyDialog})?.querySelector('button[aria-label="Close"]');
+            if (!close || close.disabled) return false;
+            close.click();
+            return true;
+          })()`);
+          if (!closed) throw new Error("the conversation history dialog had no Close button");
+          await waitUntil(() => evaluate<boolean>(win, inPage(`!(${historyDialog})`)), "the conversation history dialog to close");
+        }
+        const closed = await evaluate<boolean>(
+          win,
+          `(() => {
+            const button = document.querySelector('[data-testid="chat-panel"] [aria-label="Close the writing agent"]');
+            if (!button || button.disabled) return false;
+            button.click();
+            return true;
+          })()`
+        );
+        if (!closed) throw new Error("the agent panel had no close button");
+        await waitUntil(
+          () => evaluate<boolean>(win, inPage(`!document.querySelector('[data-testid="chat-panel"]')`)),
+          "the writing agent panel to close"
+        );
       }
-
-      await evaluate<boolean>(
-        win,
-        `(() => {
-          const close = document.querySelector('[role="dialog"] button[aria-label="Close"]');
-          if (!close) return false;
-          close.click();
-          return true;
-        })()`
-      );
-      const closed = await evaluate<boolean>(
-        win,
-        `(() => {
-          const button = document.querySelector('[aria-label="Close the writing agent"]');
-          if (!button) return false;
-          button.click();
-          return true;
-        })()`
-      );
-      if (!closed) throw new Error("the agent panel had no close button");
       return "new conversation and history dialog";
     });
 
