@@ -111,7 +111,7 @@ export function DialogContent({
           }}
         >
           <OpenerProbe onOpener={rememberOpener} />
-          <div className="flex items-start justify-between gap-4">
+          <div data-slot="dialog-heading-row" className="flex items-start justify-between gap-4">
             <DialogHeader>
               <DialogTitle>{title}</DialogTitle>
               {description ? <DialogDescription>{description}</DialogDescription> : null}
@@ -124,8 +124,8 @@ export function DialogContent({
               <X size={16} />
             </DialogPrimitive.Close>
           </div>
-          <div className="thin-scroll mt-5 min-h-0 flex-1 overflow-y-auto">{children}</div>
-          {footer ? <div className="mt-4 shrink-0 border-t border-border pt-4">{footer}</div> : null}
+          <div data-slot="dialog-scroll-body" className="thin-scroll mt-5 min-h-0 flex-1 overflow-y-auto">{children}</div>
+          {footer ? <div data-slot="dialog-footer-frame" className="mt-4 shrink-0 border-t border-border pt-4">{footer}</div> : null}
           <NoticeDialogSlot />
         </DialogPrimitive.Content>
       </div>
