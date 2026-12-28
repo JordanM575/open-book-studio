@@ -7,6 +7,7 @@ import React from "react";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
 import type { DraftInput, LibraryChangeEvent, SaveChapterInput } from "@ai-book-studio/core/ipc";
 import type { Chapter, ReorderChapterResult, ReorderDirection } from "@ai-book-studio/core/schema";
+import type { ChapterRequest } from "@ai-book-studio/app/views/WorkspaceView";
 import { DraftBuffer } from "../src/main/drafts";
 import { Library } from "../src/main/library/store";
 import { mountDom, unmountDom } from "./support/dom";
@@ -23,11 +24,28 @@ afterAll(async () => {
 });
 
 const roots: string[] = [];
+const heldStructuralReplies = new Set<() => void>();
+const bridgeTasks = new Set<Promise<unknown>>();
+
+function trackBridge<T>(task: Promise<T>): Promise<T> {
+  bridgeTasks.add(task);
+  void task.then(() => bridgeTasks.delete(task), () => bridgeTasks.delete(task));
+  return task;
+}
+
+async function drainBridge(): Promise<void> {
+  while (bridgeTasks.size) await Promise.allSettled([...bridgeTasks]);
+}
 
 afterEach(async () => {
   testing.cleanup();
-  // The editor saves on unmount; let that land before its library folder goes.
+  // A failing assertion may leave a synthetic storage reply held. Release it before
+  // draining actual bridge operations; never remove a library while one still owns it.
+  for (const release of [...heldStructuralReplies]) release();
+  await drainBridge();
+  // Retain the preexisting unmount-save grace; also drain any operation started in it.
   await new Promise((resolve) => setTimeout(resolve, 50));
+  await drainBridge();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
@@ -52,6 +70,13 @@ interface Workspace {
   chapters: Chapter[];
   notices: unknown[];
   saveReceipts: Chapter[];
+  drafts: DraftBuffer;
+  clearDraft: ReturnType<typeof mock>;
+  handledRequests: ChapterRequest[];
+  requestChapter: (request: ChapterRequest | null) => void;
+  read: ReturnType<typeof mock>;
+  create: ReturnType<typeof mock>;
+  remove: ReturnType<typeof mock>;
   start: ReturnType<typeof mock>;
   reorder: ReturnType<typeof mock>;
   move: ReturnType<typeof mock>;
@@ -65,6 +90,8 @@ interface MountOptions {
   reorder?: (workspace: Workspace, chapterId: string, direction: ReorderDirection) => Promise<ReorderChapterResult>;
   /** Chapter titles and text, opened on the first. */
   book?: Array<{ title: string; content: string }>;
+  /** Refuse checked text saves without changing the real library. */
+  refuseSave?: () => boolean;
 }
 
 const SALT_ROAD = [
@@ -73,7 +100,7 @@ const SALT_ROAD = [
   { title: "Three", content: "The gate was shut.\n" }
 ];
 
-async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD }: MountOptions = {}): Promise<Workspace> {
+async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD, refuseSave }: MountOptions = {}): Promise<Workspace> {
   const root = await mkdtemp(join(tmpdir(), "studio-move-open-"));
   roots.push(root);
   const library = await Library.open(root);
@@ -94,6 +121,13 @@ async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD 
     chapters,
     notices: [],
     saveReceipts: [],
+    drafts,
+    clearDraft: mock(async (bookId: string, chapterId: string) => { drafts.clear(bookId, chapterId); return ok(null); }),
+    handledRequests: [],
+    requestChapter: () => { throw new Error("fixture is not mounted"); },
+    read: mock(async (bookId: string) => ok(await library.readBook(bookId))),
+    create: mock(async (bookId: string) => ok(await library.createChapter(bookId, {}))),
+    remove: mock(async (bookId: string, chapterId: string) => ok(await library.deleteChapter(bookId, chapterId))),
     start,
     reorder: mock(async (bookId: string, chapterId: string, direction: ReorderDirection) =>
       reply(await (reorder ? reorder(workspace, chapterId, direction) : library.reorderChapter(bookId, chapterId, direction)))
@@ -108,23 +142,26 @@ async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD 
 
   (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
     platform: "darwin",
-    books: { open: async (bookId: string) => ok(await library.readBook(bookId)) },
+    books: {
+      open: (bookId: string) => trackBridge(workspace.read(bookId))
+    },
     chapters: {
-      save: async (input: SaveChapterInput) => {
+      save: (input: SaveChapterInput) => trackBridge((async () => {
+        if (refuseSave?.()) return { ok: false, error: { code: "io", message: "Synthetic checked-save refusal." } };
         const result = await library.saveChapter(input.bookId, input.chapterId, input.content, {
           baseVersion: input.baseVersion,
           baseHash: input.baseHash
         });
         if (result.status === "saved") workspace.saveReceipts.push(result.chapter);
         return ok(result);
-      },
-      create: async (bookId: string) => ok(await library.createChapter(bookId, {})),
-      reorder: workspace.reorder,
-      move: workspace.move,
-      delete: mock(async () => ok(null))
+      })()),
+      create: (bookId: string) => trackBridge(workspace.create(bookId)),
+      reorder: (bookId: string, chapterId: string, direction: ReorderDirection) => trackBridge(workspace.reorder(bookId, chapterId, direction)),
+      move: (bookId: string, chapterId: string, targetIndex: number) => trackBridge(workspace.move(bookId, chapterId, targetIndex)),
+      delete: (bookId: string, chapterId: string) => trackBridge(workspace.remove(bookId, chapterId))
     },
     conflicts: {
-      list: async (bookId: string) => ok(await library.listConflicts(bookId)),
+      list: (bookId: string) => trackBridge(library.listConflicts(bookId).then(ok)),
       reveal: mock(async () => ok(null))
     },
     drafts: {
@@ -132,10 +169,7 @@ async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD 
         drafts.set(input);
         return ok(null);
       },
-      clear: async (bookId: string, chapterId: string) => {
-        drafts.clear(bookId, chapterId);
-        return ok(null);
-      },
+      clear: (bookId: string, chapterId: string) => trackBridge(workspace.clearDraft(bookId, chapterId)),
       onFlushRequest: () => () => {}
     },
     recovery: { list: async () => ok([]) },
@@ -165,18 +199,22 @@ async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD 
     }
   };
 
-  testing.render(
-    React.createElement(WorkspaceView, {
-      bookId: created.id,
-      theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
-      libraryRoot: root,
-      libraryStorage: undefined,
-      onBack: () => {},
-      onNotice: (error: unknown) => workspace.notices.push(error),
-      onSchemaRefusal: () => {}
-    })
-  );
-  await testing.waitFor(() => expect(editorText()).toBe(book[0]?.content ?? ""));
+  const props = {
+    bookId: created.id,
+    theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
+    libraryRoot: root,
+    libraryStorage: undefined,
+    onBack: () => {},
+    onNotice: (error: unknown) => workspace.notices.push(error),
+    onSchemaRefusal: () => {},
+    onChapterRequestHandled: (request: ChapterRequest) => { workspace.handledRequests.push(request); }
+  };
+  const mounted = testing.render(React.createElement(WorkspaceView, props));
+  workspace.requestChapter = (chapterRequest) => {
+    mounted.rerender(React.createElement(WorkspaceView, { ...props, chapterRequest }));
+  };
+  if (book.length) await testing.waitFor(() => expect(editorText()).toBe(book[0]?.content ?? ""));
+  else await testing.waitFor(() => expect(view().getByRole("heading", { name: created.title })).toBeTruthy());
   return workspace;
 }
 
@@ -413,6 +451,374 @@ describe("moving the open chapter keeps the editor's base (QA D5)", () => {
     type("The road showed through the sand.\n");
     await expectSavedNormally(workspace, one, "The road showed through the sand.");
     expect((await workspace.library.readChapter(workspace.bookId, one.id)).version).toBe(one.version + 3);
+  }, 15_000);
+});
+
+function deferredStructuralReply() {
+  let finish!: () => void;
+  const promise = new Promise<void>((resolve) => { finish = resolve; });
+  const resolve = () => {
+    heldStructuralReplies.delete(resolve);
+    finish();
+  };
+  heldStructuralReplies.add(resolve);
+  return { promise, resolve };
+}
+
+async function savedStructure(workspace: Workspace) {
+  const book = await workspace.library.readBook(workspace.bookId);
+  return book.chapters.map(({ id, order, version, hash, content }) => ({ id, order, version, hash, content }));
+}
+
+function expectNoStructuralWrites(workspace: Workspace): void {
+  expect(workspace.create).not.toHaveBeenCalled();
+  expect(workspace.reorder).not.toHaveBeenCalled();
+  expect(workspace.move).not.toHaveBeenCalled();
+  expect(workspace.remove).not.toHaveBeenCalled();
+}
+
+describe("structural chapter actions require a checked current saved source", () => {
+  for (const action of ["add", "button", "keyboard", "drag", "delete-current", "delete-other"] as const) {
+    test(`${action} refuses a failed save without replacing the exact draft or touching chapter files`, async () => {
+      const workspace = await mountWorkspace({ refuseSave: () => true });
+      const editor = textarea();
+      const before = await savedStructure(workspace);
+      type("The unsaved words stay here.\n");
+      const typed = editorText();
+      editor.selectionStart = 3;
+      editor.selectionEnd = 9;
+      expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 9]);
+      if (action === "add") testing.fireEvent.click(view().getByRole("button", { name: "Add chapter" }));
+      if (action === "button") testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+      if (action === "keyboard") testing.fireEvent.keyDown(editor, { key: "ArrowDown", metaKey: true, altKey: true });
+      if (action === "drag") await drag(2, 0);
+      if (action === "delete-current" || action === "delete-other") {
+        testing.fireEvent.click(view().getByRole("button", { name: action === "delete-current" ? "Delete One" : "Delete Two" }));
+        expectNoStructuralWrites(workspace);
+        testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
+      }
+      await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("The chapter change was not made"))).toBe(true));
+      expectNoStructuralWrites(workspace);
+      expect(textarea() === editor).toBe(true);
+      expect(editorText()).toBe(typed);
+      expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 9]);
+      expect(saveStatus()).toBe("Not saved. Synthetic checked-save refusal. Your words are still here, and the studio keeps trying to save them.");
+      expect(railTitles()).toEqual(["One", "Two", "Three"]);
+      expect(await savedStructure(workspace)).toEqual(before);
+      expect(await conflictFiles(workspace)).toEqual([]);
+      if (action === "delete-current" || action === "delete-other") {
+        expect(view().getByRole("dialog", { name: "Delete this chapter?" })).toBeTruthy();
+        testing.fireEvent.click(view().getByRole("button", { name: "Keep chapter" }));
+        await testing.waitFor(() => expect(view().queryByRole("dialog", { name: "Delete this chapter?" })).toBeNull());
+        expectNoStructuralWrites(workspace);
+      }
+    }, 15_000);
+  }
+
+  test("a new draft during the authoritative read prevents Add admission", async () => {
+    let refuse = false;
+    const workspace = await mountWorkspace({ refuseSave: () => refuse });
+    const editor = textarea();
+    const before = await savedStructure(workspace);
+    const reply = deferredStructuralReply();
+    let reading = false;
+    workspace.read.mockImplementation(async (bookId: string) => {
+      const result = await workspace.library.readBook(bookId);
+      reading = true;
+      await reply.promise;
+      return ok(result);
+    });
+    testing.fireEvent.click(view().getByRole("button", { name: "Add chapter" }));
+    await testing.waitFor(() => expect(reading).toBe(true));
+    refuse = true;
+    type("Newer draft during the checked read.\n");
+    const typed = editorText();
+    await testing.act(async () => { reply.resolve(); await reply.promise; });
+    await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("The chapter change was not made"))).toBe(true));
+    expectNoStructuralWrites(workspace);
+    expect(textarea() === editor).toBe(true);
+    expect(editorText()).toBe(typed);
+    expect(railTitles()).toEqual(["One", "Two", "Three"]);
+    expect(await savedStructure(workspace)).toEqual(before);
+    expect(saveStatus()).not.toStartWith("Saved");
+  }, 15_000);
+
+  test("a stale saved target refuses reorder without issuing a mutation", async () => {
+    const workspace = await mountWorkspace();
+    const editor = textarea();
+    const source = workspace.chapters[0];
+    const target = workspace.chapters[1];
+    if (!source || !target) throw new Error("missing move source or target");
+    const changed = await workspace.library.saveChapter(workspace.bookId, target.id, "External saved target.\n", {
+      baseVersion: target.version, baseHash: target.hash
+    });
+    expect(changed.status).toBe("saved");
+    const before = await savedStructure(workspace);
+    testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+    await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("The chapter change was not made"))).toBe(true));
+    expectNoStructuralWrites(workspace);
+    expect(textarea() === editor).toBe(true);
+    expect(editorText()).toBe(source.content);
+    expect(await savedStructure(workspace)).toEqual(before);
+  }, 15_000);
+
+  test("cancelling confirmation during the checked read retires Delete before issuance", async () => {
+    const workspace = await mountWorkspace();
+    const editor = textarea();
+    const before = await savedStructure(workspace);
+    const reply = deferredStructuralReply();
+    let reading = false;
+    workspace.read.mockImplementation(async (bookId: string) => {
+      const result = await workspace.library.readBook(bookId);
+      reading = true;
+      await reply.promise;
+      return ok(result);
+    });
+    testing.fireEvent.click(view().getByRole("button", { name: "Delete One" }));
+    testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
+    await testing.waitFor(() => expect(reading).toBe(true));
+    testing.fireEvent.click(view().getByRole("button", { name: "Keep chapter" }));
+    await testing.waitFor(() => expect(view().queryByRole("dialog", { name: "Delete this chapter?" })).toBeNull());
+    await testing.act(async () => { reply.resolve(); await reply.promise; });
+    await testing.waitFor(() => expect(view().getAllByTestId("move-chapter-down")[0]?.hasAttribute("disabled")).toBe(false));
+    expectNoStructuralWrites(workspace);
+    expect(textarea() === editor).toBe(true);
+    expect(await savedStructure(workspace)).toEqual(before);
+  }, 15_000);
+
+  test("an issued Add preserves a newer refused draft in its original editor", async () => {
+    let refuse = false;
+    const workspace = await mountWorkspace({ refuseSave: () => refuse });
+    const editor = textarea();
+    const before = await savedStructure(workspace);
+    const reply = deferredStructuralReply();
+    let published: Chapter | undefined;
+    workspace.create.mockImplementation(async (bookId: string) => {
+      const chapter = await workspace.library.createChapter(bookId, {});
+      published = chapter;
+      await reply.promise;
+      return ok(chapter);
+    });
+    testing.fireEvent.click(view().getByRole("button", { name: "Add chapter" }));
+    await testing.waitFor(() => expect(!!published).toBe(true));
+    refuse = true;
+    type("Newer words while Add was issued.\n");
+    const typed = editorText();
+    await testing.act(async () => { reply.resolve(); await reply.promise; });
+    await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("the current draft is still open"))).toBe(true));
+    expect(workspace.create).toHaveBeenCalledTimes(1);
+    expect(textarea() === editor).toBe(true);
+    expect(editorText()).toBe(typed);
+    expect(saveStatus()).toBe("Not saved. Synthetic checked-save refusal. Your words are still here, and the studio keeps trying to save them.");
+    const after = await savedStructure(workspace);
+    expect(after.filter((item) => item.id !== published?.id)).toEqual(before);
+    expect(after.some((item) => item.id === published?.id)).toBe(true);
+  }, 15_000);
+
+  for (const lostAcknowledgement of [false, true]) {
+    test(`an issued selected Delete (${lostAcknowledgement ? "lost acknowledgement" : "acknowledged"}) never presents newer words as a saved chapter`, async () => {
+      const workspace = await mountWorkspace();
+      const editor = textarea();
+      const first = workspace.chapters[0];
+      if (!first) throw new Error("missing first chapter");
+      const reply = deferredStructuralReply();
+      let deleted = false;
+      workspace.remove.mockImplementation(async (bookId: string, chapterId: string) => {
+        const result = await workspace.library.deleteChapter(bookId, chapterId);
+        deleted = true;
+        await reply.promise;
+        if (lostAcknowledgement) throw new Error("Synthetic lost deletion acknowledgement");
+        return ok(result);
+      });
+      testing.fireEvent.click(view().getByRole("button", { name: "Delete One" }));
+      testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
+      await testing.waitFor(() => expect(deleted).toBe(true));
+      testing.fireEvent.click(view().getByRole("button", { name: "Keep chapter" }));
+      await testing.waitFor(() => expect(view().queryByRole("dialog", { name: "Delete this chapter?" })).toBeNull());
+      type("Newer words after Delete was issued.\n");
+      const typed = editorText();
+      await testing.act(async () => { reply.resolve(); await reply.promise; });
+      await testing.waitFor(() => expect(view().getByTestId("deleted-chapter-draft").textContent).toContain("No saved copy is confirmed."));
+      expect(view().getByTestId("deleted-chapter-draft").textContent).toContain(lostAcknowledgement ?
+        "The delete outcome is unconfirmed." : "This chapter was deleted");
+      expect(workspace.remove).toHaveBeenCalledTimes(1);
+      expect(textarea() === editor).toBe(true);
+      expect(editorText()).toBe(typed);
+      expect(saveStatus()).toBe(lostAcknowledgement ?
+        "Not saved. The delete outcome is unconfirmed; no saved copy of this draft is confirmed. Your words are still here, and the studio keeps trying to save them." :
+        "Not saved. The chapter was deleted; no saved copy of this draft is confirmed. Your words are still here, and the studio keeps trying to save them.");
+      const copy = mock(async (_text: string) => {});
+      const priorClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
+      try {
+        expect(copy).not.toHaveBeenCalled();
+        testing.fireEvent.click(view().getByRole("button", { name: "Copy draft" }));
+        await testing.waitFor(() => expect(copy).toHaveBeenCalledWith(typed));
+      } finally {
+        if (priorClipboard) Object.defineProperty(navigator, "clipboard", priorClipboard);
+        else Reflect.deleteProperty(navigator, "clipboard");
+      }
+      expect((await savedStructure(workspace)).some((item) => item.id === first.id)).toBe(false);
+      await testing.waitFor(() => expect(workspace.drafts.holds(workspace.bookId, first.id)).toBe(true));
+    }, 15_000);
+  }
+
+  test("a lost Delete acknowledgement for another chapter leaves the current saved editor intact", async () => {
+    const workspace = await mountWorkspace();
+    const editor = textarea();
+    const target = workspace.chapters[1];
+    if (!target) throw new Error("missing delete target");
+    const body = editorText();
+    workspace.remove.mockImplementation(async (bookId: string, chapterId: string) => {
+      await workspace.library.deleteChapter(bookId, chapterId);
+      throw new Error("Synthetic lost deletion acknowledgement");
+    });
+    testing.fireEvent.click(view().getByRole("button", { name: "Delete Two" }));
+    testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
+    await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("The delete outcome is unconfirmed"))).toBe(true));
+    expect(workspace.remove).toHaveBeenCalledTimes(1);
+    expect(textarea() === editor).toBe(true);
+    expect(editorText()).toBe(body);
+    expect(saveStatus()).toStartWith("Saved");
+    expect(view().queryByTestId("deleted-chapter-draft")).toBeNull();
+    expect((await savedStructure(workspace)).some((item) => item.id === target.id)).toBe(false);
+  }, 15_000);
+
+  for (const moveOutcome of ["conflict", "saved"] as const) {
+    test(`a ${moveOutcome} move reply with an externally removed source does not fall back to another chapter`, async () => {
+      const reply = deferredStructuralReply();
+      let removed = false;
+      const workspace = await mountWorkspace({
+        reorder: async ({ library, bookId }, chapterId, direction) => {
+          const current = await library.readChapter(bookId, chapterId);
+          if (moveOutcome === "saved") {
+            // First perform the actual checked move. A subsequent outside removal races the
+            // returned chapter projection, which can legitimately omit the selected chapter.
+            const moved = await library.reorderChapter(bookId, chapterId, direction);
+            if (moved.status !== "saved") throw new Error("the synthetic move did not save");
+            await library.deleteChapter(bookId, chapterId);
+            removed = true;
+            await reply.promise;
+            return { ...moved, chapters: (await library.readBook(bookId)).chapters };
+          }
+          await library.deleteChapter(bookId, chapterId);
+          removed = true;
+          await reply.promise;
+          return { status: "conflict", conflict: {
+            bookId, chapterId, chapterTitle: current.title, savedAs: "",
+            reason: "external-edit", diskVersion: current.version, localVersion: current.version
+          } };
+        }
+      });
+      const first = workspace.chapters[0];
+      const second = workspace.chapters[1];
+      if (!first || !second) throw new Error("missing open or next chapter");
+      const editor = textarea();
+      testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+      await testing.waitFor(() => expect(removed).toBe(true));
+      type("Newer words during the move.\n");
+      const typed = editorText();
+      const queued: ChapterRequest = { bookId: workspace.bookId, chapterId: second.id, nonce: 13, revert: true };
+      const clears = workspace.clearDraft.mock.calls.length;
+      workspace.requestChapter(queued);
+      expect(workspace.handledRequests).toEqual([]);
+      await testing.act(async () => { reply.resolve(); await reply.promise; });
+      await testing.waitFor(() => expect(view().getByTestId("deleted-chapter-draft").textContent).toContain("The open chapter could not be confirmed"));
+      expect(workspace.notices.some((notice) => String(notice).includes(moveOutcome === "saved" ?
+        "The chapter move was acknowledged." : "The chapter order changed outside the studio."))).toBe(true);
+      expect(workspace.reorder).toHaveBeenCalledTimes(1);
+      expect(textarea() === editor).toBe(true);
+      expect(editorText()).toBe(typed);
+      expect(saveStatus()).toBe("Not saved. The open chapter could not be confirmed; no saved copy of this draft is confirmed. Your words are still here, and the studio keeps trying to save them.");
+      await testing.waitFor(() => expect(workspace.handledRequests).toEqual([queued]));
+      expect(workspace.handledRequests[0]).toBe(queued);
+      expect(workspace.clearDraft.mock.calls.length).toBe(clears);
+      const saved = await savedStructure(workspace);
+      expect(saved.some((item) => item.id === first.id)).toBe(false);
+      if (moveOutcome === "saved") expect(saved.find((item) => item.id === second.id)?.order).toBe(1);
+      // A second ordinary rail choice cannot replace the retained manuscript.
+      const target = view().getAllByTestId("chapter-row")[1];
+      if (!target) throw new Error("missing second chapter");
+      await testing.waitFor(() => expect(target.hasAttribute("disabled")).toBe(false));
+      testing.fireEvent.click(target);
+      await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("copy the retained draft before switching"))).toBe(true));
+      expect(textarea() === editor).toBe(true);
+      expect(editorText()).toBe(typed);
+      expect(workspace.reorder).toHaveBeenCalledTimes(1);
+      expect(await conflictFiles(workspace)).toEqual([]);
+    }, 15_000);
+  }
+
+  test("an external selection waits for a structural owner and only the latest exact request commits", async () => {
+    const reply = deferredStructuralReply();
+    let moved = false;
+    const workspace = await mountWorkspace({
+      reorder: async ({ library, bookId }, chapterId, direction) => {
+        const result = await library.reorderChapter(bookId, chapterId, direction);
+        moved = true;
+        await reply.promise;
+        return result;
+      }
+    });
+    const [first, second, third] = workspace.chapters;
+    if (!first || !second || !third) throw new Error("missing synthetic chapters");
+    const editor = textarea();
+    testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+    await testing.waitFor(() => expect(moved).toBe(true));
+    const obsolete: ChapterRequest = { bookId: workspace.bookId, chapterId: second.id, nonce: 10, revert: false };
+    const latest: ChapterRequest = { bookId: workspace.bookId, chapterId: third.id, nonce: 11, revert: false };
+    workspace.requestChapter(obsolete);
+    workspace.requestChapter(latest);
+    expect(workspace.handledRequests).toEqual([]);
+    expect(textarea() === editor).toBe(true);
+    expect(editorText()).toBe(first.content);
+    await testing.act(async () => { reply.resolve(); await reply.promise; });
+    await testing.waitFor(() => expect(editorText()).toBe(third.content));
+    await testing.waitFor(() => expect(workspace.handledRequests).toEqual([latest]));
+    expect(workspace.handledRequests[0]).toBe(latest);
+    expect(workspace.reorder).toHaveBeenCalledTimes(1);
+    expect(await conflictFiles(workspace)).toEqual([]);
+  }, 15_000);
+
+  test("an explicit revert owns its draft clear and guarded load before another structural mutation", async () => {
+    const workspace = await mountWorkspace();
+    const first = workspace.chapters[0];
+    if (!first) throw new Error("missing synthetic source");
+    const editor = textarea();
+    const reply = deferredStructuralReply();
+    let entered = false;
+    workspace.clearDraft.mockImplementation(async (bookId: string, chapterId: string) => {
+      if (!entered) {
+        entered = true;
+        await reply.promise;
+      }
+      workspace.drafts.clear(bookId, chapterId);
+      return ok(null);
+    });
+    const request: ChapterRequest = { bookId: workspace.bookId, chapterId: first.id, nonce: 12, revert: true };
+    workspace.requestChapter(request);
+    await testing.waitFor(() => expect(entered).toBe(true));
+    testing.fireEvent.click(view().getByRole("button", { name: "Add chapter" }));
+    expect(workspace.create).not.toHaveBeenCalled();
+    expect(textarea() === editor).toBe(true);
+    expect(workspace.handledRequests).toEqual([]);
+    expect(workspace.notices.some((notice) => String(notice).includes("Wait for the current chapter restore"))).toBe(true);
+    await testing.act(async () => { reply.resolve(); await reply.promise; });
+    await testing.waitFor(() => expect(workspace.handledRequests).toEqual([request]));
+    await testing.waitFor(() => expect(editorText()).toBe(first.content));
+    expect(workspace.create).not.toHaveBeenCalled();
+    expect((await savedStructure(workspace)).map((chapter) => chapter.id)).toEqual(workspace.chapters.map((chapter) => chapter.id));
+  }, 15_000);
+
+  test("an empty checked book can create its first chapter", async () => {
+    const workspace = await mountWorkspace({ book: [] });
+    const content = document.querySelector("main > section.thin-scroll");
+    if (!(content instanceof HTMLElement)) throw new Error("missing workspace content");
+    const add = await testing.within(content).findByRole("button", { name: "Add chapter" });
+    testing.fireEvent.click(add);
+    await testing.waitFor(() => expect(view().getByTestId("manuscript-text")).toBeTruthy());
+    expect(workspace.create).toHaveBeenCalledTimes(1);
+    expect((await savedStructure(workspace))).toHaveLength(1);
   }, 15_000);
 });
 
