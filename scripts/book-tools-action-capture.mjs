@@ -17,6 +17,12 @@ const SIZES = [{ width: 393, height: 852 }, { width: 1440, height: 900 }];
 const TITLE = "Synthetic Book tools check";
 const CHAPTER = "Synthetic ferry";
 const BODY = "The synthetic ferry crossed the harbor.\n";
+const DIRTY_LINE = "The lamps waited.";
+const DIRTY_BODY = BODY + DIRTY_LINE + "\n";
+const DIRTY_BACK_SIZES = [{ width: 393, height: 852 }, { width: 568, height: 320 },
+  { width: 844, height: 390 }, { width: 1440, height: 900 }];
+const DIRTY_BACK_ACTION = { key: "dirty-back", more: "more-back" };
+const DIRTY_BACK_CANCEL_ACTION = { key: "dirty-back-cancel", more: "more-back" };
 const ACTIONS = [
   { key: "agent", more: "more-agent", direct: "open-agent", title: "Agent", close: "Done" },
   { key: "history", more: "more-chapter-history", direct: "open-chapter-history", title: "Chapter history" },
@@ -140,6 +146,47 @@ async function clickControl(locator) {
   await locator.click();
 }
 
+function classifySaveLabel(label) {
+  if (label === "Unsaved changes") return "dirty";
+  if (label === "Saving…") return "pending";
+  if (label?.startsWith("Saved ")) return "confirmed";
+  return "unconfirmed";
+}
+
+// Observe the genuine pointerdown before focus/blur and genuine click before the product action.
+// The listener only reads DOM status; it does not change timing, save state, or dispatch input.
+async function clickWithSaveObservation(page, locator) {
+  await visibleControl(locator);
+  const observation = await locator.evaluateHandle((node) => {
+    const receipt = { pointerSeen: false, clickSeen: false, pointerTrusted: false, clickTrusted: false,
+      pointerLabel: null, clickLabel: null };
+    const label = () => document.querySelector('[data-testid="save-status"]')?.getAttribute("aria-label") ?? null;
+    node.addEventListener("pointerdown", (event) => {
+      receipt.pointerSeen = true;
+      receipt.pointerTrusted = event.isTrusted;
+      receipt.pointerLabel = label();
+    }, { capture: true, once: true });
+    node.addEventListener("click", (event) => {
+      receipt.clickSeen = true;
+      receipt.clickTrusted = event.isTrusted;
+      receipt.clickLabel = label();
+    }, { capture: true, once: true });
+    return receipt;
+  });
+  try {
+    await locator.click();
+    await page.waitForFunction((receipt) => receipt.pointerSeen && receipt.clickSeen, observation);
+    const receipt = await observation.jsonValue();
+    assert(receipt.pointerTrusted && receipt.clickTrusted, "dirty Back action was not genuine browser input");
+    const pointer = classifySaveLabel(receipt.pointerLabel);
+    const click = classifySaveLabel(receipt.clickLabel);
+    assert(pointer !== "unconfirmed" && click !== "unconfirmed", "dirty Back save refused at the actual action");
+    return { pointer, click };
+  } finally {
+    await observation.dispose();
+  }
+}
+
 async function focusInside(dialog) {
   await dialog.waitFor({ state: "visible" });
   assert(await dialog.count() === 1, "ambiguous dedicated window");
@@ -165,17 +212,20 @@ async function sameFocus(page, handle) {
   }, handle);
 }
 
-async function closeWindow(page, dialog, handle, close) {
+async function closeWindow(page, dialog, handle, close, observeSave = false) {
   const button = close
     ? dialog.getByRole("button", { name: close, exact: true })
     : dialog.locator('button[aria-label="Close"]');
-  await clickControl(button);
+  let actionSave;
+  if (observeSave) actionSave = await clickWithSaveObservation(page, button);
+  else await clickControl(button);
   await dialog.waitFor({ state: "hidden" });
   await page.locator('[role="dialog"][data-state="open"]').waitFor({ state: "hidden" });
   await sameFocus(page, handle);
+  return actionSave;
 }
 
-async function readback(page, fixture) {
+async function readback(page, fixture, expectedBody = BODY) {
   return page.evaluate(async ({ bookId, chapterId, title, body }) => {
     const listing = await window.studio.books.listWithIssues();
     if (!listing.ok || listing.data.books.length !== 1 || listing.data.bookReadIssues.length !== 0 ||
@@ -184,13 +234,56 @@ async function readback(page, fixture) {
     const opened = await window.studio.books.open(bookId);
     if (!opened.ok) throw new Error("synthetic saved book read refused");
     const chapter = opened.data.chapters.find((item) => item.id === chapterId);
-    if (opened.data.chapters.length !== 1 || !chapter || chapter.content !== body ||
+    if (opened.data.chapterReadIssues.length || opened.data.chapters.length !== 1 || !chapter || chapter.content !== body ||
         !Number.isSafeInteger(chapter.version) || chapter.version < 0 ||
         typeof chapter.hash !== "string" || !/^[a-f0-9]{64}$/.test(chapter.hash)) {
       throw new Error("synthetic saved chapter differs");
     }
     return { projection: JSON.stringify(opened.data), version: chapter.version, chapterHash: chapter.hash, content: chapter.content };
-  }, { ...fixture, title: TITLE, body: BODY });
+  }, { ...fixture, title: TITLE, body: expectedBody });
+}
+
+async function confirmedDirtyBack(page, fixture, before) {
+  // The ordinary blur/leave/autosave path must really publish the exact draft. No explicit bridge
+  // save, keyboard Save shortcut, simulated failure, or artificial clock is used.
+  await page.waitForFunction(async ({ bookId, chapterId, body, version, chapterHash }) => {
+    const opened = await window.studio.books.open(bookId);
+    if (!opened.ok || opened.data.book.id !== bookId || opened.data.chapterReadIssues.length) return false;
+    const chapter = opened.data.chapters.find((item) => item.id === chapterId);
+    return opened.data.chapters.length === 1 && chapter?.content === body &&
+      chapter.version === version + 1 && chapter.hash !== chapterHash && /^[0-9a-f]{64}$/.test(chapter.hash);
+  }, { ...fixture, body: DIRTY_BODY, version: before.version, chapterHash: before.chapterHash });
+  const after = await readback(page, fixture, DIRTY_BODY);
+  checkDirtyBackReadback(before, after);
+  const noCopies = await page.evaluate(async (id) => {
+    const result = await window.studio.conflicts.list(id);
+    return result.ok && result.data.length === 0;
+  }, fixture.bookId);
+  assert(noCopies, "dirty Back unexpectedly kept a conflict copy");
+  return after;
+}
+
+function checkDirtyBackReadback(before, after) {
+  const old = JSON.parse(before.projection);
+  const next = JSON.parse(after.projection);
+  const editable = new Set(["content", "version", "hash", "wordCount", "updatedAt"]);
+  const stable = (chapter) => Object.fromEntries(Object.entries(chapter).filter(([key]) => !editable.has(key)));
+  assert(after.content === DIRTY_BODY && after.version === before.version + 1 && after.chapterHash !== before.chapterHash &&
+    JSON.stringify(old.book) === JSON.stringify(next.book) &&
+    JSON.stringify(stable(old.chapters[0])) === JSON.stringify(stable(next.chapters[0])) &&
+    next.chapters[0].wordCount === old.chapters[0].wordCount + 3, "dirty Back saved unexpected bytes or metadata");
+}
+
+async function actualSaveClass(page) {
+  return classifySaveLabel(await page.getByTestId("save-status").getAttribute("aria-label"));
+}
+
+async function waitDirtyBackText(page) {
+  await page.waitForFunction(({ first, second }) => {
+    const editor = document.querySelector('[data-testid="manuscript-text"]');
+    const lines = [...(editor?.querySelectorAll(".cm-line") ?? [])].map((node) => node.textContent);
+    return lines[0] === first && lines[1] === second && lines.slice(2).every((line) => line === "");
+  }, { first: BODY.trimEnd(), second: DIRTY_LINE });
 }
 
 async function seed(page, origin) {
@@ -231,13 +324,13 @@ async function seed(page, origin) {
 
 function directLauncher(page, action, size) {
   if (action.key === "theme") return page.getByRole("button", { name: /^Theme: (system|light|dark)$/ });
-  if (action.key === "back") return page.getByRole("button", { name: "Back to library", exact: true });
+  if (action.key === "back" || action.key === "dirty-back") return page.getByRole("button", { name: "Back to library", exact: true });
   return page.getByTestId(size.width < 700 ? action.compact : action.direct);
 }
 
 async function walk(browser, port, scenario) {
-  const { size, action, route } = scenario;
-  const context = await browser.newContext({ viewport: size, colorScheme: "light",
+  const { size, action, route, theme = "light" } = scenario;
+  const context = await browser.newContext({ viewport: size, colorScheme: theme,
     serviceWorkers: "block", deviceScaleFactor: 1, acceptDownloads: false });
   const origin = "http://127.0.0.1:" + port;
   let violation = false;
@@ -255,6 +348,26 @@ async function walk(browser, port, scenario) {
     const fixture = await seed(page, origin);
     const before = await readback(page, fixture);
     assert(await page.locator('[role="dialog"][data-state="open"]').count() === 0, "unexpected fixture dialog");
+    const dirtyBack = action.key === "dirty-back" || action.key === "dirty-back-cancel";
+    let editorOwner;
+    let initialSaveClass;
+    if (dirtyBack) {
+      stage = "type actual dirty Back draft";
+      await page.waitForFunction((expected) => document.documentElement.dataset.theme === expected, theme);
+      const editor = page.getByTestId("manuscript-text");
+      editorOwner = await editor.elementHandle();
+      assert(editorOwner, "dirty Back editor identity missing");
+      await clickControl(editor.locator(".cm-line").first());
+      await page.keyboard.press("Control+End");
+      await page.keyboard.insertText(DIRTY_LINE);
+      await page.waitForFunction(() => {
+        const label = document.querySelector('[data-testid="save-status"]')?.getAttribute("aria-label");
+        return label === "Unsaved changes" || label === "Saving…";
+      });
+      await waitDirtyBackText(page);
+      initialSaveClass = await actualSaveClass(page);
+      assert(initialSaveClass === "dirty" || initialSaveClass === "pending", "dirty Back did not begin from an unconfirmed save");
+    }
     stage = "open launcher";
     const launcher = route === "more"
       ? page.getByTestId(size.width < 700 ? "mobile-more" : "open-book-tools")
@@ -264,22 +377,78 @@ async function walk(browser, port, scenario) {
     assert(handle, "launcher identity missing");
     let entry = launcher;
     let menu = null;
+    let openingSave;
     if (route === "more") {
-      await clickControl(launcher);
+      if (dirtyBack) {
+        openingSave = await clickWithSaveObservation(page, launcher);
+        assert(openingSave.pointer === "dirty" || openingSave.pointer === "pending",
+          "More did not actually open from a dirty or pending manuscript");
+      } else await clickControl(launcher);
       menu = page.getByRole("dialog", { name: "More", exact: true });
       await focusInside(menu);
       entry = action.key === "theme" ? menu.getByRole("button", { name: /^Theme: (system|light|dark)$/ }) : menu.getByTestId(action.more);
     }
     stage = "choose " + action.key;
-    await clickControl(entry);
+    let actionSave;
+    if (action.key === "dirty-back") {
+      actionSave = await clickWithSaveObservation(page, entry);
+      if (route === "direct") {
+        openingSave = actionSave;
+        assert(openingSave.pointer === "dirty" || openingSave.pointer === "pending",
+          "direct Back did not actually begin from a dirty or pending manuscript");
+      }
+    } else if (action.key === "dirty-back-cancel") {
+      await visibleControl(entry);
+    } else await clickControl(entry);
     let evidence;
     let png;
     const shot = async () => {
       assert(!violation, "outbound, popup or download attempted");
+      if (dirtyBack) {
+        assert(await page.evaluate((expected) => document.documentElement.dataset.theme === expected, theme),
+          "dirty Back capture theme differs from the actual product");
+      }
       return page.screenshot({ animations: "disabled", caret: "initial" });
     };
 
-    if (action.title) {
+    if (action.key === "dirty-back-cancel") {
+      assert(menu && editorOwner, "dirty Back cancellation fixture missing");
+      stage = "cancel actual More without navigating";
+      actionSave = await closeWindow(page, menu, handle, undefined, true);
+      await page.getByTestId("workspace-view").waitFor({ state: "visible" });
+      assert(!(await page.getByTestId("library-view").isVisible()), "cancelling More navigated away");
+      await waitDirtyBackText(page);
+      assert(await page.evaluate((node) => node.isConnected && node === document.querySelector('[data-testid="manuscript-text"]'), editorOwner),
+        "cancelling More remounted the editor");
+      stage = "confirm cancelled draft stayed saved and focused";
+      await confirmedDirtyBack(page, fixture, before);
+      await sameFocus(page, handle);
+      assert(await page.evaluate((node) => node.isConnected && node === document.querySelector('[data-testid="manuscript-text"]'), editorOwner),
+        "settled cancellation replaced the editor");
+      png = await shot();
+      evidence = { cancelledMore: true, sameEditor: true, focusReturned: true, initialSaveClass, openingSave, actionSave,
+        beforeVersion: before.version, beforeChapterHash: before.chapterHash };
+    } else if (action.key === "dirty-back") {
+      if (menu) await menu.waitFor({ state: "hidden" });
+      stage = "actual dirty Back to Library";
+      await page.getByTestId("workspace-view").waitFor({ state: "hidden" });
+      await page.getByTestId("library-view").waitFor({ state: "visible" });
+      const card = page.getByTestId("book-card").filter({ has: page.getByRole("heading", { name: TITLE, exact: true }) });
+      await visibleControl(card);
+      const confirmed = await confirmedDirtyBack(page, fixture, before);
+      stage = "ordinary reopen after actual Back";
+      await clickControl(card);
+      await page.getByTestId("workspace-view").waitFor({ state: "visible" });
+      await page.getByTestId("manuscript-text").waitFor({ state: "visible" });
+      await waitDirtyBackText(page);
+      const reopened = await readback(page, fixture, DIRTY_BODY);
+      assert(reopened.projection === confirmed.projection && reopened.chapterHash === confirmed.chapterHash &&
+        reopened.version === confirmed.version, "dirty Back reopen differs from saved receipt");
+      assert(await actualSaveClass(page) === "confirmed", "reopened draft not shown as saved");
+      png = await shot();
+      evidence = { libraryOpened: true, ordinaryReopen: true, initialSaveClass, openingSave, actionSave,
+        beforeVersion: before.version, beforeChapterHash: before.chapterHash, explicitDiscardInvoked: false };
+    } else if (action.title) {
       if (menu) await menu.waitFor({ state: "hidden" });
       const dialog = page.getByRole("dialog", { name: action.title, exact: true });
       stage = "dedicated " + action.title;
@@ -409,9 +578,11 @@ async function walk(browser, port, scenario) {
       evidence = { visibleLibrary: true, workspaceClosed: true };
     }
     stage = "independent saved projection readback";
-    const after = await readback(page, fixture);
-    assert(before.projection === after.projection && before.version === after.version &&
-      before.chapterHash === after.chapterHash && before.content === after.content, "saved book projection changed");
+    const after = dirtyBack ? await confirmedDirtyBack(page, fixture, before) : await readback(page, fixture);
+    if (!dirtyBack) {
+      assert(before.projection === after.projection && before.version === after.version &&
+        before.chapterHash === after.chapterHash && before.content === after.content, "saved book projection changed");
+    }
     assert(!violation, "outbound, popup or download attempted");
     return { png, evidence, saved: { projectionSha256: sha256(after.projection), chapterHash: after.chapterHash,
       version: after.version, bodySha256: sha256(after.content) } };
@@ -442,7 +613,13 @@ async function main() {
     ...(size.width >= 700 ? [{ size, action: MODEL_SETTINGS_ACTION, route: "direct" }] : [])
   ]);
   assert(nestedScenarios.length === 3, "unexpected nested action capture matrix");
-  const scenarios = [...baselineScenarios, ...nestedScenarios];
+  const dirtyBackScenarios = DIRTY_BACK_SIZES.flatMap((size) => ["light", "dark"].flatMap((theme) => [
+    { size, theme, action: DIRTY_BACK_ACTION, route: "more" },
+    ...(size.width >= 700 ? [{ size, theme, action: DIRTY_BACK_ACTION, route: "direct" }] : []),
+    { size, theme, action: DIRTY_BACK_CANCEL_ACTION, route: "more" }
+  ]));
+  assert(dirtyBackScenarios.length === 20, "unexpected dirty Back capture matrix");
+  const scenarios = [...baselineScenarios, ...nestedScenarios, ...dirtyBackScenarios];
   const build = await captureBuild();
   await mkdir(OUTPUT, { mode: 0o700 });
   assert(await realpath(OUTPUT) === OUTPUT, "unexpected action capture output");
@@ -458,7 +635,7 @@ async function main() {
     browserVersion = browser.version();
     for (const scenario of scenarios) {
       const { size, action, route } = scenario;
-      const name = size.width + "x" + size.height + "-" + route + "-" + action.key;
+      const name = (scenario.theme ? scenario.theme + "-" : "") + size.width + "x" + size.height + "-" + route + "-" + action.key;
       console.log("[book-tools-action] " + name);
       const result = await walk(browser, server.address().port, scenario);
       if (result.failure) {
@@ -473,7 +650,8 @@ async function main() {
         png.readUInt32BE(16) === size.width && png.readUInt32BE(20) === size.height, "invalid action capture PNG");
       total += png.length;
       await writeFile(join(OUTPUT, name + ".png"), png, { flag: "wx", mode: 0o600 });
-      captures.push({ name: name + ".png", route, action: action.key, viewport: size, bytes: png.length, sha256: sha256(png), evidence, saved });
+      captures.push({ name: name + ".png", route, action: action.key, viewport: size,
+        ...(scenario.theme ? { theme: scenario.theme } : {}), bytes: png.length, sha256: sha256(png), evidence, saved });
     }
   } finally {
     try { await browser?.close(); }
@@ -495,9 +673,12 @@ async function main() {
     artifact: { digest: build.digest, files: build.files }, browserVersion,
     surface: "Synthetic web Chromium CSS viewports; no native Files, provider, physical device, keyboard or VoiceOver qualification",
     expected: scenarios.length, baselineExpected: baselineScenarios.length, nestedExpected: nestedScenarios.length,
+    dirtyBackExpected: dirtyBackScenarios.length,
+    dirtyBackScope: "Successful saved return/reopen and More dismissal only; failed-save leave and explicit discard remain unqualified.",
     status: failures.length ? "failed" : "passed", captures, failures,
     notRun: ["History writes/restore/delete", "Search navigation including dirty drafts or exact line jump",
-      "Other Settings handoffs from Illustration or chat", "Actual provider, paid tools, image generation or export publication",
+      "Other Settings handoffs from Illustration or chat", "Failed-save Back or explicit manuscript discard (not offered by ordinary browser Back)",
+      "Actual provider, paid tools, image generation or export publication",
       "Additional sizes, contrast, and physical accessibility"]
   };
   await writeFile(join(OUTPUT, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n", { flag: "wx", mode: 0o600 });

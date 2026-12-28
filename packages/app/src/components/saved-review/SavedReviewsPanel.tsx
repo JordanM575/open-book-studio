@@ -10,7 +10,7 @@ import type { SuggestionRefusal } from "@ai-book-studio/core/review/suggestion";
 import type { ReviewInspection, ReviewTrashList } from "@ai-book-studio/core/review/record-recovery";
 import { sameSavedIdentity, type SavedIdentity } from "@ai-book-studio/core/review/sources";
 import { Button } from "@ai-book-studio/ui/button";
-import { ProfileAttribution, reviewActionClass, reviewTextClass } from "../reader-review/ReviewDisclosure";
+import { notebookEvidenceLabel, ProfileAttribution, reviewActionClass, reviewTextClass } from "../reader-review/ReviewDisclosure";
 import { suggestionRefusalMessage, suggestionWithheldMessage } from "./suggestion-copy";
 
 type NavigationResult = "selected" | "stale" | "unavailable";
@@ -55,7 +55,7 @@ function evidenceNavigationState(
   editor: { clean: boolean; identity: SavedIdentity } | undefined
 ): { disabled: boolean; copy: string } {
   if (citation.kind !== "chapter") {
-    return { disabled: true, copy: "Story Bible quotation · No editor navigation in this view." };
+    return { disabled: true, copy: "Notebook quotation · No editor navigation in this view." };
   }
   if (citation.identity.bookId !== report.owner.bookId) {
     return { disabled: true, copy: "Quotation in another book of this review · No cross-book navigation in this view." };
@@ -484,7 +484,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         <Button disabled={busy || !inspection} onClick={() => void copyMarkdown()}>Copy Markdown</Button>
         <details><summary className={reviewActionClass}>Inspect captured source revisions</summary>
           <ul>{report.sources.map((source) => <li key={source.sourceId} className={reviewTextClass}>
-            {source.bookTitle} · {source.kind === "chapter" ? `Chapter ${source.position}: ${source.title} · Saved version ${source.version}` : `Story Bible · ${source.label}`} · Captured {source.capturedAt}
+            {source.bookTitle} · {source.kind === "chapter" ? `Chapter ${source.position}: ${source.title} · Saved version ${source.version}` : `Notebook · ${source.label}`} · Captured {source.capturedAt}
           </li>)}</ul>
         </details>
         {inspection.dispositionError ? <p role="status">Saved dispositions unavailable · {inspection.dispositionError}</p> : null}
@@ -499,7 +499,10 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
             if (inspection.dispositionError) setBlockedDrafts((previous) => new Set(previous).add(key));
           };
           const labelCounts = new Map<string, number>();
-          for (const item of finding.evidence) labelCounts.set(item.label, (labelCounts.get(item.label) ?? 0) + 1);
+          for (const item of finding.evidence) {
+            const label = notebookEvidenceLabel(item, report.sources);
+            labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+          }
           const suggestion = finding.suggestion;
           const suggestionMatches = suggestion
             ? finding.evidence
@@ -512,7 +515,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
           const suggestionReadOnlyReason = !suggestionPrimary
             ? suggestionRefusalMessage("citation-unavailable")
             : suggestionCitation?.kind !== "chapter"
-              ? "This quotation is in the Story Bible, not a chapter editor."
+              ? "This quotation is in the Notebook, not a chapter editor."
               : suggestionCitation.identity.bookId !== bookId
                 ? "This quotation is in another reviewed book; this report is only readable in its owner book."
                 : null;
@@ -523,13 +526,14 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
             {finding.evidence.map((evidence, index) => {
               const refusalKey = JSON.stringify([inspection.report.hash, finding.findingId, index]);
               const navigationState = evidenceNavigationState(report, evidence.citation, navigationRefusals.get(refusalKey), Boolean(onNavigate), editor);
-              const duplicateLabel = (labelCounts.get(evidence.label) ?? 0) > 1;
-              const accessibleName = `Show exact passage for ${finding.findingId}, ${evidence.label}${duplicateLabel ? `, evidence ${index + 1}` : ""}`;
+              const displayLabel = notebookEvidenceLabel(evidence, report.sources);
+              const duplicateLabel = (labelCounts.get(displayLabel) ?? 0) > 1;
+              const accessibleName = `Show exact passage for ${finding.findingId}, ${displayLabel}${duplicateLabel ? `, evidence ${index + 1}` : ""}`;
               const previewControl = suggestion && suggestionPrimary?.itemIndex === index && suggestionApplies;
               // biome-ignore lint/suspicious/noArrayIndexKey: The report is immutable and preserves repeated citations in captured order.
               return <div key={`${finding.findingId}-${evidence.citation.sourceId}-${index}`}>
                 <blockquote className={reviewTextClass}>{evidence.citation.quote}</blockquote>
-                <p className={reviewTextClass}>{evidence.label} · {navigationState.copy}</p>
+                <p className={reviewTextClass}>{displayLabel} · {navigationState.copy}</p>
                 <Button
                   className={reviewActionClass}
                   aria-label={accessibleName}
@@ -621,7 +625,7 @@ function RecoveryContents({ inspection }: { inspection: ReviewInspection }) {
         <p>{finding.findingId} · Subjective {finding.category} · {finding.interpretation}</p>
         {finding.evidence.map((evidence, index) =>
           // biome-ignore lint/suspicious/noArrayIndexKey: immutable captured citation order includes duplicates
-          <blockquote key={index}>{evidence.label} · {evidence.citation.quote}</blockquote>)}
+          <blockquote key={index}>{notebookEvidenceLabel(evidence, report.sources)} · {evidence.citation.quote}</blockquote>)}
       </div>)}
     </> : null}
     {dispositions ? <div>

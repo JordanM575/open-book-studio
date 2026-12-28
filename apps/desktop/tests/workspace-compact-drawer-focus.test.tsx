@@ -390,7 +390,7 @@ function holdDialogClose(dialog: HTMLElement) {
   }
 }
 
-describe("More menu Settings and Story Bible focus", () => {
+describe("More menu Settings and Notebook focus", () => {
   test("late callbacks from old menu and destination instances cannot consume a newer selection or return focus", async () => {
     studio();
     Object.assign(window.studio, {
@@ -430,17 +430,17 @@ describe("More menu Settings and Story Bible focus", () => {
       const newMenu = await openMenu();
       expect(newMenu.getAttribute("data-more-menu-epoch") === oldMenu.getAttribute("data-more-menu-epoch")).toBe(false);
       const newChoice = hold(newMenu);
-      choose(newMenu, "Story Bible");
+      choose(newMenu, "Notebook");
       await until(() => !newMenu.isConnected && newChoice.ready(), "new menu close held");
       await testing.act(async () => {
         expect(oldChoice.replay()).toBe(false);
       });
       expect(view.queryByRole("dialog", { name: "Settings" }) === null).toBe(true);
-      expect(view.queryByRole("dialog", { name: "Story Bible" }) === null).toBe(true);
+      expect(view.queryByRole("dialog", { name: "Notebook" }) === null).toBe(true);
       await testing.act(async () => {
         expect(newChoice.replay()).toBe(false);
       });
-      const bible = await view.findByRole("dialog", { name: "Story Bible" });
+      const bible = await view.findByRole("dialog", { name: "Notebook" });
       testing.fireEvent.click(testing.within(bible).getByRole("button", { name: "Cancel" }));
       await until(() => !bible.isConnected && document.activeElement === compact, "current Bible return");
 
@@ -529,13 +529,13 @@ describe("More menu Settings and Story Bible focus", () => {
       expect((wide ? desktop : compact).closest('[aria-hidden="true"]')).toBeNull();
     };
 
-    for (const [name, closeName] of [["Settings", "Done"], ["Story Bible", "Cancel"]] as const) {
+    for (const [name, closeName] of [["Settings", "Done"], ["Notebook", "Cancel"]] as const) {
       await fromMenu(name, compact, true, closeName);
       await fromMenu(name, desktop, false, closeName);
     }
 
     await resize(true);
-    for (const [name, testId, closeName] of [["Settings", "open-settings", "Done"], ["Story Bible", "open-story-bible", "Cancel"]] as const) {
+    for (const [name, testId, closeName] of [["Settings", "open-settings", "Done"], ["Notebook", "open-story-bible", "Cancel"]] as const) {
       const direct = view.getByTestId(testId);
       direct.focus();
       testing.fireEvent.click(direct);

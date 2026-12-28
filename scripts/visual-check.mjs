@@ -686,7 +686,7 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
         });
       }, created.bookId);
       const beforeBible = await readSavedBook();
-      const bibleWindow = await openCaptureWindow(page, "Story Bible", "more-story-bible", null, "open-story-bible");
+      const bibleWindow = await openCaptureWindow(page, "Notebook", "more-story-bible", null, "open-story-bible");
       const bible = bibleWindow.dialog;
       await bible.getByLabel("What it is about", { exact: true }).fill("A fictional river crossing and a missing letter.");
       await bible.getByLabel("Genres", { exact: true }).fill("Literary fiction");

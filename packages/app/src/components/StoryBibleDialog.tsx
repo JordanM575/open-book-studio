@@ -184,22 +184,13 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) { if (profile) requestProfileCancel(); else onClose(); } }}>
       <DialogContent
-        title={profile ? "Character profile" : "Story Bible"}
+        title={profile ? "Character profile" : "Notebook"}
         onCloseAutoFocus={onCloseAutoFocus}
         data-more-dialog-epoch={moreFocusEpoch}
-        description={profile && profileCharacter ? (
-          <span className="flex min-w-0 items-center gap-3 pt-1">
-            <CharacterInitials name={profileCharacter.name} />
-            <span className="min-w-0">
-              <span className="block break-words font-medium text-foreground">{profileCharacter.name || "Unnamed character"}</span>
-              <span className="block break-words">{profileCharacter.role || "No role yet"}</span>
-              <span className="block">Done keeps your draft here; Save changes in the Notebook writes it to your book.</span>
-            </span>
-          </span>
-        ) : "The facts the studio and the writing agent should keep straight. Nothing here is shown to a reader."}
-        className={profile ? "w-[calc(100vw-48px)] max-w-[680px] h-[75dvh] max-h-full [@media(max-height:480px)]:h-full" : "w-[calc(100vw-48px)] max-w-[680px]"}
+        description={profile ? "Draft only until Save changes." : "Keep notes, facts, and reference details for this book. The writing agent can use them; they are not part of the manuscript."}
+        className={profile ? "w-[calc(100vw-48px)] max-w-[680px] h-[75dvh] max-h-full [@media(max-width:360px)]:h-full [@media(max-width:360px)]:p-4 [@media(max-height:480px)]:h-full [@media(max-height:480px)]:p-4" : "w-[calc(100vw-48px)] max-w-[680px]"}
         footer={profile ? (
-          <DialogFooter className="mt-0 flex-wrap [&_button]:min-h-11">
+          <DialogFooter className="mt-0 flex-wrap [&_button]:h-auto [&_button]:min-h-11 [&_button]:min-w-0 [&_button]:whitespace-normal [&_button]:py-2 [@media(max-width:360px)]:grid [@media(max-width:360px)]:grid-cols-2">
             {discardProfile ? <>
               <Button autoFocus variant="ghost" onClick={() => setDiscardProfile(false)}>Keep editing</Button>
               <Button variant="danger" onClick={discardProfileChanges}>Discard profile changes</Button>
