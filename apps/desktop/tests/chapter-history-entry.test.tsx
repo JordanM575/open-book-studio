@@ -454,6 +454,7 @@ describe("desktop chapter history entry", () => {
       const priorNotices = notices.mock.calls.length;
       const visit = viewId();
       const api = workspace().historyApi;
+      if (!api) throw new Error("The original open history has no adapter.");
       // The original synthetic background rail click is no longer an ordinary route while
       // Chapter history is modal. Prove it cannot stack another action window, then close it.
       const history = view.getByRole("dialog", { name: "Chapter history" });

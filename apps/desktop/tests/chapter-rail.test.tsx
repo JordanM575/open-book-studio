@@ -138,11 +138,13 @@ describe("chapter rail", () => {
     const launchers = view.getAllByTestId("chapter-actions-launcher");
     expect(launchers).toHaveLength(CHAPTERS.length);
     for (const [index, launcher] of launchers.entries()) {
+      const chapter = CHAPTERS[index];
+      if (!chapter) throw new Error("Missing expected chapter");
       expect(launcher.classList.contains("min-h-11")).toBe(true);
       expect(launcher.classList.contains("min-w-11")).toBe(true);
       expect(launcher.getAttribute("aria-haspopup")).toBe("dialog");
-      expect(launcher.getAttribute("aria-label")).toBe(`Actions for ${CHAPTERS[index]?.title}`);
-      expect(launcher.getAttribute("data-chapter-id")).toBe(CHAPTERS[index]?.id);
+      expect(launcher.getAttribute("aria-label")).toBe(`Actions for ${chapter.title}`);
+      expect(launcher.getAttribute("data-chapter-id")).toBe(chapter.id);
       expect(launcher.parentElement?.querySelector('[data-testid="chapter-row"]')?.contains(launcher)).toBe(false);
     }
     const target = launchers[1];

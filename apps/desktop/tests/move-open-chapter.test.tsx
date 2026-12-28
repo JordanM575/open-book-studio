@@ -534,7 +534,7 @@ describe("structural chapter actions require a checked current saved source", ()
     await requestChapterDelete("Three");
     testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
     await testing.waitFor(() => expect(workspace.remove).toHaveBeenCalledTimes(1));
-    const selected = view().getAllByTestId("chapter-row").find((row) => row.getAttribute("aria-current") === "page");
+    const selected = view().getAllByTestId("chapter-row").find((row: HTMLElement) => row.getAttribute("aria-current") === "page");
     if (!selected) throw new Error("Missing surviving selected chapter");
     await testing.waitFor(() => expect(document.activeElement).toBe(selected));
     expect(last.isConnected).toBe(false);
