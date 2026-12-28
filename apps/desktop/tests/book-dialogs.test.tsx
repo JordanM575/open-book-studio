@@ -66,7 +66,7 @@ describe("search this book", () => {
     testing.render(React.createElement(SearchDialog, { open: true, bookId: BOOK_ID, onClose, onOpenChapter }));
 
     const page = view();
-    expect(page.getByText("Search finds lines, not whole paragraphs.")).toBeTruthy();
+    expect(page.getByText("Search matches individual lines. Choose a result to open its chapter.").closest('[data-slot="dialog-heading-row"]') !== null).toBe(true);
     const button = page.getByRole("button", { name: "Search" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
 
@@ -107,6 +107,8 @@ describe("search this book", () => {
     testing.fireEvent.submit(input.closest("form") as HTMLFormElement);
     await testing.waitFor(() => expect(page.getByText("No matches for “lantern”.")).toBeTruthy());
     expect(page.queryByText("Search finds lines, not whole paragraphs.")).toBeNull();
+    expect(page.getByText("Search matches individual lines. Choose a result to open its chapter.").closest('[data-slot="dialog-heading-row"]') !== null).toBe(true);
+    expect(testing.within(page.getByTestId("search-results")).queryByText("Search matches individual lines. Choose a result to open its chapter.")).toBeNull();
 
     testing.fireEvent.change(input, { target: { value: "salt" } });
     testing.fireEvent.submit(input.closest("form") as HTMLFormElement);
@@ -145,7 +147,7 @@ describe("search this book", () => {
     rendered.rerender(React.createElement(SearchDialog, { ...props, open: false }));
     rendered.rerender(React.createElement(SearchDialog, { ...props, open: true }));
     expect((page.getByRole("textbox", { name: "Search this book" }) as HTMLInputElement).value).toBe("");
-    expect(page.getByText("Search finds lines, not whole paragraphs.")).toBeTruthy();
+    expect(page.getByText("Search matches individual lines. Choose a result to open its chapter.").closest('[data-slot="dialog-heading-row"]') !== null).toBe(true);
     expect(page.queryByText("2 matches")).toBeNull();
   });
 });
