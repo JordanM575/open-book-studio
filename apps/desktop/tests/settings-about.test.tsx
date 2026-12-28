@@ -1,5 +1,5 @@
 /// <reference types="bun" />
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import { buildMetadata } from "@ai-book-studio/core/build";
@@ -71,6 +71,97 @@ function renderSettings(libraryRoot?: string, storage?: StorageSummary) {
     })
   );
 }
+
+describe("Settings destination focus", () => {
+  test("all explicit destinations focus within one Settings visit without repeating its configured reads", async () => {
+    const studio = mockStudio({ ok: true, data: buildMetadata("desktop", { platform: "darwin", arch: "arm64" }) });
+    const onNotice = mock((_error: unknown) => {});
+    const setTheme = mock(() => {});
+    const props = {
+      onOpenChange: () => {}, onNotice,
+      theme: { choice: "light" as const, set: setTheme }
+    };
+    const mounted = testing.render(React.createElement(SettingsDialog, { open: true, ...props }));
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(studio.voice.speakers).toHaveBeenCalledTimes(1));
+    await testing.act(async () => {});
+    const dialog = view.getByRole("dialog", { name: "Settings" });
+    const targets = [
+      ["appearance", "Appearance"], ["library", "Library"], ["providers", "Provider connections"]
+    ] as const;
+    const regions = targets.map(([, label]) => testing.within(dialog).getByRole("region", { name: label }));
+    expect(regions.every((region) => region.getAttribute("tabindex") === "-1")).toBe(true);
+    expect(regions.every((region) => region !== document.activeElement)).toBe(true);
+    const initialReads = [
+      studio.app.info, studio.library.current, studio.providers.list, studio.connections.list,
+      studio.connections.status, studio.voice.speakers
+    ].map((read) => read.mock.calls.length);
+    const scrolls = regions.map((region) => spyOn(region, "scrollIntoView"));
+    try {
+      for (const [index, [section, label]] of targets.entries()) {
+        mounted.rerender(React.createElement(SettingsDialog, { open: true, section, ...props }));
+        const destination = testing.within(dialog).getByRole("region", { name: label });
+        expect(destination === regions[index]).toBe(true);
+        await testing.waitFor(() => expect(document.activeElement === destination).toBe(true));
+        const scroll = scrolls[index];
+        if (!scroll) throw new Error("Missing destination scroll spy");
+        expect(scroll).toHaveBeenCalledTimes(1);
+        expect(scroll).toHaveBeenCalledWith({ block: "start" });
+      }
+      expect([
+        studio.app.info, studio.library.current, studio.providers.list, studio.connections.list,
+        studio.connections.status, studio.voice.speakers
+      ].map((read) => read.mock.calls.length)).toEqual(initialReads);
+      expect(studio.connections.startOpenRouter).not.toHaveBeenCalled();
+      expect(studio.connections.test).not.toHaveBeenCalled();
+      expect(setTheme).not.toHaveBeenCalled();
+      expect(onNotice).not.toHaveBeenCalled();
+
+      // Own only the existing destination's 80ms timer. All other timers remain real.
+      const focusTimers: Pick<Window, "setTimeout" | "clearTimeout"> = window;
+      const schedule = focusTimers.setTimeout.bind(focusTimers);
+      const clear = focusTimers.clearTimeout.bind(focusTimers);
+      const pendingFocus = new Map<number, () => void>();
+      let nextFocusTimer = -1;
+      const scheduleFocus = spyOn(focusTimers, "setTimeout").mockImplementation((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+        if (delay !== 80 || typeof handler !== "function") return schedule(handler, delay, ...args);
+        const id = nextFocusTimer--;
+        pendingFocus.set(id, () => { handler(...args); });
+        return id;
+      });
+      const clearFocus = spyOn(focusTimers, "clearTimeout").mockImplementation((id?: number) => {
+        if (typeof id === "number" && pendingFocus.delete(id)) return;
+        clear(id);
+      });
+      try {
+        mounted.rerender(React.createElement(SettingsDialog, { open: true, section: "appearance", ...props }));
+        expect(pendingFocus.size).toBe(1);
+        mounted.rerender(React.createElement(SettingsDialog, { open: false, section: "appearance", ...props }));
+        expect(pendingFocus.size).toBe(0);
+        mounted.rerender(React.createElement(SettingsDialog, { open: true, ...props }));
+        const reopened = view.getByRole("dialog", { name: "Settings" });
+        // Advance the controlled timers synchronously. Testing Library async queries
+        // mistake a setTimeout spy for an active fake clock; no asynchronous wait is needed here.
+        testing.act(() => {
+          for (const [id, callback] of pendingFocus) {
+            pendingFocus.delete(id);
+            callback();
+          }
+        });
+        expect(pendingFocus.size).toBe(0);
+        expect(targets.every(([, label]) =>
+          testing.within(reopened).getByRole("region", { name: label }) !== document.activeElement)).toBe(true);
+      } finally {
+        pendingFocus.clear();
+        clearFocus.mockRestore();
+        scheduleFocus.mockRestore();
+      }
+    } finally {
+      for (const scroll of scrolls) scroll.mockRestore();
+      testing.cleanup();
+    }
+  });
+});
 
 describe("About signing status", () => {
   test("an unsigned build says Unsigned in About", async () => {
