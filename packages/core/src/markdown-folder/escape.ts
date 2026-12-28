@@ -185,12 +185,24 @@ export function decodeMarkdownFolderMetadata(value: string): string {
   return decoded;
 }
 
-/** UTF-8 byte length of a string counted scalar by scalar, without encoding it. */
+/** UTF-8 byte length without encoding or allocating intermediate scalar strings. */
 export function markdownFolderUtf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (const scalar of value) {
-    const codePoint = scalar.codePointAt(0) as number;
-    bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+  // One byte per UTF-16 code unit initially, plus the extra bytes for non-ASCII.
+  // A surrogate pair has two code units and four UTF-8 bytes. An isolated surrogate
+  // retains the original three-byte count (the UTF-8 replacement scalar has that size).
+  let bytes = value.length;
+  for (let index = 0; index < value.length; index += 1) {
+    const unit = value.charCodeAt(index);
+    if (unit <= 0x7f) continue;
+    if (unit <= 0x7ff) {
+      bytes += 1;
+    } else {
+      bytes += 2;
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        const next = value.charCodeAt(index + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) index += 1;
+      }
+    }
   }
   return bytes;
 }

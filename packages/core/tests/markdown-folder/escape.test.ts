@@ -3,7 +3,8 @@ import {
   decodeMarkdownFolderMetadata,
   encodeMarkdownFolderMetadata,
   markdownFolderEscapeE,
-  markdownFolderMarkdownEscapeM
+  markdownFolderMarkdownEscapeM,
+  markdownFolderUtf8ByteLength
 } from "../../src/markdown-folder/escape";
 
 /*
@@ -75,6 +76,48 @@ describe("markdown folder escape notation", () => {
     for (const malformed of ["\ud800", "\udc00", "!\udfff~", "\ud800😀", "😀\udbff"]) {
       expect(() => markdownFolderMarkdownEscapeM(malformed)).toThrow("invalid-unicode");
     }
+  });
+
+  test("UTF-8 byte measurement agrees with the scalar oracle and encoder including malformed surrogates", () => {
+    const reference = (value: string): number => {
+      let bytes = 0;
+      for (const scalar of value) {
+        const codePoint = scalar.codePointAt(0) as number;
+        bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+      }
+      return bytes;
+    };
+    const encoder = new TextEncoder();
+    const check = (value: string) => {
+      const expected = reference(value);
+      expect(markdownFolderUtf8ByteLength(value)).toBe(expected);
+      expect(encoder.encode(value).byteLength).toBe(expected);
+    };
+    check("");
+    // Every individual UTF-16 unit, including isolated high and low surrogates.
+    // Check in groups to keep the test's assertion overhead bounded.
+    for (let start = 0; start <= 0xffff; start += 256) {
+      let group = "";
+      for (let unit = start; unit < start + 256; unit += 1) {
+        // Separate units so a high followed by low can never mask an isolated case.
+        group += String.fromCharCode(unit) + "A";
+      }
+      check(group);
+    }
+    // Every valid astral scalar, grouped without crossing an invalid pair boundary.
+    for (let start = 0x10000; start <= 0x10ffff; start += 1024) {
+      let group = "";
+      for (let point = start; point < start + 1024; point += 1) group += String.fromCodePoint(point);
+      check(group);
+    }
+    const alphabet = ["\0", "A", "\x7f", "\x80", "\u07ff", "\u0800", "\ud7ff",
+      "\ud800", "\udbff", "\udc00", "\udfff", "\ue000", "\uffff", "😀", "\u{10ffff}"];
+    for (const first of alphabet) {
+      for (const middle of alphabet) {
+        for (const last of alphabet) check(first + middle + last);
+      }
+    }
+    check("A".repeat(131072) + "é😀\ud800" + "A".repeat(131072));
   });
 
   test("encode is M after E, and backslash-n stays distinct from a line feed", () => {
