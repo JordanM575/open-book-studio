@@ -102,7 +102,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     const synthesis = window.speechSynthesis;
     const read = () => {
       const voices = typeof synthesis.getVoices === "function" ? synthesis.getVoices() : [];
-      setDeviceVoices(voices.map((voice) => ({ uri: voice.voiceURI, name: voice.name, lang: voice.lang })));
+      setDeviceVoices(voices.filter((voice) => voice.localService === true).map((voice) => ({ uri: voice.voiceURI, name: voice.name, lang: voice.lang })));
     };
     read();
     if (typeof synthesis.addEventListener !== "function") return undefined;
@@ -247,19 +247,24 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       };
 
       try {
-        const utterance = new SpeechSynthesisUtterance(text);
-        const voice = deviceVoices.find((entry) => entry.uri === deviceVoiceURI);
-        if (voice) {
-          utterance.lang = voice.lang;
-          // An unavailable voice is a no-op in most engines; look it up from the live list so a
-          // retired URI cannot be passed through as if it were still installed.
-          const installed = typeof window.speechSynthesis.getVoices === "function"
-            ? window.speechSynthesis.getVoices().find((entry) => entry.voiceURI === voice.uri)
-            : undefined;
-          if (installed) utterance.voice = installed;
-        } else {
-          utterance.lang = "en-US";
+        // The chooser is a snapshot, not permission to use a device voice that has disappeared
+        // or become remote. Never let an unset utterance.voice select an unrelated OS default.
+        const liveVoices = typeof window.speechSynthesis.getVoices === "function"
+          ? window.speechSynthesis.getVoices()
+          : [];
+        const installed = deviceVoiceURI === null
+          ? liveVoices.find((entry) => entry.default === true && entry.localService === true)
+          : liveVoices.find((entry) => entry.voiceURI === deviceVoiceURI && entry.localService === true);
+        if (!installed) {
+          settle(false);
+          setError(deviceVoiceURI === null
+            ? "No local default computer voice is available. Choose a local voice in reading options."
+            : "The selected computer voice is no longer available locally. Your choice is kept; choose a local voice in reading options.");
+          return false;
         }
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = installed.lang;
+        utterance.voice = installed;
         utterance.rate = speed;
         utterance.onstart = () => {
           if (current()) setReadingChapterTitle(chapterTitle);
@@ -284,7 +289,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       }
       return true;
     },
-    [deviceSupported, deviceVoiceURI, deviceVoices, speed]
+    [deviceSupported, deviceVoiceURI, speed]
   );
 
   const pause = useCallback(() => {
