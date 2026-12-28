@@ -11,6 +11,8 @@ interface Props {
   open: boolean;
   book: BookMeta;
   onClose: () => void;
+  onCloseAutoFocus?: ((event: Event) => void) | undefined;
+  moreFocusEpoch?: number | undefined;
   onSaved: (book: BookMeta) => void;
   /** A copy of the author's version was kept, so the workspace lists the book's conflict copies again. */
   onConflictCopy?: () => void;
@@ -24,7 +26,7 @@ const EMPTY_ARC: StoryArc = {
   end: { overview: "", keyMoments: "", openQuestions: "" }
 };
 
-export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy, onNotice }: Props) {
+export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFocusEpoch, onSaved, onConflictCopy, onNotice }: Props) {
   const [title, setTitle] = useState(book.title);
   const [description, setDescription] = useState(book.description);
   const [genres, setGenres] = useState(book.genres.join(", "));
@@ -110,6 +112,8 @@ export function StoryBibleDialog({ open, book, onClose, onSaved, onConflictCopy,
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent
         title="Story Bible"
+        onCloseAutoFocus={onCloseAutoFocus}
+        data-more-dialog-epoch={moreFocusEpoch}
         description="The facts the studio and the writing agent should keep straight. Nothing here is shown to a reader."
         className="w-[calc(100vw-48px)] max-w-[680px]"
         footer={

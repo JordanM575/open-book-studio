@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,7 @@ async function syntheticBook(): Promise<Library> {
   return library;
 }
 
-/** Zip local-file-header dates, in entry order. The docx packer is expected to fix these. */
+/** Zip local-file-header UTC DOS dates, in entry order. */
 function entryDates(data: Uint8Array): string[] {
   const bytes = new Uint8Array(data);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -70,16 +70,32 @@ describe("export renderer premises", () => {
     }
   });
 
-  test("the packer fixes zip entry dates across builds", async () => {
+  test("the packer records wall-clock zip entry dates in UTC DOS slots", async () => {
     const library = await syntheticBook();
     const books = await library.listBooks();
     const firstId = books[0]?.id;
     if (!firstId) throw new Error("expected the synthetic book");
     const detail = await library.readBook(firstId);
-    const first = entryDates(new Uint8Array(await buildDocx(detail)));
-    const second = entryDates(new Uint8Array(await buildDocx(detail)));
-    expect(first.length).toBeGreaterThan(0);
-    expect(second).toEqual(first);
+    // docx 9.14.0 passes no dates to JSZip 3.10.2, whose default is the current time.
+    // DOS timestamps have two-second resolution: :04 and :05 share a slot; :06 does not.
+    const firstSlot = "@5022:1882";
+    const nextSlot = "@5022:1883";
+    try {
+      setSystemTime(new Date("2020-01-02T03:04:04.000Z"));
+      const first = entryDates(new Uint8Array(await buildDocx(detail)));
+      expect(first.length).toBeGreaterThan(0);
+      expect(first.every((entry) => entry.endsWith(firstSlot))).toBe(true);
+
+      setSystemTime(new Date("2020-01-02T03:04:05.000Z"));
+      const second = entryDates(new Uint8Array(await buildDocx(detail)));
+      expect(second).toEqual(first);
+
+      setSystemTime(new Date("2020-01-02T03:04:06.000Z"));
+      const third = entryDates(new Uint8Array(await buildDocx(detail)));
+      expect(third).toEqual(first.map((entry) => entry.slice(0, -firstSlot.length) + nextSlot));
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("page geometry is the library default, not an author choice", async () => {
