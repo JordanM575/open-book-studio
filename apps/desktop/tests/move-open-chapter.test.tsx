@@ -485,7 +485,9 @@ describe("structural chapter actions require a checked current saved source", ()
       const before = await savedStructure(workspace);
       type("The unsaved words stay here.\n");
       const typed = editorText();
-      editor.setSelectionRange(3, 9);
+      editor.selectionStart = 3;
+      editor.selectionEnd = 9;
+      expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 9]);
       if (action === "add") testing.fireEvent.click(view().getByRole("button", { name: "Add chapter" }));
       if (action === "button") testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
       if (action === "keyboard") testing.fireEvent.keyDown(editor, { key: "ArrowDown", metaKey: true, altKey: true });
@@ -500,7 +502,7 @@ describe("structural chapter actions require a checked current saved source", ()
       expect(textarea() === editor).toBe(true);
       expect(editorText()).toBe(typed);
       expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 9]);
-      expect(saveStatus()).toBe("Not saved");
+      expect(saveStatus()).toBe("Not saved. Synthetic checked-save refusal. Your words are still here, and the studio keeps trying to save them.");
       expect(railTitles()).toEqual(["One", "Two", "Three"]);
       expect(await savedStructure(workspace)).toEqual(before);
       expect(await conflictFiles(workspace)).toEqual([]);
@@ -607,7 +609,7 @@ describe("structural chapter actions require a checked current saved source", ()
     expect(workspace.create).toHaveBeenCalledTimes(1);
     expect(textarea() === editor).toBe(true);
     expect(editorText()).toBe(typed);
-    expect(saveStatus()).toBe("Not saved");
+    expect(saveStatus()).toBe("Not saved. Synthetic checked-save refusal. Your words are still here, and the studio keeps trying to save them.");
     const after = await savedStructure(workspace);
     expect(after.filter((item) => item.id !== published?.id)).toEqual(before);
     expect(after.some((item) => item.id === published?.id)).toBe(true);
@@ -642,7 +644,9 @@ describe("structural chapter actions require a checked current saved source", ()
       expect(workspace.remove).toHaveBeenCalledTimes(1);
       expect(textarea() === editor).toBe(true);
       expect(editorText()).toBe(typed);
-      expect(saveStatus()).toBe("Not saved");
+      expect(saveStatus()).toBe(lostAcknowledgement ?
+        "Not saved. The delete outcome is unconfirmed; no saved copy of this draft is confirmed. Your words are still here, and the studio keeps trying to save them." :
+        "Not saved. The chapter was deleted; no saved copy of this draft is confirmed. Your words are still here, and the studio keeps trying to save them.");
       const copy = mock(async (_text: string) => {});
       const priorClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: copy } });
@@ -725,7 +729,7 @@ describe("structural chapter actions require a checked current saved source", ()
       expect(workspace.reorder).toHaveBeenCalledTimes(1);
       expect(textarea() === editor).toBe(true);
       expect(editorText()).toBe(typed);
-      expect(saveStatus()).toBe("Not saved");
+      expect(saveStatus()).toBe("Not saved. The open chapter could not be confirmed; no saved copy of this draft is confirmed. Your words are still here, and the studio keeps trying to save them.");
       await testing.waitFor(() => expect(workspace.handledRequests).toEqual([queued]));
       expect(workspace.handledRequests[0]).toBe(queued);
       expect(workspace.clearDraft.mock.calls.length).toBe(clears);
