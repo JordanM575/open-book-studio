@@ -1,0 +1,274 @@
+name: Synthetic floating Agent overlay capture
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed main commit (40 hex)
+        required: true
+        type: string
+      expected_tree:
+        description: Exact reviewed main tree (40 hex)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      EXPECTED_TREE: ${{ inputs.expected_tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Admit exact reviewed main and capture scripts
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_COMMIT" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TREE" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = efea0fc0821b238c0e31de3f8a35885ccbe8b1e1
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 89d00d538cac2e107fa84060e14a565bbec74efb
+          test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
+          test ! -e floating-agent-overlay-capture-output
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Build exact source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          GIT_COMMIT="$EXPECTED_COMMIT" bun run build:web
+      - name: Run and independently validate completed synthetic capture
+        id: capture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$(mktemp "$RUNNER_TEMP/floating-overlay-log.XXXXXX")"
+          trap 'rm -f -- "$log"' EXIT
+          rc=0
+          node scripts/floating-agent-overlay-capture.mjs --capture-only >"$log" 2>&1 || rc=$?
+          CAPTURE_EXIT="$rc" CAPTURE_LOG="$log" node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { execFileSync } from "node:child_process";
+          import { constants, closeSync, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
+          import { join, resolve, relative, sep } from "node:path";
+          import { isDeepStrictEqual as same } from "node:util";
+          import { PNG } from "pngjs";
+          const need = condition => { if (!condition) throw new Error("invalid floating overlay capture custody"); };
+          const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+          const git = (...args) => execFileSync("git",args,{encoding:"utf8"}).trim();
+          const hex = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+          const integer = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max;
+          const root = process.cwd(), output = join(root,"floating-agent-overlay-capture-output");
+          const scripts = [
+            ["scripts/floating-agent-overlay-capture.mjs",51452,"efea0fc0821b238c0e31de3f8a35885ccbe8b1e1"],
+            ["scripts/floating-agent-overlay-geometry.mjs",33555,"89d00d538cac2e107fa84060e14a565bbec74efb"],
+            ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
+          ];
+          const cells = [ [320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900] ].flatMap(([width,height]) =>
+            ["light","dark"].map(theme => ({ width,height,theme,key:theme+"-"+width+"x"+height })));
+          const views = ["idle-avatar","open-draft","streaming","stop-pending","settled-pair","moved-pair","closed","reopened-pair"];
+          const diagnostics = ["idle-fallback","open-fallback","active-fallback"];
+          const expected = cells.flatMap(c => views.map(v => c.key+"-"+v+".png")).sort();
+          function read(path,limit) {
+            need(realpathSync(path) === path);
+            const fd = openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+            try {
+              const before = fstatSync(fd,{bigint:true});
+              need(before.isFile() && before.size >= 0n && before.size <= BigInt(limit));
+              const data = Buffer.alloc(Number(before.size));
+              let offset=0;
+              while(offset<data.length) {
+                const count=readSync(fd,data,offset,data.length-offset,offset);
+                need(count>0);
+                offset+=count;
+              }
+              const after = fstatSync(fd,{bigint:true});
+              need(data.length === Number(before.size) && ["dev","ino","size","mtimeNs","ctimeNs"].every(k=>before[k]===after[k]));
+              return data;
+            } finally { closeSync(fd); }
+          }
+          try {
+            need(git("rev-parse","HEAD") === process.env.EXPECTED_COMMIT &&
+              process.env.EXPECTED_COMMIT === process.env.GITHUB_SHA &&
+              git("rev-parse","HEAD^{tree}") === process.env.EXPECTED_TREE &&
+              git("status","--porcelain","--untracked-files=no") === "");
+            need(lstatSync(output).isDirectory() && realpathSync(output) === output);
+            const passed = process.env.CAPTURE_EXIT === "0";
+            need(passed || process.env.CAPTURE_EXIT === "1");
+            const manifest = passed ? "receipt.json" : "diagnostic.json";
+            const r = JSON.parse(read(join(output,manifest),32*1024*1024));
+            need(r.commit===process.env.EXPECTED_COMMIT && r.tree===process.env.EXPECTED_TREE &&
+              r.lockSha256===hash(read(join(root,"bun.lock"),16*1024*1024)) &&
+              r.expectedCells===12 && r.expected===96 && r.qualified===passed &&
+              r.status===(passed?"passed":"not-qualified-diagnostic") && typeof r.browserVersion==="string" &&
+              r.browserVersion.length>0 && r.browserVersion.length<=128);
+            need(Array.isArray(r.scripts) && r.scripts.length===3);
+            for (let i=0;i<scripts.length;i++) {
+              const [path,bytes,gitBlob]=scripts[i], actual=read(join(root,path),256*1024);
+              need(actual.length===bytes && git("rev-parse","HEAD:"+path)===gitBlob &&
+                createHash("sha1").update("blob "+bytes+"\0").update(actual).digest("hex")===gitBlob &&
+                same(r.scripts[i],{path,bytes,sha256:hash(actual),gitBlob}));
+            }
+            // Independently hash every bounded exact artifact file, not only its manifest.
+            const dist=join(root,"apps/web/dist"), files=[];
+            let totalBuild=0, visited=0;
+            function walk(dir) {
+              need(realpathSync(dir)===dir && lstatSync(dir).isDirectory());
+              for (const name of readdirSync(dir)) {
+                need(++visited<=1024);
+                const path=join(dir,name), info=lstatSync(path);
+                need(!info.isSymbolicLink() && path.startsWith(dist+sep));
+                if(info.isDirectory()) { walk(path); continue; }
+                need(info.isFile() && files.length<512);
+                const bytes=read(path,Math.min(32*1024*1024,64*1024*1024-totalBuild));
+                totalBuild+=bytes.length;
+                files.push({path:relative(dist,path).split(sep).join("/"),bytes:bytes.length,sha256:hash(bytes)});
+              }
+            }
+            walk(dist);
+            files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+            need(files.some(x=>x.path==="index.html") && same(r.artifact?.files,files) &&
+              r.artifact.digest===hash(JSON.stringify(files)));
+            need(Array.isArray(r.captures) && Array.isArray(r.diagnosticCaptures) && Array.isArray(r.scenarios) &&
+              r.scenarios.length===12 && r.captures.length<=96 && r.diagnosticCaptures.length<=36 &&
+              r.actual===r.captures.length && r.diagnosticCount===r.diagnosticCaptures.length &&
+              r.qualifiedCaptures===r.captures.filter(c=>c.qualified===true).length);
+            const keyOf = (theme,size) => cells.find(c=>c.theme===theme && c.width===size?.width && c.height===size?.height)?.key;
+            const buildOk = b => same(b,{target:"web",platform:"web",commit:r.commit});
+            const seenCells=new Set(), names=[], qualifiedNames=[];
+            let total=0;
+            for (const [items,diagnostic] of [[r.captures,false],[r.diagnosticCaptures,true]]) for (const c of items) {
+              const key=keyOf(c.theme,c.viewport);
+              need(key && (diagnostic?diagnostics:views).includes(c.view) &&
+                c.name===key+"-"+(diagnostic?"diagnostic-":"")+c.view+".png" && !names.includes(c.name) &&
+                integer(c.bytes,57,8*1024*1024) && hex(c.sha256) && hex(c.pixelsSha256) &&
+                typeof c.qualified==="boolean" && (!diagnostic || !c.qualified));
+              const png=read(join(output,c.name),Math.min(8*1024*1024,256*1024*1024-total));
+              total+=png.length;
+              need(png.length===c.bytes && hash(png)===c.sha256 &&
+                png.subarray(0,8).toString("hex")==="89504e470d0a1a0a");
+              let offset=8,count=0,idat=0,ended=false;
+              while(offset+12<=png.length) {
+                const len=png.readUInt32BE(offset), type=png.toString("ascii",offset+4,offset+8);
+                need(++count<=1024 && len<=png.length-offset-12 && ["IHDR","IDAT","IEND"].includes(type) &&
+                  (count===1 ? type==="IHDR" && len===13 : type!=="IHDR"));
+                offset+=12+len;
+                if(type==="IDAT")idat++;
+                if(type==="IEND"){need(len===0);ended=true;break;}
+              }
+              need(ended && idat>0 && offset===png.length);
+              const decoded=PNG.sync.read(png,{checkCRC:true});
+              need(decoded.width===c.viewport.width && decoded.height===c.viewport.height &&
+                decoded.data.length===decoded.width*decoded.height*4 && hash(decoded.data)===c.pixelsSha256);
+              if (c.qualified) {
+                need(Array.isArray(c.evidence?.reasons) && c.evidence.reasons.length===0 &&
+                  c.closure?.anchorZero===true && c.closure?.flowFallback===false &&
+                  c.matchedFlow===true && c.occurrence?.sameEditor===true && c.occurrence?.sameOwner===true &&
+                  c.occurrence?.sameBody===true &&
+                  ["selectionStart","selectionEnd","originalStart","originalEnd"].every(k=>Number.isSafeInteger(c.occurrence[k]) && c.occurrence[k]>=0) &&
+                  c.occurrence.selectionStart<=c.occurrence.selectionEnd &&
+                  c.occurrence.originalStart<=c.occurrence.originalEnd &&
+                  c.occurrence.selectionStart===c.occurrence.originalStart &&
+                  c.occurrence.selectionEnd===c.occurrence.originalEnd &&
+                  same(c.occurrence.counts,{beforeinput:0,input:0,change:0,compositionstart:0,
+                    compositionupdate:0,compositionend:0,keydown:0,pointerdown:0,pointerup:0,
+                    mousedown:0,mouseup:0,click:0,touchstart:0}));
+                qualifiedNames.push(c.name);
+              }
+              names.push(c.name);
+            }
+            for (const s of r.scenarios) {
+              const key=keyOf(s.theme,s.size), p=s.portReceipt;
+              need(key && !seenCells.has(key) && buildOk(s.buildIdentity) && buildOk(s.saved?.coldBuild) &&
+                s.saved.unchanged===true && s.saved.coldUnchanged===true && s.saved.coldRefusal===true &&
+                hex(s.saved.chapterHash) && integer(s.saved.version,1,Number.MAX_SAFE_INTEGER) &&
+                p?.originalRefusalsRetained===true && p.exactAmbient===true && p.calls?.refused===0 &&
+                integer(p.calls.start,0,1) && integer(p.calls.stop,0,1) && typeof s.qualified==="boolean" &&
+                Array.isArray(s.missing) && Array.isArray(s.failures) && Array.isArray(s.diagnosticReasons));
+              seenCells.add(key);
+              const local=r.captures.filter(c=>keyOf(c.theme,c.viewport)===key);
+              const reds=local.filter(c=>!c.qualified && (c.evidence?.reasons?.length || c.matchedFlow===false));
+              const diag=r.diagnosticCaptures.filter(c=>keyOf(c.theme,c.viewport)===key);
+              need(same(s.missing,views.filter(v=>!local.some(c=>c.view===v))));
+              if(s.qualified) {
+                need(s.missing.length===0 && s.failures.length===0 && s.diagnosticReasons.length===0 &&
+                  local.length===8 && local.every(c=>c.qualified===true) && diag.length===0 && p.phase==="stopped" &&
+                  p.calls.start===1 && p.calls.stop===1 &&
+                  typeof p.bookId==="string" && /^book_[A-Za-z0-9-]{6,}$/.test(p.bookId) &&
+                  same(p.events,["text","stopping","stopped"]) && same(p.requests,[{
+                    bookId:p.bookId,mode:"edit",prompt:"Discuss this synthetic ferry opening.",turnId:"turn_floatqa0001"
+                  }]));
+              } else {
+                need(!passed && s.failures.length>0 &&
+                  ["idle","acknowledged","streaming","stop-requested","stopped"].includes(p.phase) &&
+                  s.failures.every(f=>{
+                    if(f.reason==="zero-flow-idle-avatar-not-qualified") return diag.some(c=>c.view==="idle-fallback" &&
+                      ((c.reason==="checked-more-fallback-not-final-avatar" && c.evidence?.disposition==="more-fallback" && c.evidence.localVisible===false) ||
+                       (c.reason==="avatar-unqualified-local-presentation" && ["launcher","strip"].includes(c.evidence?.disposition) && c.evidence.localVisible===true)));
+                    if(f.reason==="checked-dedicated-fallback-not-final-bubble") return diag.some(c=>c.view==="open-fallback" && c.evidence?.refusalExact===true && c.evidence.fallbackVisible===true);
+                    if(f.reason==="active-bubble-no-fit" || f.reason==="pending-bubble-no-fit") return diag.some(c=>c.view==="active-fallback" && c.evidence?.refusalExact===true && c.evidence.fallbackVisible===true);
+                    if(f.reason==="floating-geometry-or-flow-red" || f.reason==="actual-intentional-overlap-receipt-not-qualified") return reds.some(c=>c.view===f.stage &&
+                      (f.reason!=="actual-intentional-overlap-receipt-not-qualified" || (c.actualOverlapReceipt===null && c.evidence.reasons?.includes("unsolicited-bubble-blocks-prose"))));
+                    return false;
+                  }));
+              }
+            }
+            need(seenCells.size===12 && (passed ? same(qualifiedNames.sort(),expected) && r.diagnosticCount===0 :
+              r.scenarios.some(s=>!s.qualified)) &&
+              same(readdirSync(output).sort(),[...names,manifest].sort()));
+            // File existence from a failed process is never authority. The runner emits
+            // this exact positive completion summary only after atomic final custody.
+            const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
+            need(log==="[floating-overlay] "+r.status+": "+r.qualifiedCaptures+"/96 qualified synthetic PNGs; "+r.diagnosticCount+" diagnostics\n");
+            if(passed) {
+              need(r.qualifiedCaptures===96 && names.length===96);
+              console.log("Qualified independent synthetic capture custody: 96 PNGs.");
+              console.log("kind=qualified");
+            } else {
+              console.log("Safe explicit diagnostic custody only; not a qualification.");
+              console.log("kind=diagnostic");
+            }
+            // Only a validated fixed value becomes an output; no source or browser log is printed.
+            const { appendFileSync } = await import("node:fs");
+            appendFileSync(process.env.GITHUB_OUTPUT,"kind="+(passed?"qualified":"diagnostic")+"\n");
+          } catch { console.error("Floating overlay capture not admitted: incomplete or unsafe custody."); process.exitCode=1; }
+          NODE
+      - name: Retain the complete qualified synthetic overlay capture
+        if: success() && steps.capture.outputs.kind == 'qualified'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualified-synthetic-floating-overlay-${{ github.sha }}
+          path: |
+            floating-agent-overlay-capture-output/*.png
+            floating-agent-overlay-capture-output/receipt.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain explicitly unqualified synthetic diagnostics
+        if: success() && steps.capture.outputs.kind == 'diagnostic'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unqualified-synthetic-floating-overlay-diagnostic-${{ github.sha }}
+          path: |
+            floating-agent-overlay-capture-output/*.png
+            floating-agent-overlay-capture-output/diagnostic.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Fail the capture gate for unqualified diagnostics
+        if: success() && steps.capture.outputs.kind == 'diagnostic'
+        run: exit 1
