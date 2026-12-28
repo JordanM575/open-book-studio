@@ -62,6 +62,38 @@ describe("repetition-v1 exact-source scanner", () => {
     }
   });
 
+  test("every ASCII scalar agrees with the Unicode oracle in scanning and selected-window verification", () => {
+    for (let unit = 0; unit <= 0x7f; unit++) {
+      const body = `A${String.fromCharCode(unit)}b c d`;
+      const tokens = [...body.matchAll(/[\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}\p{M}]+)*/gu)];
+      const windows: Array<{ label: string; startOffset: number; endOffset: number; excerpt: string }> = [];
+      for (let index = 0; index + 2 < tokens.length; index++) {
+        const first = tokens[index];
+        const last = tokens[index + 2];
+        if (!first || !last) throw new Error("Expected three-token oracle window");
+        const startOffset = first.index;
+        const endOffset = last.index + last[0].length;
+        windows.push({ label: tokens.slice(index, index + 3).map((token) =>
+          token[0].normalize("NFC").toLowerCase().replaceAll("’", "'")).join(" "),
+          startOffset, endOffset, excerpt: body.slice(startOffset, endOffset) });
+      }
+      const result = scanRepetition(snapshot(body, body));
+      expect(result.rejectedChapterIds).toEqual([]);
+      expect(result.findings.map(({ label, evidence }) => ({ label, evidence: evidence.map(({ chapterId, startOffset, endOffset, excerpt }) =>
+        ({ chapterId, startOffset, endOffset, excerpt })) }))).toEqual(windows.map(({ label, ...span }) => ({
+        label, evidence: [{ chapterId: "chapter-0", ...span }, { chapterId: "chapter-1", ...span }]
+      })));
+      for (let startOffset = 0; startOffset < body.length; startOffset++) {
+        for (let endOffset = startOffset + 1; endOffset <= body.length; endOffset++) {
+          for (const label of [...windows.map((entry) => entry.label), "not a match"]) {
+            expect(matchesRepetitionEvidence({ body, label, startOffset, endOffset })).toBe(
+              windows.some((entry) => entry.label === label && entry.startOffset === startOffset && entry.endOffset === endOffset));
+          }
+        }
+      }
+    }
+  });
+
   test("folds NFC, case and apostrophes without changing literal UTF-16 spans", () => {
     const text = "😀 CAFÉ, L’ÉTÉ 42. Cafe\u0301—l'e\u0301te\u0301;42!";
     const result = scanRepetition(snapshot(text));
