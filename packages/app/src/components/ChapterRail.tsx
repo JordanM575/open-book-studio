@@ -17,6 +17,15 @@ interface Props {
   onClose?: () => void;
 }
 
+// Match the spoken title, including blank/Untitled names and whitespace/case variants.
+function actionTitle(chapter: Chapter): string {
+  return chapter.title.trim() || "Untitled chapter";
+}
+
+function actionTitleKey(title: string): string {
+  return title.normalize("NFC").replace(/\s+/g, " ").toLowerCase();
+}
+
 export function ChapterRail({
   chapters,
   selectedId,
@@ -31,6 +40,11 @@ export function ChapterRail({
 }: Props) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const titleCounts = new Map<string, number>();
+  for (const chapter of chapters) {
+    const key = actionTitleKey(actionTitle(chapter));
+    titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
+  }
 
   return (
     <aside className={cn("glass flex min-h-0 w-[clamp(224px,30vw,248px)] shrink-0 flex-col rounded-[var(--corner-xl)]", className)} data-testid="chapter-rail">
@@ -63,6 +77,13 @@ export function ChapterRail({
           <ul className="space-y-0.5">
             {chapters.map((chapter, index) => {
               const selected = chapter.id === selectedId;
+              const title = actionTitle(chapter);
+              const repeated = (titleCounts.get(actionTitleKey(title)) ?? 0) > 1;
+              // Keep normal names familiar. A distinct ordinal prefix cannot collide with
+              // a normal title's "Actions for …" label, even if an author names it that way.
+              const actionLabel = repeated
+                ? `${chapter.isPrologue ? `Prologue (position ${index + 1})` : `Chapter ${index + 1}`}: actions for ${title}`
+                : `Actions for ${title}`;
               return (
                 <li
                   key={chapter.id}
@@ -131,7 +152,7 @@ export function ChapterRail({
                     variant="ghost"
                     size="icon-sm"
                     className="min-h-11 min-w-11 shrink-0 self-center"
-                    aria-label={`Actions for ${chapter.title || "Untitled chapter"}`}
+                    aria-label={actionLabel}
                     aria-haspopup="dialog"
                     title="Chapter actions"
                     data-testid="chapter-actions-launcher"

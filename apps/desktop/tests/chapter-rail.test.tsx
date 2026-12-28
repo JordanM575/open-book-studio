@@ -210,6 +210,60 @@ describe("chapter rail", () => {
     expect(view.queryByTestId("delete-chapter")).toBeNull();
   });
 
+  test("repeated chapter names remain uniquely actionable by visible row order after reorder", () => {
+    const chapters = [
+      { ...CHAPTERS[0]!, title: "Shared" },
+      { ...CHAPTERS[1]!, title: "Shared", isPrologue: true },
+      { ...CHAPTERS[2]!, title: " shared " },
+      chapter("ch_duplicate0004", "", 4, 0),
+      chapter("ch_duplicate0005", "Untitled chapter", 5, 0),
+      chapter("ch_duplicate0006", "Chapter 1: actions for Shared", 6, 0)
+    ];
+    const onActions = mock((_chapterId: string, _launcher: HTMLButtonElement) => {});
+    const onSelect = mock((_id: string) => {});
+    const onMoveTo = mock((_chapter: Chapter, _index: number) => {});
+    const onAdd = mock(() => {});
+    const props = { selectedId: chapters[0]!.id, onActions, onSelect, onMoveTo, onAdd };
+    const mounted = testing.render(React.createElement(ChapterRail, { ...props, chapters }));
+    const view = testing.within(document.body);
+    const names = [
+      "Chapter 1: actions for Shared", "Prologue (position 2): actions for Shared",
+      "Chapter 3: actions for shared", "Chapter 4: actions for Untitled chapter",
+      "Chapter 5: actions for Untitled chapter", "Actions for Chapter 1: actions for Shared"
+    ];
+    const launchers = view.getAllByTestId("chapter-actions-launcher");
+    expect(launchers.map((node) => node.getAttribute("aria-label"))).toEqual(names);
+    expect(new Set(names).size).toBe(names.length);
+    for (const [index, name] of names.entries()) {
+      expect(view.getByRole("button", { name, exact: true }) === launchers[index]).toBe(true);
+      expect(launchers[index]?.getAttribute("data-chapter-id")).toBe(chapters[index]?.id);
+    }
+    const target = launchers[0];
+    if (!target) throw new Error("Missing chapter actions launcher");
+    target.focus();
+    expect(document.activeElement === target).toBe(true);
+    const reordered = [...chapters.slice(1), chapters[0]!];
+    mounted.rerender(React.createElement(ChapterRail, { ...props, chapters: reordered }));
+    const moved = view.getAllByTestId("chapter-actions-launcher");
+    const reorderedNames = [
+      "Prologue (position 1): actions for Shared", "Chapter 2: actions for shared",
+      "Chapter 3: actions for Untitled chapter", "Chapter 4: actions for Untitled chapter",
+      "Actions for Chapter 1: actions for Shared", "Chapter 6: actions for Shared"
+    ];
+    expect(moved.map((node) => node.getAttribute("aria-label"))).toEqual(reorderedNames);
+    expect(new Set(reorderedNames).size).toBe(reorderedNames.length);
+    const movedTarget = view.getByRole("button", { name: "Chapter 6: actions for Shared", exact: true });
+    expect(movedTarget === target).toBe(true);
+    expect(movedTarget.getAttribute("data-chapter-id")).toBe(chapters[0]!.id);
+    expect(movedTarget.parentElement?.querySelector('[data-testid="chapter-row"]')?.textContent?.startsWith("6")).toBe(true);
+    testing.fireEvent.click(movedTarget);
+    expect(onActions).toHaveBeenCalledTimes(1);
+    expect(onActions.mock.calls[0]?.[0]).toBe(chapters[0]!.id);
+    expect(onActions.mock.calls[0]?.[1] === movedTarget).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onMoveTo).not.toHaveBeenCalled();
+  });
+
   test("a busy rail disables every actions launcher without disabling its ordinary selection", () => {
     renderRail(CHAPTERS, "ch_rail000001", true);
     const view = testing.within(document.body);
