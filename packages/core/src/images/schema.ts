@@ -101,6 +101,75 @@ export function imageMimeType(format: ImageFormat): ImageInspection["mimeType"] 
   }
 }
 
+/**
+ * Strict PNG container integrity for new bounded local intake; not a pixel-decode guarantee.
+ * The legacy multimodal inspector remains header-compatible until its callers migrate.
+ */
+export function inspectPngContainer(bytes: Uint8Array): ImageInspection | null {
+  if (bytes.byteLength < 12 || bytes.byteLength > MAX_IMAGE_BYTES ||
+    !PNG_SIGNATURE.every((byte, index) => bytes[index] === byte)) return null;
+  return pngContainer(bytes);
+}
+
+// Fixed-size table; each byte is visited once, bounded by MAX_IMAGE_BYTES. No pixel decode.
+const PNG_CRC_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
+  let crc = value;
+  for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  return crc >>> 0;
+});
+
+function pngContainer(bytes: Uint8Array): ImageInspection | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let width = 0, height = 0, bitDepth = 0, colorType = -1;
+  let palette = false, idat = false, idatEnded = false, idatBytes = 0;
+  let offset = PNG_SIGNATURE.length;
+  while (offset + 12 <= bytes.length) {
+    const length = view.getUint32(offset, false);
+    if (length > bytes.length - offset - 12) return null;
+    const typeOffset = offset + 4;
+    const data = offset + 8;
+    const end = data + length;
+    for (let i = typeOffset; i < data; i += 1) {
+      const c = bytes[i]!;
+      if (!((c >= 65 && c <= 90) || (c >= 97 && c <= 122))) return null;
+    }
+    if ((bytes[typeOffset + 2]! & 32) !== 0) return null;
+    const type = ascii(bytes, typeOffset, 4);
+    let crc = 0xffffffff;
+    for (let i = typeOffset; i < end; i += 1) crc = PNG_CRC_TABLE[(crc ^ bytes[i]!) & 255]! ^ (crc >>> 8);
+    if (((crc ^ 0xffffffff) >>> 0) !== view.getUint32(end, false)) return null;
+    if (offset === PNG_SIGNATURE.length) {
+      if (type !== "IHDR" || length !== 13) return null;
+      width = view.getUint32(data, false);
+      height = view.getUint32(data + 4, false);
+      bitDepth = bytes[data + 8]!;
+      colorType = bytes[data + 9]!;
+      const depths = colorType === 0 ? [1, 2, 4, 8, 16] : colorType === 3 ? [1, 2, 4, 8] :
+        colorType === 2 || colorType === 4 || colorType === 6 ? [8, 16] : [];
+      if (!width || !height || width > 0x7fffffff || height > 0x7fffffff || !depths.includes(bitDepth) ||
+        bytes[data + 10] !== 0 || bytes[data + 11] !== 0 || bytes[data + 12]! > 1) return null;
+    } else if (type === "IHDR") return null;
+    else if (type === "PLTE") {
+      if (palette || idat || !length || length % 3 !== 0 || length > 768 || colorType === 0 || colorType === 4 ||
+        (colorType === 3 && length / 3 > 2 ** bitDepth)) return null;
+      palette = true;
+    } else if (type === "IDAT") {
+      if (idatEnded || (colorType === 3 && !palette)) return null;
+      idat = true;
+      idatBytes += length;
+    } else if (type === "IEND") {
+      if (length !== 0 || !idatBytes || end + 4 !== bytes.length) return null;
+      return { format: "png", mimeType: "image/png", width, height };
+    } else {
+      // An unknown critical chunk prevents interpreting the image. Ancillary chunks may be skipped.
+      if ((bytes[typeOffset]! & 32) === 0) return null;
+      if (idat) idatEnded = true;
+    }
+    offset = end + 4;
+  }
+  return null;
+}
+
 function jpegSize(bytes: Uint8Array): ImageInspection | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 2;
