@@ -261,7 +261,9 @@ export function ChatPanel({
   }, [commitOwnership]);
   useLayoutEffect(() => {
     const current = ownershipRef.current;
-    commitOwnership(setConversationRunning(createConversationOwnership({}, bookId, current.selectedThreadId, current.draft), current.running));
+    // An exact route snapshot is a fresh opaque owner on every visit, including A→B→A.
+    const visitOwner = Object.freeze({ bookId, chapterId, openThreadId });
+    commitOwnership(setConversationRunning(createConversationOwnership(visitOwner, visitOwner.bookId, current.selectedThreadId, current.draft), current.running));
     return () => {
       ownershipRef.current = { ...closeConversationHistory(ownershipRef.current), owner: {}, pendingNew: null };
       historyVisit.current = null;
