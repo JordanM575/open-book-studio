@@ -191,14 +191,22 @@ describe("chat composer", () => {
     const form = input.form;
     if (!form) throw new Error("Synthetic composer form is missing");
     expect(launcher.getAttribute("type")).toBe("button");
-    expect(launcher.closest("form") === null).toBe(true);
+    expect(launcher.closest("form") === form).toBe(true);
+    expect(launcher.classList.contains("min-h-11")).toBe(true);
     expect(view.getByTestId("agent-turn-model-summary").textContent).toContain("This turn: model");
     const label = mode.closest("label");
     if (!label) throw new Error("Synthetic mode label is missing");
     const row = launcher.parentElement;
     expect(row === label.parentElement).toBe(true);
     expect(row?.className).toContain("flex-wrap");
-    expect(row?.nextElementSibling?.getAttribute("role")).toBe("status");
+    expect(view.getByTestId("agent-turn-model-summary").classList.contains("sr-only")).toBe(true);
+    expect(view.getByTestId("agent-background-summary").classList.contains("sr-only")).toBe(true);
+    expect(view.getByText("Read-only. Send a new turn in Edit mode to request changes.").classList.contains("sr-only")).toBe(true);
+    expect(view.queryByTestId("agent-suggestion")).toBeNull();
+    expect(view.getByTestId("chat-panel").querySelector("[data-slot=conversation-empty-state]")).toBeNull();
+    mode.focus();
+    testing.fireEvent.click(mode);
+    expect(document.activeElement === mode).toBe(true);
     for (const testid of ["open-task-preview", "agent-turn-model", "agent-background", "agent-guidance"]) {
       expect(view.queryByTestId(testid) === null).toBe(true);
       expect(form.querySelector(`[data-testid="${testid}"]`) === null).toBe(true);
@@ -818,18 +826,22 @@ describe("chat composer", () => {
   test("a suggestion fills the composer and never sends by itself", async () => {
     const { start } = renderComposer();
     const view = testing.within(document.body);
-    await testing.waitFor(() => expect(view.getAllByTestId("agent-suggestion")).toHaveLength(3));
-    expect(view.getAllByTestId("agent-suggestion").map((chip: HTMLElement) => chip.textContent)).toEqual([
+    expect(view.queryAllByTestId("agent-suggestion")).toHaveLength(0);
+    const options = await openTurnOptions(view);
+    expect(options.getAllByTestId("agent-suggestion").map((chip: HTMLElement) => chip.textContent)).toEqual([
       "Draft the next scene",
       "Tighten this paragraph",
       "Check what happened earlier"
     ]);
 
-    const [first] = view.getAllByTestId("agent-suggestion");
+    const [first] = options.getAllByTestId("agent-suggestion");
     testing.fireEvent.click(first as HTMLElement);
     const input = view.getByTestId("chat-input") as HTMLTextAreaElement;
-    expect(input.value).toBe("Draft the next scene");
-    expect(document.activeElement).toBe(input);
+    await testing.waitFor(() => {
+      expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true);
+      expect(input.value).toBe("Draft the next scene");
+      expect(document.activeElement === input).toBe(true);
+    });
     expect(view.getByTestId("chat-send")).toHaveProperty("disabled", false);
     await testing.act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
