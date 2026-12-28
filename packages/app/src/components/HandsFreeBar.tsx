@@ -109,17 +109,19 @@ export function HandsFreeBar({
     if (!hasBlockingSession()) toolWindow?.onClose();
   };
   const shownPhase = startingRequest && !session.active && phase !== "stop-unconfirmed" ? "starting" : phase;
+  const unavailableWindow = Boolean(toolWindow && !port && shownPhase === "unavailable" && !closeBlocked &&
+    !toolWindow.waitingForTurn && !toolWindow.onStopTurn);
   const controls = (
     <section
-      className="mb-2 rounded-[var(--corner-md)] border border-[var(--glass-outline)] px-2.5 py-2"
+      className={`mb-2 rounded-[var(--corner-md)] border border-[var(--glass-outline)] ${unavailableWindow ? "px-2 py-1" : "px-2.5 py-2"}`}
       aria-label="Hands-free dictation"
       data-testid="hands-free"
     >
-      <div className={toolWindow ? "flex min-w-0 flex-col items-stretch gap-2" : "flex flex-wrap items-center gap-2"}>
-        <span className="text-(length:--text-caption-size) font-medium text-muted-foreground">Hands-free</span>
+      <div className={unavailableWindow ? "flex min-w-0 flex-wrap items-start gap-2" : toolWindow ? "flex min-w-0 flex-col items-stretch gap-2" : "flex flex-wrap items-center gap-2"}>
+        <span className={unavailableWindow ? "sr-only" : "text-(length:--text-caption-size) font-medium text-muted-foreground"}>Hands-free</span>
         <span
           id={statusId}
-          className={`min-w-0 ${toolWindow ? "w-full wrap-anywhere" : "flex-1"} text-(length:--text-caption-size) ${failed ? "text-[var(--destructive-text)]" : "text-muted-foreground"}`}
+          className={`${unavailableWindow ? "min-w-[min(100%,12rem)] flex-[1_1_12rem] wrap-anywhere" : toolWindow ? "min-w-0 w-full wrap-anywhere" : "min-w-0 flex-1"} text-(length:--text-caption-size) ${failed ? "text-[var(--destructive-text)]" : "text-muted-foreground"}`}
           role={failed ? "alert" : "status"}
           aria-live="polite"
           data-testid="hands-free-status"
@@ -250,7 +252,7 @@ export function HandsFreeBar({
       <DialogContent
         title="Hands-free Discuss"
         className="[&_[aria-label=Close]]:min-h-11 [&_[aria-label=Close]]:min-w-11"
-        description={closeBlocked ? "Stop listening and wait for the session to settle before closing." : "Correct the captured words and explicitly confirm a Discuss turn. Nothing is sent just by opening this window."}
+        description={closeBlocked ? "Stop listening and wait for the session to settle before closing." : unavailableWindow ? "Nothing is sent just by opening this window." : "Correct the captured words and explicitly confirm a Discuss turn. Nothing is sent just by opening this window."}
         closeDisabled={closeBlocked}
         onEscapeKeyDown={(event) => { if (hasBlockingSession()) event.preventDefault(); }}
         onPointerDownOutside={(event) => { if (hasBlockingSession()) event.preventDefault(); }}

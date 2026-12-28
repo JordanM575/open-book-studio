@@ -8,10 +8,12 @@ import type { AgentThreadRead, Result, ThreadSummary } from "@ai-book-studio/cor
 
 let testing!: typeof import("@testing-library/react/pure");
 let ChatPanel!: typeof import("@ai-book-studio/app/components/ChatPanel").ChatPanel;
+let noticeUi!: typeof import("@ai-book-studio/ui/notice");
 
 beforeAll(async () => {
   testing = await mountDom();
   ({ ChatPanel } = await import("@ai-book-studio/app/components/ChatPanel"));
+  noticeUi = await import("@ai-book-studio/ui/notice");
 });
 afterAll(async () => {
   await unmountDom();
@@ -49,6 +51,22 @@ function emptyThread() {
   });
 }
 
+function ComposerNoticeHarness({ panel, onNotice }: {
+  panel: React.ReactElement<React.ComponentProps<typeof ChatPanel>>;
+  onNotice: (error: unknown) => void;
+}) {
+  const [message, setMessage] = React.useState<string | null>(null);
+  return <noticeUi.NoticePresentationProvider message={message} onDismiss={() => setMessage(null)}>
+    {React.cloneElement(panel, {
+      onNotice: (error: unknown) => {
+        onNotice(error);
+        setMessage(error instanceof Error ? error.message : String(error));
+      },
+      notice: <noticeUi.NoticeOutsideDialog placement="inline" />
+    })}
+  </noticeUi.NoticePresentationProvider>;
+}
+
 function renderComposer(
   turnModel: { connectionId: string; modelId: string } | null = null,
   startImpl: ((_request: unknown) => Promise<unknown>) | null = null,
@@ -60,6 +78,7 @@ function renderComposer(
     readThread?: (bookId: string, threadId: string) => Promise<Result<AgentThreadRead>>;
     platform?: "darwin" | "web";
     onCommit?: React.ProfilerOnRenderCallback;
+    presentNotices?: boolean;
     onChooseTurnModel?: (origin: import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin) => void;
   }
 ): ComposerMocks & {
@@ -109,7 +128,7 @@ function renderComposer(
   const listThreads = mock(fixture?.listThreads ?? (async () => ({ ok: true as const, data: listed })));
   const readThread = mock(fixture?.readThread ?? (() => Promise.resolve({ ok: true as const, data: { thread: seed ?? emptyThread(), planRuntime: null } })));
   const rename = mock(() => Promise.resolve({ ok: true, data: null }));
-  const onNotice = mock(() => {});
+  const onNotice = mock((_error: unknown) => {});
   (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
     platform: fixture?.platform ?? "darwin",
     agent: {
@@ -147,14 +166,16 @@ function renderComposer(
     onTurnModelUsed,
     onNotice
   });
+  const wrap = (element: typeof panel) => fixture?.presentNotices
+    ? <ComposerNoticeHarness panel={element} onNotice={onNotice} /> : element;
   const rendered = testing.render(fixture?.onCommit
-    ? <React.Profiler id="conversations" onRender={fixture.onCommit}>{panel}</React.Profiler>
-    : panel);
+    ? <React.Profiler id="conversations" onRender={fixture.onCommit}>{wrap(panel)}</React.Profiler>
+    : wrap(panel));
   const visit = (bookId: string, chapterId: string) => {
     const next = React.cloneElement(panel, { bookId, chapterId });
     rendered.rerender(fixture?.onCommit
-      ? <React.Profiler id="conversations" onRender={fixture.onCommit}>{next}</React.Profiler>
-      : next);
+      ? <React.Profiler id="conversations" onRender={fixture.onCommit}>{wrap(next)}</React.Profiler>
+      : wrap(next));
   };
   const fire = (event: AgentEvent): void => {
     emit?.(event);
@@ -184,6 +205,115 @@ async function closeTurnOptions(view: ReturnType<typeof testing.within>): Promis
 }
 
 describe("chat composer", () => {
+  test("the exact browser refusal stays in the agent pane and never migrates into Turn options", async () => {
+    const message = "The writing agent is not available in the browser build yet. Use the desktop app.";
+    const mocks = renderComposer(null, null, null, null, undefined, {
+      platform: "web", presentNotices: true,
+      listThreads: async () => ({ ok: false, error: { code: "invalid", message } })
+    });
+    const view = testing.within(document.body);
+    const pane = view.getByTestId("chat-panel");
+    const status = await view.findByTestId("agent-browser-unavailable");
+    expect(status.textContent?.trim()).toBe(message);
+    expect(status.getAttribute("role")).toBe("status");
+    expect(pane.contains(status)).toBe(true);
+    expect(view.queryByTestId("app-notice")).toBeNull();
+    expect(mocks.onNotice).not.toHaveBeenCalled();
+    expect(mocks.readThread).not.toHaveBeenCalled();
+    const options = await openTurnOptions(view);
+    expect(options.queryByTestId("agent-browser-unavailable")).toBeNull();
+    expect(options.queryByTestId("app-notice")).toBeNull();
+    expect(pane.contains(status)).toBe(true);
+    expect(view.getAllByTestId("agent-browser-unavailable")).toHaveLength(1);
+    await closeTurnOptions(view);
+    expect(view.getByTestId("agent-browser-unavailable")).toBe(status);
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  test("a known browser refusal while reading a listed thread stays local too", async () => {
+    const message = "The writing agent is not available in the browser build yet. Use the desktop app.";
+    const thread = emptyThread();
+    const mocks = renderComposer(null, null, null, thread, undefined, {
+      platform: "web", presentNotices: true,
+      listThreads: async () => ({ ok: true, data: [{ id: thread.id, title: thread.title, createdAt: AT,
+        updatedAt: AT, messageCount: 0, preview: "" }] }),
+      readThread: async () => ({ ok: false, error: { code: "invalid", message } })
+    });
+    const view = testing.within(document.body);
+    expect((await view.findByTestId("agent-browser-unavailable")).textContent?.trim()).toBe(message);
+    expect(mocks.readThread.mock.calls).toEqual([[BOOK, thread.id]]);
+    expect(mocks.onNotice).not.toHaveBeenCalled();
+    expect(view.queryByTestId("app-notice")).toBeNull();
+  });
+
+  test("a late browser refusal from a retired book cannot publish into the newly selected pane", async () => {
+    const message = "The writing agent is not available in the browser build yet. Use the desktop app.";
+    let finishList!: (result: Result<ThreadSummary[]>) => void;
+    const held = new Promise<Result<ThreadSummary[]>>((resolve) => { finishList = resolve; });
+    const mocks = renderComposer(null, null, null, null, undefined, {
+      platform: "web", presentNotices: true,
+      listThreads: (bookId) => bookId === BOOK ? held : Promise.resolve({ ok: true, data: [] })
+    });
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(mocks.listThreads.mock.calls).toEqual([[BOOK]]));
+    await testing.act(async () => { mocks.visit("book_cmp000002", "ch_cmp000002"); });
+    await testing.waitFor(() => expect(mocks.listThreads.mock.calls).toEqual([[BOOK], ["book_cmp000002"]]));
+    await testing.act(async () => { finishList({ ok: false, error: { code: "invalid", message } }); });
+    expect(view.queryByTestId("agent-browser-unavailable")).toBeNull();
+    expect(view.queryByTestId("app-notice")).toBeNull();
+    expect(mocks.onNotice).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  test("same-book chapter changes keep a truthful capability result outside Turn options", async () => {
+    const message = "The writing agent is not available in the browser build yet. Use the desktop app.";
+    const thread = emptyThread();
+    let finishRead!: (result: Result<AgentThreadRead>) => void;
+    const held = new Promise<Result<AgentThreadRead>>((resolve) => { finishRead = resolve; });
+    const mocks = renderComposer(null, null, null, thread, undefined, {
+      platform: "web", presentNotices: true,
+      listThreads: async () => ({ ok: true, data: [{ id: thread.id, title: thread.title, createdAt: AT,
+        updatedAt: AT, messageCount: 0, preview: "" }] }),
+      readThread: () => held
+    });
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(mocks.readThread).toHaveBeenCalledTimes(1));
+    await testing.act(async () => { mocks.visit(BOOK, "ch_cmp000002"); });
+    const options = await openTurnOptions(view);
+    await testing.act(async () => { finishRead({ ok: false, error: { code: "invalid", message } }); });
+    expect((await view.findByTestId("agent-browser-unavailable")).textContent?.trim()).toBe(message);
+    expect(options.queryByTestId("agent-browser-unavailable")).toBeNull();
+    expect(options.queryByTestId("app-notice")).toBeNull();
+    expect(mocks.readThread).toHaveBeenCalledTimes(1);
+    expect(mocks.onNotice).not.toHaveBeenCalled();
+    await closeTurnOptions(view);
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  test("other browser failures and the same sentence on desktop still use the ordinary notice owner", async () => {
+    const message = "The writing agent is not available in the browser build yet. Use the desktop app.";
+    for (const fixture of [
+      { platform: "web" as const, code: "io" as const, message },
+      { platform: "web" as const, code: "invalid" as const, message: "Synthetic different error" },
+      { platform: "darwin" as const, code: "invalid" as const, message }
+    ]) {
+      const mocks = renderComposer(null, null, null, null, undefined, {
+        platform: fixture.platform, presentNotices: true,
+        listThreads: async () => ({ ok: false, error: { code: fixture.code, message: fixture.message } })
+      });
+      const view = testing.within(document.body);
+      expect((await view.findByTestId("app-notice")).textContent).toContain(fixture.message);
+      expect(mocks.onNotice).toHaveBeenCalledTimes(1);
+      expect(view.queryByTestId("agent-browser-unavailable")).toBeNull();
+      const options = await openTurnOptions(view);
+      expect((await options.findByTestId("app-notice")).textContent).toContain(fixture.message);
+      expect(view.getAllByTestId("app-notice")).toHaveLength(1);
+      await closeTurnOptions(view);
+      expect(mocks.start).not.toHaveBeenCalled();
+      testing.cleanup();
+    }
+  });
+
   test("turn-model focus ownership cannot survive a chapter A to B to A visit or a reopened options window", async () => {
     type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
     const origins: Origin[] = [];
@@ -963,7 +1093,23 @@ describe("chat composer", () => {
     const { start } = renderComposer();
     const view = testing.within(document.body);
     expect(view.queryAllByTestId("agent-suggestion")).toHaveLength(0);
-    const options = await openTurnOptions(view);
+    let options = await openTurnOptions(view);
+    const disclosure = options.getByTestId("agent-starter-ideas");
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(options.queryAllByTestId("agent-suggestion")).toHaveLength(0);
+    // Optional ideas follow the actual next-turn controls instead of crowding them out.
+    expect(options.getByTestId("agent-turn-model").compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(options.getByTestId("agent-guidance").compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(options.getByTestId("agent-background").compareDocumentPosition(disclosure) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await testing.act(async () => { testing.fireEvent.click(disclosure); });
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    expect(options.getAllByTestId("agent-suggestion")).toHaveLength(3);
+    await closeTurnOptions(view);
+    options = await openTurnOptions(view);
+    const reopened = options.getByTestId("agent-starter-ideas");
+    expect(reopened.getAttribute("aria-expanded")).toBe("false");
+    expect(options.queryAllByTestId("agent-suggestion")).toHaveLength(0);
+    await testing.act(async () => { testing.fireEvent.click(reopened); });
     expect(options.getAllByTestId("agent-suggestion").map((chip: HTMLElement) => chip.textContent)).toEqual([
       "Draft the next scene",
       "Tighten this paragraph",
