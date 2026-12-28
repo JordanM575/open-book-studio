@@ -81,7 +81,7 @@ function ContinuationCheckinSession({ bookId, readCheckin = readContinuationChec
     <p className="text-muted-foreground">Saved continuation only · Counts copied from the checked campaign record.</p>
     <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void load(); }}>
       <label className="block">Campaign identity
-        <input data-testid="continuation-checkin-campaign-input" className="field mt-1 w-full" value={campaignId} disabled={busy}
+        <input data-testid="continuation-checkin-campaign-input" className="mt-1 min-h-11 w-full rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) text-foreground shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]" value={campaignId} disabled={busy}
           onChange={(event) => {
             setCampaignId(event.target.value);
             if (state.kind === "loaded" || state.kind === "refused") setState({ kind: "idle" });
