@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } from "lucide-react";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
@@ -27,6 +27,47 @@ interface Props {
   onNotice: (error: unknown) => void;
 }
 
+const unavailableVoiceMessage = "Your selected computer voice is no longer available locally. Your choice is kept. Choose an available local voice or Device default before using a computer voice.";
+
+const ambientActionIds: ReadonlySet<string> = new Set([
+  "read_aloud", "keep_going", "stop", "next_chapter", "undo", "where_am_i"
+]);
+
+// The transport is typed, but an absent/malformed result is not an idle receipt. Do not
+// adopt its text or actions. A different chapter may be the host's fallback, not this view.
+function checkedAmbientStatus(value: unknown, bookId: string, chapterId: string | null): AmbientStatus | null {
+  const record = (candidate: unknown): candidate is Record<string, unknown> =>
+    !!candidate && typeof candidate === "object" && !Array.isArray(candidate);
+  const text = (candidate: unknown): candidate is string => typeof candidate === "string";
+  const nonempty = (candidate: unknown): candidate is string => text(candidate) && candidate.trim().length > 0;
+  const count = (candidate: unknown): candidate is number =>
+    typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0;
+  try {
+    if (!record(value) || !record(value.book) || value.book.id !== bookId || !nonempty(value.book.id) ||
+        !text(value.book.title) || !text(value.book.stage)) return null;
+    const chapter = value.chapter;
+    if (chapter !== null && (!record(chapter) || !nonempty(chapter.id) || !text(chapter.title) ||
+        !count(chapter.order) || !count(chapter.wordCount))) return null;
+    if (chapterId !== null && (!record(chapter) || chapter.id !== chapterId)) return null;
+    if (!record(value.progress) || !count(value.progress.chapters) || !count(value.progress.words) ||
+        !count(value.progress.lastOrder) || typeof value.working !== "boolean" || !nonempty(value.say)) return null;
+    if (value.lastChange !== null && (!record(value.lastChange) || !text(value.lastChange.what) ||
+        !text(value.lastChange.at))) return null;
+    if (value.lastSaid !== null && !text(value.lastSaid)) return null;
+    if (!Array.isArray(value.actions) || value.actions.length === 0 || value.actions.length > ambientActionIds.size) return null;
+    const seen = new Set<string>();
+    for (const action of value.actions) {
+      if (!record(action) || !text(action.id) || !ambientActionIds.has(action.id) || seen.has(action.id) ||
+          !nonempty(action.label) || !nonempty(action.spoken) || typeof action.available !== "boolean" ||
+          (action.why !== undefined && !text(action.why))) return null;
+      seen.add(action.id);
+    }
+    return value as unknown as AmbientStatus;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The minimal mode.
  *
@@ -53,12 +94,30 @@ export function AmbientPanel({
 }: Props) {
   const [status, setStatus] = useState<AmbientStatus | null>(null);
   const [expanded, setExpanded] = useState(false);
+  // Compaction is a presentation of this never-used local owner, not a host admission receipt.
+  // Once an operation has been attempted, keep the ordinary strip and its retained evidence.
+  const [hasActed, setHasActed] = useState(false);
+  const [startUnconfirmed, setStartUnconfirmed] = useState(false);
+  const [unconfirmedPrompt, setUnconfirmedPrompt] = useState<string | null>(null);
+  const [idleReceipt, setIdleReceipt] = useState<{ bookId: string; chapterId: string | null } | null>(null);
+  const statusRead = useRef(0);
+  const lastStatus = useRef<{ bookId: string; chapterId: string | null; value: AmbientStatus } | null>(null);
+  const committedScope = useRef({ bookId, chapterId });
+  // Bind each read to the exact committed chapter before the new view can act.
+  useLayoutEffect(() => {
+    committedScope.current = { bookId, chapterId };
+    lastStatus.current = null;
+    statusRead.current++;
+    return () => { statusRead.current++; };
+  }, [bookId, chapterId]);
+  const startUnconfirmedRef = useRef(false);
   const [reply, setReply] = useState<string | null>(null);
   const [note, setNote] = useState("");
   // Keep the settled facts visible even if a later speech/status operation fails.
   const [outcomeNote, setOutcomeNote] = useState("");
   const [input, setInput] = useState("");
   const [running, setRunning] = useState(false);
+  const [turnAcknowledged, setTurnAcknowledged] = useState(false);
   const [stopping, setStopping] = useState(false);
   const busyRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -72,6 +131,9 @@ export function AmbientPanel({
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
   const speech = useSpeech(voiceStatusRevision);
+  const voiceAvailabilityId = useId();
+  const unavailableDeviceVoice = speech.deviceVoiceURI !== null &&
+    !speech.deviceVoices.some((voice) => voice.uri === speech.deviceVoiceURI) ? speech.deviceVoiceURI : null;
   const showReadingControl = speech.speaking || speech.paused;
   const whereButton = useRef<HTMLButtonElement>(null);
   const actionsToggle = useRef<HTMLButtonElement>(null);
@@ -109,6 +171,7 @@ export function AmbientPanel({
   const dictation = useDictation({
     onText: (text) => {
       setHeard(text);
+      if (startUnconfirmedRef.current) return;
       setInput("");
       void ask(text, { spoken: true });
     },
@@ -117,19 +180,37 @@ export function AmbientPanel({
     }
   });
 
-  const refresh = useCallback(async (): Promise<AmbientStatus | null> => {
+  const refresh = useCallback(async () => {
+    const scope = committedScope.current;
+    if (scope.bookId !== bookId || scope.chapterId !== chapterId) {
+      return { kind: "superseded" as const, read: statusRead.current };
+    }
+    const read = ++statusRead.current;
+    setIdleReceipt(null);
     try {
       const next = await must(window.studio.agent.ambient(bookId, chapterId));
-      setStatus(next);
-      return next;
+      if (read !== statusRead.current || committedScope.current !== scope) return { kind: "superseded" as const, read };
+      const checked = checkedAmbientStatus(next, bookId, chapterId);
+      setStatus(checked);
+      lastStatus.current = checked ? { bookId, chapterId, value: checked } : null;
+      // These two history fields come from the book's saved checkpoint/thread, not this
+      // mounted owner's captured words, Stop receipt or pending work. Keep the history in
+      // checked status for explicit details; local never-used/retained/active guards still
+      // decide whether the idle launcher can replace the static strip.
+      if (checked?.working === false) {
+        setIdleReceipt({ bookId, chapterId });
+      }
+      return { kind: "current" as const, read, value: checked };
     } catch (error) {
+      if (read !== statusRead.current || committedScope.current !== scope) return { kind: "superseded" as const, read };
       onNotice(error);
-      return null;
+      return { kind: "refused" as const, read };
     }
   }, [bookId, chapterId, onNotice]);
 
   useEffect(() => {
     void refresh();
+    return () => { statusRead.current++; };
   }, [refresh]);
 
   // A saved change to the open chapter moves its word count, so the line follows it a moment later.
@@ -147,7 +228,11 @@ export function AmbientPanel({
     const unsubscribe = window.studio.agent.onEvent((event: AgentEvent) => {
       // A turn from the chat can change the book too, so the line catches up when any turn ends.
       if (event.turnId !== turnRef.current) {
-        if (event.type === "done") void refresh();
+        // An older idle read cannot conceal an operation announced by another agent owner.
+        statusRead.current++;
+        lastStatus.current = null;
+        setIdleReceipt(null);
+        if (event.type === "done" || event.type === "stopped" || event.type === "error") void refresh();
         return;
       }
       if (event.type === "stopping") {
@@ -167,6 +252,7 @@ export function AmbientPanel({
         stopConfirmedRef.current = false;
         setStopping(false);
         setRunning(false);
+        setTurnAcknowledged(false);
         setStatus((current) => (current ? { ...current, working: false } : current));
         const summary = terminalNote(event);
         setOutcomeNote(summary);
@@ -195,9 +281,12 @@ export function AmbientPanel({
 
   const ask = useCallback(
     async (prompt: string, options: { spoken?: boolean } = {}) => {
-      if (busyRef.current) return;
+      if (busyRef.current || startUnconfirmedRef.current) return;
+      setHasActed(true);
+      setExpanded(true);
       busyRef.current = true;
       setRunning(true);
+      setTurnAcknowledged(false);
       stoppingRef.current = false;
       stopConfirmedRef.current = false;
       setStopping(false);
@@ -210,13 +299,24 @@ export function AmbientPanel({
         if (!started.ok) {
           throw Object.assign(new Error(started.error.message), { code: started.error.code });
         }
-        turnRef.current = started.data.turnId;
+        const turnId = started.data?.turnId;
+        // A successful envelope is not an acknowledgement without a usable turn identity.
+        // Stored agent messages admit IDs of 1–80 characters. Keep the exact ID, never a coerced one.
+        if (typeof turnId !== "string" || turnId.trim().length === 0 || turnId.trim() !== turnId || turnId.length > 80) {
+          throw new Error("The writing agent returned no usable turn identity.");
+        }
+        turnRef.current = turnId;
+        setTurnAcknowledged(true);
         // Only a turn that actually started can be spoken back, so the flag is set once it has.
         spokenRef.current = options.spoken === true;
         setStatus((current) => (current ? { ...current, working: true } : current));
       } catch (error) {
         busyRef.current = false;
         setRunning(false);
+        // A generic start failure does not establish that no host admission occurred.
+        startUnconfirmedRef.current = true;
+        setStartUnconfirmed(true);
+        if (options.spoken !== true) setUnconfirmedPrompt(prompt);
         setNote(error instanceof Error ? error.message : String(error));
         onNotice(error);
       }
@@ -225,6 +325,7 @@ export function AmbientPanel({
   );
 
   const readAloud = useCallback(() => {
+    setHasActed(true);
     const text = chapterContent.trim();
     if (!text) {
       setNote("There is nothing to read in this chapter yet.");
@@ -236,14 +337,21 @@ export function AmbientPanel({
 
   // Asked out loud, the answer is read fresh, so it is never a line from before the last change.
   const whereAmI = useCallback(async () => {
+    setHasActed(true);
     setNote("");
-    const fresh = (await refresh()) ?? status;
+    const observed = await refresh();
+    if (observed.kind === "superseded" || observed.read !== statusRead.current) return;
+    const previous = lastStatus.current;
+    const currentRefusalFallback = previous?.bookId === bookId && previous.chapterId === chapterId
+      ? previous.value : null;
+    const fresh = observed.kind === "current" ? observed.value : currentRefusalFallback;
     if (!fresh) return;
     void speech.speak(fresh.say);
-  }, [refresh, status, speech]);
+  }, [bookId, chapterId, refresh, speech]);
 
   const undo = useCallback(async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || startUnconfirmedRef.current) return;
+    setHasActed(true);
     try {
       // The strip names no turn: it undoes the book's newest change on purpose, whoever made it.
       const result = await must(window.studio.agent.undoLast(bookId));
@@ -287,12 +395,17 @@ export function AmbientPanel({
 
   const send = useCallback(() => {
     const text = input.trim();
-    if (!text || busyRef.current) return;
+    if (!text || busyRef.current || startUnconfirmedRef.current) return;
     setInput("");
     void ask(text);
   }, [ask, input]);
 
-  const actions = status?.actions ?? [];
+  const reportedActions = status?.actions ?? [];
+  // The local acknowledged turn owns Stop, even if a later status read is unavailable.
+  // This is not permission to stop any turn named by an unrelated status response.
+  const actions: AmbientStatus["actions"] = running && !reportedActions.some((action) => action.id === "stop")
+    ? [...reportedActions, { id: "stop", label: "Stop", spoken: "stop", available: true }]
+    : reportedActions;
   const dictating = dictation.state === "recording";
   const transcribing = dictation.state === "transcribing" || dictation.state === "cancelling";
   // The voice receipt is its own line, never folded into the agent note: a stop is not a failure,
@@ -306,14 +419,24 @@ export function AmbientPanel({
   const synthesising = speech.phase === "synthesizing" || speech.phase === "cancelling";
   const speaking = synthesising || speech.phase === "playing" || speech.phase === "paused";
 
+  const holdActions = running || stopping || startUnconfirmed || dictation.state !== "idle" || input.trim().length > 0;
+  const showActions = expanded || holdActions;
+  const compact = !showActions && !hasActed && idleReceipt?.bookId === bookId &&
+    idleReceipt.chapterId === chapterId && status?.working === false && !reply && !heard &&
+    !note && !outcomeNote && !voiceReceipt && unavailableDeviceVoice === null && !speech.error && speech.phase === "idle" &&
+    !speech.speaking && !speech.paused && dictation.state === "idle";
+
   return (
     <section
-      className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
+      className={compact
+        ? "ambient-panel mx-3 mb-2 flex justify-end"
+        : "ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"}
+      data-ambient-presentation={compact ? "launcher" : "strip"}
       aria-label="The writing agent, in brief"
       data-testid="ambient-panel"
     >
       <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
+        <div className={compact ? "sr-only" : "min-w-0 flex-1"}>
           <p
             className="text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground"
             data-testid="ambient-line"
@@ -347,6 +470,28 @@ export function AmbientPanel({
           {outcomeNote || note ? (
             <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-note">
               {[outcomeNote, note].filter(Boolean).join(" · ")}
+            </p>
+          ) : null}
+          {running && !turnAcknowledged ? (
+            <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-start-pending">
+              Starting… Waiting for the turn identity before Stop is available.
+            </p>
+          ) : null}
+          {startUnconfirmed ? (
+            <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-start-unconfirmed">
+              A previous start could not be confirmed. Its turn identity and outcome are not known here.
+              New writing requests and Undo are unavailable in this panel while that outcome is unknown.
+            </p>
+          ) : null}
+          {unconfirmedPrompt ? (
+            <p className="mt-1 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground" data-testid="ambient-unconfirmed-prompt">
+              Unconfirmed request: {unconfirmedPrompt}
+            </p>
+          ) : null}
+          {!showActions && unavailableDeviceVoice !== null ? (
+            <p id={voiceAvailabilityId} role="status" data-testid="ambient-reading-voice-status"
+              className="mt-1 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
+              {unavailableVoiceMessage}
             </p>
           ) : null}
           {voiceReceiptText ? (
@@ -388,6 +533,8 @@ export function AmbientPanel({
           ) : null}
           <Button
             ref={whereButton}
+            onFocus={() => setHasActed(true)}
+            className={compact ? "hidden" : undefined}
             variant="ghost"
             size="icon"
             onClick={whereAmI}
@@ -402,18 +549,22 @@ export function AmbientPanel({
             ref={actionsToggle}
             variant="ghost"
             size="icon"
-            onClick={() => setExpanded((open) => !open)}
-            aria-expanded={expanded}
-            aria-label={expanded ? "Hide the agent's actions" : "Show the agent's actions"}
-            title={expanded ? "Hide the agent's actions" : "Show the agent's actions"}
+            className={compact ? "min-h-11 min-w-11 px-3 w-auto gap-1.5" : "min-h-11 min-w-11"}
+            onClick={() => { if (!holdActions) setExpanded((open) => !open); }}
+            aria-disabled={holdActions || undefined}
+            aria-expanded={showActions}
+            aria-label={holdActions ? "Agent actions retained" : showActions ? "Hide the agent's actions" : "Show the agent's actions"}
+            title={holdActions ? "Actions remain visible while work, an unconfirmed start, or a draft is retained" :
+              showActions ? "Hide the agent's actions" : "Show the agent's actions"}
             data-testid="ambient-toggle"
           >
-            {expanded ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+            {compact ? <><Mic size={16} /><span>Show the agent&apos;s actions</span></> :
+              showActions ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
           </Button>
         </div>
       </div>
 
-      {expanded ? (
+      {showActions ? (
         <div className="mt-3 border-t border-border pt-3">
           <div className="flex flex-wrap gap-2">
             {actions.map((action) => (
@@ -421,10 +572,12 @@ export function AmbientPanel({
                 key={action.id}
                 variant={action.id === "read_aloud" ? "primary" : "secondary"}
                 size="sm"
-                disabled={action.id === "stop" ? !running || stopping : !action.available || running}
+                disabled={action.id === "stop" ? !running || !turnAcknowledged || stopping :
+                !action.available || running || (startUnconfirmed && (action.id === "undo" || action.id === "keep_going"))}
                 title={action.id === "stop" && running ? "Stop this turn" : action.available ? action.spoken : action.why}
                 data-testid={`ambient-action-${action.id}`}
                 onClick={() => {
+                  setHasActed(true);
                   if (action.id === "read_aloud") readAloud();
                   else if (action.id === "where_am_i") void whereAmI();
                   else if (action.id === "next_chapter") onNextChapter();
@@ -443,18 +596,21 @@ export function AmbientPanel({
               variant={dictating ? "primary" : "secondary"}
               size="icon"
               onClick={() => {
+                setHasActed(true);
                 if (dictating) {
                   dictation.stop();
                 } else if (transcribing) {
                   dictation.cancel();
                 } else {
+                  if (startUnconfirmedRef.current) return;
                   setHeard(null);
                   void dictation.start();
                 }
               }}
               // Disabled only before the request can be cancelled; mid-transcription the same
               // press asks the host to stop the request without sending anything further.
-              disabled={(dictation.state === "requesting" || dictation.state === "cancelling") || running}
+              disabled={(dictation.state === "requesting" || dictation.state === "cancelling") || running ||
+                (startUnconfirmed && dictation.state === "idle")}
               aria-label={dictating ? "Stop and send what you said" : transcribing ? "Stop transcription" : "Speak to the agent"}
               aria-pressed={dictating}
               title={
@@ -474,7 +630,10 @@ export function AmbientPanel({
               className="min-w-0 flex-1 rounded-[var(--corner-md)] border border-border bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size) outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
               placeholder="Type what you want"
               value={input}
-              onChange={(event) => setInput(event.target.value)}
+              onChange={(event) => {
+                setHasActed(true);
+                setInput(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
@@ -488,7 +647,7 @@ export function AmbientPanel({
               variant="secondary"
               size="sm"
               onClick={send}
-              disabled={running || !input.trim()}
+              disabled={running || startUnconfirmed || !input.trim()}
               data-testid="ambient-send"
             >
               <Mic size={14} />
@@ -523,17 +682,26 @@ export function AmbientPanel({
               />
               <span>{speech.speed}×</span>
             </label>
-            {speech.deviceVoices.length > 0 ? (
+            {speech.deviceVoices.length > 0 || unavailableDeviceVoice !== null ? (
               <label className="flex items-center gap-2 text-(length:--text-caption-size)">
                 <span>Computer voice</span>
                 <NativeSelect
                   value={speech.deviceVoiceURI ?? ""}
-                  onChange={(event) => speech.setDeviceVoiceURI(event.target.value || null)}
+                  onChange={(event) => {
+                    const uri = event.target.value;
+                    if (uri === "" || speech.deviceVoices.some((voice) => voice.uri === uri)) {
+                      speech.setDeviceVoiceURI(uri || null);
+                    }
+                  }}
                   aria-label="Computer voice for reading"
+                  aria-describedby={unavailableDeviceVoice !== null ? voiceAvailabilityId : undefined}
                   data-testid="ambient-reading-voice"
                   className="min-w-0 flex-1"
                 >
                   <NativeSelectOption value="">Device default</NativeSelectOption>
+                  {unavailableDeviceVoice !== null ? (
+                    <NativeSelectOption value={unavailableDeviceVoice} disabled>Selected voice unavailable</NativeSelectOption>
+                  ) : null}
                   {speech.deviceVoices.map((voice) => (
                     <NativeSelectOption key={voice.uri} value={voice.uri}>
                       {voice.name}
@@ -542,6 +710,16 @@ export function AmbientPanel({
                 </NativeSelect>
               </label>
             ) : null}
+            <p
+              id={voiceAvailabilityId}
+              role="status"
+              data-testid="ambient-reading-voice-status"
+              className={unavailableDeviceVoice !== null ? "text-(length:--text-caption-size) text-muted-foreground" : "sr-only"}
+            >
+              {unavailableDeviceVoice !== null
+                ? unavailableVoiceMessage
+                : ""}
+            </p>
             <p className="text-(length:--text-caption-size) text-muted-foreground">
               Speed applies to read-aloud and spoken replies. The computer voice applies when no
               speaking service is selected; a provider voice is chosen in Settings. These choices
