@@ -101,6 +101,16 @@ export function DriftReportDialog({
       <DialogContent
         title="Review changes"
         description="Sync is the folder you chose — iCloud Drive, Google Drive, or a local folder — not a studio account. Nothing here uploads."
+        footer={(
+          <DialogFooter className="mt-0 flex-wrap">
+            <Button variant="ghost" size="sm" className="h-auto min-h-11 min-w-11 whitespace-normal" disabled={busy} onClick={onExportLibrary} data-testid="drift-export">
+              Export the library
+            </Button>
+            <Button variant="primary" size="sm" className="min-h-11 min-w-11" disabled={busy} onClick={onClose} data-testid="drift-done">
+              Done
+            </Button>
+          </DialogFooter>
+        )}
       >
         {report.warning ? (
           <p className="mt-2 text-(length:--text-subheadline-size) text-muted-foreground" data-testid="drift-warning">
@@ -124,7 +134,7 @@ export function DriftReportDialog({
                     <p className="text-(length:--text-caption-size) text-muted-foreground">
                       {KIND_LABEL[entry.kind]}
                     </p>
-                    <p className="mt-0.5 text-(length:--text-body-size) font-medium">
+                    <p className="mt-0.5 min-w-0 wrap-anywhere text-(length:--text-body-size) font-medium">
                       {entryTitle(entry, bookTitles)}
                     </p>
                     <p className="mt-1 text-(length:--text-subheadline-size) text-muted-foreground">
@@ -190,14 +200,6 @@ export function DriftReportDialog({
             </ul>
           </>
         )}
-        <DialogFooter>
-          <Button variant="ghost" size="sm" disabled={busy} onClick={onExportLibrary} data-testid="drift-export">
-            Export the library
-          </Button>
-          <Button variant="primary" size="sm" disabled={busy} onClick={onClose} data-testid="drift-done">
-            Done
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

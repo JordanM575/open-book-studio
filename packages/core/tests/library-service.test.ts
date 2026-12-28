@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { LibraryService } from "../src/library/service";
+import type { BookStudioMetadata } from "../src/portable-metadata";
 import { LibraryError, LibraryPortError } from "../src/library/errors";
 import { bookFilePath, chapterPath, chaptersPath, checkpointsPath } from "../src/library/paths";
 import { libraryPathFromArchivePath, toLibraryPath } from "../src/library/path";
@@ -75,6 +76,42 @@ describe("LibraryService over the in-memory port", () => {
       app: "ai-book-studio",
       books: [{ id: book.id, chapterCount: 1 }]
     });
+  });
+
+  test("creates and reopens optional portable details in the original book write", async () => {
+    const { port, service } = await openLibrary();
+    const studioMetadata: BookStudioMetadata = {
+      version: 1,
+      tags: ["Journal", "Field notes"],
+      narrator: { kind: "provider", provider: "openai", model: "gpt-4o-mini-tts", voice: "nova" }
+    };
+    const book = await service.createBook({ title: "Field notes", studioMetadata });
+    const stored = await port.readFile(bookFilePath(book.id));
+    expect(JSON.parse(text(stored?.bytes)).studioMetadata).toEqual(studioMetadata);
+    const reopened = await LibraryService.open({ storage: port, runtime: port });
+    expect((await reopened.readBook(book.id)).book.studioMetadata).toEqual(studioMetadata);
+    const localMetadata: BookStudioMetadata = {
+      version: 1, narrator: { kind: "device", voiceURI: "local:fixture", localService: true }
+    };
+    const local = await reopened.createBook({ title: "Local narrator", studioMetadata: localMetadata });
+    expect((await reopened.readBook(local.id)).book.studioMetadata).toEqual(localMetadata);
+    const ordinary = await reopened.createBook({ title: "No details" });
+    expect(Object.hasOwn(ordinary, "studioMetadata")).toBe(false);
+    expect(Object.hasOwn(JSON.parse(text((await port.readFile(bookFilePath(ordinary.id)))?.bytes)), "studioMetadata")).toBe(false);
+  });
+
+  test("invalid portable details refuse creation before touching any library files or book folders", async () => {
+    const { port, service } = await openLibrary();
+    const before = await snapshotLibraryFiles(port);
+    const folders = await port.listDirectory(toLibraryPath(["books"]));
+    const invalid = {
+      version: 1,
+      narrator: { kind: "provider", provider: "openai", model: "gpt-4o-mini-tts", voice: "nova", connectionId: "conn_local_fixture" }
+    } as unknown as BookStudioMetadata;
+    await expect(service.createBook({ title: "Refused", studioMetadata: invalid })).rejects.toThrow("The book details are not valid.");
+    expect(await snapshotLibraryFiles(port)).toEqual(before);
+    expect(await port.listDirectory(toLibraryPath(["books"]))).toEqual(folders);
+    expect(await service.listBooks()).toEqual([]);
   });
 
   test("book list summaries carry stats summed from chapters and match the catalog", async () => {

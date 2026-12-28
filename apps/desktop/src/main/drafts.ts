@@ -13,6 +13,14 @@ export interface FlushTarget {
   send(channel: string, request: DraftFlushRequest): void;
 }
 
+/** Finite observations for the synthetic desktop smoke; not an exit-safety receipt. */
+export interface FlushObservation {
+  requestDisposition: "answered" | "timed-out" | "no-window";
+  heldBeforeRequest: number;
+  heldAfterRequest: number;
+  heldAfterFlush: number;
+}
+
 /** A draft a flush could not save, and the reason the library gave. The buffer still holds it. */
 export interface FlushFailure {
   draft: DraftInput;
@@ -136,10 +144,16 @@ export class DraftBuffer {
   async flushBeforeExit(
     library: Library,
     target: FlushTarget | null,
-    timeoutMs = FLUSH_REQUEST_TIMEOUT_MS
+    timeoutMs = FLUSH_REQUEST_TIMEOUT_MS,
+    observe?: (observation: FlushObservation) => void
   ): Promise<FlushFailure[]> {
-    await this.requestNewest(target, timeoutMs);
-    return this.flush(library);
+    const heldBeforeRequest = this.size;
+    const requestDisposition = await this.requestNewest(target, timeoutMs);
+    if (!observe) return this.flush(library);
+    const heldAfterRequest = this.size;
+    const failures = await this.flush(library);
+    observe({ requestDisposition, heldBeforeRequest, heldAfterRequest, heldAfterFlush: this.size });
+    return failures;
   }
 
   /**

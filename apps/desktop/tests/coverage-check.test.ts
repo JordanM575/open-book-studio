@@ -37,7 +37,7 @@ interface CoverageCheck {
   judge(
     run: { status: number | null; stdout?: string; stderr?: string; error?: Error; signal?: string | null },
     root: string,
-    options?: { raise?: boolean; floor?: Numbers }
+    options?: { raise?: boolean; floor?: Numbers; diagnostics?: boolean }
   ): { code: number; messages: Array<["log" | "error", string]> };
 }
 
@@ -283,6 +283,16 @@ describe("coverage failure diagnostics", () => {
     });
   });
 
+  test("recognizes the Bun snapshot and expect-count footer without accepting extra records", () => {
+    const stderr = failedOutput([failed(name)]).replace(" 2 expect() calls", " 1 snapshots, 66022 expect() calls");
+    expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
+    });
+    expect(check.judge({ status: 1, stderr: stderr.replace(" 1 fail", " 2 fail") }, root)).toEqual(generic);
+    expect(check.judge({ status: 1, stderr: stderr.replace("66022 expect() calls", "66022 expect() calls synthetic") }, root)).toEqual(generic);
+  });
+
   test("does not let an inherited Git object directory redirect the test lookup", () => {
     const run = { status: 1, stderr: failedOutput([failed(name)]) };
     const scriptUrl = pathToFileURL(resolve(import.meta.dir, SCRIPT)).href;
@@ -338,6 +348,79 @@ describe("coverage failure diagnostics", () => {
     ]) {
       expect(check.judge({ status: 1, stderr }, root)).toEqual(generic);
     }
+  });
+
+  test("CLI diagnostic mode reports only fixed reasons when the failed identity cannot be verified", () => {
+    const complete = failedOutput([failed(name)]);
+    const cases = [
+      { stderr: complete.slice(0, complete.lastIndexOf("Ran ")), reason: "footer-unavailable" },
+      { stderr: complete.replace("% Lines", "% Stmts"), reason: "table-unavailable" },
+      { stderr: failedOutput([`(fail) rectangle > ${name} [unfinished`]), reason: "result-unreadable" },
+      { stderr: failedOutput([failed("synthetic lookalike"), failed(name)], 1), reason: "result-count-mismatch",
+        counts: "[coverage] result counts: footerFail=1 stderrFail=2 footerErrors=none" },
+      { stderr: failedOutput([failed(secretName)]), reason: "safe-candidates-unavailable" },
+      { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable" },
+      { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable" },
+      { stdout: complete, stderr: "", reason: "stderr-unavailable" },
+      { stderr: complete, error: new Error(secretName), reason: "child-capture-error" },
+      { stderr: complete, signal: "SIGTERM", reason: "child-signal" },
+      { stderr: complete, status: 2, reason: "child-exit" }
+    ];
+    for (const { reason, counts, ...run } of cases) {
+      const metadata = `[coverage] child: status=${run.status ?? 1} signal=${run.signal ?? "none"} error=${run.error ? "other" : "none"} stdoutBytes=${Buffer.byteLength(run.stdout ?? "", "utf8")} stderrBytes=${Buffer.byteLength(run.stderr ?? "", "utf8")}`;
+      const messages: ReturnType<CoverageCheck["judge"]>["messages"] = [
+        ...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`], ["error", metadata]
+      ];
+      if (counts) messages.push(["error", counts]);
+      expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({ code: 1, messages });
+    }
+    expect(check.judge({ status: 1, stderr: complete }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
+    });
+  });
+
+  test("a count mismatch reports only bounded counts and never a candidate identity", () => {
+    const cases = [
+      { stderr: failedOutput([], 1), counts: "footerFail=1 stderrFail=0 footerErrors=none" },
+      { stderr: failedOutput([failed(secretName)], 2).replace(" 2 expect() calls", " 1 error\n 2 expect() calls"),
+        counts: "footerFail=2 stderrFail=1 footerErrors=1" },
+      { stderr: failedOutput([failed(name)], 1_000_001).replace(" 2 expect() calls", " 1000001 errors\n 2 expect() calls"),
+        counts: "footerFail=other stderrFail=1 footerErrors=other" },
+      { stderr: failedOutput([failed(name), failed(secretName)], 1).replace(" 2 expect() calls", " 1 error\n 2 errors\n 2 expect() calls"),
+        counts: "footerFail=1 stderrFail=2 footerErrors=other" }
+    ];
+    for (const { stderr, counts } of cases) {
+      expect(check.judge({ status: 1, stderr }, root)).toEqual(generic);
+      expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [
+          ...generic.messages,
+          ["error", "[coverage] failure diagnostic: result-count-mismatch"],
+          ["error", `[coverage] child: status=1 signal=none error=none stdoutBytes=0 stderrBytes=${Buffer.byteLength(stderr, "utf8")}`],
+          ["error", `[coverage] result counts: ${counts}`]
+        ]
+      });
+    }
+  });
+
+  test("reports bounded child exit metadata without exposing messages, arbitrary codes or output", () => {
+    const stdout = "Synthetic output α";
+    const stderr = failedOutput([failed(secretName)]);
+    const error = Object.assign(new Error(secretName), { code: "ENOBUFS" });
+    const reason: ["error", string] = ["error", "[coverage] failure diagnostic: child-capture-error"];
+    const metadata = (signal: string, code: string) =>
+      `[coverage] child: status=null signal=${signal} error=${code} stdoutBytes=${Buffer.byteLength(stdout, "utf8")} stderrBytes=${Buffer.byteLength(stderr, "utf8")}`;
+    expect(check.judge({ status: null, stdout, stderr, error, signal: "SIGTERM" }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, reason, ["error", metadata("SIGTERM", "ENOBUFS")]]
+    });
+    expect(check.judge({
+      status: null, stdout, stderr, error: Object.assign(new Error(secretName), { code: secretName }), signal: secretName
+    }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, reason, ["error", metadata("other", "other")]]
+    });
   });
 
   test("preserves launch failure and signal handling", () => {
