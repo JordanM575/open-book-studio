@@ -37,7 +37,7 @@ interface CoverageCheck {
   judge(
     run: { status: number | null; stdout?: string; stderr?: string; error?: Error; signal?: string | null },
     root: string,
-    options?: { raise?: boolean; floor?: Numbers }
+    options?: { raise?: boolean; floor?: Numbers; diagnostics?: boolean }
   ): { code: number; messages: Array<["log" | "error", string]> };
 }
 
@@ -338,6 +338,33 @@ describe("coverage failure diagnostics", () => {
     ]) {
       expect(check.judge({ status: 1, stderr }, root)).toEqual(generic);
     }
+  });
+
+  test("CLI diagnostic mode reports only fixed reasons when the failed identity cannot be verified", () => {
+    const complete = failedOutput([failed(name)]);
+    const cases = [
+      { stderr: complete.slice(0, complete.lastIndexOf("Ran ")), reason: "footer-unavailable" },
+      { stderr: complete.replace("% Lines", "% Stmts"), reason: "table-unavailable" },
+      { stderr: failedOutput([`(fail) rectangle > ${name} [unfinished`]), reason: "result-unreadable" },
+      { stderr: failedOutput([failed("synthetic lookalike"), failed(name)], 1), reason: "result-count-mismatch" },
+      { stderr: failedOutput([failed(secretName)]), reason: "safe-candidates-unavailable" },
+      { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable" },
+      { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable" },
+      { stdout: complete, stderr: "", reason: "stderr-unavailable" },
+      { stderr: complete, error: new Error(secretName), reason: "child-capture-error" },
+      { stderr: complete, signal: "SIGTERM", reason: "child-signal" },
+      { stderr: complete, status: 2, reason: "child-exit" }
+    ];
+    for (const { reason, ...run } of cases) {
+      expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`]]
+      });
+    }
+    expect(check.judge({ status: 1, stderr: complete }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
+    });
   });
 
   test("preserves launch failure and signal handling", () => {

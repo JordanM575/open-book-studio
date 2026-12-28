@@ -154,11 +154,11 @@ const BUN_FOOTER = /\r?\n[ ]*([1-9]\d*) fail\r?\n(?:[ ]*\d+ (?:errors?|expect\(\
 
 function failedTests(stderr, root) {
   const footer = BUN_FOOTER.exec(stderr);
-  if (!footer) return [];
+  if (!footer) return { identities: [], reason: "footer-unavailable" };
   try {
     parseCoverageTable(stderr);
   } catch {
-    return [];
+    return { identities: [], reason: "table-unavailable" };
   }
 
   const candidates = [];
@@ -169,7 +169,7 @@ function failedTests(stderr, root) {
     if (header) file = header[1];
     if (!line.startsWith("(fail)")) continue;
     const failure = /^\(fail\) (.+) \[\d+(?:\.\d+)?(?:ms|s)\]$/.exec(line);
-    if (!failure) return [];
+    if (!failure) return { identities: [], reason: "result-unreadable" };
     count += 1;
     if (candidates.length === MAX_FAILURES || file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) continue;
     const label = failure[1];
@@ -177,10 +177,11 @@ function failedTests(stderr, root) {
     candidates.push({ file, name: label.split(" > ").at(-1) });
   }
   // An assertion or console write can look exactly like a result on stderr.
-  if (count !== Number(footer[1])) return [];
+  if (count !== Number(footer[1])) return { identities: [], reason: "result-count-mismatch" };
+  if (candidates.length === 0) return { identities: [], reason: "safe-candidates-unavailable" };
 
   const sources = new Map();
-  return candidates.flatMap(({ file, name }) => {
+  const identities = candidates.flatMap(({ file, name }) => {
     // Use a committed test declaration as the output source. A plausible stderr line or a
     // test-created file alone cannot authorize printing its text.
     if (!sources.has(file)) {
@@ -212,6 +213,7 @@ function failedTests(stderr, root) {
     }
     return [];
   });
+  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null };
 }
 
 /**
@@ -220,16 +222,23 @@ function failedTests(stderr, root) {
  * Bun prints the coverage table on stderr, and a failing suite still prints it, so both streams
  * are read and the exit code is judged separately.
  */
-export function judge(run, root, { raise = false, floor = FLOOR } = {}) {
+export function judge(run, root, { raise = false, floor = FLOOR, diagnostics = false } = {}) {
   const output = `${run.stdout ?? ""}${run.stderr ?? ""}`;
   if (run.status !== 0) {
     const message = output.includes("All files")
       ? "[coverage] the test suite failed, which matters more than the number"
       : "[coverage] the test run did not complete";
     const messages = [["error", message]];
+    let reason = run.error ? "child-capture-error" : run.signal ? "child-signal" :
+      run.status !== 1 ? "child-exit" : "stderr-unavailable";
     if (run.status === 1 && !run.error && !run.signal && run.stderr) {
-      for (const identity of failedTests(run.stderr, root)) messages.push(["error", identity]);
+      const failure = failedTests(run.stderr, root);
+      for (const identity of failure.identities) messages.push(["error", identity]);
+      reason = failure.reason;
     }
+    // A fixed reason is useful when a trustworthy committed identity cannot be recovered.
+    // Never print raw child output, error messages, unverified test names or paths.
+    if (diagnostics && reason) messages.push(["error", `[coverage] failure diagnostic: ${reason}`]);
     return { code: 1, messages };
   }
 
@@ -330,7 +339,7 @@ function main() {
     if (scratchDir) rmSync(scratchDir, { recursive: true, force: true });
   }
 
-  const verdict = judge(run, root, { raise: process.argv.includes("--raise") });
+  const verdict = judge(run, root, { raise: process.argv.includes("--raise"), diagnostics: true });
   for (const [stream, text] of verdict.messages) console[stream](text);
   process.exitCode = verdict.code;
 }
