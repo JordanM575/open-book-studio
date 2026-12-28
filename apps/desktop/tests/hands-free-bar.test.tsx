@@ -188,7 +188,26 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+async function openHandsFreeWindow(view: ReturnType<typeof testing.within>): Promise<HTMLElement> {
+  await testing.act(async () => {}); // Let the initial conversation read establish the actual scope.
+  const launcher = view.getByTestId("agent-turn-options");
+  launcher.focus();
+  await testing.act(async () => { testing.fireEvent.click(launcher); });
+  const options = await view.findByRole("dialog", { name: "Turn options" });
+  await testing.act(async () => { testing.fireEvent.click(testing.within(options).getByTestId("open-hands-free")); });
+  return view.findByRole("dialog", { name: "Hands-free Discuss" });
+}
+
+async function closeHandsFreeWindow(view: ReturnType<typeof testing.within>): Promise<void> {
+  const dialog = view.getByRole("dialog", { name: "Hands-free Discuss" });
+  const done = testing.within(dialog).getByTestId("hands-free-window-done") as HTMLButtonElement;
+  await testing.waitFor(() => expect(done.disabled).toBe(false));
+  await testing.act(async () => { testing.fireEvent.click(done); });
+  await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Hands-free Discuss" }) === null).toBe(true));
+}
+
 async function beginSession(view: ReturnType<typeof testing.within>): Promise<void> {
+  if (view.queryByTestId("chat-panel") && !view.queryByTestId("hands-free")) await openHandsFreeWindow(view);
   await testing.waitFor(() => expect((view.getByTestId("hands-free-start") as HTMLButtonElement).disabled).toBe(false));
   await testing.act(async () => {
     testing.fireEvent.click(view.getByTestId("hands-free-start"));
@@ -506,11 +525,73 @@ describe("mounted hands-free controls", () => {
 });
 
 describe("Discuss panel binding", () => {
+  test("ChatPanel keeps the unavailable hands-free notice in an explicit window, never inline", async () => {
+    const start = mock(async () => ({ ok: true, data: { turnId: "synthetic", threadId: THREAD } }));
+    (window as unknown as { studio: unknown }).studio = { platform: "darwin", agent: {
+      threads: { list: async () => ({ ok: true, data: [] }) },
+      start, onEvent: () => () => {}, stop: async () => ({ ok: true, data: null })
+    } };
+    testing.render(React.createElement(ChatPanel, { bookId: BOOK, chapterId: CHAPTER,
+      onBeforeSend: async () => {}, onClose: () => {}, onChanged: () => {}, onReconnect: () => {},
+      onChooseModel: () => {}, onChooseTurnModel: () => {}, onTurnModelUsed: () => {}, onNotice: () => {} }));
+    const view = testing.within(document.body);
+    const input = view.getByTestId("chat-input") as HTMLTextAreaElement;
+    testing.fireEvent.change(input, { target: { value: "Keep this typed draft." } });
+    expect(view.queryByTestId("hands-free")).toBeNull();
+    const dialog = await openHandsFreeWindow(view);
+    expect(dialog.contains(view.getByTestId("hands-free"))).toBe(true);
+    expect((view.getByTestId("hands-free-start") as HTMLButtonElement).disabled).toBe(true);
+    expect(start).not.toHaveBeenCalled();
+    await closeHandsFreeWindow(view);
+    await testing.waitFor(() => expect(document.activeElement === view.getByTestId("agent-turn-options")).toBe(true));
+    expect(view.queryByTestId("hands-free")).toBeNull();
+    expect(view.getByTestId("chat-input") === input).toBe(true);
+    expect(input.value).toBe("Keep this typed draft.");
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  test("a pending Start cannot close the real window and explicit Stop revokes its late admission", async () => {
+    const fake = makePort();
+    const start = mock(async () => ({ ok: true, data: { turnId: "synthetic", threadId: THREAD } }));
+    (window as unknown as { studio: unknown }).studio = { platform: "darwin", agent: {
+      threads: { list: async () => ({ ok: true, data: [{ id: THREAD }] }),
+        read: async (_book: string, id: string) => ({ ok: true, data: { thread: { schemaVersion: 1, id, bookId: BOOK, title: "Synthetic",
+          createdAt: AT, updatedAt: AT, messages: [], checkpointTurns: [] }, planRuntime: null } }) },
+      start, onEvent: () => () => {}, stop: async () => ({ ok: true, data: null })
+    } };
+    testing.render(React.createElement(ChatPanel, { bookId: BOOK, chapterId: CHAPTER, handsFreePort: fake.port,
+      onBeforeSend: async () => {}, onClose: () => {}, onChanged: () => {}, onReconnect: () => {},
+      onChooseModel: () => {}, onChooseTurnModel: () => {}, onTurnModelUsed: () => {}, onNotice: () => {} }));
+    const view = testing.within(document.body);
+    const dialog = await openHandsFreeWindow(view);
+    const launch = view.getByTestId("hands-free-start") as HTMLButtonElement;
+    await testing.waitFor(() => expect(launch.disabled).toBe(false));
+    const held = deferred<HandsFreeSnapshot | null>();
+    fake.port.snapshot = () => held.promise;
+    try {
+      await testing.act(async () => { testing.fireEvent.click(launch); });
+      expect((view.getByTestId("hands-free-window-done") as HTMLButtonElement).disabled).toBe(true);
+      testing.fireEvent.keyDown(view.getByTestId("hands-free-stop"), { key: "Escape" });
+      expect(view.getByRole("dialog", { name: "Hands-free Discuss" }) === dialog).toBe(true);
+      await testing.act(async () => { testing.fireEvent.click(view.getByTestId("hands-free-stop")); });
+      await closeHandsFreeWindow(view);
+      await testing.act(async () => { held.resolve(fake.facts()); });
+    } finally {
+      // A failed assertion must not strand the synthetic fact read.
+      await testing.act(async () => { held.resolve(null); });
+    }
+    expect(fake.startCapture).not.toHaveBeenCalled();
+    expect(fake.transcribeSegment).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(view.queryByTestId("hands-free")).toBeNull();
+  });
+
   test("a confirmed turn reuses the checked agent start with the loaded thread", async () => {
     const fake = makePort();
     const start = mock((_request: unknown) =>
       Promise.resolve({ ok: true, data: { turnId: "turn_voice", threadId: THREAD } })
     );
+    const stopTurn = mock((_turnId: string) => Promise.resolve({ ok: true, data: null }));
     let emit: ((event: AgentEvent) => void) | null = null;
     (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
       platform: "darwin",
@@ -545,7 +626,7 @@ describe("Discuss panel binding", () => {
           rename: mock(() => Promise.resolve({ ok: true, data: null })),
         },
         start,
-        stop: mock(() => Promise.resolve({ ok: true, data: null })),
+        stop: stopTurn,
         approve: mock(() => Promise.resolve({ ok: true, data: null })),
         undoLast: mock(() => Promise.resolve({ ok: true, data: null })),
         onEvent: mock((handler: (event: AgentEvent) => void) => {
@@ -586,8 +667,24 @@ describe("Discuss panel binding", () => {
       mode: "discuss",
     });
     // The one send path records the author's message in the conversation too.
-    expect(view.getByText("The gate was open.")).toBeDefined();
+    expect(testing.within(view.getByTestId("chat-panel")).getByText("The gate was open.")).toBeDefined();
     expect(emit).not.toBeNull();
+    const turnStop = await view.findByTestId("hands-free-stop-turn");
+    const captureStop = view.getByTestId("hands-free-stop");
+    expect(turnStop === captureStop).toBe(false);
+    expect(turnStop.textContent).toBe("Stop this turn");
+    const captureStops = fake.stopCapture.mock.calls.length;
+    await testing.act(async () => { testing.fireEvent.click(turnStop); });
+    expect(stopTurn).toHaveBeenCalledTimes(1);
+    expect(stopTurn).toHaveBeenCalledWith("turn_voice");
+    expect(fake.stopCapture.mock.calls.length).toBe(captureStops);
+    await testing.act(async () => emit?.({ type: "stopped", turnId: "turn_voice", changed: 0 }));
+    await testing.waitFor(() => expect(view.queryByTestId("hands-free-stop-turn")).toBeNull());
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("hands-free-stop")); });
+    await testing.waitFor(() => expect(status(view)).toBe("Stopped."));
+    await closeHandsFreeWindow(view);
+    expect(view.queryByTestId("hands-free")).toBeNull();
+    expect(view.getByText("The gate was open.")).toBeDefined();
   });
 });
 
@@ -1106,6 +1203,12 @@ describe("real ChatPanel voice history eligibility", () => {
           await speak(view, fake, nextWords);
           await testing.act(async () => testing.fireEvent.click(view.getByTestId("hands-free-confirm")));
         } else {
+          // Typed messages are a separate visible composer action after the hands-free window closes.
+          await testing.act(async () => {
+            const stop = view.queryByTestId("hands-free-stop");
+            if (stop) testing.fireEvent.click(stop);
+          });
+          await closeHandsFreeWindow(view);
           await testing.act(async () => {
             testing.fireEvent.change(view.getByTestId("chat-input"), { target: { value: nextWords } });
             testing.fireEvent.keyDown(view.getByTestId("chat-input"), { key: "Enter", shiftKey: false });

@@ -225,6 +225,10 @@ async function walk(browser, port, size) {
     await page.getByTestId("library-view").waitFor();
     // Existing capture-only fixture pattern: a fresh browser-storage book and synthetic chapter.
     const fixture = await page.evaluate(async (body) => {
+      const empty = await window.studio.books.listWithIssues();
+      if (!empty.ok || empty.data.books.length !== 0 || empty.data.bookReadIssues.length !== 0) {
+        throw new Error("synthetic editor library was not empty before seeding");
+      }
       const book = await window.studio.books.create({ title: "Synthetic Editor Visual Check" });
       if (!book.ok) throw new Error("synthetic book refused");
       const chapter = await window.studio.chapters.create(book.data.id, { title: "Editor anchors", content: body });
@@ -233,12 +237,28 @@ async function walk(browser, port, size) {
     }, BODY);
     await page.reload();
     await page.getByTestId("library-view").waitFor();
-    assert(await page.getByTestId("book-card").count() === 1, "unexpected book fixture count");
-    await page.getByTestId("book-card").click();
+    // The Library view mounts with a loading skeleton before its asynchronous list returns.
+    // Prove the restored one-book fixture through the same listing API, then await its rendered card.
+    const restored = await page.evaluate(async ({ bookId }) => {
+      const listing = await window.studio.books.listWithIssues();
+      if (!listing.ok) return false;
+      return listing.data.books.length === 1 && listing.data.bookReadIssues.length === 0 &&
+        listing.data.books[0]?.id === bookId && listing.data.books[0]?.title === "Synthetic Editor Visual Check" &&
+        listing.data.books[0]?.chapterCount === 1;
+    }, fixture);
+    assert(restored, "restored synthetic editor book listing differs");
+    const bookCards = page.getByTestId("book-card");
+    const bookCard = bookCards.filter({ has: page.getByRole("heading", { name: "Synthetic Editor Visual Check", exact: true }) });
+    await bookCard.waitFor({ state: "visible" });
+    assert(await bookCards.count() === 1 && await bookCard.count() === 1 &&
+      await page.getByTestId("book-issue-card").count() === 0, "unexpected book fixture count");
+    await bookCard.click();
     await page.getByTestId("workspace-view").waitFor();
+    await page.getByRole("heading", { name: "Synthetic Editor Visual Check", exact: true }).waitFor({ state: "visible" });
     const toggle = page.getByTestId("mobile-chapters");
     if (await toggle.isVisible()) await toggle.click();
     const row = page.locator('[data-testid="chapter-row"]:visible').filter({ has: page.getByText("Editor anchors", { exact: true }) });
+    await row.waitFor({ state: "visible" });
     assert(await row.count() === 1, "synthetic chapter selector ambiguous");
     await row.click();
     const closeChapters = page.getByRole("button", { name: "Close chapters", exact: true });
