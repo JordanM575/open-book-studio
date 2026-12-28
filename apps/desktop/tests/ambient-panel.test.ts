@@ -865,15 +865,16 @@ describe("measured legacy idle avatar portal (synthetic DOM geometry only)", () 
       observe() {}
       disconnect() {}
     });
-    let view: ReturnType<typeof testing.render> | undefined;
+    let unmount: (() => void) | undefined;
     try {
       expect(measureAmbientIdleAvatar(container, null)).toBeNull();
       window.studio.platform = "web";
       expect(measureAmbientIdleAvatar(container, null)).not.toBeNull();
-      view = testing.render(React.createElement(AmbientPanel, {
+      const view = testing.render(React.createElement(AmbientPanel, {
         bookId: BOOK, chapterId: null, chapterTitle: "The Light", chapterContent: "The storm came in low.",
         moreAccess: access, onNextChapter: () => {}, onNotice: mock(() => {})
       }), { container });
+      unmount = () => view.unmount();
       const body = testing.within(doc.body);
       const panel = body.getByTestId("ambient-panel");
       const localToggle = body.getByTestId("ambient-toggle");
@@ -1172,7 +1173,7 @@ describe("measured legacy idle avatar portal (synthetic DOM geometry only)", () 
       expect(voiceSpoken).toEqual([]);
       expect(FakeRecorder.instances).toEqual([]);
     } finally {
-      view?.unmount();
+      unmount?.();
       dialog.remove();
       doc.documentElement.removeAttribute("inert");
       doc.documentElement.removeAttribute("aria-hidden");
@@ -1280,12 +1281,13 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
     override(window, "visualViewport", { width: 640, height: 568, scale: 1, offsetLeft: 0, offsetTop: 0,
       addEventListener: () => {}, removeEventListener: () => {} });
     override(window, "ResizeObserver", class { observe() {} disconnect() {} });
-    let view: ReturnType<typeof testing.render> | undefined;
+    let unmount: (() => void) | undefined;
     try {
-      view = testing.render(React.createElement(AmbientPanel, {
+      const view = testing.render(React.createElement(AmbientPanel, {
         bookId: BOOK, chapterId: null, chapterTitle: "The Light", chapterContent: "The storm came in low.",
         readEditorComposing: () => false, onNextChapter: () => {}, onNotice: mock(() => {})
       }), { container });
+      unmount = () => view.unmount();
       const body = testing.within(doc.body);
       const panel = body.getByTestId("ambient-panel");
       await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
@@ -1433,7 +1435,7 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-send")));
       await testing.waitFor(() => expect(started.map((request) => request.prompt)).toEqual([transcript, nextPrompt, "A new explicit request."]));
     } finally {
-      view?.unmount();
+      unmount?.();
       root.remove();
       for (const reset of restore.reverse()) reset();
     }

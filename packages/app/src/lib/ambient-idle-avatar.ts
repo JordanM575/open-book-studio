@@ -65,7 +65,10 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
   const headerRect = visibleRect(header, view);
   if (!headerRect) return null;
 
-  const protectedRects = Object.fromEntries(roles.map((role) => [role, []])) as Record<VoicePlacementProtectedRole, VoicePlacementRect[]>;
+  const protectedRects: Record<VoicePlacementProtectedRole, VoicePlacementRect[]> = {
+    header: [], composer: [], approval: [], nav: [], caret: [], selection: [], prose: [], notice: [],
+    editorControls: [], focus: [], stop: [], modal: [], transcript: []
+  };
   const add = (role: VoicePlacementProtectedRole, box: VoicePlacementRect | null) => {
     if (!box || !intersects(box, headerRect)) return;
     // Retain the intersection (including a zero-width caret or touching edge) so an unrelated
