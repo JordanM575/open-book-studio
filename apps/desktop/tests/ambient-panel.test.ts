@@ -1230,6 +1230,8 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
     };
     const measuredProbes: number[] = [];
+    let blockCardSpace = false;
+    let inactiveProseScenario = false;
     const cardBox = (card: HTMLElement) => {
       // Happy DOM has no layout engine. Use the real numeric width declaration and model
       // its viewport max-width; never substitute one default size for every hidden probe.
@@ -1245,7 +1247,8 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
     const fixtureRect = (element: HTMLElement): DOMRect => {
       if (element === root || element === workspace) return new DOMRect(0, 0, 640, 568);
       if (element === header) return new DOMRect(0, 0, 640, 64);
-      if (element === safetySurface) return new DOMRect(0, 64, 320, 504);
+      if (element === safetySurface) return inactiveProseScenario ? new DOMRect(320, 65, 320, 503) :
+        new DOMRect(0, 65, blockCardSpace ? 640 : 320, 503);
       if (element === main || element === outer || element === inner || element === editor) return new DOMRect(12, 76, 300, 470);
       if (element === back) return new DOMRect(8, 10, 44, 44);
       if (element === save) return new DOMRect(580, 10, 44, 44);
@@ -1260,10 +1263,11 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
         const role = element.getAttribute("data-voice-layer-target");
         const relative: Record<string, [number, number, number, number]> = {
           status: [8, 8, 126, 44], move: [140, 8, 44, 44], close: [192, 8, 44, 44],
+          "menu-toggle": [8, 60, 220, 44],
           "collapse-blocked": [192, 8, 100, 44], composer: [8, 166, 190, 44], send: [206, 166, 86, 44],
           "listening-stop": [8, 108, 44, 44], "pending-listening-stop": [8, 108, 88, 44],
           "turn-stop": [100, 108, 80, 44], "retry-turn-stop": [100, 108, 80, 44], "pending-turn-stop": [100, 108, 80, 44],
-          "reading-stop": [188, 108, 44, 44]
+          "reading-stop": [188, 108, 44, 44], "reading-toggle": [240, 108, 44, 44]
         };
         const part = role ? relative[role] : undefined;
         if (part) return new DOMRect(box.x + part[0], box.y + part[1], part[2], part[3]);
@@ -1276,7 +1280,8 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       const r = fixtureRect(this); return r.width > 0 && r.height > 0 ? [r] : [];
     });
     override(Object.getPrototypeOf(doc.createRange()), "getClientRects", function() {
-      return [new DOMRect(16, 80, 280, 22)] as unknown as DOMRectList;
+      return (inactiveProseScenario ? Array.from({ length: 19 }, (_, index) => new DOMRect(16, 80 + index * 25, 280, 22)) :
+        [new DOMRect(16, 80, 280, 22)]) as unknown as DOMRectList;
     });
     override(doc, "getSelection", () => null);
     override(doc, "elementFromPoint", (x: number, y: number) => {
@@ -1324,12 +1329,93 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       expect(measuredProbes.slice(0, 3)).toEqual([420, 360, 300]);
       expect(card.getAttribute("data-voice-layer-probe")).toBe("narrow");
       expect(card.getBoundingClientRect().width).toBe(300);
+      expect(card.getAttribute("data-inactive-prose-overlap")).toBe("false");
       expect(card.getBoundingClientRect().left).toBeGreaterThanOrEqual(safetySurface.getBoundingClientRect().right + 4);
       expect(body.getByTestId("floating-voice-avatar").style.zIndex).toBe("30");
       expect(panel.hasAttribute("hidden")).toBe(true);
       expect(body.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
       expect(started).toEqual([]);
       expect(body.queryByTestId("floating-voice-human-message")).toBeNull();
+      const footer = body.getByTestId("floating-voice-conversation-footer");
+      const scroll = body.getByTestId("floating-voice-conversation-transcript");
+      const disclosure = body.getByTestId("floating-voice-conversation-options");
+      const details = body.getByTestId("floating-voice-conversation-details");
+      expect(footer.contains(disclosure)).toBe(true);
+      expect(disclosure.getAttribute("data-voice-layer-target")).toBe("menu-toggle");
+      expect(disclosure.getBoundingClientRect().width).toBeGreaterThanOrEqual(44);
+      expect(disclosure.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+      expect(footer.contains(body.getByTestId("ambient-input"))).toBe(true);
+      expect(footer.contains(body.getByTestId("ambient-mic"))).toBe(true);
+      expect(body.getByTestId("ambient-input").parentElement?.classList.contains("mt-3")).toBe(false);
+      expect(scroll.contains(details)).toBe(true);
+      expect(details.hasAttribute("hidden")).toBe(true);
+      expect(details.contains(body.getByTestId("ambient-action-read_aloud"))).toBe(true);
+      expect(details.contains(body.getByTestId("ambient-action-where_am_i"))).toBe(true);
+      expect(details.contains(body.getByTestId("ambient-reading-speed"))).toBe(true);
+      expect(footer.contains(body.getByTestId("ambient-action-read_aloud"))).toBe(false);
+      expect(body.queryByTestId("ambient-action-stop")).toBeNull();
+      disclosure.focus();
+      testing.fireEvent.click(disclosure);
+      await testing.waitFor(() => expect(details.hasAttribute("hidden")).toBe(false));
+      expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+      expect(document.activeElement === details).toBe(true);
+      expect(started).toEqual([]);
+      expect(spoken).toEqual([]);
+      expect(FakeRecorder.instances).toEqual([]);
+      disclosure.focus();
+      testing.fireEvent.click(disclosure);
+      await testing.waitFor(() => expect(details.hasAttribute("hidden")).toBe(true));
+      // An actual bounded geometry refusal remains truthful, with coarse finite producer
+      // diagnostics only. All three real width presets are measured under the same owner.
+      const closeForBlocked = body.getByTestId("floating-voice-conversation-close");
+      closeForBlocked.focus();
+      testing.fireEvent.click(closeForBlocked);
+      await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
+      blockCardSpace = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      const blockedAvatar = body.getByTestId("floating-voice-avatar-open");
+      blockedAvatar.focus();
+      testing.fireEvent.click(blockedAvatar);
+      const refused = await body.findByTestId("ambient-floating-conversation-fallback");
+      await testing.waitFor(() => expect(refused.getAttribute("data-voice-layer-refusal-stage")).toBe("protected-space"));
+      expect(refused.getAttribute("data-voice-layer-refusal")).toBe("protected-space");
+      expect(refused.getAttribute("data-voice-layer-probe")).toBe("narrow");
+      expect(refused.getAttribute("data-voice-layer-probe-count")).toBe("3");
+      expect(refused.hasAttribute("data-inactive-prose-overlap")).toBe(false);
+      expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull();
+      const diagnostic = JSON.parse(refused.getAttribute("data-voice-layer-diagnostic") ?? "null");
+      expect(diagnostic).toMatchObject({ card: [304, 224], safe: [632, 560], target: null,
+        obstacles: expect.arrayContaining([expect.objectContaining({ kind: "surface" })]) });
+      expect(body.getByTestId("ambient-panel") === panel).toBe(true);
+      expect(started).toEqual([]);
+      expect(spoken).toEqual([]);
+      testing.fireEvent.click(body.getByTestId("ambient-floating-conversation-collapse"));
+      blockCardSpace = false;
+      inactiveProseScenario = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      const overlapAvatar = body.getByTestId("floating-voice-avatar-open");
+      overlapAvatar.focus();
+      testing.fireEvent.click(overlapAvatar);
+      card = await waitCard();
+      expect(card.getAttribute("data-inactive-prose-overlap")).toBe("true");
+      const overlapBounds = card.getBoundingClientRect();
+      expect(overlapBounds.right <= safetySurface.getBoundingClientRect().left - 4).toBe(true);
+      expect(overlapBounds.left < 296 && overlapBounds.right > 16 && overlapBounds.top < 552 && overlapBounds.bottom > 80).toBe(true);
+      expect(body.getByTestId("floating-voice-conversation-move").isConnected).toBe(true);
+      expect(body.getByTestId("floating-voice-conversation-close").isConnected).toBe(true);
+      expect(started).toEqual([]);
+      testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
+      await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
+      inactiveProseScenario = false;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      const recoveredAvatar = body.getByTestId("floating-voice-avatar-open");
+      recoveredAvatar.focus();
+      testing.fireEvent.click(recoveredAvatar);
+      card = await waitCard();
+      expect(card.getAttribute("data-inactive-prose-overlap")).toBe("false");
       // The first draft can collapse without sending or losing its exact selection.
       let field = body.getByTestId("ambient-input") as HTMLInputElement;
       testing.fireEvent.change(field, { target: { value: "Keep this exact draft" } });
@@ -1367,6 +1453,8 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       expect(body.getByTestId("floating-voice-human-message").textContent).toContain(transcript);
       expect(body.getByTestId("floating-voice-human-message").getAttribute("data-voice-receipt")).toBe("acknowledged-request");
       expect(body.getByTestId("ambient-action-stop").isConnected).toBe(true);
+      expect(body.getByTestId("floating-voice-conversation-footer").contains(body.getByTestId("ambient-action-stop"))).toBe(true);
+      expect(body.getByTestId("floating-voice-conversation-details").contains(body.getByTestId("ambient-action-stop"))).toBe(false);
       expect(body.getByTestId("floating-voice-conversation-card").getAttribute("data-voice-layer-probe")).toBe("narrow");
       expect(body.queryByTestId("floating-voice-conversation-close")).toBeNull();
       await testing.act(async () => { for (const receive of [...listeners]) receive({ type: "text", turnId, delta: "Actual synthetic reply." }); });
@@ -1424,6 +1512,36 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       expect(started).toHaveLength(2);
       expect(body.getByText(/Stopped · 0 chapters changed/).isConnected).toBe(true);
       expect(body.getByTestId("floating-voice-conversation-close").isConnected).toBe(true);
+      // A current parent receipt may still exist while its physical card has lost the
+      // paint qualification in the same commit. Ending real local playback must not
+      // focus that revoked composer, even transiently, before requalification.
+      utteranceAutoEnd = false;
+      testing.fireEvent.click(body.getByTestId("floating-voice-conversation-options"));
+      await testing.waitFor(() => expect(body.getByTestId("floating-voice-conversation-details").hasAttribute("hidden")).toBe(false));
+      await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-action-read_aloud")));
+      const pause = await body.findByTestId("ambient-pause");
+      card = await waitCard();
+      expect(card.getAttribute("data-paint-qualified")).toBe("true");
+      const prematureFocus = mock(() => {});
+      const observeComposerFocus = (event: Event) => {
+        if (event.target instanceof HTMLElement && event.target.getAttribute("data-testid") === "ambient-input") prematureFocus();
+      };
+      doc.addEventListener("focusin", observeComposerFocus);
+      try {
+        pause.focus();
+        expect(document.activeElement).toBe(pause);
+        // Model the actual child paint revocation before its parent's receipt update.
+        card.setAttribute("data-paint-qualified", "false");
+        const finishReading = pendingEnds.at(-1);
+        if (!finishReading) throw new Error("Missing synthetic reading completion");
+        await testing.act(async () => { finishReading(); });
+        await testing.waitFor(() => expect(body.queryByTestId("ambient-pause")).toBeNull());
+        await waitCard();
+        await testing.waitFor(() => expect(body.getByTestId("floating-voice-conversation-close").isConnected).toBe(true));
+        expect(prematureFocus).not.toHaveBeenCalled();
+        expect(document.activeElement === body.getByTestId("ambient-input")).toBe(false);
+      } finally { doc.removeEventListener("focusin", observeComposerFocus); }
+      expect(started).toHaveLength(2);
       field = body.getByTestId("ambient-input") as HTMLInputElement;
       testing.fireEvent.change(field, { target: { value: "Retain this earlier visit draft." } });
       await waitCard();
@@ -2143,6 +2261,35 @@ describe("reading the prose", () => {
     expect(unexpectedFocus).not.toHaveBeenCalled();
   });
 
+  test("finishing an earlier chapter reading does not focus the current chapter controls", async () => {
+    utteranceAutoEnd = false;
+    const { view, openChapter } = render();
+    const { agent } = (window as unknown as { studio: ReturnType<typeof studio> }).studio;
+    await testing.fireEvent.click(await view.findByRole("button", { name: "Show the agent\u0027s actions" }));
+    await testing.fireEvent.click(await view.findByRole("button", { name: "Read it aloud" }));
+    const pause = await view.findByRole("button", { name: "Pause reading" });
+    pause.focus();
+    expect(document.activeElement).toBe(pause);
+    agent.ambient = async () => ({ ok: true, data: {
+      ...status, chapter: { id: "ch_amb00000002", title: "Second harbor", order: 2, wordCount: 5 }, say: "You\u0027re in Chapter Two, Second harbor."
+    } });
+    openChapter("ch_amb00000002", "Second harbor", "A new boat reached shore.");
+    await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toContain("Chapter Two"));
+    const where = view.getByRole("button", { name: "Say where you are" });
+    const toggle = view.getByTestId("ambient-toggle");
+    const unexpectedFocus = mock(() => {});
+    where.addEventListener("focus", unexpectedFocus);
+    toggle.addEventListener("focus", unexpectedFocus);
+    expect(view.getByRole("button", { name: "Pause reading" }) === pause).toBe(true);
+    expect(document.activeElement).toBe(pause);
+    await testing.act(async () => { pendingEnds[0]?.(); });
+    expect(view.queryByTestId("ambient-pause")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(unexpectedFocus).not.toHaveBeenCalled();
+    expect(spoken).toEqual(["The Light. The storm came in low."]);
+    expect(started).toEqual([]);
+  });
+
   test("does not restore reading focus when the agent region unmounts", async () => {
     utteranceAutoEnd = false;
     const { view } = render();
@@ -2827,7 +2974,14 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   const originalMedia = window.matchMedia.bind(window);
   override(window, "matchMedia", { value: (query: string) => query.includes("min-width: 700px")
     ? { matches: false, media: query } : originalMedia(query) });
-  override(window, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} } });
+  const resizeObservers: Array<{ targets: Set<Element>; notify: () => void }> = [];
+  override(window, "ResizeObserver", { value: class {
+    readonly targets = new Set<Element>();
+    constructor(notify: () => void) { resizeObservers.push({ targets: this.targets, notify }); }
+    observe(node: Element) { this.targets.add(node); }
+    unobserve(node: Element) { this.targets.delete(node); }
+    disconnect() { this.targets.clear(); }
+  } });
   override(window.studio, "platform", { value: "darwin", writable: true });
   let unmount: (() => void) | undefined;
   try {
@@ -2858,6 +3012,55 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     expect(verifyAmbientIdleAvatarPaint(portal, measured) === button).toBe(true);
     expect(portal.parentElement === doc.body).toBe(true);
     expect(started).toEqual([]); expect(spoken).toEqual([]); expect(FakeRecorder.instances).toEqual([]);
+
+    // A newly visible control wholly inside already-protected metadata changes the
+    // complete obstacle signature, but not the exact checked 44px slot. The actual
+    // mounted owner must remain painted without even a transient in-flow launcher.
+    const prior = measureAmbientIdleAvatar(container, portal);
+    if (!prior) throw new Error("Expected current checked geometry before benign change");
+    foreignRect = new DOMRect(40, 88, 8, 8);
+    foreignUnderlay = true;
+    const transitions: MutationRecord[] = [];
+    const monitor = new window.MutationObserver(records => { transitions.push(...records); });
+    monitor.observe(panel, { attributes: true, attributeOldValue: true,
+      attributeFilter: ["hidden", "data-ambient-presentation"] });
+    try {
+      meta.append(foreign);
+      const refreshed = measureAmbientIdleAvatar(container, portal);
+      if (!refreshed) throw new Error("Benign protected fragment must not occupy the checked slot");
+      expect(refreshed.signature === prior.signature).toBe(false);
+      expect(JSON.stringify(refreshed.placement)).toBe(JSON.stringify(prior.placement));
+      expect(verifyAmbientIdleAvatarPaint(portal, refreshed) === button).toBe(true);
+      await testing.act(async () => {
+        window.dispatchEvent(new Event("resize"));
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+      });
+      expect(all.getByTestId("floating-voice-avatar-open") === button).toBe(true);
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar");
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      transitions.push(...monitor.takeRecords());
+      expect(transitions).toHaveLength(0);
+      expect(all.getByTestId("floating-voice-avatar-open") === button).toBe(true);
+      expect(all.getByTestId("ambient-panel") === panel).toBe(true);
+    } finally { monitor.disconnect(); }
+
+    // A new descendant that was harmless at the prior size must actually be observed.
+    // Model only its intrinsic resize, without a DOM mutation, parent resize or window event.
+    const childObserver = resizeObservers.find(({ targets }) => targets.has(meta) && targets.has(foreign));
+    if (!childObserver) throw new Error("Retained same-slot geometry did not observe the new metadata control");
+    foreignRect = fixtureRect(button);
+    await testing.act(async () => {
+      childObserver.notify();
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+    });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    expect(all.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(panel.hasAttribute("hidden")).toBe(false);
+    foreignUnderlay = false;
+    foreign.remove();
+    foreignRect = null;
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
 
     // The armed replacement control occupies the real remaining gap. No collapsed avatar
     // may appear over it, title input, or prose; without a checked More owner keep local access.

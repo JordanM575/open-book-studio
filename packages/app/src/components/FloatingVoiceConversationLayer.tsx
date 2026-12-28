@@ -1,10 +1,10 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Move, X } from "lucide-react";
 import { Button } from "@ai-book-studio/ui/button";
 import {
   measureAmbientConversationLayer, verifyAmbientConversationLayerPaint,
-  type AmbientConversationGeometryStage, type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
+  type AmbientConversationGeometryDiagnostic, type AmbientConversationGeometryStage, type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
 } from "../lib/ambient-conversation-placement";
 import type { VoicePlacementCorner } from "../lib/floating-voice-placement";
 import { checkedAmbientExposedTarget } from "../lib/ambient-idle-more";
@@ -56,6 +56,7 @@ export function FloatingVoiceConversationBubbles({ messages }: { messages: reado
 type Placed = Extract<AmbientConversationLayerPlacement, { kind: "placed" }>;
 export type FloatingVoiceLayerRefusal = Extract<AmbientConversationLayerPlacement, { kind: "no-fit" }>["reason"] |
   "avatar-unavailable" | "owner-protected" | "paint-unqualified" | "targets-unavailable";
+export type FloatingVoiceLayerProbeReceipt = Readonly<{ name: "standard" | "compact" | "narrow"; count: 1 | 2 | 3 }>;
 
 interface LayerProps {
   mode: "legacy-reading-actions" | "trusted-discuss";
@@ -82,7 +83,8 @@ interface LayerProps {
   /** Exact current owner required target roles. Each role must be found on the actual card. */
   required: readonly AmbientConversationTargetRole[];
   /** Same-owner concrete fallback, mounted only when no safe expanded card fits. */
-  checkedFallback: (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage) => ReactElement;
+  checkedFallback: (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage,
+    diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt) => ReactElement;
   /** Actual painted evidence only; owner must retain its fallback until this is positive. */
   onPresentation: (receipt: Placed | null) => void;
 }
@@ -92,9 +94,9 @@ const targets = "min-h-11 min-w-11 shrink-0";
 // Each probe is the real card with real content and controls. Narrower/shorter layouts
 // are attempted only for an explicitly opened, safely collapsible owner after no fit.
 const PROBES = [
-  { name: "standard", width: 420, height: 520 },
-  { name: "compact", width: 360, height: 440 },
-  { name: "narrow", width: 300, height: 380 }
+  { name: "standard", count: 1, width: 420, height: 520 },
+  { name: "compact", count: 2, width: 360, height: 440 },
+  { name: "narrow", count: 3, width: 300, height: 380 }
 ] as const;
 const SAFETY_ACTIONS = new Set<AmbientConversationTargetRole>([
   "listening-stop", "turn-stop", "reading-stop", "retry-listening-stop", "retry-turn-stop"
@@ -115,9 +117,14 @@ export function FloatingVoiceConversationLayer({
   const probe = PROBES[probeIndex] ?? PROBES[0];
   const [refusal, setRefusal] = useState<FloatingVoiceLayerRefusal | null>(null);
   const [refusalStage, setRefusalStage] = useState<AmbientConversationGeometryStage | undefined>(undefined);
+  const [refusalDiagnostic, setRefusalDiagnostic] = useState<AmbientConversationGeometryDiagnostic | undefined>(undefined);
   const [verified, setVerified] = useState<Placed | null>(null);
   const [corner, setCorner] = useState<VoicePlacementCorner>("top-right");
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = useId();
+  const transcriptRef = useRef<HTMLDivElement>(null);
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const detailsFocus = useRef<{ intent: object; source: HTMLButtonElement } | null>(null);
   const current = useRef<{ input: AmbientConversationLayerInput; placement: Placed } | null>(null);
   const published = useRef<Placed | null>(null);
   const focusedIntent = useRef<object | null>(null);
@@ -156,6 +163,7 @@ export function FloatingVoiceConversationLayer({
     setPlacement(null);
     setRefusal(null);
     setRefusalStage(undefined);
+    setRefusalDiagnostic(undefined);
     setProbeIndex(probeIndex + 1);
     return true;
   }, [protectedOwner, collapseAllowed, probeIndex, publish]);
@@ -168,6 +176,7 @@ export function FloatingVoiceConversationLayer({
       setVerified(null);
       setRefusal("targets-unavailable");
       setRefusalStage(undefined);
+      setRefusalDiagnostic(undefined);
       setPlacement({ kind: "no-fit", reason: "invalid-geometry", fallback: "checked-dedicated-presentation" });
       return;
     }
@@ -184,6 +193,7 @@ export function FloatingVoiceConversationLayer({
     setVerified(null);
     setRefusal(next.kind === "no-fit" ? next.reason : null);
     setRefusalStage(next.kind === "no-fit" ? next.stage : undefined);
+    setRefusalDiagnostic(next.kind === "no-fit" ? next.diagnostic : undefined);
     current.current = next.kind === "placed" ? { input, placement: next } : null;
     setPlacement(next);
   }, [collect, publish, trySmallerProbe]);
@@ -196,6 +206,7 @@ export function FloatingVoiceConversationLayer({
     setPlacement(null);
     setRefusal(null);
     setRefusalStage(undefined);
+    setRefusalDiagnostic(undefined);
     setProbeIndex(0);
     if (!requested || !anchor || !avatar) return;
     // The actual probe mounts off flow, then its real DOM shape is measured by the effect below.
@@ -221,7 +232,8 @@ export function FloatingVoiceConversationLayer({
     }
     let checked = false;
     let failedStage: AmbientConversationGeometryStage | undefined;
-    try { checked = verifyAmbientConversationLayerPaint(input, placed, (stage) => { failedStage = stage; }); }
+    let failedDiagnostic: AmbientConversationGeometryDiagnostic | undefined;
+    try { checked = verifyAmbientConversationLayerPaint(input, placed, (stage, diagnostic) => { failedStage = stage; failedDiagnostic = diagnostic; }); }
     catch { /* leave checked fallback */ }
     if (!checked) {
       current.current = null;
@@ -229,6 +241,7 @@ export function FloatingVoiceConversationLayer({
       setVerified(null);
       setRefusal("paint-unqualified");
       setRefusalStage(failedStage);
+      setRefusalDiagnostic(failedDiagnostic);
       setPlacement({ kind: "no-fit", reason: "unqualified", fallback: "checked-dedicated-presentation" });
       return;
     }
@@ -274,6 +287,7 @@ export function FloatingVoiceConversationLayer({
         setProbeIndex(0);
         setRefusal(null);
         setRefusalStage(undefined);
+        setRefusalDiagnostic(undefined);
         setPlacement(null);
       }
       else schedule();
@@ -308,13 +322,29 @@ export function FloatingVoiceConversationLayer({
   }, [requested, anchor, avatar, measure, noFit, protectedOwner]);
 
   useLayoutEffect(() => () => { committed.current = null; current.current = null; publish(null); }, [publish]);
+  useLayoutEffect(() => {
+    const request = detailsFocus.current;
+    if (!request) return;
+    if (!detailsOpen || request.intent !== expandedIntent) { detailsFocus.current = null; return; }
+    if (!qualified || current.current?.placement !== placed) return;
+    const transcript = transcriptRef.current;
+    const detail = detailsRef.current;
+    detailsFocus.current = null;
+    if (!transcript?.isConnected || !detail?.isConnected || !transcript.contains(detail) || !request.source.isConnected ||
+        !portalRef.current?.contains(request.source)) return;
+    // Explicit disclosure scrolls only its own bounded transcript, never the manuscript.
+    // Move keyboard focus only if the actual initiating control still owns it.
+    transcript.scrollTop = 0;
+    if (detail.ownerDocument.activeElement === request.source) detail.focus({ preventScroll: true });
+  }, [detailsOpen, expandedIntent, qualified, placed]);
 
   if (!requested) return protectedOwner ? checkedFallback("owner-protected") : null;
   const doc = anchor?.ownerDocument;
   // Never substitute a hidden probe for an already active/uncertain owner. It must have
   // the existing concrete same-owner fallback or a current placed surface while active.
   if (!doc?.body || !avatar) return checkedFallback("avatar-unavailable");
-  if (noFit) return checkedFallback(refusal ?? "paint-unqualified", refusalStage);
+  if (noFit) return checkedFallback(refusal ?? "paint-unqualified", refusalStage, refusalDiagnostic,
+    refusal === "targets-unavailable" ? undefined : { name: probe.name, count: probe.count });
   if (protectedOwner && !placed) return checkedFallback("owner-protected");
   const canCollapse = collapseAllowed && !protectedOwner;
   const close = () => { if (qualified && canCollapse) onCollapse(); };
@@ -336,6 +366,7 @@ export function FloatingVoiceConversationLayer({
     <div className="contents" data-testid="floating-voice-conversation-portal">
       <aside ref={portalRef} tabIndex={-1} aria-label={mode === "legacy-reading-actions" ? "Reading and writing conversation" : "Hands-free Discuss conversation"}
         data-testid="floating-voice-conversation-card" data-voice-mode={mode} data-paint-qualified={qualified ? "true" : "false"}
+        data-inactive-prose-overlap={qualified && placed ? String(placed.overlapsInactiveProse) : undefined}
         data-voice-layer-probe={probe.name}
         className="glass-strong fixed z-[35] flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--corner-xl)] border border-[var(--glass-outline)] shadow-[var(--elevation-2)]"
         style={placed ? { position: "fixed", zIndex: 35, left: placed.rect.x, top: placed.rect.y, width: placed.rect.width, height: placed.rect.height } :
@@ -360,19 +391,23 @@ export function FloatingVoiceConversationLayer({
           ) : <span role="status" data-testid="floating-voice-conversation-collapse-blocked" data-voice-layer-target="collapse-blocked"
             className="max-w-[9rem] wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">Finish or resolve the current work before collapsing.</span>}
         </header>
-        <div className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-[var(--space-3)]"
+        <div ref={transcriptRef} className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-[var(--space-3)]"
           data-testid="floating-voice-conversation-transcript">
+          {details ? <div ref={detailsRef} id={detailsId} tabIndex={-1} hidden={!detailsOpen}
+            data-testid="floating-voice-conversation-details">{details}</div> : null}
           <FloatingVoiceConversationBubbles messages={messages} />
-          {details ? <>
-            <Button type="button" variant="ghost" className="mt-2 min-h-11" aria-expanded={detailsOpen}
-              onClick={() => setDetailsOpen(!detailsOpen)} data-testid="floating-voice-conversation-options">
-              <ChevronDown size={16} aria-hidden="true" /> Reading options
-            </Button>
-            <div hidden={!detailsOpen}>{details}</div>
-          </> : null}
         </div>
-        <footer className="shrink-0 space-y-[var(--space-2)] border-t border-[var(--glass-outline)] p-[var(--space-2)]">
-          <div className="flex flex-wrap items-center gap-[var(--space-2)]">{actions}</div>
+        <footer className="shrink-0 space-y-[var(--space-2)] border-t border-[var(--glass-outline)] p-[var(--space-2)]"
+          data-testid="floating-voice-conversation-footer">
+          <div className="flex flex-wrap items-center gap-[var(--space-2)]">{actions}
+            {details ? <Button type="button" variant="ghost" className="min-h-11 min-w-11 max-w-full whitespace-normal"
+              aria-expanded={detailsOpen} aria-controls={detailsId} data-testid="floating-voice-conversation-options" data-voice-layer-target="menu-toggle"
+              onClick={(event) => {
+                if (!qualified || current.current?.placement !== placed || !checkedAmbientExposedTarget(event.currentTarget)) return;
+                detailsFocus.current = detailsOpen ? null : { intent: expandedIntent, source: event.currentTarget };
+                setDetailsOpen(!detailsOpen);
+              }}><ChevronDown size={16} aria-hidden="true" className={detailsOpen ? "rotate-180" : undefined} /> Reading actions &amp; options</Button> : null}
+          </div>
           {composer}
         </footer>
       </aside>

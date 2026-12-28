@@ -20,9 +20,14 @@ function hasCompetingDialog(anchor: HTMLElement): boolean {
   });
 }
 
+function samePhysicalSlot(a: AmbientAvatarGeometry, b: AmbientAvatarGeometry): boolean {
+  return a.header === b.header && a.region === b.region && a.portalTarget === b.portalTarget &&
+    a.sourceNodes.length === b.sourceNodes.length && a.sourceNodes.every((node, index) => node === b.sourceNodes[index]) &&
+    JSON.stringify(a.placement) === JSON.stringify(b.placement);
+}
+
 function sameGeometry(a: AmbientAvatarGeometry, b: AmbientAvatarGeometry): boolean {
-  return a.signature === b.signature && a.header === b.header && a.region === b.region &&
-    a.sourceNodes.length === b.sourceNodes.length && a.sourceNodes.every((node, index) => node === b.sourceNodes[index]);
+  return a.signature === b.signature && samePhysicalSlot(a, b);
 }
 
 interface Candidate {
@@ -99,17 +104,55 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       if (!hasCompetingDialog(element)) setFallbackRequired(true);
     };
     const observe = new view.ResizeObserver(() => schedule());
+    const observed = new WeakSet<Element>();
+    const observeNode = (node: Element) => {
+      if (observed.has(node)) return;
+      observe.observe(node);
+      observed.add(node);
+    };
+    const observeGeometry = (geometry: AmbientAvatarGeometry) => {
+      observeNode(geometry.header);
+      for (const child of geometry.header.querySelectorAll("*")) observeNode(child);
+      // New descendants must be watched even when a freshly checked slot stays identical:
+      // an intrinsic size change may not mutate the DOM or resize its flex parent.
+      for (const source of geometry.sourceNodes) observeNode(source);
+      if (geometry.region !== geometry.header) {
+        for (const child of geometry.region.querySelectorAll("*")) observeNode(child);
+      }
+    };
     const measure = () => {
       if (!live || anchor.current !== element) return;
       let geometry: AmbientAvatarGeometry | null;
       try { geometry = measureAmbientIdleAvatar(element, host.current); }
       catch { geometry = null; }
       if (!geometry || (blocked.current && sameGeometry(geometry, blocked.current))) { clear(); return; }
+      observeGeometry(geometry);
       if (current.current && sameGeometry(current.current.geometry, geometry)) {
         if (host.current && !verifyAmbientIdleAvatarPaint(host.current, geometry)) {
           blocked.current = geometry;
           clear();
         }
+        return;
+      }
+      // The same physical 44px slot can remain fully checked when another protected
+      // fragment elsewhere in its region changes, for example as the conversation opens.
+      // Do not transiently retire its already painted owner and force a flow fallback
+      // that can itself collapse the compact metadata region. Recheck the entire fresh
+      // measurement and the existing real target before retaining the exact revision.
+      const previous = current.current;
+      const portal = host.current;
+      if (previous && portal && previous.bookId === bookId && previous.chapterId === chapterId &&
+          previous.measurement.owner === owner && samePhysicalSlot(previous.geometry, geometry)) {
+        let button: HTMLButtonElement | null = null;
+        try { button = verifyAmbientIdleAvatarPaint(portal, geometry); } catch { /* no continuity without paint */ }
+        if (!button) {
+          blocked.current = geometry;
+          clear();
+          return;
+        }
+        const retained: Candidate = { ...previous, geometry };
+        current.current = retained;
+        setCandidate(retained);
         return;
       }
       const next: Candidate = {
@@ -119,14 +162,8 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       current.current = next;
       setVerified(null);
       setCandidate(next);
-      observe.observe(geometry.header);
-      for (const child of geometry.header.querySelectorAll("*")) observe.observe(child);
-      // The compact alternative owns exact metadata/title/body and clipping nodes. Observe
-      // those physical boundaries, never every descendant of a potentially 70k-word chapter.
-      for (const source of geometry.sourceNodes) observe.observe(source);
-      if (geometry.region !== geometry.header) {
-        for (const child of geometry.region.querySelectorAll("*")) observe.observe(child);
-      }
+      // The exact current geometry and all bounded controls were observed before selecting
+      // either the retained or newly mounted candidate.
     };
     const schedule = () => {
       if (!live || frame) return;
@@ -138,7 +175,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
     mutation.observe(doc.documentElement, { childList: true, subtree: true, attributes: true, characterData: true,
       attributeFilter: ["class", "style", "hidden", "role", "data-testid", "data-slot", "data-state", "aria-hidden",
         "aria-modal", "aria-disabled", "aria-expanded", "disabled", "tabindex", "inert", "open"] });
-    observe.observe(element.closest('[data-testid="workspace-view"]') ?? element);
+    observeNode(element.closest('[data-testid="workspace-view"]') ?? element);
     view.addEventListener("resize", schedule);
     view.addEventListener("scroll", schedule, true);
     doc.addEventListener("focusin", schedule);

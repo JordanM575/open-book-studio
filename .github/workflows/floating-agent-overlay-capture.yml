@@ -34,10 +34,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = 562cfa32851b698a74202be6cba8cfe0d9757062
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = dcf8bab681684f34afe39616ec4128b45f2e1988
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = ae0da985886e71bad4de12a388da3300069615ae
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 902e29e972c545b6979be65b5af9a6629eeb9d7f
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = bf61d6747c473f141bb5e83ca92854a1d9f12e23
           test ! -e floating-agent-overlay-capture-output
       - uses: oven-sh/setup-bun@v2
         with:
@@ -52,8 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 902e29e972c545b6979be65b5af9a6629eeb9d7f
-          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = dcf8bab681684f34afe39616ec4128b45f2e1988
+          test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = bf61d6747c473f141bb5e83ca92854a1d9f12e23
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           log="$(mktemp "$RUNNER_TEMP/floating-overlay-clip-regression.XXXXXX")"
           trap 'rm -f -- "$log"' EXIT
           if ! node --test scripts/floating-agent-overlay-prose-clip-check.mjs >"$log" 2>&1; then
@@ -92,8 +92,8 @@ jobs:
           const integer = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max;
           const root = process.cwd(), output = join(root,"floating-agent-overlay-capture-output");
           const scripts = [
-            ["scripts/floating-agent-overlay-capture.mjs",54574,"562cfa32851b698a74202be6cba8cfe0d9757062"],
-            ["scripts/floating-agent-overlay-geometry.mjs",42463,"dcf8bab681684f34afe39616ec4128b45f2e1988"],
+            ["scripts/floating-agent-overlay-capture.mjs",61568,"ae0da985886e71bad4de12a388da3300069615ae"],
+            ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
           const cells = [ [320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900] ].flatMap(([width,height]) =>
@@ -104,23 +104,53 @@ jobs:
           const layerRefusals = ["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space",
             "avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
           const layerRoles = ["status","alert","close","move","composer","send","listening-stop","turn-stop","reading-stop",
-            "retry-listening-stop","retry-turn-stop","pending-listening-stop","pending-turn-stop","details","collapse-blocked"];
+            "retry-listening-stop","retry-turn-stop","pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
           const layerStages = ["input","owner-dom","viewport","safe-geometry","card-size","editor-surfaces","target-array",
             "target-record","target-identity","target-shape","collapse-controls","blocking-dialog","protected-bound","text-bound",
             "selection-bound","strict-search-bound","overlap-refused","protected-space","measure-exception","paint-receipt",
             "paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
             "paint-card-hit","paint-exception",...layerRoles.map(role=>"target-bounds-"+role),
             ...layerRoles.map(role=>"paint-target-exposure-"+role)];
-          const validLayerDiagnostic = e => {
-            if (!e || !same(Object.keys(e).sort(),["disposition","fallbackVisible","layerRefusal","layerRefusalStage","localVisible","refusalExact"]) ||
-                typeof e.localVisible!=="boolean" || typeof e.refusalExact!=="boolean") return false;
-            return e.fallbackVisible===true
-              ? e.disposition==="floating-conversation-fallback" && e.refusalExact===true &&
-                layerRefusals.includes(e.layerRefusal) &&
-                (e.layerRefusalStage===null || layerStages.includes(e.layerRefusalStage))
-              : e.fallbackVisible===false && idleDispositions.includes(e.disposition) &&
-                e.layerRefusal===null && e.layerRefusalStage===null;
-          };
+          const LAYER_PROBES = ["standard","compact","narrow"];
+          const NO_PROBE_REFUSALS = ["avatar-unavailable","owner-protected","targets-unavailable"];
+          const OBSTACLE_KINDS = ["avatar","surface","control","prose","selection","focus"];
+          const coarseNumber = (n,min) => Number.isSafeInteger(n) && n >= min && n <= 16384 && n % 8 === 0;
+          const coarsePair = a => Array.isArray(a) && a.length === 2 && a.every(n => coarseNumber(n,8));
+          const coarseRect = a => Array.isArray(a) && a.length === 4 && coarseNumber(a[0],-16384) &&
+            coarseNumber(a[1],-16384) && coarseNumber(a[2],0) && coarseNumber(a[3],0);
+          function validCoarseDiagnostic(d,stage) {
+            const searchStage = ["protected-space","strict-search-bound","overlap-refused"].includes(stage);
+            if (d === null) return !searchStage && !(typeof stage === "string" && stage.startsWith("target-bounds-"));
+            if (!d || !same(Object.keys(d).sort(),["card","obstacles","safe","target"]) ||
+                !coarsePair(d.card) || !coarsePair(d.safe) || (d.target !== null && !coarseRect(d.target)) ||
+                !Array.isArray(d.obstacles) || d.obstacles.length > 6) return false;
+            const kinds = new Set();
+            for (const group of d.obstacles) {
+              if (!group || !same(Object.keys(group).sort(),["count","kind","largest"]) ||
+                  !OBSTACLE_KINDS.includes(group.kind) || kinds.has(group.kind) || !Number.isSafeInteger(group.count) ||
+                  group.count < 1 || group.count > 128 || !coarseRect(group.largest)) return false;
+              kinds.add(group.kind);
+            }
+            if (searchStage) return d.target === null && d.obstacles.some(g => g.kind === "avatar" && g.count === 1);
+            if (typeof stage === "string" && stage.startsWith("target-bounds-")) return d.obstacles.length === 0;
+            return stage === "card-size" && d.target === null && d.obstacles.length === 0;
+          }
+          function validLayerDiagnostic(value) {
+            if (!value || !same(Object.keys(value).sort(),
+                ["disposition","fallbackVisible","layerDiagnostic","layerProbe","layerProbeCount","layerRefusal",
+                  "layerRefusalStage","localVisible","refusalExact"]) ||
+                typeof value.localVisible !== "boolean" || typeof value.refusalExact !== "boolean") return false;
+            if (value.fallbackVisible === false) return idleDispositions.includes(value.disposition) &&
+              value.layerRefusal === null && value.layerRefusalStage === null && value.layerDiagnostic === null &&
+              value.layerProbe === null && value.layerProbeCount === null;
+            if (value.fallbackVisible !== true || value.disposition !== "floating-conversation-fallback" ||
+                value.refusalExact !== true || !layerRefusals.includes(value.layerRefusal) ||
+                (value.layerRefusalStage !== null && !layerStages.includes(value.layerRefusalStage))) return false;
+            if (NO_PROBE_REFUSALS.includes(value.layerRefusal)) return value.layerDiagnostic === null &&
+              value.layerProbe === null && value.layerProbeCount === null && value.layerRefusalStage === null;
+            return LAYER_PROBES.includes(value.layerProbe) && value.layerProbeCount === LAYER_PROBES.indexOf(value.layerProbe)+1 &&
+              validCoarseDiagnostic(value.layerDiagnostic,value.layerRefusalStage);
+          }
           const expected = cells.flatMap(c => views.map(v => c.key+"-"+v+".png")).sort();
           function read(path,limit) {
             need(realpathSync(path) === path);
@@ -226,6 +256,16 @@ jobs:
                   same(c.occurrence.counts,{beforeinput:0,input:0,change:0,compositionstart:0,
                     compositionupdate:0,compositionend:0,keydown:0,pointerdown:0,pointerup:0,
                     mousedown:0,mouseup:0,click:0,touchstart:0}));
+                const hasBubble=!["idle-avatar","closed"].includes(c.view);
+                const menu=c.evidence.menuToggleTarget;
+                need(c.evidence.menuExpanded===false && c.evidence.readingToggleTarget===null &&
+                  (hasBubble ? menu && menu.width>=44 && menu.height>=44 : menu===null));
+                const marker=c.actualOverlapReceipt, strict=c.evidence.strictFitExists;
+                const covered=c.evidence.intentionallyCoveredFragments;
+                need(integer(covered,0,Number.MAX_SAFE_INTEGER) &&
+                  (hasBubble ? (marker==="true" && strict===false) ||
+                    (marker==="false" && strict===null && covered===0) :
+                    marker===null && strict===null && covered===0));
                 qualifiedNames.push(c.name);
               }
               names.push(c.name);
@@ -238,6 +278,7 @@ jobs:
                 p?.originalRefusalsRetained===true && p.exactAmbient===true && p.calls?.refused===0 &&
                 integer(p.calls.start,0,1) && integer(p.calls.stop,0,1) && idleDispositions.includes(s.idleDisposition) &&
                 typeof s.qualified==="boolean" &&
+                (s.menuReceipt===null || same(s.menuReceipt,{opened:true,closed:true,sameCard:true,sameButton:true,noDispatch:true})) &&
                 Array.isArray(s.missing) && Array.isArray(s.failures) && Array.isArray(s.diagnosticReasons));
               seenCells.add(key);
               const local=r.captures.filter(c=>keyOf(c.theme,c.viewport)===key);
@@ -245,7 +286,8 @@ jobs:
               const diag=r.diagnosticCaptures.filter(c=>keyOf(c.theme,c.viewport)===key);
               need(same(s.missing,views.filter(v=>!local.some(c=>c.view===v))));
               if(s.qualified) {
-                need(s.idleDisposition==="floating-avatar" && s.missing.length===0 && s.failures.length===0 && s.diagnosticReasons.length===0 &&
+                need(same(s.menuReceipt,{opened:true,closed:true,sameCard:true,sameButton:true,noDispatch:true}) &&
+                  s.idleDisposition==="floating-avatar" && s.missing.length===0 && s.failures.length===0 && s.diagnosticReasons.length===0 &&
                   local.length===8 && local.every(c=>c.qualified===true) && diag.length===0 && p.phase==="stopped" &&
                   p.calls.start===1 && p.calls.stop===1 &&
                   typeof p.bookId==="string" && /^book_[A-Za-z0-9-]{6,}$/.test(p.bookId) &&

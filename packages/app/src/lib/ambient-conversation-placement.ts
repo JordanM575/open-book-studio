@@ -6,7 +6,7 @@ import { checkedAmbientExposedTarget } from "./ambient-idle-more";
  * creates a new owner or permits hiding the existing safety surface before actual paint. */
 export type AmbientConversationTargetRole = "status" | "alert" | "close" | "move" | "composer" | "send" |
   "listening-stop" | "turn-stop" | "reading-stop" | "retry-listening-stop" | "retry-turn-stop" |
-  "pending-listening-stop" | "pending-turn-stop" | "details" | "collapse-blocked";
+  "pending-listening-stop" | "pending-turn-stop" | "details" | "collapse-blocked" | "menu-toggle" | "reading-toggle";
 
 export interface AmbientConversationLayerInput {
   readonly owner: object;
@@ -27,7 +27,7 @@ export interface AmbientConversationLayerInput {
   readonly targets: readonly { readonly role: AmbientConversationTargetRole; readonly element: HTMLElement }[];
 }
 
-/** Finite product-only diagnostics. No DOM text, coordinates, exception or raw owner data. */
+/** Finite product-only diagnostics. No DOM text, exact coordinates, exception or raw owner data. */
 export type AmbientConversationGeometryStage =
   "input" | "owner-dom" | "viewport" | "safe-geometry" | "card-size" | "editor-surfaces" |
   "target-array" | "target-record" | "target-identity" | "target-shape" |
@@ -37,6 +37,17 @@ export type AmbientConversationGeometryStage =
   "paint-targets" | "paint-signature" | "paint-card-bounds" | "paint-card-exposure" | "paint-card-hit" |
   `paint-target-exposure-${AmbientConversationTargetRole}` | "paint-exception";
 
+export type AmbientConversationDiagnosticKind = "avatar" | "surface" | "control" | "prose" | "selection" | "focus";
+type DiagnosticRect = readonly [number, number, number, number];
+export interface AmbientConversationGeometryDiagnostic {
+  readonly card: readonly [number, number];
+  readonly safe: readonly [number, number];
+  /** Coarse target bounds relative to its measured card, never document coordinates. */
+  readonly target: DiagnosticRect | null;
+  /** Count and largest rectangle per finite obstacle kind, relative to the safe viewport. */
+  readonly obstacles: readonly { readonly kind: AmbientConversationDiagnosticKind; readonly count: number; readonly largest: DiagnosticRect }[];
+}
+
 export type AmbientConversationLayerPlacement =
   | Readonly<{ kind: "placed"; owner: object; layoutRevision: object; expandedIntent: object; anchor: HTMLElement; avatar: HTMLButtonElement;
       card: HTMLElement; collapseAllowed: boolean; readEditorComposing: AmbientConversationLayerInput["readEditorComposing"];
@@ -44,12 +55,12 @@ export type AmbientConversationLayerPlacement =
       avatarRect: Readonly<VoicePlacementRect>; targets: AmbientConversationLayerInput["targets"];
       overlapsInactiveProse: boolean; signature: string }>
   | Readonly<{ kind: "no-fit"; reason: "unqualified" | "invalid-geometry" | "blocking-modal" |
-      "protected-space" | "insufficient-space"; stage?: AmbientConversationGeometryStage; fallback: "checked-dedicated-presentation" }>;
+      "protected-space" | "insufficient-space"; stage?: AmbientConversationGeometryStage; diagnostic?: AmbientConversationGeometryDiagnostic; fallback: "checked-dedicated-presentation" }>;
 
 const ROLES = ["status", "alert", "close", "move", "composer", "send", "listening-stop", "turn-stop", "reading-stop",
-  "retry-listening-stop", "retry-turn-stop", "pending-listening-stop", "pending-turn-stop", "details", "collapse-blocked"] as const;
+  "retry-listening-stop", "retry-turn-stop", "pending-listening-stop", "pending-turn-stop", "details", "collapse-blocked", "menu-toggle", "reading-toggle"] as const;
 const INTERACTIVE = new Set<AmbientConversationTargetRole>(["close", "move", "composer", "send", "listening-stop",
-  "turn-stop", "reading-stop", "retry-listening-stop", "retry-turn-stop"]);
+  "turn-stop", "reading-stop", "retry-listening-stop", "retry-turn-stop", "menu-toggle", "reading-toggle"]);
 const CONTROLS = 'button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[role="tab"],[tabindex]';
 const CLIPPING = new Set(["auto", "scroll", "hidden", "clip", "overlay"]);
 const MAX_PROTECTED = 128;
@@ -60,8 +71,22 @@ const px = (value: string): number | null => /^\d+(?:\.\d+)?px$/.test(value.trim
 const opaque = (value: unknown): value is object => !!value && typeof value === "object";
 const frozen = (rect: VoicePlacementRect): Readonly<VoicePlacementRect> => Object.freeze({ ...rect });
 const noFit = (reason: Extract<AmbientConversationLayerPlacement, { kind: "no-fit" }>["reason"],
-  stage: AmbientConversationGeometryStage): AmbientConversationLayerPlacement =>
-  Object.freeze({ kind: "no-fit", reason, stage, fallback: "checked-dedicated-presentation" });
+  stage: AmbientConversationGeometryStage, diagnostic?: AmbientConversationGeometryDiagnostic): AmbientConversationLayerPlacement =>
+  Object.freeze({ kind: "no-fit", reason, stage, ...(diagnostic ? { diagnostic } : {}), fallback: "checked-dedicated-presentation" });
+
+// Advisory evidence only. Rounded CSS-pixel geometry cannot be used as a placement receipt.
+const coarse = (n: number) => Math.max(-16384, Math.min(16384, Math.round(n / 8) * 8)) || 0;
+const dimension = (n: number) => Math.max(8, coarse(n));
+const coarseRect = (r: VoicePlacementRect, origin: VoicePlacementRect): DiagnosticRect =>
+  Object.freeze([coarse(r.x - origin.x), coarse(r.y - origin.y), r.width === 0 ? 0 : dimension(r.width), r.height === 0 ? 0 : dimension(r.height)]);
+function diagnosticGeometry(card: VoicePlacementRect, safe: VoicePlacementRect, target: VoicePlacementRect | null = null,
+  groups: ReadonlyMap<AmbientConversationDiagnosticKind, { count: number; largest: VoicePlacementRect }> = new Map()): AmbientConversationGeometryDiagnostic {
+  return Object.freeze({ card: Object.freeze([dimension(card.width), dimension(card.height)] as const),
+    safe: Object.freeze([dimension(safe.width), dimension(safe.height)] as const),
+    target: target ? coarseRect(target, card) : null,
+    obstacles: Object.freeze([...groups].map(([kind, group]) => Object.freeze({ kind, count: Math.min(MAX_PROTECTED, group.count),
+      largest: coarseRect(group.largest, safe) }))) });
+}
 
 function box(value: DOMRect | DOMRectReadOnly): VoicePlacementRect | null {
   const rect = { x: value.x, y: value.y, width: value.width, height: value.height };
@@ -194,7 +219,8 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
       width: viewport.width - left - right - 2 * clearance, height: viewport.height - top - bottom - 2 * clearance };
     const safe = intersect(safeViewport, workspaceRect);
     if (!safe || !positive(safe.width) || !positive(safe.height) || measuredCard.width > safe.width ||
-        measuredCard.height > safe.height) return noFit("insufficient-space", "card-size");
+        measuredCard.height > safe.height) return noFit("insufficient-space", "card-size", safe && positive(safe.width) && positive(safe.height)
+        ? diagnosticGeometry(measuredCard, safe) : undefined);
 
     // Exactly one actual editor and both current scroll surfaces. Never treat a missing editor
     // or missing Range geometry as free space. A compact no-fit uses the existing dedicated route.
@@ -234,7 +260,8 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
           : element.tabIndex >= 0 || element.matches('button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[role="tab"]')) return noFit("invalid-geometry", "target-shape");
       const r = sizeBox(element);
       if (!r || !contains(measuredCard, r) ||
-          (INTERACTIVE.has(role) && (r.width < 44 || r.height < 44))) return noFit("invalid-geometry", `target-bounds-${role}`);
+          (INTERACTIVE.has(role) && (r.width < 44 || r.height < 44))) return noFit("invalid-geometry", `target-bounds-${role}`,
+        diagnosticGeometry(measuredCard, safe, r));
       roles.add(role);
       elements.add(element);
       targets.push(Object.freeze({ role, element }));
@@ -250,12 +277,20 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     }
     const protectedRects: VoicePlacementRect[] = [measuredAvatar];
     const proseRects: VoicePlacementRect[] = [];
+    const groups = new Map<AmbientConversationDiagnosticKind, { count: number; largest: VoicePlacementRect }>();
+    const record = (kind: AmbientConversationDiagnosticKind, r: VoicePlacementRect) => {
+      const old = groups.get(kind);
+      groups.set(kind, { count: Math.min(MAX_PROTECTED, (old?.count ?? 0) + 1),
+        largest: old && old.largest.width * old.largest.height >= r.width * r.height ? old.largest : r });
+    };
+    record("avatar", measuredAvatar);
     let proseOverflow = false;
-    const add = (r: VoicePlacementRect | null, clip?: VoicePlacementRect, prose = false) => {
+    const add = (r: VoicePlacementRect | null, kind: AmbientConversationDiagnosticKind, clip?: VoicePlacementRect) => {
       if (!r) return;
       const clipped = clip ? intersect(r, clip) : r;
       const visible = clipped ? intersect(clipped, safeViewport) : null;
-      if (visible && prose) {
+      if (visible) record(kind, visible);
+      if (visible && kind === "prose") {
         if (proseRects.length < MAX_PROTECTED) proseRects.push(visible);
         else proseOverflow = true;
       } else if (visible) protectedRects.push(visible);
@@ -264,10 +299,29 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     const ignored = (node: Element) => card.contains(node) || anchor.contains(node) || avatar.contains(node);
     // Protect whole navigation/other conversation/safety surfaces, not merely their labels.
     for (const element of doc.querySelectorAll('[data-testid="workspace-header"],[data-testid="chapter-rail"],[data-testid="chat-panel"],nav[aria-label="Workspace actions"],[data-testid="agent-approval"],[role="alert"],[role="status"]')) {
-      if (!ignored(element)) add(paintedBox(element, view));
+      if (!ignored(element)) add(paintedBox(element, view), "surface");
+    }
+    // CodeMirror 6.43.15 owns a programmatic-only scrollDOM (tabIndex=-1) immediately
+    // containing its contentDOM. It is not a separate interactive control while inactive.
+    // A foreign wrapper, uncertain selection or live composition keeps the full obstacle.
+    const selection = doc.getSelection(), focus = doc.activeElement;
+    let inactiveOwnedScroll = false;
+    if (input.allowInactiveProseOverlap === true && input.collapseAllowed && inner.tagName === "DIV" &&
+        inner.getAttribute("tabindex") === "-1" && editor.parentElement === inner &&
+        outer.querySelectorAll(".cm-scroller").length === 1 && !inner.hasAttribute("role") &&
+        !inner.hasAttribute("contenteditable") && focus && !inner.contains(focus) && selection && Number.isSafeInteger(selection.rangeCount) &&
+        selection.rangeCount >= 0 && selection.rangeCount <= 8 && input.readEditorComposing?.() === false) {
+      inactiveOwnedScroll = true;
+      for (let index = 0; index < selection.rangeCount; index++) {
+        const range = selection.getRangeAt(index);
+        if (!range.startContainer || !range.endContainer || inner.contains(range.startContainer) ||
+            inner.contains(range.endContainer) || !range.intersectsNode || range.intersectsNode(inner) !== false) {
+          inactiveOwnedScroll = false; break;
+        }
+      }
     }
     for (const element of workspace.querySelectorAll(CONTROLS + ",img,svg[role=img],canvas,video")) {
-      if (!ignored(element) && element !== editor) add(paintedBox(element, view));
+      if (!ignored(element) && element !== editor && !(element === inner && inactiveOwnedScroll)) add(paintedBox(element, view), "control");
     }
     // Actual visible prose fragments, clipped by both the owned editor scroll surfaces.
     // Include all fragments (even whitespace) within the bound; refusal never drops a line.
@@ -278,13 +332,12 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
       if (node.parentElement && node.textContent && paintedBox(node.parentElement, view)) {
         const range = doc.createRange();
         range.selectNodeContents(node);
-        for (const fragment of range.getClientRects()) add(box(fragment), scrollClip, true);
+        for (const fragment of range.getClientRects()) add(box(fragment), "prose", scrollClip);
       }
       node = walker.nextNode();
     }
     // A caret or selected prose reserves clearance even with zero width. A focused editor or
     // other active control is protected in its entirety while the author uses it.
-    const selection = doc.getSelection();
     if (selection) {
       if (selection.rangeCount > 8) return noFit("invalid-geometry", "selection-bound");
       for (let index = 0; index < selection.rangeCount; index++) {
@@ -294,11 +347,10 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
         const start = range.startContainer, end = range.endContainer;
         if (start && end && ((card.contains(start) && card.contains(end)) ||
             (anchor.contains(start) && anchor.contains(end)) || (avatar.contains(start) && avatar.contains(end)))) continue;
-        for (const fragment of range.getClientRects()) add(box(fragment));
+        for (const fragment of range.getClientRects()) add(box(fragment), "selection");
       }
     }
-    const focus = doc.activeElement;
-    if (focus && focus !== doc.body && focus !== doc.documentElement && !ignored(focus)) add(paintedBox(focus, view));
+    if (focus && focus !== doc.body && focus !== doc.documentElement && !ignored(focus)) add(paintedBox(focus, view), "focus");
 
     const unique = [...new Map(protectedRects.map((r) => [JSON.stringify(r), r])).values()];
     const withProse = [...new Map([...unique, ...proseRects].map((r) => [JSON.stringify(r), r])).values()];
@@ -320,7 +372,7 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
       overlapsInactiveProse = !!placed;
     }
     if (!placed) return noFit("protected-space", !strictSearched ? "strict-search-bound" :
-      overlapSearched ? "protected-space" : "overlap-refused");
+      overlapSearched ? "protected-space" : "overlap-refused", diagnosticGeometry(measuredCard, safe, null, groups));
     const signature = JSON.stringify({ safe, avatar: measuredAvatar, card: { width: measuredCard.width, height: measuredCard.height },
       clearance, corner: input.preferredCorner ?? null, protected: overlapsInactiveProse ? unique : withProse,
       overlapsInactiveProse, targets: targetRects });
@@ -337,17 +389,17 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
 /** After the real card is placed, recheck the exact same owner/layout, geometry, actual card
  * and each current required role. A stale/unpainted/unreachable card cannot hide the fallback. */
 export function verifyAmbientConversationLayerPaint(input: AmbientConversationLayerInput,
-  placement: AmbientConversationLayerPlacement, report?: (stage: AmbientConversationGeometryStage) => void): boolean {
-  const reject = (stage: AmbientConversationGeometryStage): false => {
+  placement: AmbientConversationLayerPlacement, report?: (stage: AmbientConversationGeometryStage, diagnostic?: AmbientConversationGeometryDiagnostic) => void): boolean {
+  const reject = (stage: AmbientConversationGeometryStage, diagnostic?: AmbientConversationGeometryDiagnostic): false => {
     // Reporting is advisory only. Its failure cannot authorize hidden/unreachable controls.
-    try { report?.(stage); } catch { /* diagnostic only */ }
+    try { report?.(stage, diagnostic); } catch { /* diagnostic only */ }
     return false;
   };
   try {
     if (placement.kind !== "placed" || !mintedPlacements.has(placement)) return reject("paint-receipt");
     const current = measureAmbientConversationLayer(input);
     const actual = sizeBox(input.card);
-    if (current.kind !== "placed") return reject(current.stage ?? "paint-remeasure");
+    if (current.kind !== "placed") return reject(current.stage ?? "paint-remeasure", current.diagnostic);
     if (!(current.owner === placement.owner && current.layoutRevision === placement.layoutRevision &&
         current.expandedIntent === placement.expandedIntent && current.anchor === placement.anchor &&
         current.avatar === placement.avatar && current.card === placement.card &&
