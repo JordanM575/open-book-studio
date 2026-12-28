@@ -164,6 +164,65 @@ if (!(await waitFor('[data-testid="chat-panel"]'))) {
 const chatInput = await page.locator('[data-testid="chat-input"]').count();
 if (chatInput === 0) problem("agent", "the agent panel has no message box");
 
+// Turn options must be a real, explicit window; no hidden setting control is a shortcut.
+const turnOptions = page.locator('[data-testid="agent-turn-options"]');
+await turnOptions.click();
+const optionsDialog = page.getByRole("dialog", { name: "Turn options" });
+await optionsDialog.getByTestId("agent-guidance").fill("Synthetic audit guidance.");
+await optionsDialog.getByTestId("agent-options-done").click();
+await optionsDialog.waitFor({ state: "hidden", timeout: waitTimeout });
+const optionsFocusReturned = await page.waitForFunction(
+  () => document.activeElement?.getAttribute("data-testid") === "agent-turn-options",
+  null,
+  { timeout: waitTimeout }
+).then(() => true, (error) => {
+  if (error instanceof playwright.errors.TimeoutError) return false;
+  throw error;
+});
+if (!optionsFocusReturned) problem("agent", "closing Turn options did not return focus");
+await turnOptions.click();
+if (await optionsDialog.getByTestId("agent-guidance").inputValue() !== "Synthetic audit guidance.") {
+  problem("agent", "closing Turn options lost guidance");
+}
+await optionsDialog.getByRole("button", { name: "Clear guidance" }).click();
+await optionsDialog.getByTestId("agent-options-done").click();
+await optionsDialog.waitFor({ state: "hidden", timeout: waitTimeout });
+if (await page.locator('[data-testid="agent-guidance"]').count()) {
+  problem("agent", "Turn options left an inline guidance field");
+} else {
+  notes.push("Turn options opens explicitly, retains guidance and leaves no inline setting");
+}
+
+// Check the focused composer and an enabled Send target in this CSS viewport, not a native keyboard.
+const composerInput = page.locator('[data-testid="chat-input"]');
+await composerInput.fill("Synthetic geometry draft.");
+const composerGeometry = await page.evaluate(() => {
+  const panel = document.querySelector('[data-testid="chat-panel"]');
+  const input = document.querySelector('[data-testid="chat-input"]');
+  const send = document.querySelector('[data-testid="chat-send"]');
+  if (!(input instanceof HTMLTextAreaElement) || !(send instanceof HTMLButtonElement) || send.disabled || !panel) return null;
+  input.focus({ preventScroll: true });
+  const bounds = panel.getBoundingClientRect();
+  const visible = (element) => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return rect.width > 0 && rect.height > 0 &&
+      rect.left >= Math.max(0, bounds.left) && rect.top >= Math.max(0, bounds.top) &&
+      rect.right <= Math.min(window.innerWidth, bounds.right) &&
+      rect.bottom <= Math.min(window.innerHeight, bounds.bottom) && !!hit && element.contains(hit);
+  };
+  const rect = input.getBoundingClientRect();
+  return { focused: document.activeElement === input, inputVisible: visible(input),
+    sendVisible: visible(send), width: rect.width, height: rect.height };
+});
+if (!composerGeometry?.focused || !composerGeometry.inputVisible || !composerGeometry.sendVisible) {
+  problem("agent", "the focused composer or Send target is obstructed in this CSS viewport");
+} else {
+  notes.push(`focused composer ${composerGeometry.width.toFixed(2)}×${composerGeometry.height.toFixed(2)}px and Send target visible in the CSS viewport`);
+}
+
+await composerInput.fill("");
+
 // A turn with no model must not dead-end.
 await page.evaluate(() => {
   const input = document.querySelector('[data-testid="chat-input"]');

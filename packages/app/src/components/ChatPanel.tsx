@@ -10,7 +10,7 @@ import { Button } from "@ai-book-studio/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@ai-book-studio/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ai-book-studio/ui/components/tooltip";
 import { Bubble, BubbleContent } from "@ai-book-studio/ui/components/bubble";
-import { InputGroupAddon, InputGroupButton } from "@ai-book-studio/ui/components/input-group";
+import { InputGroupAddon } from "@ai-book-studio/ui/components/input-group";
 import { Marker, MarkerContent } from "@ai-book-studio/ui/components/marker";
 import { Message as MessageRow, MessageContent, MessageFooter } from "@ai-book-studio/ui/components/message";
 import { Checkpoint, CheckpointIcon, CheckpointTrigger } from "@ai-book-studio/ui/ai-elements/checkpoint";
@@ -40,8 +40,7 @@ import {
   PromptInput,
   PromptInputFooter,
   PromptInputSubmit,
-  PromptInputTextarea,
-  PromptInputTools
+  PromptInputTextarea
 } from "@ai-book-studio/ui/ai-elements/prompt-input";
 import { Suggestion, Suggestions } from "@ai-book-studio/ui/ai-elements/suggestion";
 import { Tool, ToolContent, ToolHeader, ToolLine, ToolOutput, Tools } from "@ai-book-studio/ui/ai-elements/tool";
@@ -203,6 +202,18 @@ export function ChatPanel({
   const [waiting, setWaiting] = useState(false);
   const [background, setBackground] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
+  const [turnOptionsOpen, setTurnOptionsOpen] = useState(false);
+  const turnOptionsLauncher = useRef<HTMLButtonElement>(null);
+  const turnOptionsHandoff = useRef<{ scope: string; action: () => void } | null>(null);
+  const turnOptionsScope = JSON.stringify([bookId, chapterId, threadId, openThreadId]);
+  useEffect(() => {
+    // A turn that starts while this window is open must surface its conversation controls.
+    if (running) setTurnOptionsOpen(false);
+  }, [running]);
+  const openFromTurnOptions = (action: () => void) => {
+    turnOptionsHandoff.current = { scope: turnOptionsScope, action };
+    setTurnOptionsOpen(false);
+  };
   /**
    * The conversation's turns that left a checkpoint, newest last, as the thread file lists them.
    * Undo always takes the book's newest checkpoint, so only the last of these offers it.
@@ -220,6 +231,35 @@ export function ChatPanel({
   const [planProposalAnnouncement, setPlanProposalAnnouncement] = useState("");
   /** Bumped when a proposal is stored so the new card can take focus once it appears. */
   const [planFocusRequest, setPlanFocusRequest] = useState(0);
+  const [planFocusTarget, setPlanFocusTarget] = useState<string | null>(null);
+  const [planFirstOpen, setPlanFirstOpen] = useState(false);
+  const planFirstOpenRef = useRef(false);
+  const changePlanFirstOpen = useCallback((open: boolean) => {
+    planFirstOpenRef.current = open;
+    setPlanFirstOpen(open);
+  }, []);
+  const [planFirstVisit, setPlanFirstVisit] = useState(0);
+  const planFirstGeneration = useRef(0);
+  const planFirstLauncher = useRef<HTMLButtonElement>(null);
+  const planFirstPresent = useRef(false);
+  const planFirstHandoff = useRef<{ generation: number; threadId: string | null; planId: string } | null>(null);
+  const resetPlanFirst = useCallback(() => {
+    planFirstGeneration.current += 1;
+    planFirstHandoff.current = null;
+    planFirstPresent.current = false;
+    changePlanFirstOpen(false);
+    setPlanFirstVisit((current) => current + 1);
+  }, [changePlanFirstOpen]);
+  const planFirstChapter = useRef(chapterId);
+  useLayoutEffect(() => {
+    if (planFirstChapter.current === chapterId) return;
+    planFirstChapter.current = chapterId;
+    resetPlanFirst();
+  }, [chapterId, resetPlanFirst]);
+  useEffect(() => {
+    // Other turns must never hide their conversation controls behind a proposal window.
+    if (mode !== "edit" || (running && planAction !== "propose")) changePlanFirstOpen(false);
+  }, [mode, running, planAction, changePlanFirstOpen]);
   /** The one expiry warning a thread read reported; a live `plan-error` stays in planNotice. */
   const [expiryNotice, setExpiryNotice] = useState<string | null>(null);
   /** A plan this process could not mark expired, so Start and Resume stay off. */
@@ -340,7 +380,9 @@ export function ChatPanel({
   const resetPlanProposalAnnouncement = useCallback(() => {
     setPlanProposalAnnouncement("");
     setPlanFocusRequest(0);
-  }, []);
+    setPlanFocusTarget(null);
+    resetPlanFirst();
+  }, [resetPlanFirst]);
 
   /** A new conversation or thread switch holds no live, stopping, cancel or pause view. */
   const clearPlanTurnView = useCallback(() => {
@@ -836,7 +878,14 @@ export function ChatPanel({
           // the plan region keeps the reviewed plan available. The panel owns this sentence
           // because the card does not exist at the moment the proposal lands.
           setPlanProposalAnnouncement("Plan proposed. Review the stored plan before starting it.");
-          setPlanFocusRequest((current) => current + 1);
+          setPlanFocusTarget(event.planId);
+          if (planFirstPresent.current) {
+            // Modal focus must release before the newly stored card can take focus.
+            planFirstHandoff.current = { generation: planFirstGeneration.current, threadId: threadIdRef.current, planId: event.planId };
+            changePlanFirstOpen(false);
+          } else {
+            setPlanFocusRequest((current) => current + 1);
+          }
           setMode("discuss");
           setGuidance("");
           setBackground(false);
@@ -983,7 +1032,7 @@ export function ChatPanel({
       }
     });
     return unsubscribe;
-  }, [onChanged, onConflictCopy, patchAssistant, refreshStoredPlans, setPlanActionState, updatePlans]);
+  }, [changePlanFirstOpen, onChanged, onConflictCopy, patchAssistant, refreshStoredPlans, setPlanActionState, updatePlans]);
 
   /**
    * The one checked turn-start path. A typed message and a confirmed hands-free turn both come
@@ -1092,6 +1141,8 @@ export function ChatPanel({
     setPlanActionState("propose");
     setPlanNotice(null);
     setPlanProposalAnnouncement("");
+    setPlanFocusTarget(null);
+    setPlanFocusRequest(0);
     const outcome = await sendPrompt(planRequestPrompt(request), {
       mode: "edit",
       threadId: threadId ?? undefined,
@@ -1529,7 +1580,7 @@ export function ChatPanel({
         onCancel={cancelPlan}
         onRefreshGuidance={refreshPlanGuidance}
         refreshing={planAction === "refresh"}
-        focusRequest={planFocusRequest}
+        focusRequest={planFocusTarget === currentPlan.id ? planFocusRequest : 0}
       />
     </div>
   ) : null;
@@ -1562,7 +1613,7 @@ export function ChatPanel({
               onClick={startNew}
               disabled={running}
               aria-label="New conversation"
-              className="size-11 min-[700px]:size-7"
+              className="size-11 min-[1000px]:size-7"
               data-testid="agent-new-thread"
             >
               <Plus size={15} />
@@ -1575,7 +1626,7 @@ export function ChatPanel({
               onClick={() => void openHistory()}
               disabled={running}
               aria-label="Conversation history"
-              className="size-11 min-[700px]:size-7"
+              className="size-11 min-[1000px]:size-7"
               data-testid="agent-history"
             >
               <History size={15} />
@@ -1587,7 +1638,7 @@ export function ChatPanel({
               size="icon-sm"
               onClick={onClose}
               aria-label="Close the writing agent"
-              className="size-11 min-[700px]:size-7"
+              className="size-11 min-[1000px]:size-7"
             >
               <X size={16} />
             </Button>
@@ -1595,7 +1646,7 @@ export function ChatPanel({
         </div>
       </header>
 
-      <Conversation className="min-h-0 flex-1">
+      <Conversation className="chat-sheet-conversation min-h-0 flex-1">
         <ConversationContent>
           {messages.length === 0 ? (
             <ConversationEmptyState
@@ -1914,8 +1965,8 @@ export function ChatPanel({
         <ConversationScrollButton />
       </Conversation>
 
-      <div className="flex min-h-0 flex-col border-t border-[var(--glass-outline)] max-h-[calc(100%-16rem)]">
-        <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 pb-0 [@media(max-height:760px)]:pt-2">
+      <div className="chat-sheet-composer flex min-h-0 flex-col border-t border-[var(--glass-outline)] max-h-[calc(100%-16rem)]">
+        <div className="chat-sheet-composer-options min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 pb-0 [@media(max-height:760px)]:pt-2">
         <div className="mb-2 space-y-2 text-xs text-muted-foreground [@media(max-height:760px)]:space-y-1">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <label className="flex items-center gap-2">
@@ -1931,49 +1982,92 @@ export function ChatPanel({
                 <option value="edit">Edit</option>
               </select>
             </label>
-            {onPreviewModels ? (
-              <Hint label="Preview which connected models meet a writing task">
-                <InputGroupButton
-                  variant="ghost"
-                  size="xs"
-                  onClick={onPreviewModels}
-                  data-testid="open-task-preview"
-                  className="min-w-0 max-w-full px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
-                >
-                  <span className="truncate">Preview models</span>
-                </InputGroupButton>
-              </Hint>
-            ) : null}
+            <Button
+              ref={turnOptionsLauncher}
+              variant={guidanceTooLong ? "outline" : "secondary"}
+              size="sm"
+              className="h-auto max-w-full whitespace-normal py-1.5 text-left"
+              onClick={() => setTurnOptionsOpen(true)}
+              aria-haspopup="dialog"
+              aria-expanded={turnOptionsOpen}
+              aria-describedby={guidanceTooLong ? "agent-turn-options-error" : undefined}
+              data-testid="agent-turn-options"
+            >
+              {guidanceTooLong ? "Turn options · guidance too long" : "Turn options"}
+            </Button>
           </div>
           <p role="status">
             {running ? "The sent turn's mode and guidance are fixed. Stop it and send a new turn to change them." :
               mode === "discuss" ? "Read-only. Send a new turn in Edit mode to request changes." :
               "Changes use checked saves and turn undo. Destructive actions still ask for approval."}
           </p>
-          <details>
-            <summary tabIndex={0} className="cursor-pointer rounded-sm focus-visible:outline-2">One-turn guidance (optional)</summary>
-            <label className="mt-2 block">
-              Guidance for next turn
-              <textarea
-                value={guidance}
-                onChange={(event) => setGuidance(event.target.value)}
-                disabled={running}
-                aria-invalid={guidanceTooLong}
-                aria-describedby="agent-guidance-limit"
-                data-testid="agent-guidance"
-                rows={2}
-                className="mt-1 block w-full resize-y rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] p-2 text-foreground focus-visible:outline-2"
-              />
-            </label>
-            <p id="agent-guidance-limit">{guidance.length.toLocaleString()} / 2,000 characters · This turn only</p>
-            <p>Book tone, answer length and this guidance go to the selected provider when you send. They do not change permissions or the model.</p>
-            <Button variant="ghost" size="xs" disabled={running || !guidance} onClick={() => setGuidance("")}>Clear guidance</Button>
-          </details>
-          {guidanceTooLong ? <p role="alert">Shorten guidance to 2,000 characters before sending. Your text is kept.</p> : null}
+          <p className="flex flex-wrap gap-x-3 gap-y-1">
+            <span className="min-w-0 wrap-anywhere" data-testid="agent-turn-model-summary">{modelLabel}</span>
+            <span data-testid="agent-background-summary">Background: {background ? "On" : "Off"}</span>
+            {guidance.length > 0 ? <span>Guidance: {guidance.length.toLocaleString()} characters</span> : null}
+          </p>
+          {guidanceTooLong ? <p id="agent-turn-options-error" role="alert">Open Turn options and shorten guidance to 2,000 characters before sending. Your text is kept.</p> : null}
         </div>
         {mode === "edit" ? (
           <div className="mb-2">
+            <Button
+              ref={planFirstLauncher}
+              variant="secondary"
+              size="sm"
+              data-testid="open-plan-first"
+              aria-haspopup="dialog"
+              aria-expanded={planFirstOpen}
+              disabled={running && planAction !== "propose"}
+              onClick={() => {
+                planFirstPresent.current = true;
+                changePlanFirstOpen(true);
+              }}
+            >
+              {planAction === "propose" ? "Plan first · Proposing…" : "Plan first"}
+            </Button>
             <PlanFirstControl
+              key={planFirstVisit}
+              formVisible={planFirstOpen}
+              renderForm={(form) => (
+                <Dialog open={planFirstOpen} onOpenChange={changePlanFirstOpen}>
+                  <DialogContent
+                    title="Plan first"
+                    description="Prepare a proposal for review. Asking for a plan does not start the stored plan."
+                    onCloseAutoFocus={(event) => {
+                      if (planFirstVisit !== planFirstGeneration.current || planFirstOpenRef.current) {
+                        event.preventDefault();
+                        return;
+                      }
+                      planFirstPresent.current = false;
+                      const handoff = planFirstHandoff.current;
+                      planFirstHandoff.current = null;
+                      if (handoff) {
+                        event.preventDefault();
+                        if (handoff.generation === planFirstGeneration.current && handoff.threadId === threadIdRef.current) {
+                          setPlanFocusTarget(handoff.planId);
+                          setPlanFocusRequest((current) => current + 1);
+                        }
+                        return;
+                      }
+                      const launcher = planFirstLauncher.current;
+                      if (!launcher?.isConnected) return;
+                      event.preventDefault();
+                      launcher.focus({ preventScroll: true });
+                    }}
+                    footer={(
+                      <DialogFooter className="mt-0 flex-wrap">
+                        {running ? (
+                          <Button variant="danger" data-testid="plan-window-stop" onClick={() => {
+                            changePlanFirstOpen(false);
+                            void stop();
+                          }}>Stop this turn</Button>
+                        ) : null}
+                        <Button variant="secondary" data-testid="plan-window-done" onClick={() => changePlanFirstOpen(false)}>Done</Button>
+                      </DialogFooter>
+                    )}
+                  >{form}</DialogContent>
+                </Dialog>
+              )}
               mode={mode}
               running={running}
               proposing={planAction === "propose"}
@@ -2022,59 +2116,107 @@ export function ChatPanel({
             aria-label="Message the writing agent"
             data-testid="chat-input"
           />
-          <PromptInputFooter className="items-end">
-            <PromptInputTools className="flex-1 flex-wrap gap-1.5">
-              <Hint label="Choose a model for the next message only">
-                <InputGroupButton
-                  variant="ghost"
-                  size="xs"
-                  onClick={onChooseTurnModel}
-                  data-testid="agent-turn-model"
-                  className="min-w-0 max-w-full gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
-                >
-                  <Cpu size={13} className="shrink-0" />
-                  <span className="truncate">
-                    {turnModel ? `This turn: ${modelDisplayName(turnModel.modelId)}` : "Model: book default"}
-                  </span>
-                </InputGroupButton>
-              </Hint>
-              <Hint label="Keep the turn running after the window closes and notify you when it finishes">
-                <label
-                  className="relative flex shrink-0 cursor-pointer items-center rounded-[var(--corner-md)] focus-within:ring-2 focus-within:ring-[var(--ring)] has-disabled:cursor-not-allowed"
-                >
-                  <input
-                    type="checkbox"
-                    checked={background}
-                    onChange={(event) => setBackground(event.target.checked)}
-                    disabled={running}
-                    aria-label="Background"
-                    data-testid="agent-background"
-                    className="peer sr-only"
-                  />
-                  <span className="inline-flex min-h-8 items-center gap-1.5 rounded-[var(--corner-md)] border border-[var(--border)] px-2 text-xs text-muted-foreground transition-colors hover:bg-[var(--accent)] peer-checked:border-[var(--primary)] peer-checked:bg-[var(--accent)] peer-checked:text-foreground peer-disabled:opacity-50">
-                    <Monitor size={13} aria-hidden="true" />
-                    Background
-                    <span className="text-[10px] font-medium">{background ? "On" : "Off"}</span>
-                  </span>
-                </label>
-              </Hint>
-            </PromptInputTools>
+          <PromptInputFooter className="items-end justify-end">
             {running ? (
-              <PromptInputSubmit status="streaming" onStop={() => void stop()} data-testid="chat-stop" />
+              <PromptInputSubmit className="chat-sheet-submit" status="streaming" onStop={() => void stop()} data-testid="chat-stop" />
             ) : (
-              <PromptInputSubmit disabled={!input.trim() || guidanceTooLong} data-testid="chat-send" />
+              <PromptInputSubmit className="chat-sheet-submit" disabled={!input.trim() || guidanceTooLong} data-testid="chat-send" />
             )}
           </PromptInputFooter>
-          {/* Its own line: in the narrow chat panel it would squeeze the model and Background controls. */}
+          {/* Keep the keyboard hint off the narrow composer. */}
           <InputGroupAddon
             align="block-end"
-            className="hidden cursor-default pt-0 text-xs font-normal text-muted-foreground min-[520px]:flex"
+            className="chat-sheet-keyboard-hint hidden cursor-default pt-0 text-xs font-normal text-muted-foreground min-[520px]:flex"
           >
             Enter sends · Shift Enter adds a line
           </InputGroupAddon>
         </PromptInput>
         </div>
       </div>
+
+      <Dialog open={turnOptionsOpen} onOpenChange={setTurnOptionsOpen}>
+        <DialogContent
+          title="Turn options"
+          description="Choose options for the next message. Nothing is sent from this window."
+          onCloseAutoFocus={(event) => {
+            const handoff = turnOptionsHandoff.current;
+            turnOptionsHandoff.current = null;
+            const launcher = turnOptionsLauncher.current;
+            if (!launcher?.isConnected) return;
+            event.preventDefault();
+            launcher.focus({ preventScroll: true });
+            if (handoff?.scope === turnOptionsScope) handoff.action();
+          }}
+          footer={
+            <DialogFooter className="flex-wrap">
+              {running ? <Button variant="danger" data-testid="agent-options-stop" onClick={() => {
+                setTurnOptionsOpen(false);
+                void stop();
+              }}>Stop this turn</Button> : null}
+              <Button variant="secondary" data-testid="agent-options-done" onClick={() => setTurnOptionsOpen(false)}>Done</Button>
+            </DialogFooter>
+          }
+        >
+          <div className="space-y-4 text-(length:--text-subheadline-size)">
+            <div className="flex flex-wrap items-center gap-2">
+              <Hint label="Choose a model for the next message only">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => openFromTurnOptions(onChooseTurnModel)}
+                  data-testid="agent-turn-model"
+                  className="h-auto min-h-11 min-w-0 max-w-full whitespace-normal py-2 text-left"
+                >
+                  <Cpu size={15} className="shrink-0" />
+                  <span className="wrap-anywhere">{modelLabel}</span>
+                </Button>
+              </Hint>
+              {onPreviewModels ? (
+                <Hint label="Preview which connected models meet a writing task">
+                  <Button variant="secondary" size="sm" onClick={() => openFromTurnOptions(onPreviewModels)} data-testid="open-task-preview">
+                    Preview models
+                  </Button>
+                </Hint>
+              ) : null}
+            </div>
+            <label className="block">
+              Guidance for next turn
+              <textarea
+                value={guidance}
+                onChange={(event) => setGuidance(event.target.value)}
+                disabled={running}
+                aria-invalid={guidanceTooLong}
+                aria-describedby="agent-guidance-limit"
+                data-testid="agent-guidance"
+                rows={3}
+                className="mt-1 block w-full resize-y rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] p-2 text-foreground focus-visible:outline-2"
+              />
+            </label>
+            <p id="agent-guidance-limit" className="text-xs text-muted-foreground">{guidance.length.toLocaleString()} / 2,000 characters · This turn only</p>
+            <p className="text-xs text-muted-foreground">Book tone, answer length and this guidance go to the selected provider when you send. They do not change permissions or the model.</p>
+            <Button variant="ghost" size="sm" disabled={running || !guidance} onClick={() => setGuidance("")}>Clear guidance</Button>
+            {guidanceTooLong ? <p role="alert">Shorten guidance to 2,000 characters before sending. Your text is kept.</p> : null}
+            <Hint label="Keep the turn running after the window closes and notify you when it finishes">
+              <label className="relative flex w-fit cursor-pointer items-center rounded-[var(--corner-md)] focus-within:ring-2 focus-within:ring-[var(--ring)] has-disabled:cursor-not-allowed">
+                <input
+                  type="checkbox"
+                  checked={background}
+                  onChange={(event) => setBackground(event.target.checked)}
+                  disabled={running}
+                  aria-label="Background"
+                  data-testid="agent-background"
+                  className="peer sr-only"
+                />
+                <span className="inline-flex min-h-11 items-center gap-2 rounded-[var(--corner-md)] border border-[var(--border)] px-3 text-muted-foreground transition-colors hover:bg-[var(--accent)] peer-checked:border-[var(--primary)] peer-checked:bg-[var(--accent)] peer-checked:text-foreground peer-disabled:opacity-50">
+                  <Monitor size={15} aria-hidden="true" />
+                  Background
+                  <span className="text-xs font-medium">{background ? "On" : "Off"}</span>
+                </span>
+              </label>
+            </Hint>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={historyOpen} onOpenChange={setHistoryOpen}>
         <DialogContent

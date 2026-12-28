@@ -355,6 +355,7 @@ export function WorkspaceView({
   const [illustrationData, setIllustrationData] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [chatOpen, setChatOpen] = useState(false);
+  const restoreChatLauncher = useRef(false);
   // The conversation the agent opens on when a request asked for one; otherwise the newest.
   const [chatThreadId, setChatThreadId] = useState<string | null>(null);
   const chatWasOpen = useRef(chatOpen);
@@ -401,6 +402,22 @@ export function WorkspaceView({
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
   const workspaceHeader = useRef<HTMLElement>(null);
+  const closeChatPanel = () => {
+    restoreChatLauncher.current = true;
+    setChatOpen(false);
+  };
+  useLayoutEffect(() => {
+    if (chatOpen || !restoreChatLauncher.current) return;
+    restoreChatLauncher.current = false;
+    const workspace = workspaceHeader.current?.closest('[data-testid="workspace-view"]');
+    const wide = window.matchMedia?.("(min-width: 700px)").matches ?? true;
+    const desktop = workspace?.querySelector<HTMLElement>('[data-testid="toggle-chat"]');
+    const compact = workspace?.querySelector<HTMLElement>('[data-testid="mobile-agent"]');
+    const target = (wide ? [desktop, compact] : [compact, desktop]).find(
+      (control) => control?.isConnected && isRendered(control)
+    );
+    (target ?? workspaceHeader.current)?.focus({ preventScroll: true });
+  }, [chatOpen]);
   const exportCancelButton = useRef<HTMLButtonElement>(null);
   const formatExportPreflight = useRef<(() => Promise<void>) | null>(null);
   const registerExportPreflight = useCallback((check: () => Promise<void>) => {
@@ -2788,7 +2805,7 @@ export function WorkspaceView({
             chapterId={selectedId}
             chapters={detail?.chapters ?? []}
             openThreadId={chatThreadId}
-            onClose={() => setChatOpen(false)}
+            onClose={closeChatPanel}
             onBeforeSend={async () => {
               await editorRef.current?.flush();
             }}
