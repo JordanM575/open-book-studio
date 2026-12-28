@@ -385,7 +385,10 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
     const fixtureRect = (element: HTMLElement): DOMRect => {
       if (!element.isConnected) return new DOMRect(0, 0, 0, 0);
       const id = element.getAttribute("data-testid");
-      if (element.id === "root" || id === "workspace-view") return new DOMRect(0, 0, 393, 852);
+      // The real modal scroll lock can clip at body/html. Model those actual document
+      // viewport boxes too; zero-sized document ancestors are not a 393×852 layout.
+      if (element === document.body || element === document.documentElement ||
+          element.id === "root" || id === "workspace-view") return new DOMRect(0, 0, 393, 852);
       if (id === "workspace-header") return new DOMRect(0, 0, 393, 56);
       if (element.getAttribute("aria-label") === "Back to library")
         return blockedHeader ? new DOMRect(0, 0, 393, 56) : new DOMRect(8, 6, 44, 44);
@@ -454,6 +457,15 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       const panel = view.getByTestId("ambient-panel");
       const editor = view.getByTestId("manuscript-text");
       const more = view.getByTestId("mobile-more");
+      // Preserve the exact presentation predicate and default waitFor budget, while naming
+      // each distinct physical route stage for actionable CI failures.
+      const waitForMoreFallback = (phase: string) => testing.waitFor(() => {
+        const observed = panel.getAttribute("data-ambient-presentation");
+        if (observed !== "more-fallback") {
+          const bodyStyle = window.getComputedStyle(document.body);
+          throw new Error(`Expected more-fallback ${phase}; got ${observed}; body overflow=${bodyStyle.overflow}, x=${bodyStyle.overflowX}, y=${bodyStyle.overflowY}, scrollLock=${document.body.hasAttribute("data-scroll-locked")}.`);
+        }
+      });
       await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
       expect(panel.hasAttribute("hidden")).toBe(true);
       expect(view.queryByTestId("floating-voice-avatar-open")).toBeTruthy();
@@ -478,14 +490,14 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       const moreBounds = more.getBoundingClientRect();
       expect(moreBounds.right <= window.innerWidth && moreBounds.bottom <= window.innerHeight).toBe(true);
       await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
-      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      await waitForMoreFallback("after no-fit resize");
       expect(panel.hasAttribute("hidden")).toBe(true);
       expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
       more.focus();
       testing.fireEvent.click(more);
       menu = await view.findByRole("dialog", { name: "More" });
       const item = await testing.within(menu).findByTestId("more-reading-actions");
-      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      await waitForMoreFallback("after More modal opens");
       // Refuse a stale/semantically disabled route even with an unchanged rectangle/hit.
       await testing.act(async () => { item.setAttribute("aria-disabled", "true"); });
       testing.fireEvent.click(item);
@@ -493,7 +505,7 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       expect(view.getByRole("dialog", { name: "More" }) === menu).toBe(true);
       expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
       await testing.act(async () => { item.removeAttribute("aria-disabled"); window.dispatchEvent(new Event("resize")); });
-      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      await waitForMoreFallback("after More item enabled again");
       item.focus();
       testing.fireEvent.click(item);
       await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
@@ -508,7 +520,7 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       collapse.focus();
       expect(document.activeElement === collapse).toBe(true);
       testing.fireEvent.click(collapse);
-      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      await waitForMoreFallback("after explicit Collapse");
       await testing.waitFor(() => expect(document.activeElement === more).toBe(true));
       expect(panel.hasAttribute("hidden")).toBe(true);
       expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
