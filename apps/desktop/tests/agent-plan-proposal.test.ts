@@ -243,7 +243,7 @@ describe("read-only proposal turn", () => {
     const otherRoot = await mkdtemp(join(tmpdir(), "studio-proposal-other-"));
     let selected = library;
     let other: Library | undefined;
-    let before: Uint8Array | undefined;
+    let before: Buffer<ArrayBuffer> | undefined;
     const store = library.threads;
     const upsert = store.upsertMessage;
     const { runtime, events } = runtimeFor(modelFor([

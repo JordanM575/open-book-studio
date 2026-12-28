@@ -260,7 +260,7 @@ describe("start acknowledgement and step progress", () => {
     const otherRoot = await mkdtemp(join(tmpdir(), "studio-plan-setup-other-"));
     let selected = library;
     let other: Library | undefined;
-    let before: Uint8Array | undefined;
+    let before: Buffer<ArrayBuffer> | undefined;
     const store = library.threads;
     const append = store.appendMessage;
     const model = modelFor([]);

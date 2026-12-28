@@ -1645,7 +1645,7 @@ describe("agent runtime contract", () => {
     const append = store.appendMessage;
     let selected = library;
     let foreign: Library | undefined;
-    let before: Uint8Array | undefined;
+    let before: Buffer<ArrayBuffer> | undefined;
     const studioOwner = { get library() { return selected; }, requireLibrary: () => selected } as unknown as Studio;
     const model = textModel("Synthetic fresh answer.");
     type Done = Extract<AgentEvent, { type: "done" }>;
