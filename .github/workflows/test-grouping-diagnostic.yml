@@ -1,0 +1,275 @@
+name: supplemental test grouping diagnostic
+
+# Manual main-only experiment. Never a replacement for the required Verify or coverage.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Exact reviewed main commit (40 lowercase hexadecimal characters)
+        required: true
+        type: string
+      tree:
+        description: Exact reviewed tree (40 lowercase hexadecimal characters)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supplemental-test-grouping-diagnostic
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main' && github.sha == inputs.commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    env:
+      EXPECTED_COMMIT: ${{ inputs.commit }}
+      EXPECTED_TREE: ${{ inputs.tree }}
+      DIAGNOSTIC_BLOB: 40df84f74514e8e84c7e1c46f59bb2d557379232
+    steps:
+      - name: Refuse an unqualified dispatch
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_COMMIT" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TREE" =~ ^[a-f0-9]{40}$ ]]
+          test "$EXPECTED_COMMIT" = "$GITHUB_SHA"
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ARCH" = X64
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 1
+          persist-credentials: false
+          clean: true
+
+      - name: Verify reviewed source before installing
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test "$(git hash-object scripts/verify-grouping-diagnostic.py)" = "$DIAGNOSTIC_BLOB"
+          test -z "$(git status --porcelain --untracked-files=all)"
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install frozen dependencies (private output)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(bun --version)" = 1.4.4
+          private="$(mktemp -d "$RUNNER_TEMP/studio-grouping-install.XXXXXX")"
+          trap 'rm -rf -- "$private"' EXIT
+          if ! env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 CI=true \
+              bun install --frozen-lockfile >"$private/install.log" 2>&1; then
+            echo 'Frozen install refused; raw output withheld.'
+            exit 1
+          fi
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test "$(git hash-object scripts/verify-grouping-diagnostic.py)" = "$DIAGNOSTIC_BLOB"
+          test -z "$(git status --porcelain --untracked-files=all)"
+
+      - name: Compare all test identities in an isolated network namespace
+        shell: bash
+        timeout-minutes: 103
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test "$(git hash-object scripts/verify-grouping-diagnostic.py)" = "$DIAGNOSTIC_BLOB"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          private="$(mktemp -d "$RUNNER_TEMP/studio-grouping-output.XXXXXX")"
+          trap 'rm -rf -- "$private"' EXIT
+          # Keep this separate from the output trap: on uncertain worker cleanup, V4/V5
+          # deliberately retains private scratch until mandatory ephemeral VM teardown.
+          isolated_home="$(mktemp -d "$RUNNER_TEMP/studio-grouping-home.XXXXXX")"
+          host_net="$(readlink /proc/self/ns/net)"
+          uid="$(id -u)"
+          gid="$(id -g)"
+          test "$uid" != 0
+          rc=0
+          # Test processes keep the original runner UID/GID, not a user-namespace root.
+          # No remote interface is attached; loopback stays available for synthetic services.
+          # The GitHub-hosted VM is independently ephemeral and destroyed after the job.
+          sudo -n /usr/bin/unshare --net -- /usr/bin/bash --noprofile --norc -c '
+            set -euo pipefail
+            test "$(readlink /proc/self/ns/net)" != "$1"
+            /usr/sbin/ip link set lo up
+            /usr/sbin/ip -j link show | /usr/bin/python3 -I -B -c "import json,sys; assert [x[\"ifname\"] for x in json.load(sys.stdin)] == [\"lo\"]"
+            cd "$2"
+            exec /usr/bin/setpriv --reuid "$3" --regid "$4" --clear-groups \
+              --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
+              /usr/bin/env -i HOME="$5" PATH="$6" LANG=C.UTF-8 CI=true \
+              GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
+              /usr/bin/python3 -I -B - "$7" "$8" "$3" "$4" <<"PYFILTER"
+          import ctypes, errno, os, socket, stat, sys
+          def require(ok):
+              if not ok:
+                  raise ValueError("isolation")
+          try:
+              uid, gid = int(sys.argv[3]), int(sys.argv[4])
+              require(uid != 0 and os.getuid() == os.geteuid() == uid and
+                      os.getgid() == os.getegid() == gid and not os.getgroups())
+              status = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
+              require(status["NoNewPrivs"].strip() == "1" and
+                      all(int(status[name].strip(), 16) == 0 for name in
+                          ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"]))
+              # Do not connect to host services. Their filesystem socket permissions must deny the
+              # dropped runner; additionally prohibit all pathname/socket-family proxy access below.
+              for path in ["/run/docker.sock", "/var/run/docker.sock", "/run/containerd/containerd.sock",
+                           "/var/run/containerd/containerd.sock", "/run/podman/podman.sock",
+                           "/run/crio/crio.sock", "/run/buildkit/buildkitd.sock",
+                           f"/run/user/{uid}/docker.sock", f"/run/user/{uid}/podman/podman.sock",
+                           f"/run/user/{uid}/buildkit/buildkitd.sock",
+                           f"/run/user/{uid}/containerd/containerd.sock"]:
+                  try:
+                      info = os.stat(path)
+                  except (FileNotFoundError, PermissionError):
+                      continue
+                  require(not stat.S_ISSOCK(info.st_mode) or not os.access(path, os.W_OK, effective_ids=True))
+              for fd in [0, 1, 2]:
+                  require(not stat.S_ISSOCK(os.fstat(fd).st_mode))
+              for entry in os.listdir("/proc/self/fd"):
+                  fd = int(entry)
+                  if fd < 3:
+                      continue
+                  try:
+                      inheritable = os.get_inheritable(fd)
+                  except OSError as error:
+                      require(error.errno == errno.EBADF)
+                      continue
+                  require(not inheritable)
+
+              # Inherit a native-x64 seccomp filter across every test descendant. Permit only
+              # IPv4/IPv6 socket creation (isolated loopback); refuse AF_UNIX/vsock/etc and socket
+              # creation through io_uring, plus namespace or cross-process descriptor escape.
+              class ArgCmp(ctypes.Structure):
+                  _fields_ = [("arg", ctypes.c_uint), ("op", ctypes.c_uint),
+                              ("datum_a", ctypes.c_uint64), ("datum_b", ctypes.c_uint64)]
+              lib = ctypes.CDLL("libseccomp.so.2", use_errno=True)
+              lib.seccomp_init.argtypes = [ctypes.c_uint32]
+              lib.seccomp_init.restype = ctypes.c_void_p
+              lib.seccomp_release.argtypes = [ctypes.c_void_p]
+              lib.seccomp_release.restype = None
+              lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+              lib.seccomp_syscall_resolve_name.restype = ctypes.c_int
+              lib.seccomp_rule_add_array.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int,
+                                                     ctypes.c_uint, ctypes.POINTER(ArgCmp)]
+              lib.seccomp_rule_add_array.restype = ctypes.c_int
+              lib.seccomp_load.argtypes = [ctypes.c_void_p]
+              lib.seccomp_load.restype = ctypes.c_int
+              context = lib.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW
+              require(bool(context))
+              deny = 0x00050000 | errno.EPERM
+              def rule(name, comparison=None):
+                  call = lib.seccomp_syscall_resolve_name(name.encode("ascii"))
+                  require(call >= 0)
+                  require(lib.seccomp_rule_add_array(context, deny, call,
+                           0 if comparison is None else 1,
+                           None if comparison is None else ctypes.byref(comparison)) == 0)
+              try:
+                  require(socket.AF_INET == 2 and socket.AF_INET6 == 10)
+                  rule("socket", ArgCmp(0, 2, 2, 0))  # LT AF_INET
+                  for family in range(3, 10):
+                      rule("socket", ArgCmp(0, 4, family, 0))  # EQ non-IP family
+                  rule("socket", ArgCmp(0, 6, 10, 0))  # GT AF_INET6
+                  for name in ["io_uring_setup", "io_uring_enter", "io_uring_register",
+                               "setns", "unshare", "pidfd_getfd", "ptrace",
+                               "process_vm_readv", "process_vm_writev"]:
+                      rule(name)
+                  require(lib.seccomp_load(context) == 0)
+              finally:
+                  lib.seccomp_release(context)
+              for family in [socket.AF_UNIX, 40]:  # AF_VSOCK
+                  try:
+                      probe = socket.socket(family, socket.SOCK_STREAM)
+                  except OSError as error:
+                      require(error.errno == errno.EPERM)
+                  else:
+                      probe.close()
+                      raise ValueError("isolation")
+              with socket.socket(socket.AF_INET, socket.SOCK_STREAM):
+                  pass
+              os.execv("/usr/bin/python3", ["python3", "-I", "-B",
+                       "scripts/verify-grouping-diagnostic.py", "--commit", sys.argv[1],
+                       "--tree", sys.argv[2]])
+          except Exception:
+              print("Isolated network/process preflight refused.")
+              raise SystemExit(1) from None
+          PYFILTER
+          ' _ "$host_net" "$PWD" "$uid" "$gid" "$isolated_home" "$PATH" "$EXPECTED_COMMIT" "$EXPECTED_TREE" \
+            </dev/null >"$private/receipt" 2>"$private/error" || rc=$?
+          # Never print raw child output. Only this fixed-schema, bounded receipt can leave the VM.
+          /usr/bin/python3 -I -B - "$private/receipt" "$rc" "$EXPECTED_COMMIT" "$EXPECTED_TREE" <<'PY'
+          import json, math, pathlib, re, sys
+          def require(ok):
+              if not ok:
+                  raise ValueError("unqualified")
+          def integer(value, ceiling=100000):
+              require(type(value) is int and 0 <= value <= ceiling)
+              return value
+          def metric(value, ceiling):
+              require(type(value) in (int, float) and math.isfinite(value) and 0 <= value <= ceiling)
+              return value
+          def exact_keys(value, keys):
+              require(type(value) is dict and set(value) == set(keys.split()))
+          def unique(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result)
+                  result[key] = value
+              return result
+          try:
+              raw = pathlib.Path(sys.argv[1])
+              require(raw.is_file() and not raw.is_symlink() and raw.stat().st_size <= 32768)
+              receipt = json.loads(raw.read_text(encoding="ascii"), object_pairs_hook=unique,
+                                   parse_constant=lambda _value: (_ for _ in ()).throw(ValueError("nonfinite")))
+              require(sys.argv[2] == "0")
+              exact_keys(receipt, "commit tree bun diagnosticOnly mergeGateChanged monolithicCoverageRequired files desktopFiles otherFiles pass skip identitySha256 groupingCandidate runs")
+              require(receipt["commit"] == sys.argv[3] and receipt["tree"] == sys.argv[4] and receipt["bun"] == "1.4.4")
+              require(receipt["diagnosticOnly"] is True and receipt["mergeGateChanged"] is False and receipt["monolithicCoverageRequired"] is True)
+              require(type(receipt["groupingCandidate"]) is bool and type(receipt["identitySha256"]) is str and re.fullmatch("[a-f0-9]{64}", receipt["identitySha256"]) is not None)
+              files = integer(receipt["files"])
+              desktop = integer(receipt["desktopFiles"])
+              other = integer(receipt["otherFiles"])
+              passed = integer(receipt["pass"])
+              skipped = integer(receipt["skip"])
+              require(desktop > 0 and other > 0 and desktop + other == files and passed > 0)
+              runs = receipt["runs"]
+              require(type(runs) is list and len(runs) == 4)
+              for run, labels in zip(runs, [("all",), ("desktop", "other"), ("desktop", "other"), ("all",)]):
+                  exact_keys(run, "wallSeconds iowaitPercent groups")
+                  metric(run["wallSeconds"], 1201)
+                  metric(run["iowaitPercent"], 100)
+                  groups = run["groups"]
+                  require(type(groups) is list and len(groups) == len(labels))
+                  for group, label in zip(groups, labels):
+                      exact_keys(group, "group files pass skip userSeconds systemSeconds maxRssKiB")
+                      require(group["group"] == label and integer(group["files"]) == {"all": files, "desktop": desktop, "other": other}[label])
+                      integer(group["pass"])
+                      integer(group["skip"])
+                      metric(group["userSeconds"], 100000)
+                      metric(group["systemSeconds"], 100000)
+                      metric(group["maxRssKiB"], 1000000000)
+                  require(sum(g["pass"] for g in groups) == passed and sum(g["skip"] for g in groups) == skipped)
+              baseline = min(runs[0]["wallSeconds"], runs[3]["wallSeconds"])
+              grouped = max(runs[1]["wallSeconds"], runs[2]["wallSeconds"])
+              require(receipt["groupingCandidate"] == (grouped <= 270 and grouped <= baseline * 0.9))
+              print(json.dumps(receipt, separators=(",", ":"), ensure_ascii=True))
+          except Exception:
+              print('{"diagnosticOnly":true,"groupingCandidate":false,"refused":"unqualified-diagnostic-receipt"}')
+              raise SystemExit(1) from None
+          PY
