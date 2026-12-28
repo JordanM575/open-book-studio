@@ -232,7 +232,7 @@ describe("mounted hands-free controls", () => {
     expect(view.queryByTestId("hands-free-draft")).toBeNull();
   });
 
-  test("the dedicated window keeps status on its own full-width row and wraps explicit actions", async () => {
+  test("the unavailable dedicated window keeps status readable beside or above the disabled Start", async () => {
     const onSendTurn = mock((_turn: HandsFreeTurn) => Promise.resolve({ ok: true }));
     const onClose = mock(() => {});
     const view = testing.within(document.body);
@@ -249,11 +249,13 @@ describe("mounted hands-free controls", () => {
     const actions = window.getByTestId("hands-free-actions");
     expect(reason.parentElement).toBe(actions.parentElement);
     expect(reason.nextElementSibling).toBe(actions);
-    expect(reason.parentElement?.classList.contains("flex-col")).toBe(true);
-    expect(reason.parentElement?.classList.contains("items-stretch")).toBe(true);
-    expect(reason.classList.contains("w-full")).toBe(true);
+    expect(reason.parentElement?.classList.contains("flex-wrap")).toBe(true);
+    expect(reason.parentElement?.classList.contains("items-start")).toBe(true);
+    expect(reason.classList.contains("min-w-[min(100%,12rem)]")).toBe(true);
+    expect(reason.classList.contains("flex-[1_1_12rem]")).toBe(true);
     expect(reason.classList.contains("wrap-anywhere")).toBe(true);
-    expect(reason.classList.contains("flex-1")).toBe(false);
+    expect(reason.classList.contains("min-w-0")).toBe(false);
+    expect(window.getByText("Nothing is sent just by opening this window.")).toBeDefined();
     for (const token of ["flex-wrap", "[&>button]:min-h-11", "[&>button]:min-w-11", "[&>button]:max-w-full", "[&>button]:whitespace-normal"]) {
       expect(actions.classList.contains(token)).toBe(true);
     }
@@ -287,6 +289,10 @@ describe("mounted hands-free controls", () => {
       expect(actions.contains(view.getByTestId(id))).toBe(true);
     }
     expect(actions.classList.contains("flex-wrap")).toBe(true);
+    const reason = view.getByTestId("hands-free-status");
+    expect(reason.parentElement?.classList.contains("flex-col")).toBe(true);
+    expect(reason.classList.contains("w-full")).toBe(true);
+    expect(reason.classList.contains("flex-1")).toBe(false);
     const draft = view.getByTestId("hands-free-draft") as HTMLTextAreaElement;
     expect(draft.value).toBe("The gate was open.");
     expect(view.getByTestId("hands-free-window-done")).toHaveProperty("disabled", true);

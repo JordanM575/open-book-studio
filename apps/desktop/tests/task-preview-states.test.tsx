@@ -88,6 +88,10 @@ describe("task preview states", () => {
     // The refusal is visible before any profile is chosen.
     const immediate = await testing.within(document.body).findByTestId("task-preview-no-catalogues");
     expect(immediate.textContent).toContain("No model list is loaded yet.");
+    expect(view.getByTestId("task-preview").firstElementChild).toBe(immediate);
+    expect(immediate.textContent).toContain("Nothing here has changed your model.");
+    expect(view.getByText("Looking never changes your model or sends a request.")).toBeDefined();
+    expect(view.getByText("Turn notes into prose.")).toBeDefined();
     await testing.act(async () => {
       await testing.fireEvent.click(view.getByText("Drafting"));
     });
