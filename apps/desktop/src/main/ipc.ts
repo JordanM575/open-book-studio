@@ -14,6 +14,7 @@ import {
   type VoiceTranscriptionOutcome
 } from "@ai-book-studio/core/ipc";
 import { idSchema, type BookChanges } from "@ai-book-studio/core/schema";
+import { bookStudioMetadataSchema } from "@ai-book-studio/core/portable-metadata";
 import { MATTER_LIMITS, matterSchema } from "@ai-book-studio/core/matter";
 import { planningChannels, planningHandler, type PlanningOperation } from "@ai-book-studio/core/library/planning-api";
 import { reviewRecordChannel, reviewRecordHandler } from "@ai-book-studio/core/library/review-record-api";
@@ -592,7 +593,7 @@ export function registerIpc(
 
   handle(IPC.books.create, async (payload) => {
     const input = z
-      .object({ title: z.string().min(1).max(300), description: z.string().max(20_000).optional() })
+      .object({ title: z.string().min(1).max(300), description: z.string().max(20_000).optional(), studioMetadata: bookStudioMetadataSchema.optional() })
       .parse(payload);
     return studio.requireLibrary().createBook(input);
   });

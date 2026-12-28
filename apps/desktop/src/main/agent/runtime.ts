@@ -161,6 +161,8 @@ interface TurnState {
   steps: number;
   /** Stable for the whole turn so the paused and finished messages share one id. */
   createdAt: string;
+  /** Usage settlement belongs to the library captured when the turn began. */
+  readonly usageStore: UsageStore;
   checkpoint: CheckpointProgress;
   /** What each paused destructive call was proposed against, noted before the author is asked. */
   proposed: ProposedBases;
@@ -837,6 +839,7 @@ export class AgentRuntime {
         context,
         steps: 0,
         createdAt: new Date().toISOString(),
+        usageStore: new UsageStore(library.root),
         checkpoint: { store: new CheckpointStore(library), revision: 0, saved: 0, at: null, file: null, queue: Promise.resolve() },
         proposed: new ProposedBases(library, input.bookId),
         running: new Set(),
@@ -1734,7 +1737,7 @@ export class AgentRuntime {
       };
 
       try {
-        await new UsageStore(() => this.studio.library?.root ?? null).append({
+        await state.usageStore.append({
           at: new Date().toISOString(),
           bookId: input.bookId,
           provider,
