@@ -291,7 +291,7 @@ const NOOP_RECEIPT = (operationId: number): VoiceCancelReceipt => ({
 
 export class VoiceRequestHost {
   private readonly reservations = new Map<number, ReservationInternal>();
-  private readonly retired = new Map<number, VoiceOperationView>();
+  private readonly retired = new Map<number, { readonly ownerWindowId: number; readonly view: VoiceOperationView }>();
   /** Ids whose settled view was already emitted, so a cancel plus a late settle cannot double-fire. */
   private readonly settledEmitted = new Set<number>();
   private nextRequestId = 1;
@@ -455,9 +455,9 @@ export class VoiceRequestHost {
       return live;
     }
     const retired = this.retired.get(operationId);
-    if (retired) {
-      // Refresh the revision so a stale renderer copy does not win.
-      return { ...retired, viewRevision: this.deps.registry.mintViewRevision() };
+    if (retired && retired.ownerWindowId === ownerWindowId) {
+      // Refresh only an owned receipt so a stale renderer copy does not win.
+      return { ...retired.view, viewRevision: this.deps.registry.mintViewRevision() };
     }
     return null;
   }
@@ -549,7 +549,7 @@ export class VoiceRequestHost {
       finalChunkOutcome: null
     };
     internal.closedView = view;
-    if (store) this.storeRetired(view);
+    if (store) this.storeRetired(internal.ownerWindowId, view);
     this.emit(internal.ownerWindowId, view);
     return view;
   }
@@ -579,12 +579,12 @@ export class VoiceRequestHost {
     };
   }
 
-  private storeRetired(view: VoiceOperationView): void {
+  private storeRetired(ownerWindowId: number, view: VoiceOperationView): void {
     if (this.retired.size >= MAX_RETIRED_VIEWS) {
       const oldest = this.retired.keys().next().value;
       if (oldest !== undefined) this.retired.delete(oldest);
     }
-    this.retired.set(view.operationId, view);
+    this.retired.set(view.operationId, { ownerWindowId, view });
   }
 
   private fallbackView(

@@ -5,8 +5,7 @@ import {
   AGENT_EVENT_CHANNEL,
   LIBRARY_EVENT_CHANNEL,
   SECOND_INSTANCE_EVENT_CHANNEL,
-  SYNC_EVENT_CHANNEL,
-  VOICE_OPERATION_CHANNEL
+  SYNC_EVENT_CHANNEL
 } from "@ai-book-studio/core/ipc";
 import type { DriftReport } from "@ai-book-studio/core/sync/types";
 import { DEFAULT_VOICE_PREFERENCES } from "@ai-book-studio/core/providers/voice-preferences";
@@ -35,6 +34,7 @@ import { SettingsStore } from "./settings";
 import { AudioGrantRegistry, trustedRendererOrigin, VoicePermissionOwner } from "./voice-permissions";
 import { VoiceCancelRegistry } from "./voice-cancel-registry";
 import { VoiceRequestHost, VoiceRouteAuthority } from "./voice-request";
+import { currentVoiceOwnerContents, emitVoiceOperationToOwner } from "./voice-owner-window";
 import { claimsSingleInstanceLock, sendWhenLoaded } from "./instance";
 import { StudioWindows } from "./windows";
 import { Studio } from "./studio";
@@ -550,15 +550,14 @@ const started = app.whenReady().then(async () => {
    * own. Event receipts go only to the window that owns the operation; a missing window drops them.
    */
   const voiceCancelRegistry = new VoiceCancelRegistry();
+  const currentVoiceWindow = () => mainWindow;
   const voiceRequests = new VoiceRequestHost({
     registry: voiceCancelRegistry,
     routes: new VoiceRouteAuthority(settings, providers),
     emit: (ownerWindowId, view) => {
-      const owner = BrowserWindow.fromId(ownerWindowId);
-      owner?.webContents.send(VOICE_OPERATION_CHANNEL, view);
+      emitVoiceOperationToOwner(currentVoiceWindow, ownerWindowId, view);
     },
-    isOwnerCurrent: (ownerWindowId) =>
-      mainWindow !== null && !mainWindow.isDestroyed() && mainWindow.webContents.id === ownerWindowId
+    isOwnerCurrent: (ownerWindowId) => currentVoiceOwnerContents(currentVoiceWindow, ownerWindowId) !== null
   });
   const voice = new VoiceService(providers, fetch);
   const speech = new SpeechService(providers, fetch);
