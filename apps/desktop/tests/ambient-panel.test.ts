@@ -1231,11 +1231,14 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
     };
     const measuredProbes: number[] = [];
     const cardBox = (card: HTMLElement) => {
-      // Happy DOM has no layout engine. Resolve the actual CSS min-width declaration in
-      // the modeled 640px viewport, rather than returning the same rect for every probe.
-      const responsive = /^min\((\d+)px,/.exec(card.style.width);
-      const width = responsive?.[1] ? Math.min(Number(responsive[1]), 640 - 24) : size(card.style.width, 300);
-      if (card.style.visibility === "hidden" && measuredProbes.at(-1) !== width) measuredProbes.push(width);
+      // Happy DOM has no layout engine. Use the real numeric width declaration and model
+      // its viewport max-width; never substitute one default size for every hidden probe.
+      const declared = Number.parseFloat(card.style.width);
+      if (!Number.isFinite(declared) || declared <= 0) throw new Error("Missing actual floating card width declaration");
+      const hiddenProbe = card.style.visibility === "hidden";
+      if (hiddenProbe && card.style.maxWidth !== "calc(100vw - 24px)") throw new Error("Missing actual floating card viewport clamp");
+      const width = hiddenProbe ? Math.min(declared, 640 - 24) : declared;
+      if (hiddenProbe && measuredProbes.at(-1) !== width) measuredProbes.push(width);
       return new DOMRect(Number.parseFloat(card.style.left) || 0, Number.parseFloat(card.style.top) || 0,
         width, size(card.style.height, 220));
     };

@@ -339,7 +339,7 @@ export function FloatingVoiceConversationLayer({
         data-voice-layer-probe={probe.name}
         className="glass-strong fixed z-[35] flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--corner-xl)] border border-[var(--glass-outline)] shadow-[var(--elevation-2)]"
         style={placed ? { position: "fixed", zIndex: 35, left: placed.rect.x, top: placed.rect.y, width: placed.rect.width, height: placed.rect.height } :
-          { position: "fixed", zIndex: 35, left: 0, top: 0, width: `min(${probe.width}px, calc(100vw - 24px))`,
+          { position: "fixed", zIndex: 35, left: 0, top: 0, width: probe.width, maxWidth: "calc(100vw - 24px)",
             maxHeight: `min(${probe.height}px, calc(100dvh - 32px))`, visibility: "hidden" }}
         inert={!placed}
         aria-hidden={!placed || undefined}
