@@ -2,10 +2,11 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import { UserRound } from "lucide-react";
 import type { Character } from "@ai-book-studio/core/schema";
 import { Button } from "@ai-book-studio/ui/button";
+import { PortableVoiceIntentNotice } from "./PortableVoiceIntentNotice";
 
 export type CharacterProfileSection = "identity" | "notes";
 
-const fieldClass = "min-h-11 w-full min-w-0 rounded-[var(--corner-sm)] bg-background px-3 py-2 text-(length:--text-subheadline-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]";
+const fieldClass = "min-h-11 w-full min-w-0 scroll-mt-16 rounded-[var(--corner-sm)] bg-background px-3 py-2 text-(length:--text-subheadline-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]";
 
 export function CharacterInitials({ name }: { name: string }) {
   const initials = name.trim().split(/\s+/).slice(0, 2).map((word) => Array.from(word)[0] ?? "").join("").toUpperCase();
@@ -31,7 +32,16 @@ export function CharacterProfileFields({
   character, ordinal, section, onSection, onChange, nameError, nameErrorId, nameRef, discardPending
 }: Props) {
   const motivationRef = useRef<HTMLTextAreaElement>(null);
+  const profileNavigation = useRef<HTMLFieldSetElement>(null);
   const wasDiscardPending = useRef(discardPending);
+  const previousView = useRef<{ section: CharacterProfileSection; discardPending: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const previous = previousView.current;
+    if (previous?.section === section && previous.discardPending === discardPending) return;
+    previousView.current = { section, discardPending };
+    const body = profileNavigation.current?.closest<HTMLElement>('[data-slot="dialog-scroll-body"]');
+    if (body) body.scrollTop = 0;
+  }, [section, discardPending]);
   useLayoutEffect(() => {
     nameRef.current?.focus();
   }, [nameRef]);
@@ -43,8 +53,8 @@ export function CharacterProfileFields({
   const suffix = <span className="sr-only"> of character {ordinal}</span>;
   return <section data-testid="character-profile" data-character-id={character.id} className="min-w-0 space-y-4">
     {discardPending ? <p role="alert" className="text-(length:--text-subheadline-size) text-destructive-text">Discard the changes made in this profile? Other Notebook drafts stay intact.</p> : null}
-    <fieldset disabled={discardPending} className="min-w-0 space-y-4">
-      <fieldset className="grid min-w-0 grid-cols-2 gap-2 border-0 p-0">
+    <fieldset disabled={discardPending} className="min-w-0 space-y-3">
+      <fieldset ref={profileNavigation} data-profile-section={section} className="sticky top-0 z-10 grid min-w-0 grid-cols-2 gap-2 border-0 bg-card p-0 pb-1">
         <legend className="sr-only">Character profile sections</legend>
         <Button variant={section === "identity" ? "secondary" : "ghost"} className="min-h-11 whitespace-normal"
           aria-pressed={section === "identity"} onClick={() => onSection("identity")}>Identity</Button>
@@ -77,6 +87,7 @@ export function CharacterProfileFields({
           <textarea value={character.description} placeholder="Who they are, what they want, what they hide" rows={3}
             onChange={(event) => onChange({ description: event.target.value })} className={`${fieldClass} resize-none leading-[var(--text-subheadline-leading)]`} />
         </label>
+        <PortableVoiceIntentNotice scope="character" metadata={character.studioMetadata} browserBuild={window.studio?.platform === "web"} />
       </div> : <div className="space-y-3">
         <div data-testid="character-profile-notes-identity" className="flex min-w-0 items-center gap-2">
           <CharacterInitials name={character.name} />

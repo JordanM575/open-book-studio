@@ -62,6 +62,10 @@
       "types": "./src/markdown-folder/*.ts",
       "default": "./src/markdown-folder/*.ts"
     },
+    "./manuscript-export": {
+      "types": "./src/manuscript-export.ts",
+      "default": "./src/manuscript-export.ts"
+    },
     "./manuscript-import": {
       "types": "./src/manuscript-import/index.ts",
       "default": "./src/manuscript-import/index.ts"
