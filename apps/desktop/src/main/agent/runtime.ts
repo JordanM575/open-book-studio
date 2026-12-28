@@ -94,6 +94,7 @@ interface PendingApproval {
 }
 
 interface ActiveTurn {
+  readonly threadStore: ThreadStore;
   controller: AbortController;
   bookId: string;
   bookTitle: string;
@@ -797,7 +798,7 @@ export class AgentRuntime {
         undefined,
         { forceNew: planRef !== undefined }
       );
-      await this.expireStaleApprovals(input.bookId, prepared.thread);
+      await this.expireStaleApprovals(library.threads, input.bookId, prepared.thread);
       const activeChapter = input.chapterId ? (chapters.find((chapter) => chapter.id === input.chapterId) ?? null) : null;
       const skills = await readBookSkills(
         library.root,
@@ -908,6 +909,7 @@ export class AgentRuntime {
 
       this.assertNotStopping(input.bookId);
       const active: ActiveTurn = {
+        threadStore: library.threads,
         controller,
         bookId: input.bookId,
         bookTitle: book.title,
@@ -947,7 +949,7 @@ export class AgentRuntime {
       // attempts one fail transition so a running plan is not left without a turn; no user message
       // is deleted and no automatic retry is made.
       if (!planWrite || !storedPlan) throw error;
-      const failed = await this.failPlanAfterSetupFailure(input.bookId, input.threadId!, storedPlan.id);
+      const failed = await this.failPlanAfterSetupFailure(library.threads, input.bookId, input.threadId!, storedPlan.id);
       throw new ProviderError(
         "invalid-request",
         failed
@@ -968,7 +970,8 @@ export class AgentRuntime {
     threadId: string,
     messageId: string,
     state: TurnState,
-    messageStored: boolean
+    messageStored: boolean,
+    threadStore: ThreadStore
   ): Promise<string | null> {
     if (!messageStored) return PROPOSAL_PERSISTENCE_MESSAGE;
     const draft = state.proposal?.proposal;
@@ -979,7 +982,7 @@ export class AgentRuntime {
     const ownedKey = planKey(input.bookId, threadId, planId);
     this.ownedPlans.add(ownedKey);
     try {
-      const thread = await this.studio.requireLibrary().threads.addPlan(input.bookId, threadId, {
+      const thread = await threadStore.addPlan(input.bookId, threadId, {
         id: planId,
         purpose: draft.purpose,
         steps: draft.steps,
@@ -1004,9 +1007,9 @@ export class AgentRuntime {
   }
 
   /** One start-path compensation; `unchanged` means the plan was already failed. */
-  private async failPlanAfterSetupFailure(bookId: string, threadId: string, planId: string): Promise<boolean> {
+  private async failPlanAfterSetupFailure(threadStore: ThreadStore, bookId: string, threadId: string, planId: string): Promise<boolean> {
     try {
-      const { outcome } = await this.studio.requireLibrary().threads.applyPlanEvent(bookId, threadId, planId, {
+      const { outcome } = await threadStore.applyPlanEvent(bookId, threadId, planId, {
         type: "fail"
       });
       return outcome === "applied" || outcome === "unchanged";
@@ -1294,13 +1297,12 @@ export class AgentRuntime {
    * starts on the thread, so it can never resume and never shows as waiting again. Approvals
    * held by a live turn are untouched.
    */
-  private async expireStaleApprovals(bookId: string, thread: AgentThread): Promise<void> {
-    const library = this.studio.requireLibrary();
+  private async expireStaleApprovals(threadStore: ThreadStore, bookId: string, thread: AgentThread): Promise<void> {
     for (const message of thread.messages) {
       for (const part of message.parts) {
         if (part.type !== "approval" || part.status !== "pending") continue;
         if (this.active.has(part.turnId)) continue;
-        await library.threads.updateApproval(bookId, thread.id, message.id, part.approvalId, "expired");
+        await threadStore.updateApproval(bookId, thread.id, message.id, part.approvalId, "expired");
       }
     }
   }
@@ -1310,7 +1312,7 @@ export class AgentRuntime {
     approvalId: string,
     status: AgentApprovalStatus
   ): Promise<void> {
-    await this.studio.requireLibrary().threads.updateApproval(
+    await turn.threadStore.updateApproval(
       turn.bookId,
       turn.threadId,
       turn.messageId,
@@ -1686,7 +1688,7 @@ export class AgentRuntime {
       // A proposal turn stores its plan only after the assistant message that proposed it, and
       // only from the reviewed proposal tool call. No plan notice appears before addPlan applies.
       if (state.proposal) {
-        const failure = await this.finishProposalTurn(turnId, input, threadId, messageId, state, messageStored);
+        const failure = await this.finishProposalTurn(turnId, input, threadId, messageId, state, messageStored, threadStore);
         controller.signal.throwIfAborted();
         if (failure) {
           this.terminal(turnId, state, {
