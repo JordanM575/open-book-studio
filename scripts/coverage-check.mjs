@@ -212,6 +212,42 @@ function groupedFailureRecords(lines, footerFail) {
   return primary;
 }
 
+// This one bounded test-owned breadcrumb is never a raw child line or failure authority.
+// Only its allowlisted phase may be displayed, after the exact primary/committed identity.
+const SUGGESTION_FILE = "apps/desktop/tests/saved-suggestion-apply.test.tsx";
+const SUGGESTION_NAME = "previews exact text and applies one replacement through the ordinary checked save";
+const SUGGESTION_LABEL = "mounted suggestion preview and apply > " + SUGGESTION_NAME;
+const SUGGESTION_PHASE_PREFIX = "studio-saved-suggestion-phase:";
+const SUGGESTION_PHASES = new Set(["fixture", "editor-ready", "open-review", "preview", "apply",
+  "chapter-readback", "report-readback", "receipt-close", "review-close", "editor-focus", "caret", "notices"]);
+
+function savedSuggestionPhase(lines, grouped, records) {
+  if (records.filter(({ file, label }) => file === SUGGESTION_FILE && label === SUGGESTION_LABEL).length !== 1) return null;
+  let file = "";
+  let phase = null;
+  let matched = false;
+  let markerCount = 0;
+  for (const line of lines) {
+    const header = grouped ? /^::group::(.+):$/.exec(line) : /^(.+\.[cm]?[jt]sx?):$/.exec(line);
+    if (header || (grouped && line === "::endgroup::")) {
+      if (phase && !matched) return null;
+      file = header?.[1] ?? "";
+      continue;
+    }
+    if (line.startsWith(SUGGESTION_PHASE_PREFIX)) {
+      markerCount += 1;
+      const candidate = line.slice(SUGGESTION_PHASE_PREFIX.length);
+      if (markerCount !== 1 || file !== SUGGESTION_FILE || !SUGGESTION_PHASES.has(candidate)) return null;
+      phase = candidate;
+      continue;
+    }
+    if (!phase || matched || !/^\((?:pass|fail|skip|todo)\)/.test(line)) continue;
+    if (file !== SUGGESTION_FILE || FAILURE_RECORD.exec(line)?.[1] !== SUGGESTION_LABEL) return null;
+    matched = true;
+  }
+  return markerCount === 1 && matched ? phase : null;
+}
+
 function failedTests(stderr, root) {
   const footer = BUN_FOOTER.exec(stderr);
   if (!footer) return { identities: [], reason: "footer-unavailable" };
@@ -255,7 +291,7 @@ function failedTests(stderr, root) {
     if (file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) outOfScopeRecords += 1;
     if (candidates.length === MAX_FAILURES || file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) continue;
     if (/[\p{C}\p{Zl}\p{Zp}]/u.test(label) || redactLine(label) !== label || redactLine(file) !== file) continue;
-    candidates.push({ file, name: label.split(" > ").at(-1) });
+    candidates.push({ file, label, name: label.split(" > ").at(-1) });
   }
   // An assertion or console write can look exactly like a result on stderr.
   if (count !== Number(footer[1])) {
@@ -271,7 +307,8 @@ function failedTests(stderr, root) {
   if (candidates.length === 0) return { identities: [], reason: "safe-candidates-unavailable" };
 
   const sources = new Map();
-  const identities = candidates.flatMap(({ file, name }) => {
+  let suggestionPhase = null;
+  const identities = candidates.flatMap(({ file, label, name }) => {
     // Use a committed test declaration as the output source. A plausible stderr line or a
     // test-created file alone cannot authorize printing its text.
     if (!sources.has(file)) {
@@ -297,13 +334,16 @@ function failedTests(stderr, root) {
     for (const declaration of declarations) {
       const title = declaration[1] ?? declaration[2];
       if (title !== name) continue;
+      if (file === SUGGESTION_FILE && label === SUGGESTION_LABEL && title === SUGGESTION_NAME) {
+        suggestionPhase = savedSuggestionPhase(lines, grouped !== null, records);
+      }
       const characters = [...title];
       const displayed = characters.length > MAX_TEST_NAME ? `${characters.slice(0, MAX_TEST_NAME - 1).join("")}…` : title;
       return [`[coverage] failed test in ${file} · ${displayed}`];
     }
     return [];
   });
-  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null };
+  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null, suggestionPhase };
 }
 
 // The child result is process metadata, not its output. Only fixed known values may be printed.
@@ -338,6 +378,7 @@ export function judge(run, root, { raise = false, floor = FLOOR, diagnostics = f
     if (run.status === 1 && !run.error && !run.signal && run.stderr) {
       const failure = failedTests(run.stderr, root);
       for (const identity of failure.identities) messages.push(["error", identity]);
+      if (diagnostics && failure.suggestionPhase) messages.push(["error", `[coverage] saved suggestion phase: ${failure.suggestionPhase}`]);
       reason = failure.reason;
       counts = failure.counts;
     }
