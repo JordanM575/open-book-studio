@@ -124,6 +124,7 @@ describe("Library book management", () => {
       expect(button.getAttribute("title")).toBe("Manage book");
       expect(button.tagName).toBe("BUTTON");
       button.focus();
+      expect(document.activeElement === button).toBe(true);
       testing.fireEvent.click(button);
       const dialog = view.getByRole("dialog", { name: "Manage book" });
       const content = testing.within(dialog);
@@ -134,8 +135,8 @@ describe("Library book management", () => {
       expect(content.getByRole("button", { name: "Delete book…" })).toBeTruthy();
       testing.fireEvent.click(content.getByRole("button", { name: "Cancel" }));
       await testing.waitFor(() => {
-        expect(view.queryByRole("dialog", { name: "Manage book" })).toBeNull();
-        expect(document.activeElement).toBe(button);
+        expect(view.queryByRole("dialog", { name: "Manage book" }) === null).toBe(true);
+        expect(document.activeElement === button).toBe(true);
       });
     }
     expect(list).toHaveBeenCalledTimes(1);
