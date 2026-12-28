@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FloatingVoiceAvatarIndicator } from "./FloatingVoiceAvatarIndicator";
-import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
-import type { AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
+import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerRefusal, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
+import type { AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
 import { useAmbientIdleAvatar } from "../hooks/use-ambient-idle-avatar";
 import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
 import type { AmbientIdleMoreAccess } from "../lib/ambient-idle-more";
@@ -1011,9 +1011,10 @@ export function AmbientPanel({
   // A missing qualified nonmodal slot leaves this exact same owner's existing controls
   // reachable. The parent must qualify a separate dedicated window before replacing this
   // honest fallback; no modal or new conversation is opened by an observer.
-  const fallback = (
+  const fallback = (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage) => (
     <section ref={attachFloatingFallback} tabIndex={-1} className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
-      aria-label="Reading and writing conversation, current fallback" data-testid="ambient-floating-conversation-fallback">
+      aria-label="Reading and writing conversation, current fallback" data-testid="ambient-floating-conversation-fallback"
+      data-voice-layer-refusal={reason} data-voice-layer-refusal-stage={stage}>
       <p role="status" className="text-xs text-muted-foreground" data-testid="ambient-floating-conversation-refusal">
         No checked floating slot is available. Reading and writing controls remain here.
       </p>
