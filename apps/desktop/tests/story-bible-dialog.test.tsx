@@ -86,27 +86,36 @@ function renderDialog(book: BookMeta, handlers: { onSaved?: () => void; onClose?
 }
 
 describe("StoryBibleDialog", () => {
-  test("character labels stay visible and uniquely identify filled and newly added fields", () => {
+  test("character labels stay visible and uniquely identify filled and newly added profiles", async () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
     renderDialog(bibleBook());
-    const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Story Bible" }));
+    const page = testing.within(document.body);
+    const open = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
     function field(label: string, number: number, value: string) {
-      const control = dialog.getByRole("textbox", { name: `${label} of character ${number}` }) as HTMLInputElement | HTMLTextAreaElement;
+      const profile = testing.within(page.getByRole("dialog", { name: "Character profile" }));
+      const control = profile.getByRole("textbox", { name: `${label} of character ${number}` }) as HTMLInputElement | HTMLTextAreaElement;
       expect(control.value).toBe(value);
       const caption = control.closest("label")?.querySelector("span");
       expect(caption?.firstChild?.textContent).toBe(label);
       expect(caption?.classList.contains("sr-only")).toBe(false);
       return control;
     }
+    open("Edit character Mara");
     const name = field("Name", 1, "Mara");
     field("Role", 1, "Keeper");
     field("Description", 1, "Keeps the light.");
+    expect(page.getByRole("dialog", { name: "Character profile" }).className).toContain("h-[75dvh]");
     testing.fireEvent.change(name, { target: { value: "Mara Voss" } });
     field("Name", 1, "Mara Voss");
-    testing.fireEvent.click(dialog.getByRole("button", { name: "Add character" }));
+    open("Done editing");
+    await testing.waitFor(() => expect(document.activeElement === page.getByRole("button", { name: "Edit character Mara Voss" })).toBe(true));
+    open("Add character");
     field("Name", 2, "");
     field("Role", 2, "");
     field("Description", 2, "");
+    expect(page.queryByRole("textbox", { name: "Name of character 1" })).toBeNull();
+    open("Done editing");
+    open("Edit character Mara Voss");
     field("Name", 1, "Mara Voss");
     expect(edit).not.toHaveBeenCalled();
   });
@@ -115,34 +124,37 @@ describe("StoryBibleDialog", () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
     const { onSaved, onClose } = renderDialog(bibleBook());
     const page = testing.within(document.body);
-    testing.fireEvent.click(page.getByRole("button", { name: "Add character" }));
-    const description = page.getByRole("textbox", { name: "Description of character 2" }) as HTMLTextAreaElement;
-    testing.fireEvent.change(description, { target: { value: "Keeps a tide journal." } });
-    testing.fireEvent.click(page.getByRole("button", { name: "Add character" }));
-    const role = page.getByRole("textbox", { name: "Role of character 3" }) as HTMLInputElement;
-    testing.fireEvent.change(role, { target: { value: "Pilot" } });
+    const click = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
+    click("Add character");
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Description of character 2" }), { target: { value: "Keeps a tide journal." } });
+    click("Done editing");
+    click("Add character");
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Role of character 3" }), { target: { value: "Pilot" } });
+    click("Done editing");
     testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "Another title" } });
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
     const name = page.getByRole("textbox", { name: "Name of character 2" });
-    const next = page.getByRole("textbox", { name: "Name of character 3" });
-    const save = page.getByTestId("save-story-bible");
-    testing.fireEvent.click(save);
     expect(document.activeElement === name).toBe(true);
     expect(name.getAttribute("aria-invalid")).toBe("true");
     expect(name.getAttribute("aria-describedby")).toBe(page.getByRole("alert").id);
     expect(page.getByRole("alert").textContent).toContain("Enter a name");
-    expect(description.value).toBe("Keeps a tide journal.");
-    expect(role.value).toBe("Pilot");
+    expect((page.getByRole("textbox", { name: "Description of character 2" }) as HTMLTextAreaElement).value).toBe("Keeps a tide journal.");
     expect(edit).not.toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     testing.fireEvent.change(name, { target: { value: "Ada" } });
-    testing.fireEvent.click(save);
+    click("Done editing");
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
+    const next = page.getByRole("textbox", { name: "Name of character 3" });
     expect(document.activeElement === next).toBe(true);
     expect(next.getAttribute("aria-describedby")).toBe(page.getByRole("alert").id);
+    expect((page.getByRole("textbox", { name: "Role of character 3" }) as HTMLInputElement).value).toBe("Pilot");
     expect(edit).not.toHaveBeenCalled();
-    testing.fireEvent.click(page.getByRole("button", { name: "Remove character" }));
+    click("Done editing");
+    click("Remove character");
     expect(page.queryByRole("alert")).toBeNull();
-    expect(description.value).toBe("Keeps a tide journal.");
+    click("Edit character Ada");
+    expect((page.getByRole("textbox", { name: "Description of character 2" }) as HTMLTextAreaElement).value).toBe("Keeps a tide journal.");
     expect(edit).not.toHaveBeenCalled();
   });
 
@@ -150,20 +162,83 @@ describe("StoryBibleDialog", () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: { ...bibleBook(), characters: [] } } });
     const { onClose } = renderDialog(bibleBook());
     const page = testing.within(document.body);
+    testing.fireEvent.click(page.getByRole("button", { name: "Edit character Mara" }));
     for (const label of ["Name", "Role", "Description"]) {
       testing.fireEvent.change(page.getByRole("textbox", { name: `${label} of character 1` }), { target: { value: "" } });
     }
-    const save = page.getByTestId("save-story-bible");
-    testing.fireEvent.click(save);
+    testing.fireEvent.click(page.getByRole("button", { name: "Done editing" }));
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
     expect(document.activeElement === page.getByRole("textbox", { name: "Name of character 1" })).toBe(true);
     expect(edit).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Done editing" }));
     testing.fireEvent.click(page.getByRole("button", { name: "Remove character" }));
     expect(page.queryByRole("alert")).toBeNull();
-    testing.fireEvent.click(save);
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
     await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(edit).toHaveBeenCalledTimes(1);
     expect(edit.mock.calls[0]?.[1]).toEqual({ characters: { from: bibleBook().characters, to: [] } });
+  });
+
+  test("profile notes are staged and discard cancels only that profile draft", async () => {
+    const saved = bibleBook();
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: saved } });
+    renderDialog(saved);
+    const page = testing.within(document.body);
+    const click = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "Other Notebook draft" } });
+    click("Edit character Mara");
+    const identity = page.getByTestId("character-profile").getAttribute("data-character-id");
+    click("Motivation & notes");
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Motivations of character 1" }), { target: { value: "Find the letter." } });
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Notes of character 1" }), { target: { value: "Keeps a worn map." } });
+    click("Cancel profile");
+    expect(page.getByRole("alert").textContent).toContain("Other Notebook drafts stay intact.");
+    click("Keep editing");
+    expect(document.activeElement === page.getByRole("textbox", { name: "Motivations of character 1" })).toBe(true);
+    expect((page.getByRole("textbox", { name: "Notes of character 1" }) as HTMLTextAreaElement).value).toBe("Keeps a worn map.");
+    click("Cancel profile");
+    click("Discard profile changes");
+    expect((page.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Other Notebook draft");
+    click("Edit character Mara");
+    expect(page.getByTestId("character-profile").getAttribute("data-character-id")).toBe(identity);
+    click("Motivation & notes");
+    expect((page.getByRole("textbox", { name: "Motivations of character 1" }) as HTMLTextAreaElement).value).toBe("");
+    expect((page.getByRole("textbox", { name: "Notes of character 1" }) as HTMLTextAreaElement).value).toBe("");
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Motivations of character 1" }), { target: { value: "Find the letter." } });
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Notes of character 1" }), { target: { value: "Keeps a worn map." } });
+    click("Done editing");
+    expect(edit).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
+    await testing.waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+    expect(edit.mock.calls[0]?.[1]).toMatchObject({
+      characters: { from: saved.characters, to: [{ ...saved.characters[0], motivations: "Find the letter.", notes: "Keeps a worn map." }] }
+    });
+  });
+
+  test("a pending checked Notebook save cannot open or change the character roster", async () => {
+    const saved = bibleBook();
+    let release!: (value: unknown) => void;
+    const pending = new Promise<unknown>((resolve) => { release = resolve; });
+    const edit = mockEdit(pending);
+    const { onSaved } = renderDialog(saved);
+    const page = testing.within(document.body);
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "Checked title" } });
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
+    try {
+      await testing.waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+      for (const name of ["Add character", "Edit character Mara", "Remove Mara"]) {
+        const button = page.getByRole("button", { name }) as HTMLButtonElement;
+        expect(button.disabled).toBe(true);
+        testing.fireEvent.click(button);
+      }
+      expect(page.queryByRole("dialog", { name: "Character profile" })).toBeNull();
+      expect(page.getByRole("button", { name: "Edit character Mara" })).toBeTruthy();
+    } finally {
+      await testing.act(async () => { release({ ok: true, data: { status: "saved", book: { ...saved, title: "Checked title" } } }); await pending; });
+    }
+    await testing.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+    expect(edit).toHaveBeenCalledTimes(1);
   });
 
   test("dark primary Save changes keeps an AA night label", () => {
@@ -177,9 +252,11 @@ describe("StoryBibleDialog", () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: saved } });
     const { onSaved, onClose } = renderDialog(bibleBook());
 
+    testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "Edit character Mara" }));
     testing.fireEvent.change(testing.within(document.body).getByPlaceholderText("Name") as HTMLInputElement, {
       target: { value: "Mara Voss" }
     });
+    testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "Done editing" }));
     testing.fireEvent.change(testing.within(document.body).getByDisplayValue("The lighthouse went dark once.") as HTMLTextAreaElement, {
       target: { value: "The lighthouse went dark twice." }
     });
@@ -208,7 +285,7 @@ describe("StoryBibleDialog", () => {
     const { onClose } = renderDialog(bibleBook());
 
     testing.fireEvent.click(testing.within(document.body).getByLabelText("Remove Mara"));
-    expect(testing.within(document.body).queryByDisplayValue("Mara")).toBeNull();
+    expect(testing.within(document.body).queryByRole("button", { name: "Edit character Mara" })).toBeNull();
     testing.fireEvent.click(testing.within(document.body).getByText("Cancel"));
 
     expect(edit).not.toHaveBeenCalled();
@@ -370,28 +447,33 @@ describe("StoryBibleDialog over a book another writer changes", () => {
     const original = await readFile(path);
     const { onSaved, onClose } = renderDialog(opened);
     const page = testing.within(document.body);
-    const first = page.getByRole("textbox", { name: "Name of character 1" });
-    testing.fireEvent.change(first, { target: { value: " " } });
+    const click = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
+    click("Edit character Mara");
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Name of character 1" }), { target: { value: " " } });
+    click("Done editing");
     typeOutline("Two sisters.", "Two sisters and a letter.");
-    testing.fireEvent.click(page.getByRole("button", { name: "Add character" }));
-    const description = page.getByRole("textbox", { name: "Description of character 2" }) as HTMLTextAreaElement;
-    testing.fireEvent.change(description, { target: { value: "Keeps a lost letter." } });
-    const save = page.getByTestId("save-story-bible");
-    testing.fireEvent.click(save);
+    click("Add character");
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Description of character 2" }), { target: { value: "Keeps a lost letter." } });
+    click("Done editing");
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
+    const first = page.getByRole("textbox", { name: "Name of character 1" });
     expect(document.activeElement === first).toBe(true);
     expect(onSaved).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect(await readFile(path)).toEqual(original);
     testing.fireEvent.change(first, { target: { value: "Mara Voss" } });
-    testing.fireEvent.click(save);
+    click("Done editing");
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
     const second = page.getByRole("textbox", { name: "Name of character 2" });
     expect(document.activeElement === second).toBe(true);
-    expect(description.value).toBe("Keeps a lost letter.");
+    expect((page.getByRole("textbox", { name: "Description of character 2" }) as HTMLTextAreaElement).value).toBe("Keeps a lost letter.");
     expect(await readFile(path)).toEqual(original);
     testing.fireEvent.change(second, { target: { value: "Ada" } });
-    testing.fireEvent.click(page.getByRole("button", { name: "Add character" }));
+    click("Done editing");
+    click("Add character");
+    click("Done editing");
     // The third truly empty new placeholder may be omitted.
-    testing.fireEvent.click(save);
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
     await testing.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1), { timeout: 4000 });
     expect(onClose).toHaveBeenCalledTimes(1);
     const disk = await readRaw(path);
