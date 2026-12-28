@@ -48,7 +48,24 @@ export interface UseHandsFreeSessionOptions {
   readonly onNotice?: ((error: unknown) => void) | undefined;
 }
 
+/** Internal presentation evidence from this physical mounted controller only. Never host authority. */
+export interface HandsFreePresentationSnapshot {
+  readonly owner: object;
+  readonly visit: object;
+  readonly scope: Readonly<HandsFreeScope>;
+  readonly revision: number;
+  readonly qualification: "unsupported" | "synthetic-current" | "synthetic-unknown";
+  readonly hostRevision: number | null;
+  readonly state: HandsFreeState;
+  readonly phase: ReturnType<typeof handsFreePhase>;
+  readonly startingRequest: boolean;
+  readonly blocking: boolean;
+  readonly retainedDetails: boolean;
+}
+
 export interface HandsFreeSessionApi {
+  /** Read only at a committed UI/action boundary, not during render or as dispatch authority. */
+  readPresentation(): HandsFreePresentationSnapshot | null;
   readonly state: HandsFreeState;
   readonly phase: ReturnType<typeof handsFreePhase>;
   readonly startingRequest: boolean;
@@ -67,6 +84,7 @@ type Options = UseHandsFreeSessionOptions;
 interface HandsFreeStore {
   subscribe(listener: () => void): () => void;
   get(): HandsFreeState;
+  presentation(): { state: HandsFreeState; qualification: HandsFreePresentationSnapshot["qualification"]; hostRevision: number | null } | null;
   observe(scope: HandsFreeScope, port: HandsFreePort | undefined): Promise<void>;
   watch(port: HandsFreePort | undefined): () => void;
   revoke(scope: HandsFreeScope): void;
@@ -151,6 +169,7 @@ function createHandsFreeStore(
 ): HandsFreeStore {
   let state = initialHandsFreeState();
   let lastFacts: HandsFreeFacts | null = null;
+  let presentationEvidence: { facts: HandsFreeFacts; scope: HandsFreeScope; port: HandsFreePort; epoch: number } | null = null;
   const listeners = new Set<() => void>();
   const aborts = new Map<HandsFreePort, Map<number, AbortController>>();
   const abortAll = () => {
@@ -161,6 +180,7 @@ function createHandsFreeStore(
   let lifetime = new AbortController();
   const advanceEpoch = () => {
     dispatchEpoch += 1;
+    presentationEvidence = null;
     lifetime.abort();
     lifetime = new AbortController();
   };
@@ -206,7 +226,9 @@ function createHandsFreeStore(
       });
       if (!snapshot || snapshot.hostRevision !== origin.hostRevision || revision(port) !== origin.hostRevision) return null;
       if (!state.session.active) observedRevision = origin.hostRevision;
-      return { ...snapshot, now: port.now ? port.now() : Date.now() };
+      const facts = { ...snapshot, now: port.now ? port.now() : Date.now() };
+      if (current(origin)) presentationEvidence = { facts, scope: origin.scope, port, epoch: origin.epoch };
+      return facts;
     } catch {
       return null;
     }
@@ -530,8 +552,21 @@ function createHandsFreeStore(
     get() {
       return state;
     },
+    presentation() {
+      if (!open) return null;
+      const port = getOptions().port;
+      const hostRevision = revision(port);
+      const evidence = presentationEvidence;
+      const checked = !!port && hostRevision !== null && watchedPort === port && observedRevision === hostRevision &&
+        !!evidence && evidence.port === port && evidence.epoch === dispatchEpoch &&
+        evidence.facts === lastFacts && evidence.facts.hostRevision === hostRevision && sameScope(evidence.scope, getScope()) &&
+        (!state.session.active || sessionRevision === hostRevision);
+      return { state, qualification: port === undefined ? "unsupported" : checked ? "synthetic-current" : "synthetic-unknown",
+        hostRevision: checked ? hostRevision : null };
+    },
     observe: (scope, port) => send({ type: "sync" }, { ...context(), scope, port }),
     watch(port) {
+      presentationEvidence = null;
       watchedPort = undefined;
       if (ledgerPort !== port) {
         state = { ...state, sttRequest: null };
@@ -649,13 +684,21 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
   const state = useSyncExternalStore(store.subscribe, store.get, store.get);
   const startTicket = useRef<object | null>(null);
   const [startingRequest, setStartingRequest] = useState(false);
+  const presentationOwner = useRef<object>(Object.freeze({}));
+  const presentationVisit = useRef<object | null>(null);
+  const presentationCache = useRef<{ source: HandsFreeState; snapshot: HandsFreePresentationSnapshot; startEpoch: number } | null>(null);
+  const presentationRevision = useRef(0);
+  const startPresentationEpoch = useRef(0);
 
   useLayoutEffect(() => {
     if (optionsRef.current.port !== options.port || !sameScope(scopeRef.current, scope)) {
+      presentationVisit.current = null;
+      presentationCache.current = null;
       store.revoke(scope);
     }
     optionsRef.current = options;
     scopeRef.current = scope;
+    if (!presentationVisit.current) presentationVisit.current = Object.freeze({});
   });
 
   const port = options.port;
@@ -675,6 +718,9 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
   }, [port, store, scope, state.session.token]);
 
   useLayoutEffect(() => () => {
+    presentationVisit.current = null;
+    presentationCache.current = null;
+    if (startTicket.current) startPresentationEpoch.current++;
     startTicket.current = null;
     store.dispose();
   }, [store]);
@@ -685,10 +731,12 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
     if (startTicket.current) return;
     const ticket = {};
     startTicket.current = ticket;
+    startPresentationEpoch.current++;
     setStartingRequest(true);
     const finish = () => {
       if (startTicket.current !== ticket) return;
       startTicket.current = null;
+      startPresentationEpoch.current++;
       setStartingRequest(false);
     };
     void store.start().then(finish, (error: unknown) => {
@@ -702,6 +750,7 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
     store.stop();
     if (startTicket.current) {
       startTicket.current = null;
+      startPresentationEpoch.current++;
       setStartingRequest(false);
     }
   }, [store]);
@@ -710,6 +759,36 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
     const latestPhase = handsFreePhase(latest);
     return startTicket.current !== null || latest.session.active || latestPhase === "stopping" ||
       latestPhase === "stop-unconfirmed" || latest.send.status === "sending";
+  }, [store]);
+  const readPresentation = useCallback((): HandsFreePresentationSnapshot | null => {
+    const visit = presentationVisit.current;
+    const facts = store.presentation();
+    if (!visit || !facts) return null;
+    const starting = startTicket.current !== null;
+    const previous = presentationCache.current;
+    if (previous?.source === facts.state && previous.snapshot.visit === visit &&
+        previous.startEpoch === startPresentationEpoch.current &&
+        previous.snapshot.startingRequest === starting && previous.snapshot.qualification === facts.qualification &&
+        previous.snapshot.hostRevision === facts.hostRevision) return previous.snapshot;
+    if (!safeCounter(presentationRevision.current + 1)) return null;
+    const phase = handsFreePhase(facts.state);
+    const failure = facts.state.session.failures.stt ?? facts.state.session.failures.work ?? facts.state.session.failures.tts;
+    const retainedDetails = facts.state.preserved !== null || facts.state.session.draft.length > 0 ||
+      facts.state.editing || facts.state.session.correctionPending || !!failure ||
+      facts.state.send.status === "failed" || facts.state.stop.status === "failed" ||
+      (facts.state.note !== null && (phase !== "unavailable" || facts.state.send.status === "sent"));
+    // The reducer owns nested immutable state. The shared transport update may create a new
+    // top-level object; freeze only our copy, never mutate the store or expose the port object.
+    const snapshot: HandsFreePresentationSnapshot = Object.freeze({
+      owner: presentationOwner.current, visit, scope: Object.freeze({ ...scopeRef.current }),
+      revision: ++presentationRevision.current, qualification: facts.qualification, hostRevision: facts.hostRevision,
+      state: Object.freeze({ ...facts.state }), phase, startingRequest: starting,
+      blocking: starting || facts.state.session.active || phase === "stopping" ||
+        phase === "stop-unconfirmed" || facts.state.send.status === "sending",
+      retainedDetails
+    });
+    presentationCache.current = { source: facts.state, snapshot, startEpoch: startPresentationEpoch.current };
+    return snapshot;
   }, [store]);
   const confirm = useCallback(() => void store.confirm(), [store]);
   const correct = useCallback((text: string) => void store.correct(text), [store]);
@@ -721,6 +800,7 @@ export function useHandsFreeSession(options: UseHandsFreeSessionOptions): HandsF
     state,
     phase: handsFreePhase(state),
     startingRequest,
+    readPresentation,
     hasBlockingSession,
     start,
     stop,
