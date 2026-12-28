@@ -8,6 +8,7 @@ interface Props {
   chapters: Chapter[];
   selectedId: string | null;
   busy?: boolean;
+  navigationNotice?: string | undefined;
   onSelect: (chapterId: string) => void | Promise<void>;
   onAdd: () => void | Promise<void>;
   onMove: (chapter: Chapter, direction: ReorderDirection) => void | Promise<void>;
@@ -21,6 +22,7 @@ export function ChapterRail({
   chapters,
   selectedId,
   busy = false,
+  navigationNotice,
   onSelect,
   onAdd,
   onMove,
@@ -48,6 +50,12 @@ export function ChapterRail({
         </div>
       </div>
 
+      {navigationNotice ? (
+        <p role="alert" data-testid="chapter-navigation-notice"
+          className="px-3 pb-2 wrap-anywhere text-(length:--text-caption-size) text-destructive-text">
+          {navigationNotice}
+        </p>
+      ) : null}
       <div className="thin-scroll flex-1 overflow-y-auto px-2 pb-3">
         {chapters.length === 0 ? (
           <p className="px-2 py-3 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground">
