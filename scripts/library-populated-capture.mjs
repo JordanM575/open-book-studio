@@ -305,20 +305,30 @@ async function exactChapter(page, record) {
   await page.getByRole("heading", { name: record.summary.title, exact: true }).waitFor({ state: "visible" });
   const toggle = page.getByTestId("mobile-chapters");
   const compact = await toggle.count() === 1 && await toggle.isVisible();
-  if (compact && await page.locator('[data-testid="chapter-rail"]:visible').count() === 0) await keyActivate(page, toggle);
+  const drawer = workspace.getByRole("dialog", { name: "Chapters", exact: true });
+  if (compact && !(await drawer.isVisible())) await keyActivate(page, toggle);
+  if (compact) await drawer.waitFor({ state: "visible" });
   const row = page.locator('[data-testid="chapter-row"][data-chapter-id="' + id + '"]:visible');
   await row.waitFor({ state: "visible" });
   check(await row.count() === 1 && await row.getAttribute("data-chapter-id") === id, "exact-chapter-row");
   await keyActivate(page, row);
-  if (compact && !(await row.isVisible())) {
+  if (compact) {
+    // Checked ordinary selection closes the chooser. Reopen to inspect the exact selected row.
+    await drawer.waitFor({ state: "hidden" });
     await keyActivate(page, toggle);
+    await drawer.waitFor({ state: "visible" });
     await row.waitFor({ state: "visible" });
   }
   await page.waitForFunction((id) => [...document.querySelectorAll('[data-testid="chapter-row"][aria-current="page"]')]
-    .some((element) => element.getAttribute("data-chapter-id") === id), id);
+    .some((element) => element.getClientRects().length > 0 && element.getAttribute("data-chapter-id") === id), id);
+  check(await row.count() === 1 && await row.getAttribute("aria-current") === "page", "exact-selected-chapter");
   if (compact) {
-    const close = namedButton(page, "Close chapters");
-    if (await close.count() === 1 && await close.isVisible()) await keyActivate(page, close);
+    // The dialog also contains a non-tab-stop backdrop labelled Close chapters.
+    // Activate only its visible rail header button, never the backdrop.
+    const close = namedButton(drawer.getByTestId("chapter-rail"), "Close chapters");
+    check(await close.count() === 1 && await close.isVisible(), "exact-drawer-close");
+    await keyActivate(page, close);
+    await drawer.waitFor({ state: "hidden" });
   }
   const manuscript = workspace.getByTestId("manuscript-text");
   await manuscript.waitFor({ state: "visible" });
