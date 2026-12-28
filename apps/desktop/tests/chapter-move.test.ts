@@ -126,15 +126,27 @@ async function longBook(
   const book = await setup.service.createBook({ title: "The Long Road" });
   const folder = join(root, "books", book.id, "chapters");
   await mkdir(folder, { recursive: true });
-  for (let order = 1; order <= count; order += 1) {
-    const meta = chapterMetaSchema.parse({
-      id: `ch_move${String(order).padStart(8, "0")}`,
-      title: naming.title(order),
-      order,
-      createdAt: "2026-11-04T00:00:00.000Z",
-      updatedAt: "2026-11-04T00:00:00.000Z"
-    });
-    await writeFile(join(folder, chapterFileName(naming.prefix(order), meta.title)), serializeChapter(meta, PROSE), "utf8");
+  // Only fixture creation is concurrent, in bounded batches of independent paths. Finish
+  // every started write even on failure, before baseline establishment or test cleanup.
+  const paths = new Set<string>();
+  for (let first = 1; first <= count; first += 8) {
+    const batch: { path: string; content: string }[] = [];
+    for (let order = first; order <= count && order < first + 8; order += 1) {
+      const meta = chapterMetaSchema.parse({
+        id: `ch_move${String(order).padStart(8, "0")}`,
+        title: naming.title(order),
+        order,
+        createdAt: "2026-11-04T00:00:00.000Z",
+        updatedAt: "2026-11-04T00:00:00.000Z"
+      });
+      const path = join(folder, chapterFileName(naming.prefix(order), meta.title));
+      if (paths.has(path)) throw new Error("Duplicate synthetic chapter path");
+      paths.add(path);
+      batch.push({ path, content: serializeChapter(meta, PROSE) });
+    }
+    const writes = await Promise.allSettled(batch.map(async ({ path, content }) => writeFile(path, content, "utf8")));
+    const failed = writes.find((result) => result.status === "rejected");
+    if (failed?.status === "rejected") throw failed.reason;
   }
   // The sync journal exists in every library the app has opened; each save notes itself in it.
   await setup.service.establishBaseline();
