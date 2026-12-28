@@ -1,7 +1,7 @@
 import type { LibraryChangeEvent, LibraryInfo } from "@ai-book-studio/core/ipc";
 import { ChangeBatcher } from "./library/changes";
 import { Library } from "./library/store";
-import type { DraftBuffer, FlushFailure, FlushTarget } from "./drafts";
+import type { DraftBuffer, FlushFailure, FlushObservation, FlushTarget } from "./drafts";
 import type { RecoveryStore } from "./recovery";
 import type { SettingsStore } from "./settings";
 
@@ -74,10 +74,13 @@ export class Studio {
    * Save every held draft, asking `window` for its newest text first when there is one. A draft the
    * library refuses is kept in the recovery store, and the list says which ones could not be saved.
    */
-  async flushDrafts(window: FlushTarget | null = null): Promise<UnsavedDraft[]> {
+  async flushDrafts(
+    window: FlushTarget | null = null,
+    observe?: (observation: FlushObservation) => void
+  ): Promise<UnsavedDraft[]> {
     const library = this.library;
     if (!library) return [];
-    const failures = await this.drafts.flushBeforeExit(library, window);
+    const failures = await this.drafts.flushBeforeExit(library, window, undefined, observe);
     const unsaved: UnsavedDraft[] = [];
     for (const failure of failures) {
       try {
