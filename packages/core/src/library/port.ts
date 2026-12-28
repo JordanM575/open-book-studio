@@ -52,13 +52,17 @@ export interface LibraryDeviceInfo {
  *
  * `withBook` runs the whole read-modify-write inside the same per-book queue as chapter saves.
  * `commitFile` is the library's journal-aware checked commit and must be called while holding that
- * queue. `moveFile` is a plain atomic move; the caller records the move in the sync journal. There is
+ * queue. A trusted synchronous `beforePort` guard is checked after asynchronous journal planning and
+ * immediately before the storage port call; it is not a cross-file or cross-device transaction.
+ * `moveFile` is a plain atomic move; the caller records the move in the sync journal. There is
  * no second queue and no unchecked overwrite: a store that needs one of these must be handed them by
  * `LibraryService`, never open its own writer.
  */
 export interface LibraryWriteHost {
   withBook<T>(bookId: string, work: () => Promise<T>): Promise<T>;
-  commitFile(path: LibraryPath, bytes: Uint8Array, expected: FileExpectation): Promise<CommitFileResult>;
+  commitFile(path: LibraryPath, bytes: Uint8Array, expected: FileExpectation, beforePort?: () => boolean): Promise<CommitFileResult>;
+  /** Genuine exclusive creation, journaled by the shared writer. No check-then-rename fallback. */
+  createImmutableFile?(path: LibraryPath, bytes: Uint8Array, beforePort?: () => boolean): Promise<CommitFileResult>;
   moveFile(from: LibraryPath, to: LibraryPath): Promise<void>;
 }
 
