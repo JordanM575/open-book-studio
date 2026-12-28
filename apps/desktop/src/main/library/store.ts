@@ -58,7 +58,7 @@ export class Library {
       root,
       service,
       new ThreadStore(environment.storage, environment.runtime, service.writeHost),
-      new ImageStore(environment)
+      new ImageStore(environment, service.writeHost)
     );
   }
 
