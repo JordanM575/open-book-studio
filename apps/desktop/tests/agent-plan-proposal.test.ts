@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { simulateReadableStream } from "ai";
@@ -87,11 +87,11 @@ function modelFor(entries: StreamEntry[]): MockLanguageModelV4 {
   return new MockLanguageModelV4({ doStream: entries });
 }
 
-function runtimeFor(model: MockLanguageModelV4) {
+function runtimeFor(model: MockLanguageModelV4, selected: () => Library = () => library) {
   const events: AgentEvent[] = [];
   let factoryCalls = 0;
   const runtime = new AgentRuntime(
-    { library, requireLibrary: () => library } as unknown as Studio,
+    { get library() { return selected(); }, requireLibrary: selected } as unknown as Studio,
     {
       credential: async () => {
         providerReads++;
@@ -237,6 +237,47 @@ describe("read-only proposal turn", () => {
 
     const reloaded = await library.threads.read(bookId, started.threadId);
     expect(reloaded?.plans.map((entry) => entry.id)).toEqual([plan.id]);
+  });
+
+  test("a proposal is stored only in the library that wrote its assistant message", async () => {
+    const otherRoot = await mkdtemp(join(tmpdir(), "studio-proposal-other-"));
+    let selected = library;
+    let other: Library | undefined;
+    let before: Uint8Array | undefined;
+    const store = library.threads;
+    const upsert = store.upsertMessage;
+    const { runtime, events } = runtimeFor(modelFor([
+      toolStream([{ name: "propose_plan", input: { purpose: PURPOSE, steps: STEPS } }]),
+      replyStream()
+    ]), () => selected);
+    store.upsertMessage = async (...args) => {
+      const result = await upsert.apply(store, args);
+      // Clone the exact same thread (including the newly stored assistant parent)
+      // before addPlan proceeds. The selected root then changes to B.
+      await Library.open(otherRoot);
+      await cp(join(root, "books", bookId), join(otherRoot, "books", bookId), { recursive: true });
+      other = await Library.open(otherRoot);
+      before = await readFile(join(otherRoot, "books", bookId, "threads", result.id + ".json"));
+      selected = other;
+      return result;
+    };
+    try {
+      const { started, terminal } = await runProposal(runtime);
+      expect(terminal.type).toBe("done");
+      expect(other).toBeDefined();
+      expect(before).toBeDefined();
+      const thread = await library.threads.read(bookId, started.threadId);
+      expect(thread?.plans).toHaveLength(1);
+      expect(thread?.plans[0]).toMatchObject({ status: "proposed", purpose: PURPOSE,
+        parent: { messageId: thread?.messages.at(-1)?.id, turnId: started.turnId } });
+      expect(events.filter((event) => event.type === "plan")).toHaveLength(1);
+      expect((await other!.threads.read(bookId, started.threadId))?.plans).toEqual([]);
+      expect(await readFile(join(otherRoot, "books", bookId, "threads", started.threadId + ".json"))).toEqual(before!);
+    } finally {
+      store.upsertMessage = upsert;
+      selected = library;
+      await rm(otherRoot, { recursive: true, force: true });
+    }
   });
 
   test("a missing propose_plan ends in error with no plan and keeps the assistant message", async () => {

@@ -228,7 +228,7 @@ const MEMORY = {
   updatedAt: "2026-10-25T00:00:00.000Z"
 };
 
-function approvalRuntime(model: MockLanguageModelV4): {
+function approvalRuntime(model: MockLanguageModelV4, studio: Studio = studioFor()): {
   runtime: AgentRuntime;
   approval: Promise<Extract<AgentEvent, { type: "approval" }>>;
   done: Promise<Extract<AgentEvent, { type: "done" }>>;
@@ -248,7 +248,7 @@ function approvalRuntime(model: MockLanguageModelV4): {
     deadline(reject, "The approved turn did not finish.");
   });
   const runtime = new AgentRuntime(
-    studioFor(),
+    studio,
     providersFor(),
     (event) => {
       if (event.type === "approval") resolveApproval(event);
@@ -1292,6 +1292,57 @@ describe("agent runtime contract", () => {
     expect(answer && messageText(answer)).toBe("I left the opening as it was.");
     expect(answer?.parts.find((part) => part.type === "approval")).toMatchObject({ status: "denied" });
     expect(answer?.parts.some((part) => part.type === "error")).toBe(false);
+  });
+
+  test("an exact pending approval is persisted to its captured library after the root switches", async () => {
+    const chapter = await createChapter();
+    const original = await library.readChapter(book.id, chapter.id);
+    const otherRoot = await mkdtemp(join(tmpdir(), "studio-approval-other-"));
+    let selected = library;
+    const studioOwner = { get library() { return selected; }, requireLibrary: () => selected } as unknown as Studio;
+    const model = approvalModel("I left the opening as it was.", "overwrite_chapter", {
+      chapterId: original.id, content: "A new opening.\n"
+    });
+    const { runtime, approval, done } = approvalRuntime(model, studioOwner);
+    void approval.catch(() => {});
+    void done.catch(() => {});
+    let turnId: string | undefined;
+    let completion: Promise<void> | undefined;
+    try {
+      const started = await runtime.start({ mode: "edit", bookId: book.id, prompt: "Replace the opening." });
+      turnId = started.turnId;
+      completion = (runtime as unknown as { active: Map<string, { completion: Promise<void> }> }).active.get(turnId)?.completion;
+      expect(completion).toBeDefined();
+      const request = await approval;
+      // The real pending approval is stored in A before the event. Clone exact ids
+      // and its pending receipt, then switch selection before answering that turn.
+      await Library.open(otherRoot);
+      await cp(join(root, "books", book.id), join(otherRoot, "books", book.id), { recursive: true });
+      const other = await Library.open(otherRoot);
+      const path = join(otherRoot, "books", book.id, "threads", started.threadId + ".json");
+      const before = await readFile(path);
+      const otherPending = (await other.threads.read(book.id, started.threadId))?.messages.at(-1)?.parts.find(
+        (part) => part.type === "approval");
+      expect(otherPending).toMatchObject({ approvalId: request.approvalId, status: "pending" });
+      selected = other;
+      await runtime.approve(started.turnId, request.approvalId, false);
+      const finished = await done;
+      expect(finished.turnId).toBe(started.turnId);
+      expect(finished.changed).toBe(0);
+      expect(finished.persistenceError).toBeUndefined();
+      expect(model.doStreamCalls).toHaveLength(2);
+      expect((await library.threads.read(book.id, started.threadId))?.messages.at(-1)?.parts.find(
+        (part) => part.type === "approval")).toMatchObject({ approvalId: request.approvalId, status: "denied" });
+      expect(await readFile(path)).toEqual(before);
+      expect(await library.readChapter(book.id, chapter.id)).toEqual(original);
+      expect(await other.readChapter(book.id, chapter.id)).toEqual(original);
+    } finally {
+      if (turnId) await runtime.stop(turnId).catch(() => {});
+      // Stop only requests cancellation; drain the exact retained turn before removing B.
+      await completion?.catch(() => {});
+      selected = library;
+      await rm(otherRoot, { recursive: true, force: true });
+    }
   });
 
   test("a second approval in one turn resends everything and runs each call once", async () => {
