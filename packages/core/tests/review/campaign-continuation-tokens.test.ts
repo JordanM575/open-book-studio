@@ -85,6 +85,65 @@ describe("conditional continuation token grammar", () => {
     requireCampaignPlan(fresh);
   });
 
+  test("repeated immutable strings retain each hole occurrence and exact independent resolver checks", async () => {
+    const plan = await planned(await campaignInput("word ".repeat(256)));
+    const { digest: _digest, ...content } = plan;
+    const stream = await tokenizeCampaignPlan(plan);
+    const holes = inspectContinuationTokens(stream.tokens, "plan").holes;
+    const firstIndex = holes.findIndex((hole) => hole.kind === "source-text");
+    const first = holes[firstIndex];
+    if (!first) throw new Error("Missing synthetic source hole");
+    const value = atPath(content, first.path);
+    if (typeof value !== "string" || value.length < 512) throw new Error("Missing sizable synthetic text");
+    const repeatedIndex = holes.findIndex((hole, index) => index > firstIndex &&
+      hole.kind === "source-text" && atPath(content, hole.path) === value);
+    const repeated = holes[repeatedIndex];
+    if (!repeated) throw new Error("Missing repeated synthetic text");
+    const expectedBytes = new TextEncoder().encode(canonicalJsonText(value));
+    const expectedDigest = createHash("sha256").update(expectedBytes).digest("hex");
+    for (const hole of [first, repeated]) {
+      expect(hole.bytes).toBe(expectedBytes.length);
+      expect(hole.digest).toBe(expectedDigest);
+    }
+    expect(stream.holeBytes).toBe(holes.reduce((sum, hole) => sum + hole.bytes, 0));
+    const paths = holes.map((hole) => canonicalJsonText(hole.path));
+    const calls: string[] = [];
+    const resolved = await resolveContinuationTokens(stream.tokens, "plan", ({ path }) => {
+      calls.push(canonicalJsonText(path));
+      return atPath(content, path);
+    });
+    expect(calls).toEqual(paths);
+    expect(resolved.contentDigest).toBe(plan.digest);
+    expect(canonicalJsonText(resolved.root)).toBe(canonicalJsonText(content));
+
+    // Same-sized but different raw text cannot reuse the first exact string's digest.
+    const unequal = (value.startsWith("x") ? "y" : "x") + value.slice(1);
+    expect(unequal.length).toBe(value.length);
+    expect(new TextEncoder().encode(canonicalJsonText(unequal)).length).toBe(expectedBytes.length);
+    calls.length = 0;
+    expect(await refusal(() => resolveContinuationTokens(stream.tokens, "plan", ({ path }) => {
+      const key = canonicalJsonText(path);
+      calls.push(key);
+      return key === paths[repeatedIndex] ? unequal : atPath(content, path);
+    }))).toBe("external-mismatch");
+    expect(calls).toEqual(paths.slice(0, repeatedIndex + 1));
+
+    // A cached exact string must still satisfy this occurrence's claimed canonical byte count.
+    const tokenIndices = stream.tokens.flatMap((token, index) => token.t === "H" ? [index] : []);
+    const repeatedTokenIndex = tokenIndices[repeatedIndex];
+    if (repeatedTokenIndex === undefined) throw new Error("Missing repeated token index");
+    const token = stream.tokens[repeatedTokenIndex];
+    if (token?.t !== "H") throw new Error("Missing repeated token");
+    const short = [...stream.tokens];
+    short[repeatedTokenIndex] = { ...token, bytes: token.bytes - 1 };
+    calls.length = 0;
+    expect(await refusal(() => resolveContinuationTokens(short, "plan", ({ path }) => {
+      calls.push(canonicalJsonText(path));
+      return atPath(content, path);
+    }))).toBe("external-mismatch");
+    expect(calls).toEqual(paths.slice(0, repeatedIndex + 1));
+  });
+
   test("handles actual 70k and 250k word planner inputs with exact resolved digests", async () => {
     for (const words of [70_000, 250_000]) {
       const plan = await planned(withSynthesis(await campaignInput("word ".repeat(words))));
