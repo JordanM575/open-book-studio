@@ -61,6 +61,26 @@ export interface Speech {
   cancel: () => void;
 }
 
+/** Treat a failed device catalogue read as unavailable, not as permission to choose another voice. */
+function readDeviceVoices(synthesis: SpeechSynthesis): SpeechSynthesisVoice[] {
+  try {
+    return typeof synthesis.getVoices === "function" ? synthesis.getVoices() : [];
+  } catch {
+    return [];
+  }
+}
+
+/** A URI must identify exactly one installed entry, including remote entries in the count. */
+function uniqueLocalVoices(voices: readonly SpeechSynthesisVoice[]): SpeechSynthesisVoice[] {
+  const counts = new Map<string, number>();
+  for (const voice of voices) counts.set(voice.voiceURI, (counts.get(voice.voiceURI) ?? 0) + 1);
+  return voices.filter((voice) => voice.localService === true && !!voice.voiceURI && counts.get(voice.voiceURI) === 1);
+}
+
+function deviceVoiceChoices(voices: readonly SpeechSynthesisVoice[]) {
+  return voices.map((voice) => ({ uri: voice.voiceURI, name: voice.name, lang: voice.lang }));
+}
+
 export function useSpeech(voiceStatusRevision = 0): Speech {
   const [speakers, setSpeakers] = useState<VoiceSpeakers | null>(null);
   const [speakerStatus, setSpeakerStatus] = useState<"loading" | "ready" | "failed">("loading");
@@ -101,8 +121,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     if (!deviceSupported) return undefined;
     const synthesis = window.speechSynthesis;
     const read = () => {
-      const voices = typeof synthesis.getVoices === "function" ? synthesis.getVoices() : [];
-      setDeviceVoices(voices.filter((voice) => voice.localService === true).map((voice) => ({ uri: voice.voiceURI, name: voice.name, lang: voice.lang })));
+      setDeviceVoices(deviceVoiceChoices(uniqueLocalVoices(readDeviceVoices(synthesis))));
     };
     read();
     if (typeof synthesis.addEventListener !== "function") return undefined;
@@ -249,12 +268,14 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       try {
         // The chooser is a snapshot, not permission to use a device voice that has disappeared
         // or become remote. Never let an unset utterance.voice select an unrelated OS default.
-        const liveVoices = typeof window.speechSynthesis.getVoices === "function"
-          ? window.speechSynthesis.getVoices()
-          : [];
+        const liveVoices = readDeviceVoices(window.speechSynthesis);
+        const localVoices = uniqueLocalVoices(liveVoices);
+        // Refresh the visible chooser even if the system has not sent voiceschanged yet.
+        setDeviceVoices(deviceVoiceChoices(localVoices));
+        const defaults = liveVoices.filter((entry) => entry.default === true);
         const installed = deviceVoiceURI === null
-          ? liveVoices.find((entry) => entry.default === true && entry.localService === true)
-          : liveVoices.find((entry) => entry.voiceURI === deviceVoiceURI && entry.localService === true);
+          ? defaults.length === 1 ? localVoices.find((entry) => entry === defaults[0]) : undefined
+          : localVoices.find((entry) => entry.voiceURI === deviceVoiceURI);
         if (!installed) {
           settle(false);
           setError(deviceVoiceURI === null
