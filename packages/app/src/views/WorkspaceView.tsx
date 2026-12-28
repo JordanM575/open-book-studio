@@ -90,6 +90,30 @@ export interface ChapterRequest {
 
 type ReaderNavigationResult = "selected" | "stale" | "unavailable";
 
+type StructuralChapterAttempt = {
+  key: string;
+  epoch: number;
+  identity: string;
+  bookId: string;
+  selectedId: string | null;
+  origin: EditorHandle | null;
+  editGeneration: number | null;
+  detail: BookDetail;
+};
+
+type StructuralChapterCommit = {
+  attempt: StructuralChapterAttempt;
+  apply: () => void;
+  resolve: () => void;
+};
+
+function structuralChapterReceipt(a: Chapter, b: Chapter): boolean {
+  return a.id === b.id && a.path === b.path && a.order === b.order && a.title === b.title &&
+    a.version === b.version && a.hash === b.hash && a.content === b.content;
+}
+
+const STRUCTURAL_SAVE_REFUSAL = "The chapter change was not made. Save or resolve the current draft, then try again.";
+
 type OrdinaryChapterSource = "wide-rail" | "compact-rail" | "search" | "ambient" | "request";
 interface OrdinaryChapterAttempt {
   readonly ticket: ChapterNavigationTicket;
@@ -561,6 +585,75 @@ export function WorkspaceView({
   const editorRef = useRef<EditorHandle>(null);
   const selected = detailIdentity.current === identity ? detail?.chapters.find((chapter) => chapter.id === selectedId) ?? null : null;
   const suggestionVisit = JSON.stringify([libraryRoot, bookId, selected?.id, reloadKey, editorReloadKey]);
+  const structuralAttempt = useRef<StructuralChapterAttempt | null>(null);
+  const chapterRevertAttempt = useRef<{ visit: object; request: ChapterRequest } | null>(null);
+  const [structuralRequestEpoch, setStructuralRequestEpoch] = useState(0);
+  const revertRequestInFlight = useCallback((): boolean => {
+    const attempt = chapterRevertAttempt.current;
+    return attempt !== null && attempt.visit === requestWorkspaceVisit.current;
+  }, []);
+  const structuralCommit = useRef<StructuralChapterCommit | null>(null);
+  const [pendingStructuralCommit, setPendingStructuralCommit] = useState<StructuralChapterCommit | null>(null);
+  const [deletedDraftVisit, setDeletedDraftVisit] = useState<{
+    key: string; epoch: number; outcome: "deleted" | "unconfirmed" | "source-unconfirmed";
+  } | null>(null);
+  const retainedStructuralDraft = useRef<typeof deletedDraftVisit>(null);
+  const retainStructuralDraft = useCallback((retained: NonNullable<typeof deletedDraftVisit>) => {
+    // Ref authority closes the interval before React can paint the retained-draft state.
+    retainedStructuralDraft.current = retained;
+    setDeletedDraftVisit(retained);
+  }, []);
+  const structuralEpoch = useRef({ key: suggestionVisit, value: 0 });
+  if (structuralEpoch.current.key !== suggestionVisit) {
+    structuralEpoch.current = { key: suggestionVisit, value: structuralEpoch.current.value + 1 };
+  }
+  const deletedDraftCurrent = deletedDraftVisit && deletedDraftVisit.key === suggestionVisit &&
+    deletedDraftVisit.epoch === structuralEpoch.current.value ? deletedDraftVisit : null;
+  const structuralLive = useRef({ key: suggestionVisit, epoch: structuralEpoch.current.value, identity, bookId,
+    selectedId: selected?.id ?? null, detail, busy, deletedDraftVisit: deletedDraftCurrent });
+  structuralLive.current = { key: suggestionVisit, epoch: structuralEpoch.current.value, identity, bookId,
+    selectedId: selected?.id ?? null, detail, busy, deletedDraftVisit: deletedDraftCurrent };
+  // A structural owner or an unconfirmed retained manuscript is not an ordinary selection
+  // opportunity. All entry points use this live fence, including stale rendered callbacks.
+  const structuralNavigationBlocked = useCallback((): boolean => {
+    const live = structuralLive.current;
+    const retained = retainedStructuralDraft.current;
+    return structuralAttempt.current !== null || !!(retained && retained.key === live.key && retained.epoch === live.epoch);
+  }, []);
+  const structuralNavigationAllowed = useCallback((): boolean => {
+    if (!structuralNavigationBlocked()) return true;
+    onNotice(new Error("Finish the current chapter change or copy the retained draft before switching."));
+    return false;
+  }, [structuralNavigationBlocked, onNotice]);
+  const structuralOwnerCurrent = useCallback((attempt: StructuralChapterAttempt): boolean => {
+    const live = structuralLive.current;
+    return structuralAttempt.current === attempt && live.key === attempt.key && live.epoch === attempt.epoch && live.identity === attempt.identity &&
+      live.bookId === attempt.bookId && live.selectedId === attempt.selectedId && detailIdentity.current === attempt.identity &&
+      editorRef.current === attempt.origin;
+  }, []);
+  const commitStructural = useCallback((attempt: StructuralChapterAttempt, apply: () => void): Promise<void> =>
+    new Promise((resolve) => {
+      if (!structuralOwnerCurrent(attempt)) { resolve(); return; }
+      const pending = { attempt, apply, resolve };
+      structuralCommit.current = pending;
+      setPendingStructuralCommit(pending);
+    }), [structuralOwnerCurrent]);
+  useLayoutEffect(() => {
+    if (!pendingStructuralCommit || structuralCommit.current !== pendingStructuralCommit) return;
+    structuralCommit.current = null;
+    setPendingStructuralCommit(null);
+    try {
+      if (structuralOwnerCurrent(pendingStructuralCommit.attempt)) pendingStructuralCommit.apply();
+    } finally {
+      pendingStructuralCommit.resolve();
+    }
+  }, [pendingStructuralCommit, structuralOwnerCurrent]);
+  useLayoutEffect(() => () => {
+    structuralAttempt.current = null;
+    chapterRevertAttempt.current = null;
+    structuralCommit.current?.resolve();
+    structuralCommit.current = null;
+  }, []);
   const ordinaryNavigationLive = useRef({
     key: suggestionVisit, identity, libraryRoot, bookId, selectedId: selected?.id ?? null,
     detail, reloadKey, busy, railOpen, searchOpen
@@ -604,7 +697,8 @@ export function WorkspaceView({
   }, [suggestionVisit, retireOrdinaryAttempt]);
   const readOrdinaryOrigin = useCallback((origin: EditorHandle, key: string): ChapterNavigationSnapshot | null => {
     const live = ordinaryNavigationLive.current;
-    if (live.key !== key || live.busy || editorRef.current !== origin ||
+    if (structuralNavigationBlocked() || revertRequestInFlight() ||
+        live.key !== key || live.busy || editorRef.current !== origin ||
         detailIdentity.current !== live.identity || !live.selectedId) return null;
     const facts = origin.getReviewSnapshot();
     if (!facts || facts.identity.bookId !== live.bookId || facts.identity.chapterId !== live.selectedId) return null;
@@ -618,7 +712,7 @@ export function WorkspaceView({
       clean: facts.clean, pending: facts.pending, composing: facts.composing,
       held: facts.held, draftPresent: facts.draftPresent
     };
-  }, []);
+  }, [structuralNavigationBlocked, revertRequestInFlight]);
   const showOrdinaryRefusal = useCallback((source: OrdinaryChapterSource, reason: ChapterNavigationRefusal) => {
     const message = ordinaryChapterRefusal(reason);
     if (source === "wide-rail" || source === "compact-rail" || source === "search") {
@@ -1037,7 +1131,8 @@ export function WorkspaceView({
   const select = useCallback(async (chapterId: string, source: OrdinaryChapterSource): Promise<boolean> => {
     const live = ordinaryNavigationLive.current;
     if ((source === "compact-rail" && !live.railOpen) || (source === "search" && !live.searchOpen)) return false;
-    if (chapterSelectionAttempt.current) {
+    if (!structuralNavigationAllowed()) return false;
+    if (revertRequestInFlight() || chapterSelectionAttempt.current) {
       showOrdinaryRefusal(source, "busy");
       return false;
     }
@@ -1119,7 +1214,7 @@ export function WorkspaceView({
     })();
     return settled;
   }, [chapterSelectionGate, readOrdinaryOrigin, showOrdinaryRefusal, refuseOrdinaryAttempt,
-    closeCommittedChooser, invalidateReview, retireOrdinaryAttempt]);
+    closeCommittedChooser, invalidateReview, retireOrdinaryAttempt, structuralNavigationAllowed, revertRequestInFlight]);
 
   // As with citation navigation, check immediately before replacing the mounted editor. React
   // commits layout-effect updates before paint; no input event can land between check and switch.
@@ -1132,6 +1227,14 @@ export function WorkspaceView({
     if ((attempt.source === "compact-rail" && !live.railOpen) || (attempt.source === "search" && !live.searchOpen) ||
         (attempt.request && chapterRequestLive.current !== attempt.request)) {
       retireOrdinaryAttempt(attempt.source);
+      return;
+    }
+    if (!structuralNavigationAllowed()) {
+      retireOrdinaryAttempt(attempt.source);
+      return;
+    }
+    if (revertRequestInFlight()) {
+      refuseOrdinaryAttempt(attempt, "busy");
       return;
     }
     const chapters = live.detail?.chapters ?? [];
@@ -1151,7 +1254,8 @@ export function WorkspaceView({
     setSelectedId(committed.target);
     closeCommittedChooser(attempt.source);
   }, [pendingOrdinarySwitch, chapterSelectionGate, readOrdinaryOrigin, refuseOrdinaryAttempt,
-    retireOrdinaryAttempt, finishOrdinaryAttempt, invalidateReview, closeCommittedChooser]);
+    retireOrdinaryAttempt, finishOrdinaryAttempt, invalidateReview, closeCommittedChooser,
+    structuralNavigationAllowed, revertRequestInFlight]);
 
   /** The next chapter, for the agent's "next chapter" action. */
   const nextChapter = useCallback(() => {
@@ -1165,9 +1269,17 @@ export function WorkspaceView({
 
   // A request after mounting uses the same checked ordinary route. Fresh initial load handles
   // its exact target before mounting an editor. A request racing an editor remount waits for it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: detail, selectedId and ready epoch intentionally retry an unhandled request once its editor is mounted.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: detail, selectedId and ready/structural epochs intentionally retry a pending request once its owner is ready.
   useEffect(() => {
     if (!chapterRequest || chapterRequest.bookId !== bookId || handledRequest.current === chapterRequest) return;
+    // Leave the exact latest request unhandled while the structural owner or existing explicit
+    // revert holds the editor. Never clear or switch a retained, unconfirmed manuscript.
+    if (structuralAttempt.current || revertRequestInFlight()) return;
+    if (!structuralNavigationAllowed()) {
+      handledRequest.current = chapterRequest;
+      chapterHandledLive.current?.(chapterRequest);
+      return;
+    }
     const { chapterId, revert } = chapterRequest;
     if (!revert && chapterId) {
       if (!detail || detailIdentity.current !== identity) return;
@@ -1184,26 +1296,34 @@ export function WorkspaceView({
     if (!visit) return;
     const current = () => requestWorkspaceVisit.current === visit &&
       chapterRequestLive.current === request && renderedIdentity.current === identity;
+    const revertOwner = revert && chapterId ? { visit, request } : null;
+    if (revertOwner) chapterRevertAttempt.current = revertOwner;
     invalidateReview();
     handledRequest.current = request;
     void (async () => {
       try {
-        if (revert && chapterId) {
+        if (revertOwner && chapterId) {
+          const stillReverting = () => current() && chapterRevertAttempt.current === revertOwner && !structuralNavigationBlocked();
           await must(window.studio.drafts.clear(bookId, chapterId));
-          if (!current()) return;
+          if (!stillReverting()) return;
           clearEditorHistory(chapterId);
-          const loaded = await load(chapterId, false, current);
-          if (current() && loaded) setReloadKey((key) => key + 1);
+          const loaded = await load(chapterId, false, stillReverting);
+          if (stillReverting() && loaded) setReloadKey((key) => key + 1);
         } else if (chapterId) {
           await select(chapterId, "request");
         }
       } catch (error) {
         if (current()) onNotice(error);
       } finally {
+        if (revertOwner && chapterRevertAttempt.current === revertOwner) {
+          chapterRevertAttempt.current = null;
+          if (requestWorkspaceVisit.current !== null) setStructuralRequestEpoch((epoch) => epoch + 1);
+        }
         if (current()) chapterHandledLive.current?.(request);
       }
     })();
-  }, [chapterRequest, bookId, detail, selectedId, ordinaryEditorReadyEpoch, identity, load, onNotice, invalidateReview, select, showOrdinaryRefusal]);
+  }, [chapterRequest, bookId, detail, selectedId, ordinaryEditorReadyEpoch, structuralRequestEpoch, identity, load, onNotice,
+    invalidateReview, select, showOrdinaryRefusal, structuralNavigationAllowed, structuralNavigationBlocked, revertRequestInFlight]);
 
   // A window reopened after a background turn opens the agent on that turn's conversation. Runs once
   // per request; once the author closes the panel, opening it again shows the newest conversation.
@@ -1221,24 +1341,128 @@ export function WorkspaceView({
     chatWasOpen.current = chatOpen;
   }, [chatOpen]);
 
-  const addChapter = async (): Promise<void> => {
-    if (busy) return;
+  // A structural action may save the current draft, but must not mutate the chapter list unless
+  // the exact mounted owner and the authoritative saved source agree at admission.
+  const checkedStructuralOrigin = useCallback((attempt: StructuralChapterAttempt, held: boolean) => {
+    const origin = attempt.origin;
+    if (!origin || !structuralOwnerCurrent(attempt) || origin.getStatus().kind !== "saved") return null;
+    const facts = origin.getReviewSnapshot();
+    return facts && facts.identity.bookId === attempt.bookId && facts.identity.chapterId === attempt.selectedId &&
+      facts.clean && !facts.pending && !facts.composing && facts.held === held && !facts.draftPresent ? facts : null;
+  }, [structuralOwnerCurrent]);
+  const runStructural = useCallback(async (
+    targetId: string | null,
+    write: (attempt: StructuralChapterAttempt) => Promise<void | (() => Promise<void>)>,
+    confirmationCurrent: () => boolean = () => true
+  ): Promise<void> => {
+    const live = structuralLive.current;
+    if (live.busy || structuralAttempt.current) return;
+    if (!structuralNavigationAllowed()) return;
+    if (revertRequestInFlight()) {
+      onNotice(new Error("Wait for the current chapter restore before changing the chapter list."));
+      return;
+    }
+    const origin = editorRef.current;
+    const detail = live.detail;
+    const start = origin?.getReviewSnapshot();
+    if (live.deletedDraftVisit || !detail || detailIdentity.current !== live.identity ||
+        detail.book.id !== live.bookId || (targetId !== null && !detail.chapters.some((item) => item.id === targetId)) ||
+        (origin ? !start || start.identity.bookId !== live.bookId || start.identity.chapterId !== live.selectedId ||
+          start.composing || start.held : targetId !== null || live.selectedId !== null || detail.chapters.length !== 0)) {
+      onNotice(new Error(STRUCTURAL_SAVE_REFUSAL));
+      return;
+    }
+    const attempt: StructuralChapterAttempt = { key: live.key, epoch: live.epoch, identity: live.identity, bookId: live.bookId,
+      selectedId: live.selectedId, origin, editGeneration: origin?.getTextEditGeneration() ?? null, detail };
+    structuralAttempt.current = attempt;
     invalidateReview();
     setBusy(true);
+    const current = () => structuralOwnerCurrent(attempt) && confirmationCurrent();
+    const unchangedEdit = () => !origin || origin.getTextEditGeneration() === attempt.editGeneration;
     try {
-      await editorRef.current?.flush();
-      const chapter = await must(window.studio.chapters.create(bookId, {}));
-      setDetail((current) =>
-        current ? { ...current, chapters: [...current.chapters, chapter].sort((a, b) => a.order - b.order) } : current
-      );
-      setSelectedId(chapter.id);
-      setStatus(EMPTY_STATUS);
+      if (origin && (await origin.flush()).kind !== "saved") throw new Error(STRUCTURAL_SAVE_REFUSAL);
+      if (!current() || !unchangedEdit()) throw new Error(STRUCTURAL_SAVE_REFUSAL);
+      const admit = async () => {
+        const facts = origin ? checkedStructuralOrigin(attempt, true) : null;
+        if (!current() || !unchangedEdit() || (origin && !facts)) throw new Error(STRUCTURAL_SAVE_REFUSAL);
+        const checked = await mustCompatible(window.studio.books.open(attempt.bookId));
+        const after = origin ? checkedStructuralOrigin(attempt, true) : null;
+        if (!current() || !unchangedEdit() || checked.book.id !== attempt.bookId || checked.chapterReadIssues.length > 0 ||
+            checked.chapters.length !== detail.chapters.length || (origin && (!facts || !after ||
+            after.viewGeneration !== facts.viewGeneration || after.sourceEpoch !== facts.sourceEpoch || after.revision !== facts.revision))) {
+          throw new Error(STRUCTURAL_SAVE_REFUSAL);
+        }
+        for (let index = 0; index < detail.chapters.length; index++) {
+          const shown = detail.chapters[index];
+          const saved = checked.chapters[index];
+          if (!shown || !saved || shown.id !== saved.id || shown.order !== saved.order || shown.path !== saved.path ||
+              shown.title !== saved.title || (shown.id === attempt.selectedId ?
+                !after || saved.version !== after.identity.version || saved.hash !== after.identity.hash || saved.content !== after.body :
+                !structuralChapterReceipt(shown, saved))) throw new Error(STRUCTURAL_SAVE_REFUSAL);
+        }
+        // This is the last check before invoking the mutation. A dismissed confirmation cannot
+        // authorize a late delete. The leaf hold does not prevent later native typing.
+        return write(attempt);
+      };
+      const finish = await (origin ? origin.hold(admit) : admit());
+      if (finish && structuralOwnerCurrent(attempt)) await finish();
     } catch (error) {
-      onNotice(error);
+      if (structuralOwnerCurrent(attempt) && confirmationCurrent()) onNotice(error);
     } finally {
-      setBusy(false);
+      if (structuralAttempt.current === attempt) {
+        structuralAttempt.current = null;
+        setBusy(false);
+        setStructuralRequestEpoch((epoch) => epoch + 1);
+      }
     }
-  };
+  }, [checkedStructuralOrigin, invalidateReview, onNotice, structuralOwnerCurrent, structuralNavigationAllowed, revertRequestInFlight]);
+
+  // Add and a move to another chapter may have been issued before new typing. Do not replace
+  // that editor until its latest draft is checked again after the held operation has settled.
+  const switchAfterStructural = useCallback(async (attempt: StructuralChapterAttempt, target: Chapter): Promise<void> => {
+    const origin = attempt.origin;
+    const refuse = () => {
+      if (structuralOwnerCurrent(attempt)) onNotice(new Error("The chapter change completed, but the current draft is still open. Save or resolve it before switching."));
+    };
+    try {
+      if (target.id === attempt.selectedId) return;
+      if (origin && (await origin.flush()).kind !== "saved") { refuse(); return; }
+      if (!structuralOwnerCurrent(attempt)) return;
+      const edit = origin?.getTextEditGeneration() ?? null;
+      const facts = origin ? checkedStructuralOrigin(attempt, false) : null;
+      if (origin && !facts) { refuse(); return; }
+      const checked = await mustCompatible(window.studio.books.open(attempt.bookId));
+      const savedTarget = checked.chapters.filter((chapter) => chapter.id === target.id);
+      const source = checked.chapters.filter((chapter) => chapter.id === attempt.selectedId);
+      const stillChecked = () => {
+        if (!structuralOwnerCurrent(attempt) || checked.book.id !== attempt.bookId || checked.chapterReadIssues.length > 0 ||
+            savedTarget.length !== 1 || !savedTarget[0] || !structuralChapterReceipt(target, savedTarget[0])) return false;
+        if (!origin) return true;
+        const now = checkedStructuralOrigin(attempt, false);
+        const saved = source.length === 1 ? source[0] : undefined;
+        return !!facts && !!now && !!saved && origin.getTextEditGeneration() === edit &&
+          now.viewGeneration === facts.viewGeneration && now.sourceEpoch === facts.sourceEpoch && now.revision === facts.revision &&
+          saved.version === now.identity.version && saved.hash === now.identity.hash && saved.content === now.body;
+      };
+      await commitStructural(attempt, () => {
+        if (!stillChecked()) { refuse(); return; }
+        setSelectedId(target.id);
+        setEvidenceSelection(null);
+        setStatus(EMPTY_STATUS);
+      });
+    } catch {
+      if (structuralOwnerCurrent(attempt)) refuse();
+    }
+  }, [checkedStructuralOrigin, commitStructural, onNotice, structuralOwnerCurrent]);
+
+  const addChapter = (): Promise<void> => runStructural(null, async (attempt) => {
+    const chapter = await must(window.studio.chapters.create(attempt.bookId, {}));
+    if (!structuralOwnerCurrent(attempt)) return;
+    setDetail((current) =>
+      current ? { ...current, chapters: [...current.chapters, chapter].sort((a, b) => a.order - b.order) } : current
+    );
+    return () => switchAfterStructural(attempt, chapter);
+  });
 
   /**
    * A move from the rail, the keyboard or a drag. It rewrites `order` in every chapter file it shifts,
@@ -1248,48 +1472,71 @@ export function WorkspaceView({
    * turn reload's rule below for a file whose front matter alone changed: no remount is needed.
    */
   const runMove = useCallback(
-    async (chapter: Chapter, write: () => Promise<ReorderChapterResult>): Promise<void> => {
-      if (busy) return;
-      invalidateReview();
-      setBusy(true);
-      try {
-        const editor = editorRef.current;
-        await editor?.flush();
-        const move = async (): Promise<void> => {
-          const result = await write();
-          if (result.status === "conflict") {
-            onNotice(
-              new Error(
-                `The chapter order changed outside the studio. ${result.conflict.savedAs ? `Your version is in ${result.conflict.savedAs}.` : "Reopen the book and try again."}`
-              )
-            );
-            // Putting the move back rewrote files too.
-            const next = await load(chapter.id);
-            if (next) editor?.rebase(next.chapters);
-            return;
+    async (chapter: Chapter, write: (bookId: string) => Promise<ReorderChapterResult>): Promise<void> => {
+      await runStructural(chapter.id, async (attempt) => {
+        const editor = attempt.origin;
+        const result = await write(attempt.bookId);
+        if (!structuralOwnerCurrent(attempt)) return;
+        const message = result.status === "conflict"
+          ? `The chapter order changed outside the studio. ${result.conflict.savedAs ? `Your version is in ${result.conflict.savedAs}.` : "Reopen the book and try again."}`
+          : "The chapter move was acknowledged.";
+        // Neither a saved order reply nor a refusal grants authority to replace the mounted
+        // manuscript. A move's chapter projection can omit an unreadable or disappeared file.
+        let checked: BookDetail | null = null;
+        let copies: ChapterConflict[] | null = null;
+        try {
+          checked = await mustCompatible(window.studio.books.open(attempt.bookId));
+          if (!structuralOwnerCurrent(attempt)) return;
+          copies = await must(window.studio.conflicts.list(attempt.bookId));
+        } catch {
+          // A failed book read cannot establish the chapter identity. A failed list read
+          // leaves the prior conflict summary alone, without granting a selection.
+        }
+        const exactSource = checked?.chapters.filter((item) => item.id === attempt.selectedId) ?? [];
+        if (!structuralOwnerCurrent(attempt)) return;
+        if (!checked || checked.book.id !== attempt.bookId || checked.chapterReadIssues.length > 0 ||
+            exactSource.length !== 1 || !editor?.rebase(checked.chapters)) {
+          retainStructuralDraft({ key: attempt.key, epoch: attempt.epoch, outcome: "source-unconfirmed" });
+          const draft = editor?.getReviewSnapshot();
+          if (draft && draft.identity.bookId === attempt.bookId && draft.identity.chapterId === attempt.selectedId) {
+            void window.studio.drafts.set({ bookId: attempt.bookId, chapterId: draft.identity.chapterId,
+              content: draft.body, baseVersion: draft.identity.version, baseHash: draft.identity.hash }).catch(() => {});
           }
-          editor?.rebase(result.chapters);
-          setDetail((current) => (current ? { ...current, chapters: result.chapters } : current));
-          setSelectedId(chapter.id);
-        };
-        await (editor ? editor.hold(move) : move());
-      } catch (error) {
-        onNotice(error);
-      } finally {
-        setBusy(false);
-      }
+          onNotice(new Error(message + " The open chapter could not be confirmed. Copy your draft before leaving; no saved copy is confirmed."));
+          return;
+        }
+        // Rebase while the leaf is held, then update only this still-mounted workspace. No
+        // general load, fallback, editor reload, or history reset is allowed here.
+        setDetail(checked);
+        if (copies) setConflicts(copies);
+        if (result.status === "conflict") {
+          onNotice(new Error(copies ? message : message + " The saved conflict list could not be refreshed."));
+          return;
+        }
+        const targets = result.chapters.filter((item) => item.id === chapter.id);
+        const confirmedTargets = checked.chapters.filter((item) => item.id === chapter.id);
+        const target = targets[0];
+        const confirmedTarget = confirmedTargets[0];
+        if (targets.length !== 1 || confirmedTargets.length !== 1 || !target || !confirmedTarget ||
+            !structuralChapterReceipt(target, confirmedTarget)) {
+          onNotice(new Error(message + " The destination chapter could not be confirmed. The current editor remains open."));
+          return;
+        }
+        if (!copies) onNotice(new Error(message + " The saved conflict list could not be refreshed."));
+        return () => switchAfterStructural(attempt, target);
+      });
     },
-    [busy, load, onNotice, invalidateReview]
+    [onNotice, runStructural, structuralOwnerCurrent, switchAfterStructural, retainStructuralDraft]
   );
 
   const moveChapter = useCallback(
     (chapter: Chapter, direction: "up" | "down") =>
-      runMove(chapter, () => must(window.studio.chapters.reorder(bookId, chapter.id, direction))),
-    [runMove, bookId]
+      runMove(chapter, (ownerBookId) => must(window.studio.chapters.reorder(ownerBookId, chapter.id, direction))),
+    [runMove]
   );
 
   const moveChapterTo = (chapter: Chapter, targetIndex: number): Promise<void> =>
-    runMove(chapter, () => must(window.studio.chapters.move(bookId, chapter.id, targetIndex)));
+    runMove(chapter, (ownerBookId) => must(window.studio.chapters.move(ownerBookId, chapter.id, targetIndex)));
 
   /**
    * Show the chapter as it is on disk: Refresh on the outside-change banner, and "Load the version on
@@ -1766,6 +2013,7 @@ export function WorkspaceView({
   };
 
   const openDeleteConfirmation = (chapter: Chapter): void => {
+    if (structuralAttempt.current) return;
     resetDeleteFocusRestore();
     setPendingDelete(chapter);
   };
@@ -1777,33 +2025,65 @@ export function WorkspaceView({
 
   const confirmDelete = async (): Promise<void> => {
     if (!pendingDelete || busy) return;
-    const attempt = deleteAttempt.current;
-    invalidateReview();
-    setBusy(true);
-    try {
-      await editorRef.current?.flush();
-      await must(window.studio.chapters.delete(bookId, pendingDelete.id));
-      clearEditorHistory(pendingDelete.id);
-      const remaining = detail?.chapters.filter((chapter) => chapter.id !== pendingDelete.id) ?? [];
-      setDetail((current) => (current ? { ...current, chapters: remaining } : current));
-      if (selectedId === pendingDelete.id) setSelectedId(remaining[0]?.id ?? null);
-      setPendingDelete(null);
-      // The confirmation's opener leaves with the row, so close the compact drawer. Its close
-      // auto-focus puts focus back on the launcher, which is a stable target below 700 px. A
-      // confirmation dismissed while the request ran must not arm that restore: nothing is left to
-      // consume it, and a later confirmation cancel would move focus behind the still-open drawer.
-      if (railOpen) {
-        if (deleteAttempt.current === attempt) railRestoreAfterDelete.current = true;
-        closeChapterRail();
+    const confirmation = deleteAttempt.current;
+    const deleting = pendingDelete;
+    await runStructural(deleting.id, async (attempt) => {
+      const retainDeletedDraft = (outcome: "deleted" | "unconfirmed") => {
+        retainStructuralDraft({ key: attempt.key, epoch: attempt.epoch, outcome });
+        if (deleteAttempt.current === confirmation) setPendingDelete(null);
+        if (railOpen) closeChapterRail();
+        const draft = attempt.origin?.getReviewSnapshot();
+        if (draft && draft.identity.bookId === attempt.bookId && draft.identity.chapterId === deleting.id) {
+          // Keep the latest observed text in the existing draft buffer as an extra recovery
+          // opportunity. This is not a durable kept-copy receipt; the editor remains mounted.
+          void window.studio.drafts.set({ bookId: attempt.bookId, chapterId: deleting.id,
+            content: draft.body, baseVersion: draft.identity.version, baseHash: draft.identity.hash }).catch(() => {});
+        }
+        onNotice(new Error(outcome === "deleted" ?
+          "The chapter was deleted, but newer words remain in the editor. Copy them before leaving; no saved copy is confirmed." :
+          "The delete outcome is unconfirmed. Your editor remains open. Copy the draft before leaving; do not retry until the book is checked."));
+      };
+      try {
+        await must(window.studio.chapters.delete(attempt.bookId, deleting.id));
+      } catch {
+        // A bridge error is not a no-write receipt: the library may have deleted the chapter
+        // before the acknowledgement was lost. Never retry the mutation or replace this editor.
+        if (!structuralOwnerCurrent(attempt)) return;
+        return () => commitStructural(attempt, () => {
+          if (attempt.selectedId === deleting.id && attempt.origin) retainDeletedDraft("unconfirmed");
+          else {
+            if (deleteAttempt.current === confirmation) setPendingDelete(null);
+            onNotice(new Error("The delete outcome is unconfirmed. Your editor remains open. Reopen the book before another delete."));
+          }
+        });
       }
-      // Another chapter leaves this visit in place. A synthetic saved status would hide a dirty,
-      // saving, conflict, or failed editor. Ending the open visit may still clear the status.
-      if (selectedId === pendingDelete.id) setStatus(EMPTY_STATUS);
-    } catch (error) {
-      onNotice(error);
-    } finally {
-      setBusy(false);
-    }
+      if (!structuralOwnerCurrent(attempt)) return;
+      return () => commitStructural(attempt, () => {
+        if (attempt.selectedId === deleting.id && attempt.origin &&
+            (attempt.origin.getTextEditGeneration() !== attempt.editGeneration || !checkedStructuralOrigin(attempt, false))) {
+          // The confirmed deletion was already issued. New words typed before its answer must
+          // remain mounted; the deleted file is not a confirmed home for those words.
+          retainDeletedDraft("deleted");
+          return;
+        }
+        clearEditorHistory(deleting.id);
+        const remaining = structuralLive.current.detail?.chapters.filter((chapter) => chapter.id !== deleting.id) ?? [];
+        setDetail((current) => (current ? { ...current, chapters: remaining } : current));
+        if (attempt.selectedId === deleting.id) setSelectedId(remaining[0]?.id ?? null);
+        setPendingDelete(null);
+        // The confirmation's opener leaves with the row, so close the compact drawer. Its close
+        // auto-focus puts focus back on the launcher, which is a stable target below 700 px. A
+        // confirmation dismissed while the request ran must not arm that restore: nothing is left to
+        // consume it, and a later confirmation cancel would move focus behind the still-open drawer.
+        if (railOpen) {
+          if (deleteAttempt.current === confirmation) railRestoreAfterDelete.current = true;
+          closeChapterRail();
+        }
+        // Another chapter leaves this visit in place. A synthetic saved status would hide a dirty,
+        // saving, conflict, or failed editor. Ending the open visit may still clear the status.
+        if (attempt.selectedId === deleting.id) setStatus(EMPTY_STATUS);
+      });
+    }, () => deleteAttempt.current === confirmation);
   };
 
   const closeReview = useCallback(() => {
@@ -2704,6 +2984,11 @@ export function WorkspaceView({
   const wordTotal = detail?.chapters.reduce((total, chapter) => total + chapter.wordCount, 0) ?? 0;
   const conflict = status.kind === "conflict" ? status.conflict : null;
   const incompleteCharacter = status.kind === "error" && status.message === INCOMPLETE_CHAPTER_CHARACTER;
+  const visibleStatus: SaveStatus = deletedDraftCurrent ?
+    { kind: "error", message: deletedDraftCurrent.outcome === "deleted" ?
+      "The chapter was deleted; no saved copy of this draft is confirmed." :
+      deletedDraftCurrent.outcome === "unconfirmed" ? "The delete outcome is unconfirmed; no saved copy of this draft is confirmed." :
+        "The open chapter could not be confirmed; no saved copy of this draft is confirmed." } : status;
 
   return (
     <div
@@ -2737,30 +3022,30 @@ export function WorkspaceView({
           <span
             className="titlebar-no-drag flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"
-            aria-label={statusLabel(status)}
-            title={status.kind === "error" ? statusLabel(status) : undefined}
+            aria-label={statusLabel(visibleStatus)}
+            title={visibleStatus.kind === "error" ? statusLabel(visibleStatus) : undefined}
             data-testid="save-status"
           >
             <span
               className={`size-1.5 shrink-0 rounded-full ${
-                status.kind === "saved"
+                visibleStatus.kind === "saved"
                   ? "bg-[var(--success)]"
-                  : status.kind === "conflict" || status.kind === "error"
+                  : visibleStatus.kind === "conflict" || visibleStatus.kind === "error"
                     ? "bg-[var(--destructive)]"
                     : "bg-[var(--warning)]"
               }`}
               aria-hidden
             />
             <span className="shrink-0 text-(length:--text-caption-2-size) min-[700px]:text-(length:--text-caption-size)">
-              {compactStatus(status)}
+              {compactStatus(visibleStatus)}
             </span>
-            {status.kind === "error" && !incompleteCharacter ? (
+            {visibleStatus.kind === "error" && (!incompleteCharacter || deletedDraftCurrent) ? (
               // The reason the library gave; the full sentence, with the retry, is the status's label.
               <span
                 className="max-w-[16ch] truncate text-(length:--text-caption-2-size) min-[700px]:max-w-[34ch] min-[700px]:text-(length:--text-caption-size)"
                 data-testid="save-problem"
               >
-                · {saveProblem(status.message)}
+                · {saveProblem(visibleStatus.message)}
               </span>
             ) : null}
           </span>
@@ -3043,6 +3328,24 @@ export function WorkspaceView({
         ) : null}
 
         <section className="thin-scroll min-w-0 flex-1 overflow-y-auto">
+          {deletedDraftCurrent ? (
+            <div role="alert" data-testid="deleted-chapter-draft" className="mb-3 rounded-[var(--corner-md)] bg-[var(--secondary)] p-3 text-destructive-text">
+              <p>{deletedDraftCurrent.outcome === "deleted" ?
+                "This chapter was deleted while newer words were in the editor." :
+                deletedDraftCurrent.outcome === "unconfirmed" ? "The delete outcome is unconfirmed. Do not retry until the book is checked." :
+                  "The open chapter could not be confirmed after the move."} Copy your draft before leaving. No saved copy is confirmed.</p>
+              <Button type="button" variant="ghost" size="sm" onClick={() => {
+                const draft = editorRef.current?.getReviewSnapshot();
+                if (draft && !draft.composing && draft.identity.bookId === bookId &&
+                    draft.identity.chapterId === selectedId && navigator.clipboard) {
+                  void navigator.clipboard.writeText(draft.body).then(
+                    () => onNotice("Draft copied to the clipboard. Paste it somewhere safe."),
+                    () => onNotice(new Error("The draft could not be copied automatically. Select and copy the text in the editor."))
+                  );
+                } else onNotice(new Error("Select and copy the text in the editor; no saved copy is confirmed."));
+              }}>Copy draft</Button>
+            </div>
+          ) : null}
           <RecoveryPanel
             entries={recovered}
             chapters={detail?.chapters ?? []}
@@ -3231,7 +3534,7 @@ export function WorkspaceView({
         {detail?.book.id === bookId && <PlanningPanel bookId={bookId} bookTitle={detail.book.title}
           api={window.studio.planning} navigation={navigation}
           sourceGeneration={JSON.stringify([detail.chapters.map((chapter) => [chapter.id, chapter.path, chapter.version, chapter.hash]), detail.chapterReadIssues, externalChange])}
-          manuscriptState={status.kind === "saved" ? "clean" : status.kind === "saving" ? "pending" : status.kind === "error" ? "failed" : status.kind} />}
+          manuscriptState={visibleStatus.kind === "saved" ? "clean" : visibleStatus.kind === "saving" ? "pending" : visibleStatus.kind === "error" ? "failed" : visibleStatus.kind} />}
       </WorkspaceToolWindow>
       <WorkspaceToolWindow key={`${identity}:continuation`} open={toolWindow === "continuation"} title="Continuation check-in"
         description="Read the checked counts from a saved continuation campaign." testId="continuation-window"
