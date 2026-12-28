@@ -24,6 +24,8 @@ export interface PlanningDialogProps<T, Request> extends PlanningView {
   read: (bookId: string) => Promise<SidecarRead<T>>;
   save: (request: Request) => Promise<DraftSaveResult<T>>;
   onClose: (view: PlanningView) => void;
+  /** Optional explicit focus handoff for a checked editor hosted inside a dedicated tool window. */
+  onCloseAutoFocus?: (event: Event) => void;
   onResult?: (view: PlanningView, result: SidecarSave<T>) => void;
   onSessionState?: (view: PlanningView, state: DraftSessionState) => void;
 }

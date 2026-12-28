@@ -65,8 +65,9 @@ export function DialogContent({
   footer,
   onOpenAutoFocus,
   onCloseAutoFocus,
+  closeDisabled = false,
   ...props
-}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: ReactNode; footer?: ReactNode }) {
+}: ComponentProps<typeof DialogPrimitive.Content> & { title: string; description?: ReactNode; footer?: ReactNode; closeDisabled?: boolean }) {
   // The control that opened the dialog. The studio opens dialogs from plain buttons rather than a
   // DialogTrigger, so Radix has nothing to return focus to; closing goes back here instead of the page.
   // It is read each time the dialog opens, because a workspace keeps its dialogs mounted while closed.
@@ -115,8 +116,9 @@ export function DialogContent({
               {description ? <DialogDescription>{description}</DialogDescription> : null}
             </DialogHeader>
             <DialogPrimitive.Close
-              className="rounded-full p-1.5 text-muted-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent hover:text-foreground"
+              className={cn("rounded-full p-1.5 text-muted-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent hover:text-foreground", closeDisabled && "disabled:opacity-40")}
               aria-label="Close"
+              disabled={closeDisabled}
             >
               <X size={16} />
             </DialogPrimitive.Close>
