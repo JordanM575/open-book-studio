@@ -286,9 +286,18 @@ async function waitDirtyBackText(page) {
   }, { first: BODY.trimEnd(), second: DIRTY_LINE });
 }
 
-async function seed(page, origin) {
+async function seed(page, origin, commit, theme) {
   await page.goto(origin + "/", { waitUntil: "domcontentloaded" });
   await page.getByTestId("web-welcome").waitFor();
+  const observedBuild = await page.evaluate(async (expected) => {
+    if (window.studio?.platform !== "web") return null;
+    const info = await window.studio.app.info();
+    if (!info.ok || info.data.target !== "web" || info.data.platform !== "web" ||
+        info.data.commit !== expected || !/^[a-f0-9]{40}$/.test(info.data.commit)) return null;
+    return { target: "web", platform: "web", commit: info.data.commit };
+  }, commit);
+  assert(observedBuild, "embedded-web-build-identity-mismatch");
+  await page.waitForFunction((expected) => document.documentElement.dataset.theme === expected, theme);
   await clickControl(page.getByTestId("use-browser-storage"));
   await page.getByTestId("library-view").waitFor();
   const fixture = await page.evaluate(async ({ title, chapterTitle, body }) => {
@@ -319,7 +328,7 @@ async function seed(page, origin) {
   const closer = page.getByRole("button", { name: "Close chapters", exact: true });
   if (await closer.isVisible()) await clickControl(closer);
   await page.getByTestId("manuscript-text").waitFor({ state: "visible" });
-  return fixture;
+  return { ...fixture, observedBuild };
 }
 
 function directLauncher(page, action, size) {
@@ -328,7 +337,7 @@ function directLauncher(page, action, size) {
   return page.getByTestId(size.width < 700 ? action.compact : action.direct);
 }
 
-async function walk(browser, port, scenario) {
+async function walk(browser, port, scenario, commit) {
   const { size, action, route, theme = "light" } = scenario;
   const context = await browser.newContext({ viewport: size, colorScheme: theme,
     serviceWorkers: "block", deviceScaleFactor: 1, acceptDownloads: false });
@@ -345,7 +354,7 @@ async function walk(browser, port, scenario) {
     context.on("page", (popup) => { violation = true; void popup.close().catch(() => {}); });
     page.on("download", () => { violation = true; });
     page.setDefaultTimeout(8000);
-    const fixture = await seed(page, origin);
+    const fixture = await seed(page, origin, commit, theme);
     const before = await readback(page, fixture);
     assert(await page.locator('[role="dialog"][data-state="open"]').count() === 0, "unexpected fixture dialog");
     const dirtyBack = action.key === "dirty-back" || action.key === "dirty-back-cancel";
@@ -402,12 +411,11 @@ async function walk(browser, port, scenario) {
     } else await clickControl(entry);
     let evidence;
     let png;
+    let actualTheme;
     const shot = async () => {
       assert(!violation, "outbound, popup or download attempted");
-      if (dirtyBack) {
-        assert(await page.evaluate((expected) => document.documentElement.dataset.theme === expected, theme),
-          "dirty Back capture theme differs from the actual product");
-      }
+      actualTheme = await page.evaluate(() => document.documentElement.dataset.theme ?? null);
+      assert(actualTheme === (action.key === "theme" ? "dark" : theme), "capture theme differs from the actual product");
       return page.screenshot({ animations: "disabled", caret: "initial" });
     };
 
@@ -584,7 +592,7 @@ async function walk(browser, port, scenario) {
         before.chapterHash === after.chapterHash && before.content === after.content, "saved book projection changed");
     }
     assert(!violation, "outbound, popup or download attempted");
-    return { png, evidence, saved: { projectionSha256: sha256(after.projection), chapterHash: after.chapterHash,
+    return { png, evidence, actualTheme, observedBuild: fixture.observedBuild, saved: { projectionSha256: sha256(after.projection), chapterHash: after.chapterHash,
       version: after.version, bodySha256: sha256(after.content) } };
   } catch (error) {
     // Never retain screenshots from a failed or unverified action. Only our fixed assertion
@@ -637,13 +645,15 @@ async function main() {
       const { size, action, route } = scenario;
       const name = (scenario.theme ? scenario.theme + "-" : "") + size.width + "x" + size.height + "-" + route + "-" + action.key;
       console.log("[book-tools-action] " + name);
-      const result = await walk(browser, server.address().port, scenario);
+      const result = await walk(browser, server.address().port, scenario, commit);
       if (result.failure) {
         failures.push({ name, ...result.failure });
         console.error("[book-tools-action] " + name + ": " + result.failure.stage + ": " + result.failure.reason);
         continue;
       }
-      const { png, evidence, saved } = result;
+      const { png, evidence, saved, actualTheme, observedBuild } = result;
+      assert(actualTheme === (action.key === "theme" ? "dark" : scenario.theme ?? "light") &&
+        observedBuild?.commit === commit && observedBuild.target === "web" && observedBuild.platform === "web", "capture identity differs");
       assert(png.length >= 33 && png.length <= 8 * 1024 * 1024 && png.length <= 256 * 1024 * 1024 - total &&
         png.subarray(0, 8).toString("hex") === "89504e470d0a1a0a" &&
         png.readUInt32BE(8) === 13 && png.toString("ascii", 12, 16) === "IHDR" &&
@@ -651,7 +661,8 @@ async function main() {
       total += png.length;
       await writeFile(join(OUTPUT, name + ".png"), png, { flag: "wx", mode: 0o600 });
       captures.push({ name: name + ".png", route, action: action.key, viewport: size,
-        ...(scenario.theme ? { theme: scenario.theme } : {}), bytes: png.length, sha256: sha256(png), evidence, saved });
+        ...(scenario.theme ? { theme: scenario.theme } : {}), actualTheme, observedBuild,
+        bytes: png.length, sha256: sha256(png), evidence, saved });
     }
   } finally {
     try { await browser?.close(); }

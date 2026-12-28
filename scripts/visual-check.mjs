@@ -180,7 +180,7 @@ async function captureGeometry(page) {
       viewport: { width: innerWidth, height: innerHeight },
       document: { clientWidth: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth,
         clientHeight: document.documentElement.clientHeight, scrollHeight: document.documentElement.scrollHeight },
-      safeArea, rectangles
+      safeArea, theme: document.documentElement.dataset.theme ?? null, rectangles
     };
   });
 }
@@ -483,9 +483,9 @@ async function assertCapturePlanningResize(page, size, variant) {
   }
 }
 
-async function capture(page, name, beforeCapture) {
+async function capture(page, name, beforeCapture, captureOnly = false) {
   await page.waitForTimeout(500);
-  const mask = await masks(page);
+  const mask = captureOnly ? [] : await masks(page);
   if (beforeCapture) await beforeCapture();
   return page.screenshot({ animations: "disabled", caret: "hide", mask });
 }
@@ -514,8 +514,8 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     const page = await context.newPage();
     captureState = captureOnly ? null : await capturePage(page);
     const shot = async (view) => {
-      const beforeCapture = !captureOnly ? undefined : view === "workspace" ? () => assertFirstManuscriptLine(page, size, variant) : view === "chat" ? () => assertCaptureChat(page, size, variant) : undefined;
-      const png = await capture(page, view, beforeCapture);
+      const beforeCapture = !captureOnly ? undefined : view === "workspace" ? () => assertFirstManuscriptLine(page, size, variant) : view === "chat" ? () => assertCaptureChat(page, size, variant) : view === "conflict" && size.width < 700 ? () => assertFirstManuscriptLine(page, size, variant) : undefined;
+      const png = await capture(page, view, beforeCapture, captureOnly);
       shots.push({ view, png, ...(captureOnly ? { geometry: await captureGeometry(page) } : {}) });
     };
     if (variant.transparency) {
@@ -526,41 +526,120 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     }
     await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
     await page.waitForSelector('[data-testid="web-welcome"]');
+    if (captureOnly) await page.waitForFunction((theme) => document.documentElement.dataset.theme === theme, variant.colorScheme);
     await shot("welcome");
 
     await page.click('[data-testid="use-browser-storage"]');
     await page.waitForSelector('[data-testid="library-view"]');
     await shot("library");
+    let created;
+    let verifyCreatedAfterReload;
     if (captureOnly) {
-      await page.locator('button[aria-label="New book"]').click();
-      const form = page.getByRole("dialog", { name: "New book" });
-      await form.getByLabel("Title", { exact: true }).fill("Visual Check — The Last Ferry");
-      await form.locator("textarea").fill("A fictional crossing, two sisters, one letter.");
-      await shot("new-book-form");
-      await form.getByRole("button", { name: "Create book", exact: true }).scrollIntoViewIfNeeded();
-      await shot("new-book-action");
-      await form.getByRole("button", { name: "Cancel", exact: true }).click();
-      await form.waitFor({ state: "hidden" });
-    }
-
-    const created = await page.evaluate(async (more) => {
-      const book = await window.studio.books.create({ title: "Visual Check" });
-      if (!book.ok) throw new Error(book.error.message);
-      const chapter = await window.studio.chapters.create(book.data.id, {
-        title: "One",
-        content: "Visual check prose.\n"
+      const title = "Visual Check — The Last Ferry";
+      const description = "A fictional crossing, two sisters, one letter.";
+      const listBooks = () => page.evaluate(async () => {
+        if (window.studio.platform !== "web") throw new Error("capture requires disposable browser storage");
+        const result = await window.studio.books.listWithIssues();
+        if (!result.ok || result.data.bookReadIssues.length) throw new Error("synthetic Library read failed");
+        return result.data.books.map((book) => ({ id: book.id, title: book.title }));
       });
-      if (!chapter.ok) throw new Error(chapter.error.message);
-      if (more) {
+      if ((await listBooks()).length !== 0) throw new Error("fresh synthetic Library is not empty");
+      const launcher = page.locator('button[aria-label="New book"]');
+      const openForm = async () => {
+        await launcher.click();
+        const form = page.getByRole("dialog", { name: "New book", exact: true });
+        await form.waitFor({ state: "visible" });
+        const name = form.getByLabel("Title", { exact: true });
+        const about = form.getByRole("textbox", { name: "What is it about? Optional", exact: true });
+        const create = form.getByRole("button", { name: "Create book", exact: true });
+        if (await name.inputValue() !== "" || await about.inputValue() !== "" || !(await create.isDisabled())) {
+          throw new Error("New book did not open with an empty, disabled form");
+        }
+        await name.fill(title);
+        await about.fill(description);
+        if (!(await create.isEnabled())) throw new Error("valid New book form did not enable Create");
+        return { form, create };
+      };
+      let entry = await openForm();
+      await shot("new-book-form");
+      const launcherNode = await launcher.elementHandle();
+      if (!launcherNode) throw new Error("New book launcher missing");
+      try {
+        await entry.form.getByRole("button", { name: "Cancel", exact: true }).click();
+        await entry.form.waitFor({ state: "detached" });
+        await page.waitForFunction((node) => document.activeElement === node, launcherNode, { timeout: 10_000 });
+      } finally {
+        await launcherNode.dispose();
+      }
+      if ((await listBooks()).length !== 0) throw new Error("Cancel changed the synthetic Library");
+      entry = await openForm();
+      await entry.create.click();
+      await entry.form.waitFor({ state: "detached" });
+      await page.getByTestId("workspace-view").waitFor();
+      await page.getByRole("heading", { name: title, exact: true }).waitFor();
+      const books = await listBooks();
+      if (books.length !== 1 || books[0].title !== title) throw new Error("ordinary Create did not publish exactly one book");
+      const bookId = books[0].id;
+      const readBook = () => page.evaluate(async (id) => {
+        const opened = await window.studio.books.open(id);
+        if (!opened.ok || opened.data.chapterReadIssues.length) throw new Error("synthetic book readback failed");
+        return { id: opened.data.book.id, title: opened.data.book.title, description: opened.data.book.description,
+          chapters: opened.data.chapters.map((chapter) => ({ id: chapter.id, title: chapter.title, content: chapter.content,
+            version: chapter.version, hash: chapter.hash })) };
+      }, bookId);
+      const book = await readBook();
+      if (book.id !== bookId || book.title !== title || book.description !== description || book.chapters.length !== 0) {
+        throw new Error("ordinary Create readback is not the exact empty synthetic book");
+      }
+      const emptyAction = page.locator("main > section.thin-scroll").getByRole("button", { name: "Add chapter", exact: true });
+      await emptyAction.waitFor({ state: "visible" });
+      const reachable = await emptyAction.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return box.width > 0 && box.height > 0 && box.left >= 0 && box.top >= 0 &&
+          box.right <= innerWidth && box.bottom <= innerHeight && !!hit && node.contains(hit);
+      });
+      if (!reachable) throw new Error("new empty workspace Add chapter is not fully reachable");
+      await shot("new-book-action");
+      created = await page.evaluate(async (id) => {
+        const chapter = await window.studio.chapters.create(id, { title: "One", content: "Visual check prose.\n" });
+        if (!chapter.ok) throw new Error(chapter.error.message);
         for (const title of ["Two", "Three"]) {
-          const extra = await window.studio.chapters.create(book.data.id, { title, content: "Synthetic chapter prose.\n" });
+          const extra = await window.studio.chapters.create(id, { title, content: "Synthetic chapter prose.\n" });
           if (!extra.ok) throw new Error(extra.error.message);
         }
-      }
-      return { bookId: book.data.id, chapterId: chapter.data.id };
-    }, captureOnly);
+        return { bookId: id, chapterId: chapter.data.id };
+      }, bookId);
+      const seeded = await readBook();
+      if (JSON.stringify(seeded.chapters.map((chapter) => chapter.title)) !== JSON.stringify(["One", "Two", "Three"]) ||
+          JSON.stringify(seeded.chapters.map((chapter) => chapter.content)) !== JSON.stringify(["Visual check prose.\n", "Synthetic chapter prose.\n", "Synthetic chapter prose.\n"]) ||
+          seeded.chapters.some((chapter) => !Number.isSafeInteger(chapter.version) || chapter.version <= 0 || !/^[0-9a-f]{64}$/.test(chapter.hash)) ||
+          seeded.chapters[0]?.id !== created.chapterId) throw new Error("synthetic chapter seed differs");
+      verifyCreatedAfterReload = async () => {
+        if (JSON.stringify(await listBooks()) !== JSON.stringify(books) ||
+            JSON.stringify(await readBook()) !== JSON.stringify(seeded)) throw new Error("actual Create and synthetic chapters did not survive reload");
+      };
+    } else {
+      created = await page.evaluate(async (more) => {
+        const book = await window.studio.books.create({ title: "Visual Check" });
+        if (!book.ok) throw new Error(book.error.message);
+        const chapter = await window.studio.chapters.create(book.data.id, {
+          title: "One",
+          content: "Visual check prose.\n"
+        });
+        if (!chapter.ok) throw new Error(chapter.error.message);
+        if (more) {
+          for (const title of ["Two", "Three"]) {
+            const extra = await window.studio.chapters.create(book.data.id, { title, content: "Synthetic chapter prose.\n" });
+            if (!extra.ok) throw new Error(extra.error.message);
+          }
+        }
+        return { bookId: book.data.id, chapterId: chapter.data.id };
+      }, captureOnly);
+    }
     await page.reload();
     await page.waitForSelector('[data-testid="library-view"]');
+    if (verifyCreatedAfterReload) await verifyCreatedAfterReload();
     await page.click('[data-testid="book-card"]');
     await page.waitForSelector('[data-testid="workspace-view"]');
     if (captureOnly) {
@@ -688,11 +767,22 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       const beforeBible = await readSavedBook();
       const bibleWindow = await openCaptureWindow(page, "Notebook", "more-story-bible", null, "open-story-bible");
       const bible = bibleWindow.dialog;
-      await bible.getByLabel("What it is about", { exact: true }).fill("A fictional river crossing and a missing letter.");
+      // Use the accessible textbox name, not the wrapping label's raw text (which can include the saved textarea value).
+      const notebookDescription = bible.getByRole("textbox", { name: "What it is about", exact: true });
+      if (await notebookDescription.inputValue() !== JSON.parse(beforeBible).book.description) {
+        throw new Error("Notebook description did not match the saved book");
+      }
+      await notebookDescription.fill("A fictional river crossing and a missing letter.");
       await bible.getByLabel("Genres", { exact: true }).fill("Literary fiction");
+      await bible.getByRole("button", { name: "Structure", exact: true }).click();
       await bible.getByPlaceholder("A crossing at low tide. Two sisters, one letter, and the town that remembers.").fill("Beginning: the ferry departs. Middle: a letter is found. End: the sisters reunite.");
+      await bible.getByRole("button", { name: "Overview", exact: true }).click();
+      if (await notebookDescription.inputValue() !== "A fictional river crossing and a missing letter.") {
+        throw new Error("Notebook description draft was lost");
+      }
       await bible.getByLabel("Title", { exact: true }).scrollIntoViewIfNeeded();
       await shot("story-bible");
+      await bible.getByRole("button", { name: "People", exact: true }).click();
       await bible.getByRole("button", { name: "Add character", exact: true }).click();
       // The same modal changes title and content; the Notebook locator no longer names it.
       const profile = page.getByRole("dialog", { name: "Character profile", exact: true });
@@ -736,18 +826,26 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       await closeDialog(page);
     }
 
-    await page.evaluate(async (ids) => {
+    const historical = await page.evaluate(async (ids) => {
       const opened = await window.studio.books.open(ids.bookId);
       if (!opened.ok) throw new Error(opened.error.message);
       const chapter = opened.data.chapters.find((entry) => entry.id === ids.chapterId);
+      if (!chapter) throw new Error("synthetic conflict chapter missing");
+      const prior = await window.studio.conflicts.list(ids.bookId);
+      if (!prior.ok || prior.data.length !== 0) throw new Error("synthetic conflict baseline is not empty");
+      const intendedWinner = `${chapter.content}Other writer line.\n`;
       const first = await window.studio.chapters.save({
         bookId: ids.bookId,
         chapterId: ids.chapterId,
-        content: `${chapter.content}Other writer line.\n`,
+        content: intendedWinner,
         baseVersion: chapter.version,
         baseHash: chapter.hash
       });
-      if (!first.ok || first.data.status !== "saved") throw new Error("the other writer could not save");
+      if (!first.ok || first.data.status !== "saved" || first.data.chapter.id !== ids.chapterId ||
+          first.data.chapter.content !== intendedWinner || first.data.chapter.version !== chapter.version + 1 ||
+          !/^[a-f0-9]{64}$/.test(first.data.chapter.hash) || first.data.chapter.hash === chapter.hash) {
+        throw new Error("the other writer could not save the expected chapter");
+      }
       const second = await window.studio.chapters.save({
         bookId: ids.bookId,
         chapterId: ids.chapterId,
@@ -756,6 +854,18 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
         baseHash: chapter.hash
       });
       if (!second.ok || second.data.status !== "conflict") throw new Error("the stale save did not conflict");
+      const savedAs = second.data.conflict.savedAs;
+      const prefix = `books/${ids.bookId}/conflicts/`;
+      if (typeof savedAs !== "string" || !savedAs.startsWith(prefix) ||
+          !/^[^/\\]+\.md$/.test(savedAs.slice(prefix.length))) {
+        throw new Error("the stale save did not name a conflict copy in the synthetic book");
+      }
+      return {
+        savedAs,
+        version: first.data.chapter.version,
+        hash: first.data.chapter.hash,
+        content: first.data.chapter.content
+      };
     }, created);
     await page.reload();
     await page.waitForSelector('[data-testid="library-view"]');
@@ -765,11 +875,68 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     await page.waitForSelector('[data-testid="drift-done"]', { state: "detached" });
     await page.click('[data-testid="book-card"]');
     await page.waitForSelector('[data-testid="workspace-view"]');
-    await page.waitForFunction(
-      () => /saved cop(y|ies) from earlier sync conflicts/.test(document.body.innerText ?? ""),
-      null,
-      { timeout: 10_000 }
-    );
+    const summary = page.getByTestId("retained-conflict-summary");
+    await summary.waitFor({ state: "visible" });
+    if (size.width < 700) {
+      const detail = summary.getByTestId("retained-conflict-details");
+      const assertCompactSummary = async () => {
+        await detail.waitFor({ state: "visible" });
+        await page.getByTestId("manuscript-text").locator(".cm-line").first().waitFor({ state: "visible" });
+        if (!(await detail.evaluate((button) => {
+          const rect = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          const count = [...button.querySelectorAll("span")].find((node) => node.textContent?.trim() === "1 saved sync copy");
+          const label = [...button.querySelectorAll("span")].find((node) => node.textContent?.trim() === "Details");
+          const visible = (node) => {
+            if (!node) return false;
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const fragments = [...range.getClientRects()];
+            return fragments.length > 0 && fragments.every((part) =>
+              part.width > 0 && part.height > 0 && part.left >= Math.max(0, rect.left) &&
+              part.top >= Math.max(0, rect.top) && part.right <= Math.min(innerWidth, rect.right) &&
+              part.bottom <= Math.min(innerHeight, rect.bottom) &&
+              button.contains(document.elementFromPoint(part.left + part.width / 2, part.top + part.height / 2)));
+          };
+          return rect.width >= 44 && rect.height >= 44 && rect.left >= 0 && rect.top >= 0 &&
+            rect.right <= innerWidth && rect.bottom <= innerHeight && !!hit && button.contains(hit) &&
+            visible(count) && visible(label);
+        }))) throw new Error("compact historical conflict summary is clipped or obstructed");
+        await assertFirstManuscriptLine(page, size, variant);
+      };
+      await assertCompactSummary();
+      if (captureOnly) {
+        const launcher = await detail.elementHandle();
+        if (!launcher) throw new Error("historical conflict launcher missing");
+        try {
+          await detail.click();
+          const dialog = page.getByRole("dialog", { name: "Saved sync copies", exact: true });
+          await dialog.waitFor({ state: "visible" });
+          await assertCaptureWindowFocus(page, "Saved sync copies");
+          await dialog.getByText("1 saved copy from earlier sync conflicts.", { exact: true }).waitFor({ state: "visible" });
+          await dialog.getByRole("button", { name: "Show in folder", exact: true }).waitFor({ state: "visible" });
+          await closeCaptureWindow(page, dialog, "retained-conflict-details", "Done");
+          await page.waitForFunction((node) => node.isConnected && document.activeElement === node, launcher, { timeout: 10_000 });
+          await assertCompactSummary();
+        } finally {
+          await launcher.dispose();
+        }
+      }
+    } else {
+      // Preserve the original wide historical-conflict sentence and action.
+      await summary.getByText("1 saved copy from earlier sync conflicts.", { exact: true }).waitFor({ state: "visible" });
+      await summary.getByRole("button", { name: "Show in folder", exact: true }).waitFor({ state: "visible" });
+    }
+    const retained = await page.evaluate(async ({ ids, historical }) => {
+      const opened = await window.studio.books.open(ids.bookId);
+      const listed = await window.studio.conflicts.list(ids.bookId);
+      if (!opened.ok || !listed.ok) return false;
+      const chapter = opened.data.chapters.find((entry) => entry.id === ids.chapterId);
+      return chapter?.version === historical.version && chapter.hash === historical.hash &&
+        chapter.content === historical.content && listed.data.length === 1 &&
+        listed.data[0]?.bookId === ids.bookId && listed.data[0]?.savedAs === historical.savedAs;
+    }, { ids: created, historical });
+    if (!retained) throw new Error("historical conflict winner or retained copy readback differs");
     await shot("conflict");
     await captureState?.discard();
   } catch (error) {
@@ -844,6 +1011,19 @@ async function captureOnlyMain() {
       JSON.stringify((await readdir(CAPTURE_DIR)).sort()) !== JSON.stringify(names)) {
     throw new Error("incomplete capture set");
   }
+  if (captures.some((entry) => entry.geometry.theme !== entry.theme)) throw new Error("capture theme differs from actual document theme");
+  for (const size of CAPTURE_SIZES) {
+    const matching = (theme, view) => captures.find((entry) => entry.theme === theme && entry.view === view && entry.width === size.width);
+    const lightWelcome = matching("light", "welcome");
+    const darkWelcome = matching("dark", "welcome");
+    if (lightWelcome?.geometry.theme !== "light" || darkWelcome?.geometry.theme !== "dark" ||
+        lightWelcome.sha256 === darkWelcome.sha256) throw new Error("welcome did not capture both actual themes");
+    for (const variant of CAPTURE_VARIANTS) {
+      const form = matching(variant.name, "new-book-form");
+      const action = matching(variant.name, "new-book-action");
+      if (!form || !action || form.sha256 === action.sha256) throw new Error("New book form and actual result must be distinct");
+    }
+  }
   for (const capture of captures) {
     const path = join(CAPTURE_DIR, capture.name);
     const info = await lstat(path, { bigint: true });
@@ -854,7 +1034,8 @@ async function captureOnlyMain() {
     commit, tree, lockSha256: sha256(await readFile(join(root, "bun.lock"))),
     artifact: { digest: build.digest, files: build.files }, browserVersion,
     surface: "Synthetic web Chromium CSS viewports, default safe-area environment; not native iOS or Electron",
-    firstBook: "Filled New book form and Create button only; cancelled, then a separate synthetic API-created fixture",
+    firstBook: "Actual UI Cancel left empty synthetic browser storage; actual UI Create published one exact empty synthetic book; then three synthetic chapters seeded into that same book and checked after reload.",
+    screenshots: "Unmasked synthetic UI pixels; welcome uses actual persisted/system theme owner",
     captures
   };
   await writeFile(join(CAPTURE_DIR, "receipt.json"), JSON.stringify(receipt, null, 2) + "\n",

@@ -280,6 +280,58 @@ async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Prom
   expect(document.activeElement).toBe(view.getByTestId("mobile-chapters"));
 }
 
+describe("tablet writing toolbar", () => {
+  test("retains all fourteen named controls, touch targets and the model action while allowing wrap", async () => {
+    mediaMatches = true;
+    const actions = studio();
+    const noHistoryCalls = mock(async () => ({ ok: false, error: { code: "unsupported", message: "Synthetic history unavailable" } }));
+    const noProviderModels = mock(async () => ({ ok: false, error: { code: "unsupported", message: "Synthetic catalogue unavailable" } }));
+    Object.assign(window.studio, {
+      history: { list: noHistoryCalls, read: noHistoryCalls, compare: noHistoryCalls, capture: noHistoryCalls },
+      providers: { list: mock(async () => ({ ok: true, data: [] })), models: noProviderModels },
+      connections: { list: mock(async () => ({ ok: true, data: [] })) }
+    });
+    const view = renderWorkspace();
+    await openBook(view);
+    const strip = view.getByTestId("workspace-tool-strip");
+    const controls = testing.within(strip).getAllByRole("button");
+    expect(controls).toHaveLength(14);
+    expect(controls.map((button) => button.getAttribute("data-testid") ?? button.getAttribute("aria-label"))).toEqual([
+      "open-search", "open-story-bible", "open-illustration", "review-manuscript", "open-chapter-history",
+      "format-book", "export-docx", "export-markdown", "Theme: light", "open-settings", "toggle-chat",
+      "open-agent", "open-book-tools", "open-model-picker"
+    ]);
+    // Happy DOM checks the real mounted control contract, not actual CSS layout.
+    expect(strip.classList.contains("flex-wrap")).toBe(true);
+    for (const token of [
+      "min-[700px]:max-[1000px]:gap-0!",
+      "min-[700px]:max-[1000px]:[&>button]:shrink-0",
+      "min-[700px]:max-[1000px]:[&>button]:min-h-[var(--touch-target)]",
+      "min-[700px]:max-[1000px]:[&>button]:min-w-[var(--touch-target)]"
+    ]) expect(strip.classList.contains(token)).toBe(true);
+    const model = testing.within(strip).getByRole("button", { name: "Choose a model" });
+    expect(model.getAttribute("title")).toBe("Choose the model for this book");
+    expect(model.classList.contains("min-[700px]:max-[1000px]:w-[88px]")).toBe(true);
+    expect(model.querySelector('span[aria-hidden="true"]')?.textContent).toBe("Model");
+    expect(model.querySelector('span:not([aria-hidden])')?.textContent).toBe("Choose a model");
+    testing.fireEvent.click(model);
+    const picker = await view.findByRole("dialog", { name: "Model for this book" });
+    testing.fireEvent.click(testing.within(picker).getByRole("button", { name: "Close" }));
+    await until(() => !picker.isConnected, "the model picker to close");
+    await testing.act(async () => {
+      mediaMatches = false;
+      for (const listener of mediaListeners) listener();
+      mediaMatches = true;
+      for (const listener of mediaListeners) listener();
+    });
+    expect(view.getByTestId("open-model-picker") === model).toBe(true);
+    expect(noHistoryCalls).not.toHaveBeenCalled();
+    expect(noProviderModels).not.toHaveBeenCalled();
+    expect(actions.create).not.toHaveBeenCalled();
+    expect(actions.move).not.toHaveBeenCalled();
+  });
+});
+
 describe("dedicated workspace book tool windows", () => {
   test("desktop and compact launch actual windows, detach them on close and preserve continuation input", async () => {
     mediaMatches = true;
@@ -389,6 +441,95 @@ function holdDialogClose(dialog: HTMLElement) {
     throw error;
   }
 }
+
+describe("Agent turn-model provider Settings focus", () => {
+  test("transfers the exact options opener across provider Settings and rejects retired close events", async () => {
+    studio();
+    const listConnections = mock(async () => ({ ok: true, data: [] }));
+    const providerTest = mock(async () => ({ ok: true, data: null }));
+    const providerStart = mock(async () => ({ ok: true, data: null }));
+    Object.assign(window.studio, {
+      providers: { list: mock(async () => ({ ok: true, data: [] })) },
+      connections: {
+        list: listConnections,
+        status: mock(async () => ({ ok: true, data: { available: false, backend: "Protected storage", detail: "", connections: 0 } })),
+        test: providerTest, startOpenRouter: providerStart
+      }
+    });
+    const view = renderWorkspace();
+    await openBook(view);
+    testing.fireEvent.click(view.getByTestId("mobile-agent"));
+    await view.findByTestId("chat-panel");
+    const launcher = view.getByTestId("agent-turn-options");
+    const openOptions = async () => {
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      return view.findByRole("dialog", { name: "Turn options" });
+    };
+    const openModel = async () => {
+      const options = await openOptions();
+      testing.fireEvent.click(testing.within(options).getByTestId("agent-turn-model"));
+      const model = await view.findByRole("dialog", { name: "Model for this turn" });
+      await until(() => !options.isConnected && model.contains(document.activeElement), "model handoff focus");
+      await testing.within(model).findByTestId("open-provider-settings");
+      return model;
+    };
+    const openSettings = async (model: HTMLElement) => {
+      testing.fireEvent.click(testing.within(model).getByTestId("open-provider-settings"));
+      const settings = await view.findByRole("dialog", { name: "Settings" });
+      const section = testing.within(settings).getByRole("region", { name: "Provider connections" });
+      await until(() => !model.isConnected && document.activeElement === section, "provider section focus");
+      expect(settings.getAttribute("data-agent-dialog-epoch")).toBe(model.getAttribute("data-agent-dialog-epoch"));
+      return settings;
+    };
+    const holds: Array<ReturnType<typeof holdDialogClose>> = [];
+    const hold = (dialog: HTMLElement) => {
+      const gate = holdDialogClose(dialog);
+      holds.push(gate);
+      return gate;
+    };
+    try {
+      const staleOptions = await openOptions();
+      const optionsClose = hold(staleOptions);
+      testing.fireEvent.click(testing.within(staleOptions).getByTestId("agent-turn-model"));
+      await until(() => !staleOptions.isConnected && optionsClose.ready(), "stale options handoff held");
+      const freshOptions = await openOptions();
+      expect(freshOptions.getAttribute("data-agent-options-epoch")).not.toBe(staleOptions.getAttribute("data-agent-options-epoch"));
+      const freshFocus = document.activeElement;
+      await testing.act(async () => { expect(optionsClose.replay()).toBe(false); });
+      expect(view.queryByRole("dialog", { name: "Model for this turn" })).toBeNull();
+      expect(document.activeElement === freshFocus).toBe(true);
+      testing.fireEvent.click(testing.within(freshOptions).getByTestId("agent-options-done"));
+      await until(() => !freshOptions.isConnected && document.activeElement === launcher, "fresh options return");
+
+      const oldModel = await openModel();
+      const modelClose = hold(oldModel);
+      const oldSettings = await openSettings(oldModel);
+      await until(modelClose.ready, "retired model close held");
+      const providerFocus = document.activeElement;
+      await testing.act(async () => { expect(modelClose.replay()).toBe(false); });
+      expect(document.activeElement === providerFocus).toBe(true);
+      const oldClose = hold(oldSettings);
+      testing.fireEvent.click(testing.within(oldSettings).getByRole("button", { name: "Done" }));
+      await until(() => !oldSettings.isConnected && oldClose.ready(), "retired Settings close held");
+
+      const currentModel = await openModel();
+      expect(currentModel.getAttribute("data-agent-dialog-epoch")).not.toBe(oldModel.getAttribute("data-agent-dialog-epoch"));
+      const currentSettings = await openSettings(currentModel);
+      const before = document.activeElement;
+      await testing.act(async () => { expect(oldClose.replay()).toBe(false); });
+      expect(currentSettings.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement === before).toBe(true);
+      testing.fireEvent.click(testing.within(currentSettings).getByRole("button", { name: "Done" }));
+      await until(() => !currentSettings.isConnected && document.activeElement === launcher, "current Agent options focus return");
+      expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull();
+      expect(providerTest).not.toHaveBeenCalled();
+      expect(providerStart).not.toHaveBeenCalled();
+    } finally {
+      for (const gate of holds) gate.cleanup();
+    }
+  });
+});
 
 describe("More menu Settings and Notebook focus", () => {
   test("late callbacks from old menu and destination instances cannot consume a newer selection or return focus", async () => {
@@ -634,6 +775,66 @@ describe("compact Agent sheet layout contract", () => {
     expect(input).toContain("height: clamp(3rem, 12vh, 6rem);");
     expect(css.match(/@supports \(height: 100dvh\)\s*\{\s*\.chat-sheet \.chat-sheet-input\s*\{([^}]+)\}/)?.[1]).toContain("height: clamp(3rem, 12dvh, 6rem);");
     expect(css.match(/\.chat-sheet \.chat-sheet-submit\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.75rem;");
+  });
+
+  test("short writing density retains the same mounted editor, reading controls and pinned composer", async () => {
+    studio();
+    const view = renderWorkspace();
+    await openBook(view);
+    const workspace = view.getByTestId("workspace-view");
+    const main = workspace.querySelector("main");
+    expect(main?.classList.contains("workspace-main")).toBe(true);
+    const navigation = view.getByRole("navigation", { name: "Workspace actions" });
+    expect(navigation.classList.contains("workspace-mobile-actions")).toBe(true);
+    for (const label of ["Chapters", "Search", "Agent", "More"]) {
+      expect(testing.within(navigation).getByRole("button", { name: label })).toBeTruthy();
+    }
+    const ambient = view.getByTestId("ambient-panel");
+    expect(ambient.classList.contains("ambient-panel")).toBe(true);
+    expect(testing.within(ambient).getByTestId("ambient-line")).toBeTruthy();
+    expect(testing.within(ambient).getByTestId("ambient-where")).toBeTruthy();
+    expect(testing.within(ambient).getByTestId("ambient-toggle")).toBeTruthy();
+    const editor = view.getByTestId("manuscript-editor");
+    const manuscript = view.getByTestId("manuscript-text");
+    expect(editor.querySelector(".manuscript-page")).toBeTruthy();
+    expect(editor.querySelector(".manuscript-meta")).toBeTruthy();
+    expect(editor.querySelector(".manuscript-body")?.contains(manuscript)).toBe(true);
+    expect(view.getByRole("textbox", { name: "Chapter title" })).toBeTruthy();
+    expect(view.getByTestId("replace-selection")).toBeTruthy();
+
+    testing.fireEvent.click(view.getByTestId("mobile-agent"));
+    const chat = await view.findByTestId("chat-panel");
+    const composer = chat.querySelector(".chat-sheet-composer-body");
+    expect(composer?.contains(view.getByTestId("chat-input"))).toBe(true);
+    expect(composer?.contains(view.getByTestId("chat-send"))).toBe(true);
+    expect(composer?.contains(view.getByTestId("agent-mode"))).toBe(true);
+    expect(composer?.contains(view.getByTestId("agent-turn-options"))).toBe(true);
+    expect(chat.querySelector(".chat-sheet-conversation")).toBeTruthy();
+    expect(view.getByTestId("manuscript-text") === manuscript).toBe(true);
+
+    // Happy DOM cannot establish actual pixel geometry. Keep the narrow CSS contract explicit;
+    // the unchanged responsive48 receipt must measure these same real controls in Chromium.
+    const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    const start = css.indexOf("/* Short writing windows reclaim only decorative block spacing.");
+    const end = css.indexOf(".glass::before,", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const short = css.slice(start, end);
+    expect(short).toContain("@media (max-height: 480px)");
+    expect(short).toContain("@media (min-width: 1000px) and (max-height: 480px)");
+    expect(short).toContain(".workspace-mobile-actions > button");
+    expect(short).toContain(".ambient-panel");
+    expect(short).toContain(".manuscript-page");
+    expect(short).toContain(".manuscript-meta");
+    expect(short).toContain(".manuscript-body");
+    expect(short).toContain("flex: 0 0 auto;");
+    expect(short).toContain("min-height: 3rem;");
+    expect(short).toContain("max-height: 3rem;");
+    expect(short).toContain(".chat-sheet .chat-sheet-composer-body");
+    expect(short).not.toContain("display: none");
+    expect(short).not.toContain("visibility: hidden");
+    expect(short).not.toContain("overflow: hidden");
+    expect(short).not.toContain("max-height: 0");
   });
 
   test("an active warning has one dismissible surface and does not overlay the Agent composer", async () => {

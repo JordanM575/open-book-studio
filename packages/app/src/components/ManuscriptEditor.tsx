@@ -819,8 +819,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       className={visibleReview ? "min-w-0 flex-1" : "w-full"}
       data-testid="manuscript-editor"
     >
-      <div className="rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-5 pt-8 pb-16 shadow-[var(--elevation-2)] min-[700px]:px-10 min-[700px]:pt-12 min-[700px]:pb-24 lg:px-14">
-        <div className="tabular mb-4 flex flex-wrap items-center gap-2 whitespace-nowrap text-(length:--text-caption-size) text-muted-foreground">
+      <div className="manuscript-page rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-5 pt-8 pb-16 shadow-[var(--elevation-2)] min-[700px]:px-10 min-[700px]:pt-12 min-[700px]:pb-24 lg:px-14">
+        <div className="manuscript-meta tabular mb-4 flex flex-wrap items-center gap-2 whitespace-nowrap text-(length:--text-caption-size) text-muted-foreground">
           <span>{chapter.isPrologue ? "Prologue" : `Chapter ${ordinal}`}</span>
           <span className="opacity-50">·</span>
           <span>{formatWords(words)}</span>
@@ -869,7 +869,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           className="chapter-title w-full bg-transparent px-1 tracking-[-0.2px] focus-visible:-outline-offset-2 placeholder:text-muted-foreground/60"
         />
 
-        <div ref={surface} className="manuscript thin-scroll mt-8">
+        <div ref={surface} className="manuscript-body manuscript thin-scroll mt-8">
           <InlineTextSurface options={options} onReady={onReady} />
         </div>
 

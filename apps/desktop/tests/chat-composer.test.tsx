@@ -4,7 +4,7 @@ import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import { agentThreadSchema, type AgentThread } from "@ai-book-studio/core/agent/messages";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
-import type { Result, ThreadSummary } from "@ai-book-studio/core/ipc";
+import type { AgentThreadRead, Result, ThreadSummary } from "@ai-book-studio/core/ipc";
 
 let testing!: typeof import("@testing-library/react/pure");
 let ChatPanel!: typeof import("@ai-book-studio/app/components/ChatPanel").ChatPanel;
@@ -57,7 +57,10 @@ function renderComposer(
   onPreviewModels?: () => void,
   fixture?: {
     listThreads: (bookId: string) => Promise<Result<ThreadSummary[]>>;
+    readThread?: (bookId: string, threadId: string) => Promise<Result<AgentThreadRead>>;
+    platform?: "darwin" | "web";
     onCommit?: React.ProfilerOnRenderCallback;
+    onChooseTurnModel?: (origin: import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin) => void;
   }
 ): ComposerMocks & {
   onChooseModel: ReturnType<typeof mock>;
@@ -68,6 +71,7 @@ function renderComposer(
   readThread: ReturnType<typeof mock>;
   rename: ReturnType<typeof mock>;
   onNotice: ReturnType<typeof mock>;
+  visit: (bookId: string, chapterId: string) => void;
 } {
   const start = mock(
     startImpl ??
@@ -103,11 +107,11 @@ function renderComposer(
         }
       ];
   const listThreads = mock(fixture?.listThreads ?? (async () => ({ ok: true as const, data: listed })));
-  const readThread = mock(() => Promise.resolve({ ok: true, data: { thread: seed ?? emptyThread(), planRuntime: null } }));
+  const readThread = mock(fixture?.readThread ?? (() => Promise.resolve({ ok: true as const, data: { thread: seed ?? emptyThread(), planRuntime: null } })));
   const rename = mock(() => Promise.resolve({ ok: true, data: null }));
   const onNotice = mock(() => {});
   (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
-    platform: "darwin",
+    platform: fixture?.platform ?? "darwin",
     agent: {
       threads: {
         list: listThreads,
@@ -137,19 +141,25 @@ function renderComposer(
     onChanged,
     onReconnect: () => {},
     onChooseModel,
-    onChooseTurnModel: () => {},
+    onChooseTurnModel: fixture?.onChooseTurnModel ?? (() => {}),
     ...(onPreviewModels ? { onPreviewModels } : {}),
     turnModel,
     onTurnModelUsed,
     onNotice
   });
-  testing.render(fixture?.onCommit
+  const rendered = testing.render(fixture?.onCommit
     ? <React.Profiler id="conversations" onRender={fixture.onCommit}>{panel}</React.Profiler>
     : panel);
+  const visit = (bookId: string, chapterId: string) => {
+    const next = React.cloneElement(panel, { bookId, chapterId });
+    rendered.rerender(fixture?.onCommit
+      ? <React.Profiler id="conversations" onRender={fixture.onCommit}>{next}</React.Profiler>
+      : next);
+  };
   const fire = (event: AgentEvent): void => {
     emit?.(event);
   };
-  return { start, stop, onTurnModelUsed, onChanged, onChooseModel, fire, undoLast, approve, listThreads, readThread, rename, onNotice };
+  return { start, stop, onTurnModelUsed, onChanged, onChooseModel, fire, undoLast, approve, listThreads, readThread, rename, onNotice, visit };
 }
 
 function composer(): { input: HTMLElement; view: ReturnType<typeof testing.within> } {
@@ -174,6 +184,132 @@ async function closeTurnOptions(view: ReturnType<typeof testing.within>): Promis
 }
 
 describe("chat composer", () => {
+  test("turn-model focus ownership cannot survive a chapter A to B to A visit or a reopened options window", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const origins: Origin[] = [];
+    const onChooseTurnModel = mock((origin: Origin) => { origins.push(origin); });
+    const { visit, start } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [] }), onChooseTurnModel
+    });
+    const { view, input } = composer();
+    const launcher = view.getByTestId("agent-turn-options");
+    const handoff = async () => {
+      const options = await openTurnOptions(view);
+      testing.fireEvent.click(options.getByTestId("agent-turn-model"));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+      await testing.waitFor(() => expect(origins.length).toBeGreaterThan(0));
+      const receipt = origins.at(-1);
+      if (!receipt) throw new Error("Missing current Agent origin");
+      expect(receipt.isCurrent()).toBe(true);
+      expect(document.activeElement === launcher).toBe(true);
+      return receipt;
+    };
+    const first = await handoff();
+    visit(BOOK, "ch_cmp000002");
+    visit(BOOK, CHAPTER);
+    expect(first.isCurrent()).toBe(false);
+    input.focus();
+    expect(first.restore(null)).toBe(false);
+    expect(document.activeElement === input).toBe(true);
+
+    const options = await openTurnOptions(view);
+    testing.fireEvent.click(options.getByTestId("agent-turn-model"));
+    await testing.waitFor(() => expect(origins).toHaveLength(2));
+    const second = origins[1];
+    if (!second) throw new Error("Missing second Agent origin");
+    expect(second.isCurrent()).toBe(true);
+    await openTurnOptions(view);
+    expect(second.isCurrent()).toBe(false);
+    expect(second.restore(null)).toBe(false);
+    await closeTurnOptions(view);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  test("an exact initial saved-thread read can bind the still-open options window without reviving an earlier handoff", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const thread = emptyThread();
+    let finishRead!: (value: Result<AgentThreadRead>) => void;
+    const heldRead = new Promise<Result<AgentThreadRead>>((resolve) => { finishRead = resolve; });
+    const onChooseTurnModel = mock((_origin: Origin) => {});
+    const { readThread, start } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [{
+        id: thread.id, title: thread.title, createdAt: AT, updatedAt: AT, messageCount: 0, preview: ""
+      }] }),
+      readThread: () => heldRead, onChooseTurnModel
+    });
+    const { view } = composer();
+    await testing.waitFor(() => expect(readThread).toHaveBeenCalledTimes(1));
+    const options = await openTurnOptions(view);
+    await testing.act(async () => { finishRead({ ok: true, data: { thread, planRuntime: null } }); });
+    expect(view.getByRole("dialog", { name: "Turn options" })).toBeDefined();
+    await testing.act(async () => { testing.fireEvent.click(options.getByTestId("agent-turn-model")); });
+    await testing.waitFor(() => expect(onChooseTurnModel).toHaveBeenCalledTimes(1));
+    const origin = onChooseTurnModel.mock.calls[0]?.[0];
+    expect(origin?.isCurrent()).toBe(true);
+    expect(document.activeElement).toBe(view.getByTestId("agent-turn-options"));
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  test("an initial saved-thread read never revives a queued handoff after its options close", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const thread = emptyThread();
+    let finishRead!: (value: Result<AgentThreadRead>) => void;
+    const heldRead = new Promise<Result<AgentThreadRead>>((resolve) => { finishRead = resolve; });
+    const onChooseTurnModel = mock((_origin: Origin) => {});
+    const { readThread, start } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [{
+        id: thread.id, title: thread.title, createdAt: AT, updatedAt: AT, messageCount: 0, preview: ""
+      }] }),
+      readThread: () => heldRead, onChooseTurnModel
+    });
+    const { view } = composer();
+    await testing.waitFor(() => expect(readThread).toHaveBeenCalledTimes(1));
+    const options = await openTurnOptions(view);
+    await testing.act(async () => {
+      testing.fireEvent.click(options.getByTestId("agent-turn-model"));
+      finishRead({ ok: true, data: { thread, planRuntime: null } });
+    });
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+    // Open a fresh options owner; the retired close callback cannot act on this window.
+    const fresh = await openTurnOptions(view);
+    expect(onChooseTurnModel).not.toHaveBeenCalled();
+    await testing.act(async () => { testing.fireEvent.click(fresh.getByTestId("agent-turn-model")); });
+    await testing.waitFor(() => expect(onChooseTurnModel).toHaveBeenCalledTimes(1));
+    expect(onChooseTurnModel.mock.calls[0]?.[0]?.isCurrent()).toBe(true);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  test("an initial saved-thread read cannot bind options opened after a chapter-only A to B to A visit", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const thread = emptyThread();
+    let finishRead!: (value: Result<AgentThreadRead>) => void;
+    const heldRead = new Promise<Result<AgentThreadRead>>((resolve) => { finishRead = resolve; });
+    const onChooseTurnModel = mock((_origin: Origin) => {});
+    const { readThread, start, visit } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [{
+        id: thread.id, title: thread.title, createdAt: AT, updatedAt: AT, messageCount: 0, preview: ""
+      }] }),
+      readThread: () => heldRead, onChooseTurnModel
+    });
+    const { view } = composer();
+    await testing.waitFor(() => expect(readThread).toHaveBeenCalledTimes(1));
+    visit(BOOK, "ch_cmp000002");
+    visit(BOOK, CHAPTER);
+    expect(readThread).toHaveBeenCalledTimes(1);
+    const stale = await openTurnOptions(view);
+    await testing.act(async () => { finishRead({ ok: true, data: { thread, planRuntime: null } }); });
+    await testing.act(async () => { testing.fireEvent.click(stale.getByTestId("agent-turn-model")); });
+    expect(onChooseTurnModel).not.toHaveBeenCalled();
+    expect(view.getByRole("dialog", { name: "Turn options" })).toBeDefined();
+    await testing.act(async () => { testing.fireEvent.click(stale.getByTestId("agent-options-done")); });
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+    const fresh = await openTurnOptions(view);
+    await testing.act(async () => { testing.fireEvent.click(fresh.getByTestId("agent-turn-model")); });
+    await testing.waitFor(() => expect(onChooseTurnModel).toHaveBeenCalledTimes(1));
+    expect(onChooseTurnModel.mock.calls[0]?.[0]?.isCurrent()).toBe(true);
+    expect(start).not.toHaveBeenCalled();
+  });
+
   test("Turn options contains the preview and settings, and preserves dirty composer state across handoff", async () => {
     let focusAtHandoff: string | null | undefined;
     const onPreviewModels = mock(() => { focusAtHandoff = document.activeElement?.getAttribute("data-testid"); });
@@ -1383,7 +1519,7 @@ describe("conversation rename cancellation", () => {
     history.expectNoActions(2);
   });
 
-  test("unmatched cancel expires before the same row returns in the open dialog", async () => {
+  test("closed history lists cannot remove or restore current rows, and Cancel returns to the exact row", async () => {
     let recordCommit: (() => void) | undefined;
     const history = await conversations(() => recordCommit?.());
     const oldest = history.open();
@@ -1395,49 +1531,292 @@ describe("conversation rename cancellation", () => {
     const close = history.closeButton();
     const laterRow = rowFor(dialog, target);
     const firstRow = rowFor(dialog, earlier);
-    expect(testing.within(dialog).getAllByRole("button", { name: renameName })).toEqual(
-      [firstRow, laterRow].map((row) => testing.within(row).getByRole("button", { name: renameName }))
-    );
-
     const cancel = beginRename(laterRow);
-    const canceled = mock(() => {});
-    cancel.addEventListener("click", canceled);
     const commits: string[] = [];
     recordCommit = () => {
       if (history.queryDialog() !== dialog || history.closeButton() !== close) {
         commits.push("different dialog");
         return;
       }
-      const content = testing.within(dialog);
-      commits.push(content.queryByRole("textbox", { name: "Conversation title" })
-        ? "form"
-        : content.queryByText(target.preview) ? "returned" : "absent");
+      commits.push(testing.within(dialog).queryByText(target.preview) ? "returned" :
+        testing.within(dialog).queryByRole("textbox", { name: "Conversation title" }) ? "form" : "absent");
     };
-    // Let the oldest reply queue its omission before Cancel runs in the same outer act.
-    await testing.act(async () => {
-      oldest.resolve({ ok: true, data: [earlier] });
-      await oldest.promise;
-      await Promise.resolve();
-      testing.fireEvent.click(cancel);
-    });
-    expect(canceled).toHaveBeenCalledTimes(1);
-    expect([...new Set(commits)]).toEqual(["absent"]);
-    const firstReturnCommit = commits.length;
-    expect(laterRow.isConnected).toBe(false);
-    expect(rowFor(dialog, earlier)).toBe(firstRow);
+    try {
+      await testing.act(async () => {
+        oldest.resolve({ ok: true, data: [earlier] });
+        await oldest.promise;
+        await Promise.resolve();
+        testing.fireEvent.click(cancel);
+      });
+      const restored = testing.within(laterRow).getByRole("button", { name: renameName });
+      expect(document.activeElement === restored).toBe(true);
+      expect(rowFor(dialog, target)).toBe(laterRow);
+      expect(rowFor(dialog, earlier)).toBe(firstRow);
+      const lateFocus = await observeReturningRename(() => resolveList(middle));
+      expect(rowFor(dialog, target)).toBe(laterRow);
+      expect(rowFor(dialog, earlier)).toBe(firstRow);
+      expect(document.activeElement === restored).toBe(true);
+      expect(lateFocus).toHaveLength(0);
+      expect(commits).not.toContain("absent");
+      expect(commits).not.toContain("different dialog");
+      history.expectNoActions(3);
+    } finally {
+      recordCommit = undefined;
+      await resolveList(oldest);
+      await resolveList(middle);
+      await history.close();
+    }
+  });
+});
 
-    close.focus();
-    expect(document.activeElement).toBe(close);
-    const lateRenameFocus = await observeReturningRename(() => resolveList(middle));
-    recordCommit = undefined;
-    expect([...new Set(commits.slice(firstReturnCommit))]).toEqual(["returned"]);
-    expect(rowFor(dialog, target)).not.toBe(laterRow);
-    expect(rowFor(dialog, earlier)).toBe(firstRow);
-    expect(history.dialog()).toBe(dialog);
-    expect(history.closeButton()).toBe(close);
-    history.expectNoActions(3);
-    expect(lateRenameFocus).toHaveLength(0);
-    expect(document.activeElement).toBe(close);
-    await history.close();
+describe("conversation history ownership and unsent draft choices", () => {
+  const row = (thread: AgentThread): ThreadSummary => ({ id: thread.id, title: thread.title, preview: "",
+    createdAt: AT, updatedAt: AT, messageCount: thread.messages.length });
+
+  test("browser refusal and failed history are not a confirmed empty list", async () => {
+    const thread = emptyThread();
+    let lists = 0;
+    const mocked = renderComposer(null, null, null, thread, undefined, {
+      platform: "web",
+      listThreads: async () => {
+        switch (++lists) {
+          case 1: return { ok: true, data: [row(thread)] };
+          case 2: return { ok: false, error: { code: "invalid", message: "The writing agent is not available in the browser build yet. Use the desktop app." } };
+          case 3: return { ok: false, error: { code: "io", message: "Synthetic read failure" } };
+          default: return { ok: true, data: [] };
+        }
+      }
+    });
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(mocked.readThread.mock.calls).toEqual([[BOOK, thread.id]]));
+    const opener = view.getByTestId("agent-history");
+    const open = async () => {
+      opener.focus();
+      testing.fireEvent.click(opener);
+      return testing.within(await view.findByRole("dialog", { name: "Conversations" }));
+    };
+    const close = async (dialog: ReturnType<typeof testing.within>) => {
+      testing.fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+      await testing.waitFor(() => expect(document.activeElement === opener).toBe(true));
+    };
+    let dialog = await open();
+    expect(await dialog.findByTestId("agent-history-unavailable")).toBeTruthy();
+    expect(dialog.queryByText("No earlier conversations yet. Send a message to start one.")).toBeNull();
+    await close(dialog);
+    dialog = await open();
+    expect(await dialog.findByTestId("agent-history-failed")).toBeTruthy();
+    expect(dialog.queryByText("No earlier conversations yet. Send a message to start one.")).toBeNull();
+    await close(dialog);
+    dialog = await open();
+    expect(await dialog.findByText("No earlier conversations yet. Send a message to start one.")).toBeTruthy();
+    await close(dialog);
+    expect(mocked.start).not.toHaveBeenCalled();
+  });
+
+  test("history close cannot focus a hidden launcher or steal focus from a newer custom modal", async () => {
+    const thread = emptyThread();
+    const mocked = renderComposer(null, null, null, thread);
+    const { input, view } = composer();
+    await testing.waitFor(() => expect(mocked.readThread.mock.calls).toEqual([[BOOK, thread.id]]));
+    const launcher = view.getByTestId("agent-history");
+    const open = async () => {
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      const dialog = testing.within(await view.findByRole("dialog", { name: "Conversations" }));
+      await dialog.findByTestId("thread-option");
+      return dialog;
+    };
+    let dialog = await open();
+    launcher.hidden = true;
+    testing.fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await testing.waitFor(() => {
+      expect(view.queryByRole("dialog", { name: "Conversations" })).toBeNull();
+      expect(document.activeElement === input).toBe(true);
+    });
+    launcher.hidden = false;
+
+    dialog = await open();
+    const other = document.createElement("section");
+    other.setAttribute("role", "dialog");
+    other.setAttribute("aria-modal", "true");
+    other.setAttribute("aria-label", "Synthetic newer safety window");
+    const focus = mock(() => {});
+    launcher.addEventListener("focus", focus);
+    document.body.append(other);
+    const oldTabIndex = document.body.getAttribute("tabindex");
+    document.body.tabIndex = -1;
+    try {
+      testing.fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Conversations" })).toBeNull());
+      document.body.focus();
+      // Drain the Radix close callback and the renderer's next-task focus restoration.
+      await testing.act(async () => {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      });
+      expect(view.getByRole("dialog", { name: "Synthetic newer safety window" }) === other).toBe(true);
+      expect(document.activeElement === launcher).toBe(false);
+      expect(focus).not.toHaveBeenCalled();
+    } finally {
+      launcher.removeEventListener("focus", focus);
+      other.remove();
+      if (oldTabIndex === null) document.body.removeAttribute("tabindex");
+      else document.body.setAttribute("tabindex", oldTabIndex);
+    }
+    expect(mocked.start).not.toHaveBeenCalled();
+  });
+
+  test("New conversation requires explicit choice, preserves input and guidance on Cancel or Keep", async () => {
+    const thread = emptyThread();
+    const mocked = renderComposer(null, null, null, thread);
+    const { input, view } = composer();
+    await testing.waitFor(() => expect(mocked.readThread.mock.calls).toEqual([[BOOK, thread.id]]));
+    testing.fireEvent.change(input, { target: { value: "  Keep the unsent words.  " } });
+    let options = await openTurnOptions(view);
+    testing.fireEvent.change(options.getByTestId("agent-guidance"), { target: { value: "  Exact guidance.  " } });
+    await closeTurnOptions(view);
+    const launcher = view.getByTestId("agent-new-thread");
+    const choose = async (control: string) => {
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      const dialog = testing.within(await view.findByRole("dialog", { name: "Keep your unsent draft?" }));
+      testing.fireEvent.click(dialog.getByTestId(control));
+      await testing.waitFor(() => {
+        expect(view.queryByRole("dialog", { name: "Keep your unsent draft?" })).toBeNull();
+        expect(document.activeElement === launcher).toBe(true);
+      });
+    };
+    await choose("agent-draft-cancel");
+    expect((input as HTMLTextAreaElement).value).toBe("  Keep the unsent words.  ");
+    await choose("agent-draft-retain");
+    expect((input as HTMLTextAreaElement).value).toBe("  Keep the unsent words.  ");
+    options = await openTurnOptions(view);
+    expect((options.getByTestId("agent-guidance") as HTMLTextAreaElement).value).toBe("  Exact guidance.  ");
+    await closeTurnOptions(view);
+    await choose("agent-draft-discard");
+    expect((input as HTMLTextAreaElement).value).toBe("");
+    options = await openTurnOptions(view);
+    expect((options.getByTestId("agent-guidance") as HTMLTextAreaElement).value).toBe("");
+    await closeTurnOptions(view);
+    expect(mocked.start).not.toHaveBeenCalled();
+  });
+
+  test("closed history reads cannot change the current conversation; switching asks for exact unsent choice", async () => {
+    const original = agentThreadSchema.parse({ ...emptyThread(), messages: [{
+      id: "msg_cmp000001", role: "assistant", parts: [{ type: "text", text: "Current synthetic conversation." }], createdAt: AT
+    }] });
+    const other = agentThreadSchema.parse({ ...emptyThread(), id: "thread_cmp000002", title: "Another conversation", messages: [{
+      id: "msg_cmp000002", role: "assistant", parts: [{ type: "text", text: "Other synthetic conversation." }], createdAt: AT
+    }] });
+    const reads: Array<ReturnType<typeof Promise.withResolvers<Result<AgentThreadRead>>>> = [];
+    const mocked = renderComposer(null, null, null, original, undefined, {
+      listThreads: async () => ({ ok: true, data: [row(original), row(other)] }),
+      readThread: async (_bookId, threadId) => {
+        if (threadId === original.id) return { ok: true, data: { thread: original, planRuntime: null } };
+        const held = Promise.withResolvers<Result<AgentThreadRead>>();
+        reads.push(held);
+        return held.promise;
+      }
+    });
+    const { input, view } = composer();
+    await view.findByText("Current synthetic conversation.");
+    const launcher = view.getByTestId("agent-history");
+    const open = async () => {
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      const dialog = testing.within(await view.findByRole("dialog", { name: "Conversations" }));
+      const target = await testing.waitFor(() => {
+        const item = dialog.getAllByTestId("thread-option").find((node) => node.textContent?.includes(other.title));
+        if (!item) throw new Error("Expected the other conversation row");
+        return item;
+      });
+      return { dialog, target };
+    };
+    const settle = async (held: (typeof reads)[number]) => {
+      await testing.act(async () => held.resolve({ ok: true, data: { thread: other, planRuntime: null } }));
+    };
+    try {
+      let selection = await open();
+      testing.fireEvent.click(selection.target);
+      expect(reads).toHaveLength(1);
+      testing.fireEvent.click(selection.dialog.getByRole("button", { name: "Close" }));
+      await testing.waitFor(() => expect(document.activeElement === launcher).toBe(true));
+      await settle(reads[0]!);
+      expect(view.getByText("Current synthetic conversation.")).toBeTruthy();
+      expect(view.queryByText("Other synthetic conversation.")).toBeNull();
+      testing.fireEvent.change(input, { target: { value: "Unsaved draft" } });
+      selection = await open();
+      testing.fireEvent.click(selection.target);
+      await settle(reads[1]!);
+      let choice = testing.within(await view.findByRole("dialog", { name: "Keep your unsent draft?" }));
+      testing.fireEvent.click(choice.getByTestId("agent-draft-cancel"));
+      const returned = testing.within(await view.findByRole("dialog", { name: "Conversations" }));
+      const returnedRow = returned.getAllByTestId("thread-option").find((node) => node.textContent?.includes(other.title));
+      if (!returnedRow) throw new Error("Expected the same conversation row");
+      selection = { dialog: returned, target: returnedRow };
+      expect(document.activeElement === selection.target).toBe(true);
+      expect((input as HTMLTextAreaElement).value).toBe("Unsaved draft");
+      expect(view.getByText("Current synthetic conversation.")).toBeTruthy();
+      testing.fireEvent.click(selection.target);
+      await settle(reads[2]!);
+      choice = testing.within(await view.findByRole("dialog", { name: "Keep your unsent draft?" }));
+      testing.fireEvent.click(choice.getByTestId("agent-draft-retain"));
+      await view.findByText("Other synthetic conversation.");
+      await testing.waitFor(() => expect(document.activeElement === launcher).toBe(true));
+      expect((input as HTMLTextAreaElement).value).toBe("Unsaved draft");
+      expect(view.queryByText("Current synthetic conversation.")).toBeNull();
+      expect(mocked.start).not.toHaveBeenCalled();
+    } finally {
+      for (const held of reads) await settle(held);
+    }
+  });
+
+  test("an exact old A history read is retired through B and a fresh A visit", async () => {
+    const original = agentThreadSchema.parse({ ...emptyThread(), messages: [{
+      id: "msg_cmp000001", role: "assistant", parts: [{ type: "text", text: "Current A conversation." }], createdAt: AT
+    }] });
+    const oldOther = agentThreadSchema.parse({ ...emptyThread(), id: "thread_cmp000002", title: "Old A conversation", messages: [{
+      id: "msg_cmp000002", role: "assistant", parts: [{ type: "text", text: "Old A history payload." }], createdAt: AT
+    }] });
+    const bookB = "book_cmp000002";
+    const threadB = agentThreadSchema.parse({ ...emptyThread(), bookId: bookB, id: "thread_cmp000003", messages: [{
+      id: "msg_cmp000003", role: "assistant", parts: [{ type: "text", text: "Current B conversation." }], createdAt: AT
+    }] });
+    const held = Promise.withResolvers<Result<AgentThreadRead>>();
+    const mocked = renderComposer(null, null, null, original, undefined, {
+      listThreads: async (bookId) => ({ ok: true, data: bookId === BOOK ? [row(original), row(oldOther)] : [row(threadB)] }),
+      readThread: async (bookId, threadId) => threadId === oldOther.id ? held.promise
+        : { ok: true, data: { thread: bookId === BOOK ? original : threadB, planRuntime: null } }
+    });
+    const view = testing.within(document.body);
+    const payload = { ok: true as const, data: { thread: oldOther, planRuntime: null } };
+    try {
+      await view.findByText("Current A conversation.");
+      const opener = view.getByTestId("agent-history");
+      opener.focus();
+      testing.fireEvent.click(opener);
+      const dialog = testing.within(await view.findByRole("dialog", { name: "Conversations" }));
+      const second = await testing.waitFor(() => {
+        const item = dialog.getAllByTestId("thread-option").find((node) => node.textContent?.includes(oldOther.title));
+        if (!item) throw new Error("Expected old A conversation");
+        return item;
+      });
+      testing.fireEvent.click(second);
+      await testing.waitFor(() => expect(mocked.readThread.mock.calls.some((call) => call[0] === BOOK && call[1] === oldOther.id)).toBe(true));
+      await testing.act(async () => mocked.visit(bookB, "ch_cmp000002"));
+      await view.findByText("Current B conversation.");
+      expect(view.queryByRole("dialog", { name: "Conversations" })).toBeNull();
+      await testing.act(async () => mocked.visit(BOOK, CHAPTER));
+      await view.findByText("Current A conversation.");
+      const input = view.getByTestId("chat-input");
+      input.focus();
+      await testing.act(async () => held.resolve(payload));
+      expect(view.getByText("Current A conversation.")).toBeTruthy();
+      expect(view.queryByText("Old A history payload.")).toBeNull();
+      expect(document.activeElement === input).toBe(true);
+      expect(mocked.start).not.toHaveBeenCalled();
+    } finally {
+      await testing.act(async () => held.resolve(payload));
+    }
   });
 });

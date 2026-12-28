@@ -20,6 +20,8 @@ export interface TurnHandoff {
 
 interface Props {
   open: boolean;
+  agentFocusEpoch?: number | undefined;
+  onCloseAutoFocus?: ((event: Event) => void) | undefined;
   book: BookMeta;
   onClose: () => void;
   /** Save the book default. Omit when choosing a one-off model. */
@@ -44,12 +46,12 @@ export function ModelPickerDialog(props: Props) {
   const { open, book, onPick, handoff } = props;
   // The workspace preview keeps settled catalogues across picker visits.
   const cataloguesRef = useRef<CataloguesByProvider>(new Map());
-  const visitKey = JSON.stringify([open, book.id, Boolean(onPick), handoff?.provider, handoff?.modelId, handoff?.connectionId]);
+  const visitKey = JSON.stringify([open, book.id, Boolean(onPick), handoff?.provider, handoff?.modelId, handoff?.connectionId, props.agentFocusEpoch]);
   return <ModelPickerVisit key={visitKey} {...props} cataloguesRef={cataloguesRef} />;
 }
 
 function ModelPickerVisit({
-  open, book, onClose, onSaved, onPick, initial, handoff, onCataloguesLoaded, onOpenSettings, onConflictCopy, cataloguesRef
+  open, agentFocusEpoch, onCloseAutoFocus, book, onClose, onSaved, onPick, initial, handoff, onCataloguesLoaded, onOpenSettings, onConflictCopy, cataloguesRef
 }: Props & { cataloguesRef: RefObject<CataloguesByProvider> }) {
   const turnMode = Boolean(onPick);
   const initialConnectionId = initial?.connectionId ?? book.defaultConnectionId;
@@ -381,12 +383,29 @@ function ModelPickerVisit({
     <Dialog open={open} onOpenChange={(next) => !next && closeVisit()}>
       <DialogContent
         title={turnMode ? "Model for this turn" : "Model for this book"}
+        data-agent-dialog-epoch={agentFocusEpoch}
+        onCloseAutoFocus={onCloseAutoFocus}
         description={`${
           turnMode
             ? "Use this model for the next message only. The book default stays the same."
             : "The writing agent uses this model until you change it."
         }${handoffPending ? " Loading connections…" : ""}`}
         className="w-[calc(100vw-48px)] max-w-[600px]"
+        footer={(
+          <DialogFooter className="mt-0 flex-wrap">
+            <Button variant="secondary" onClick={closeVisit} disabled={saving}>
+              Cancel
+            </Button>
+            <Button
+              className="h-auto min-h-8 min-w-0 whitespace-normal py-2"
+              onClick={() => void save()}
+              disabled={!connection || !chosen || saving || checking || connections.length === 0 || (contributor && !allowContributor) || (handoff !== undefined && loading)}
+            >
+              {saving ? <Loader2 size={15} className="animate-spin" /> : null}
+              {turnMode ? "Use for this turn" : "Use this model"}
+            </Button>
+          </DialogFooter>
+        )}
       >
         {handoffPending ? (
           <p role="status" className="flex items-center gap-2 py-6 text-(length:--text-subheadline-size) text-muted-foreground">
@@ -608,23 +627,11 @@ function ModelPickerVisit({
           </div>
         )}
 
-        <DialogFooter>
-          {manualAllowed && connection !== null && !manualVisible ? (
-            <Button variant="ghost" className="mr-auto" onClick={() => setManualOpen(true)} disabled={saving} data-testid="enter-model-id">
-              Enter a model id
-            </Button>
-          ) : null}
-          <Button variant="secondary" onClick={closeVisit} disabled={saving}>
-            Cancel
+        {manualAllowed && connection !== null && !manualVisible ? (
+          <Button variant="ghost" className="mt-4" onClick={() => setManualOpen(true)} disabled={saving} data-testid="enter-model-id">
+            Enter a model id
           </Button>
-          <Button
-            onClick={() => void save()}
-            disabled={!connection || !chosen || saving || checking || connections.length === 0 || (contributor && !allowContributor) || (handoff !== undefined && loading)}
-          >
-            {saving ? <Loader2 size={15} className="animate-spin" /> : null}
-            {turnMode ? "Use for this turn" : "Use this model"}
-          </Button>
-        </DialogFooter>
+        ) : null}
       </DialogContent>
     </Dialog>
   );

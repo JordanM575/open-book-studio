@@ -60,6 +60,60 @@ async function canonicalSnapshot(value: unknown, limit: number): Promise<{ bytes
   return { bytes, digest };
 }
 
+type HoleSnapshot = Awaited<ReturnType<typeof canonicalSnapshot>>;
+const STRING_HOLE_CACHE = Object.freeze({ minimumCodeUnits: 512, entries: 128, codeUnits: 2_000_000, bytes: 4 * 1024 * 1024 });
+
+/** Per-operation exact immutable strings only; never retain mutable feedback or caller objects. */
+function stringHoleCache() {
+  return { entries: new Map<string, HoleSnapshot>(), codeUnits: 0, bytes: 0 };
+}
+
+async function canonicalHoleSnapshot(value: unknown, limit: number, cache: ReturnType<typeof stringHoleCache>): Promise<HoleSnapshot> {
+  if (typeof value !== "string" || value.length < STRING_HOLE_CACHE.minimumCodeUnits ||
+      value.length > STRING_HOLE_CACHE.codeUnits || !Number.isSafeInteger(limit) || limit < 0) {
+    return canonicalSnapshot(value, limit);
+  }
+  const cached = cache.entries.get(value);
+  if (cached) {
+    // Same raw UTF-16 string already passed the ordinary canonical validation and hashing.
+    // Account every occurrence independently and preserve the ordinary byte-limit refusal.
+    if (cached.bytes.byteLength > limit) {
+      throw new ReviewRecordError("too-large", "The canonical JSON value exceeds its operation byte limit.");
+    }
+    return cached;
+  }
+  const snapshot = await canonicalSnapshot(value, limit);
+  if (cache.entries.size < STRING_HOLE_CACHE.entries &&
+      value.length <= STRING_HOLE_CACHE.codeUnits - cache.codeUnits &&
+      snapshot.bytes.byteLength <= STRING_HOLE_CACHE.bytes - cache.bytes) {
+    cache.entries.set(value, snapshot);
+    cache.codeUnits += value.length;
+    cache.bytes += snapshot.bytes.byteLength;
+  }
+  return snapshot;
+}
+
+/**
+ * The encoder constructs these tokens from a separately validated virtual value. Measure their
+ * fixed canonical wrappers directly, while retaining the ordinary scalar visitor for keys and
+ * nontrivial values. Untrusted input tokens still use the complete canonical/shape checks below.
+ */
+function measureConstructedToken(token: ContinuationToken): number {
+  if (token.t === "O" || token.t === "}" || token.t === "A" || token.t === "]") return 9; // {"t":"O"}
+  if (token.t === "K" || token.t === "V") {
+    const wrapperBytes = 18; // {"t":"V","value":} (without the canonical scalar)
+    const value = token.value;
+    const bytes = value === null ? 4 : typeof value === "boolean" ? (value ? 4 : 5) :
+      visitCanonicalJsonBytes(value, CONTINUATION_TOKEN_LIMITS.tokenBytes - wrapperBytes + 1);
+    // Match the original canonical visitor: the closing brace is accounted after the scalar.
+    if (bytes > CONTINUATION_TOKEN_LIMITS.tokenBytes - wrapperBytes) {
+      throw new ReviewRecordError("too-large", "The canonical JSON value exceeds its operation byte limit.");
+    }
+    return wrapperBytes + bytes;
+  }
+  return visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
+}
+
 export interface TokenizedContinuation {
   readonly tokens: readonly ContinuationToken[];
   readonly holeBytes: number;
@@ -78,7 +132,7 @@ function preflight(root: unknown, stream: "plan" | "checkpoint", tokenLimit: num
   let preflightHoleBytes = 0;
   const check = (token: ContinuationToken): void => {
     requireToken(preflightTokens < tokenLimit, "too-large");
-    const canonicalBytes = visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
+    const canonicalBytes = measureConstructedToken(token);
     onToken?.(token, preflightTokens, canonicalBytes);
     preflightTokens++;
   };
@@ -138,11 +192,12 @@ async function tokenize(root: unknown, stream: "plan" | "checkpoint", tokenLimit
   // Never traverse a caller-owned checkpoint after the asynchronous digest has yielded.
   const detached: unknown = JSON.parse(new TextDecoder().decode(content.bytes));
   const tokens: ContinuationToken[] = [];
+  const cache = stringHoleCache();
   let holeBytes = 0;
   let holes = 0;
   const emit = (token: ContinuationToken): void => {
     requireToken(tokens.length < tokenLimit, "too-large");
-    visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
+    measureConstructedToken(token);
     tokens.push(token);
   };
   const walk = async (value: unknown, path: (string | number)[], depth: number): Promise<void> => {
@@ -150,7 +205,7 @@ async function tokenize(root: unknown, stream: "plan" | "checkpoint", tokenLimit
     const kind = stream === "plan" ? holeKind(path) : undefined;
     if (kind) {
       requireToken(properExternalType(kind, value), "corrupt");
-      const snapshot = await canonicalSnapshot(value, CONTINUATION_TOKEN_LIMITS.expandedBytes - holeBytes);
+      const snapshot = await canonicalHoleSnapshot(value, CONTINUATION_TOKEN_LIMITS.expandedBytes - holeBytes, cache);
       holeBytes += snapshot.bytes.length;
       holes++;
       emit({ t: "H", kind, bytes: snapshot.bytes.length, digest: snapshot.digest });
@@ -336,13 +391,14 @@ export async function resolveContinuationTokens(input: readonly unknown[], strea
     requireToken(Number.isSafeInteger(projected) && projected >= 0, "too-large");
   }
   requireToken(projected <= CONTINUATION_TOKEN_LIMITS.expandedBytes, "too-large");
+  const cache = stringHoleCache();
   for (const slot of parsed.slots) {
     const value = await resolver({ path: [...slot.path], kind: slot.kind, bytes: slot.bytes, digest: slot.digest });
     requireToken(value !== undefined, "external-unavailable");
     requireToken(properExternalType(slot.kind, value), "external-mismatch");
     let snapshot: { bytes: Uint8Array; digest: string };
     try {
-      snapshot = await canonicalSnapshot(value, slot.bytes);
+      snapshot = await canonicalHoleSnapshot(value, slot.bytes, cache);
     } catch (error) {
       if (error instanceof ReviewRecordError) throw new ContinuationTokenError("external-mismatch");
       throw error;

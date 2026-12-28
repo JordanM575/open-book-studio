@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APICallError, ToolLoopAgent, isStepCount, simulateReadableStream } from "ai";
@@ -13,6 +13,7 @@ import type { Studio } from "../src/main/studio";
 import { AgentRuntime, type AgentOutcome } from "../src/main/agent/runtime";
 import { createChapterTools } from "../src/main/agent/tools";
 import { Library } from "../src/main/library/store";
+import { UsageStore } from "../src/main/usage";
 
 let root = "";
 let library: Library;
@@ -367,6 +368,121 @@ describe("agent runtime contract", () => {
     expect(thread!.messages[1]!.context?.totalTokens).toBe(finished.context.totalTokens);
     expect(thread!.messages[1]!.turnId).toBe(started.turnId);
     expect(events.some((event) => event.type === "text")).toBe(true);
+  });
+
+  test("terminal usage stays in the captured library even when the same book is selected in another root", async () => {
+    const otherRoot = await mkdtemp(join(tmpdir(), "studio-usage-other-"));
+    let selected = library;
+    try {
+      await Library.open(otherRoot);
+      await cp(join(root, "books", book.id), join(otherRoot, "books", book.id), { recursive: true });
+      const other = await Library.open(otherRoot);
+      const originalUsage = new UsageStore(library.root);
+      const otherUsage = new UsageStore(other.root);
+      expect(await originalUsage.read(book.id)).toEqual([]);
+      const prior = {
+        at: "2026-12-10T00:00:00.000Z", bookId: book.id,
+        provider: "openrouter" as const, connectionId: "conn_otherfixture", modelId: "other-model",
+        inputTokens: 1, outputTokens: 2, cachedInputTokens: 0, cacheReported: false,
+        costUsd: null, costBasis: "unknown" as const, contextLength: null, steps: 1
+      };
+      await otherUsage.append(prior);
+      const otherPath = join(otherRoot, ".studio", "usage", book.id + ".jsonl");
+      const otherBytes = await readFile(otherPath);
+      const studioOwner = { get library() { return selected; }, requireLibrary: () => selected } as unknown as Studio;
+
+      let signalEntered!: () => void;
+      let releaseStream!: () => void;
+      const entered = new Promise<void>((resolve) => { signalEntered = resolve; });
+      const release = new Promise<void>((resolve) => { releaseStream = resolve; });
+      const model = new MockLanguageModelV4({
+        doStream: (async () => {
+          signalEntered();
+          await release;
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                { type: "stream-start", warnings: [] },
+                { type: "text-start", id: "text-1" },
+                { type: "text-delta", id: "text-1", delta: "Synthetic answer." },
+                { type: "text-end", id: "text-1" },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: undefined },
+                  logprobs: undefined,
+                  usage: USAGE,
+                  providerMetadata: { openrouter: { usage: { cost: 0.0012 } } }
+                }
+              ]
+            })
+          };
+        }) as MockLanguageModelV4["doStream"]
+      });
+      type Finished = Extract<AgentEvent, { type: "done" }>;
+      let resolveDone!: (event: Finished) => void;
+      let rejectDone!: (error: Error) => void;
+      let settled = false;
+      const done = new Promise<Finished>((resolve, reject) => {
+        resolveDone = resolve;
+        rejectDone = reject;
+        deadline(reject, "The synthetic usage turn did not finish.");
+      });
+      // If Start refuses before the injected model enters, cleanup still owns this promise.
+      void done.catch(() => {});
+      const runtime = new AgentRuntime(studioOwner, providersFor(), (event) => {
+        if (event.type === "done") {
+          settled = true;
+          resolveDone(event);
+        } else if (event.type === "error" || event.type === "stopped") {
+          settled = true;
+          rejectDone(new Error("The synthetic usage turn did not complete."));
+        }
+      }, () => model);
+      let turnId: string | undefined;
+      try {
+        const started = await runtime.start({ mode: "discuss", bookId: book.id, prompt: "Synthetic question." });
+        turnId = started.turnId;
+        await Promise.race([
+          entered,
+          done.then(() => { throw new Error("The turn finished before the synthetic stream barrier."); })
+        ]);
+        // The turn has captured A and reached its fake model, but no usage has settled.
+        selected = other;
+        expect(await originalUsage.read(book.id)).toEqual([]);
+        releaseStream();
+        const finished = await done;
+        expect(finished.turnId).toBe(turnId);
+        expect(finished.text).toBe("Synthetic answer.");
+        expect(finished.inputTokens).toBe(120);
+        expect(finished.outputTokens).toBe(12);
+        expect(finished.costUsd).toBe(0.0012);
+        expect(finished.costBasis).toBe("reported");
+        expect(finished.persistenceError).toBeUndefined();
+        expect(model.doStreamCalls).toHaveLength(1);
+        const receipts = await originalUsage.read(book.id);
+        expect(receipts).toEqual([{
+          at: expect.any(String), bookId: book.id, provider: "openrouter",
+          connectionId: credential.id, connectionLabel: credential.label, modelId: "test-model",
+          inputTokens: 120, outputTokens: 12, cachedInputTokens: 0, cacheReported: false,
+          costUsd: 0.0012, costBasis: "reported", contextLength: 1_000, steps: 1
+        }]);
+        const thread = await library.threads.read(book.id, started.threadId);
+        expect(thread?.messages.at(-1)?.turnId).toBe(turnId);
+        expect(thread?.messages.at(-1)?.usage?.costUsd).toBe(0.0012);
+        expect(await other.threads.read(book.id, started.threadId)).toBeNull();
+        expect(await otherUsage.read(book.id)).toEqual([prior]);
+        expect(await readFile(otherPath)).toEqual(otherBytes);
+      } finally {
+        releaseStream();
+        if (!settled && turnId) {
+          await runtime.stop(turnId).catch(() => {});
+          await done.catch(() => {});
+        }
+      }
+    } finally {
+      selected = library;
+      await rm(otherRoot, { recursive: true, force: true });
+    }
   });
 
   function rateLimitModel(header: string): MockLanguageModelV4 {

@@ -1481,15 +1481,25 @@ describe("workspace review entry to report", () => {
       testing.fireEvent.click(at(queries.getAllByTestId("chapter-row"), 1));
       await testing.waitFor(() => expect(bridge.chapters.save).toHaveBeenCalledTimes(1));
       const pending = deferredRead();
-      fixture.open.mockImplementationOnce(() => pending.promise);
-      testing.fireEvent.click(queries.getByTestId("review-manuscript"));
       const chapter = { ...at(firstDetail.chapters, 0), content: text, version: 2, hash: "f".repeat(64) };
+      const savedDetail = { ...firstDetail, chapters: [chapter, at(firstDetail.chapters, 1)] };
+      const readsBeforeReopen = fixture.open.mock.calls.length;
+      // The reopened report has its own held read. The pending chapter switch must still
+      // independently read the confirmed saved source and target after the checked flush.
+      fixture.open.mockImplementationOnce(() => pending.promise);
+      fixture.open.mockImplementationOnce(async () => ({ ok: true, data: savedDetail }));
+      testing.fireEvent.click(queries.getByTestId("review-manuscript"));
+      expect(fixture.open.mock.calls.length).toBe(readsBeforeReopen + 1);
+      expect(queries.getByTestId("review-checking")).toBeTruthy();
       await testing.act(async () => { finishSave({ ok: true, data: { status: "saved", chapter } }); });
       await testing.waitFor(() => expect((queries.getByLabelText("Chapter title") as HTMLInputElement).value).toBe("The Road"));
+      expect(fixture.open.mock.calls.length).toBe(readsBeforeReopen + 2);
+      expect(bridge.chapters.save).toHaveBeenCalledTimes(1);
       await testing.act(async () => {
-        if (outcome === "resolve") pending.resolve({ ok: true, data: { ...firstDetail, chapters: [chapter, at(firstDetail.chapters, 1)] } });
+        if (outcome === "resolve") pending.resolve({ ok: true, data: savedDetail });
         else pending.reject(new Error("obsolete synthetic reopen failure"));
       });
+      expect((queries.getByLabelText("Chapter title") as HTMLInputElement).value).toBe("The Road");
       expect(queries.queryByTestId("review-stale")).toBeNull();
       expect(fixture.props.onNotice).not.toHaveBeenCalled();
       expect(fixture.forbidden).not.toHaveBeenCalled();
