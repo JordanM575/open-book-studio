@@ -151,7 +151,15 @@ describe("model picker catalogue prices", () => {
     const dialog = testing.within(await view.findByRole("dialog", { name: `Model for this ${mode}` }));
     testing.fireEvent.click(await dialog.findByRole("button", { name: /^Output-only model / }));
     const confirm = mode === "book" ? "Use this model" : "Use for this turn";
-    testing.fireEvent.click(dialog.getByRole("button", { name: confirm }));
+    const use = dialog.getByRole("button", { name: confirm });
+    const footer = use.closest('[data-slot="dialog-footer"]');
+    expect(footer?.classList.contains("mt-0")).toBe(true);
+    expect(footer?.classList.contains("flex-wrap")).toBe(true);
+    expect(footer?.contains(dialog.getByRole("button", { name: "Cancel" }))).toBe(true);
+    expect(footer?.closest(".thin-scroll")).toBeNull();
+    expect(footer?.parentElement?.parentElement).toBe(use.closest('[data-slot="dialog-content"]'));
+    expect(use.classList.contains("whitespace-normal")).toBe(true);
+    testing.fireEvent.click(use);
     await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 
     if (mode === "book") {
@@ -184,7 +192,10 @@ describe("entering a model id by hand", () => {
     await testing.waitFor(() => view.getByText("Listed model"));
 
     expect(view.queryByTestId("manual-model")).toBeNull();
-    testing.fireEvent.click(view.getByTestId("enter-model-id"));
+    const enter = view.getByTestId("enter-model-id");
+    expect(enter.closest(".thin-scroll")).not.toBeNull();
+    expect(enter.closest('[data-slot="dialog-footer"]')).toBeNull();
+    testing.fireEvent.click(enter);
     const form = view.getByTestId("manual-model");
     expect(form.textContent).toContain("For a model this connection does not list.");
     expect(form.textContent).toContain("one short request with no book text");

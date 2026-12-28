@@ -120,6 +120,16 @@ export function TaskPreviewDialog({ open, data, now, onClose, onOpenModelPicker,
         title="Preview models"
         description="Choose a task to see which connected models match what the catalogues report. Looking never changes your model or sends a request."
         className="w-[calc(100vw-48px)] max-w-[600px]"
+        footer={(
+          <DialogFooter className="mt-0 flex-wrap">
+            <Button variant="secondary" onClick={onClose}>
+              Close
+            </Button>
+            <Button className="h-auto min-h-8 min-w-0 whitespace-normal py-2" onClick={() => onOpenModelPicker()} data-testid="task-preview-open-picker">
+              Choose in the model picker
+            </Button>
+          </DialogFooter>
+        )}
       >
         <div data-testid="task-preview" className="space-y-4">
           {profiles.length === 0 ? (
@@ -282,15 +292,6 @@ export function TaskPreviewDialog({ open, data, now, onClose, onOpenModelPicker,
             {status}
           </p>
         ) : null}
-
-        <DialogFooter>
-          <Button variant="secondary" onClick={onClose}>
-            Close
-          </Button>
-          <Button onClick={() => onOpenModelPicker()} data-testid="task-preview-open-picker">
-            Choose in the model picker
-          </Button>
-        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
