@@ -1,0 +1,39 @@
+name: Synthetic editor visual capture
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium for this runner
+        run: bunx playwright install --with-deps chromium
+      - name: Build exact source
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          GIT_COMMIT="$GITHUB_SHA" bun run build:web
+      - name: Capture supplemental synthetic editor views
+        run: node scripts/editor-visual-capture.mjs --capture-only
+      - name: Retain verified synthetic PNGs and receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-editor-visual-${{ github.sha }}
+          path: |
+            editor-visual-capture-output/*.png
+            editor-visual-capture-output/receipt.json
+          if-no-files-found: error
+          retention-days: 3
