@@ -89,11 +89,28 @@ export function NoticeDialogSlot() {
   </div>;
 }
 
+const WIDE_WORKSPACE_NOTICE = "(min-width: 700px)";
+
 /** Non-modal placement; never duplicate a notice inside a modal. */
-export function NoticeOutsideDialog({ placement = "overlay" }: { placement?: "overlay" | "inline" }) {
+export function NoticeOutsideDialog({ placement = "overlay" }: { placement?: "overlay" | "inline" | "workspace" }) {
   const presentation = useContext(NoticePresentationContext);
+  const [wideWorkspace, setWideWorkspace] = useState(() =>
+    placement !== "workspace" || (window.matchMedia?.(WIDE_WORKSPACE_NOTICE).matches ?? true)
+  );
+  useLayoutEffect(() => {
+    if (placement !== "workspace") return;
+    const media = window.matchMedia?.(WIDE_WORKSPACE_NOTICE);
+    if (!media) return;
+    const update = () => setWideWorkspace(media.matches);
+    update();
+    media.addEventListener?.("change", update);
+    return () => media.removeEventListener?.("change", update);
+  }, [placement]);
   if (!presentation || activeNoticeDialog(presentation.activeDialog)) return null;
-  return <Notice message={presentation.message} onDismiss={presentation.onDismiss} placement={placement} />;
+  // Compact workspace navigation must remain usable during a transient refusal.
+  // Reuse the bounded in-flow notice instead of covering the bottom action bar.
+  const resolved = placement === "workspace" ? (wideWorkspace ? "overlay" : "inline") : placement;
+  return <Notice message={presentation.message} onDismiss={presentation.onDismiss} placement={resolved} />;
 }
 
 /** A brief notice; danger notices stay visible until the author acknowledges them. */

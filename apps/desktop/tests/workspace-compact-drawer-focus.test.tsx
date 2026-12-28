@@ -1190,7 +1190,16 @@ describe("compact Agent sheet layout contract", () => {
     }));
     await openBook(view);
     expect(view.getAllByTestId("app-notice")).toHaveLength(1);
-    expect(view.getByTestId("app-notice").className).toContain("fixed!");
+    const workspaceWarning = view.getByTestId("app-notice");
+    expect(workspaceWarning.parentElement).toBe(view.getByTestId("workspace-view"));
+    expect(workspaceWarning.classList.contains("shrink-0")).toBe(true);
+    expect(workspaceWarning.className).not.toContain("fixed!");
+    expect(workspaceWarning.className).not.toContain("bottom-6");
+    expect(workspaceWarning.textContent).toContain("Synthetic browser warning");
+    expect(workspaceWarning.getAttribute("role")).toBe("alert");
+    expect(testing.within(workspaceWarning).getByRole("region", { name: "Notice message" })).toHaveProperty("tabIndex", 0);
+    expect(testing.within(workspaceWarning).getByRole("button", { name: "Dismiss" }).classList.contains("size-11")).toBe(true);
+    expect(workspaceWarning.compareDocumentPosition(view.getByRole("navigation", { name: "Workspace actions" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     testing.fireEvent.click(view.getByTestId("mobile-agent"));
     const chat = await view.findByTestId("chat-panel");
     const inline = testing.within(chat).getByTestId("app-notice");
