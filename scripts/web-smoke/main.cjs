@@ -89,7 +89,7 @@ app.whenReady().then(async () => {
   // Load the page again as a returning author would: wait for whichever first screen it draws, choose
   // browser storage if that screen is the welcome, then wait for the smoke book's card (every reload in
   // this script comes after the book was created).
-  const reloadPage = async () => {
+  const reloadPage = async (bookId, knownCopies) => {
     await window.loadURL(url);
     await waitPage(`${WELCOME} || ${LIBRARY}`, "welcome or library screen");
     if (await inPage(WELCOME)) {
@@ -98,6 +98,72 @@ app.whenReady().then(async () => {
       );
     }
     await waitPage(BOOK_CARD, "Web Smoke Book card");
+
+    // This isolated fixture has deliberately kept conflict copies. On library open the
+    // app reports unreviewed copies in Review changes. Done dismisses presentation only;
+    // never click through the modal, accept a baseline, or dismiss an unrelated report.
+    const expected = [...knownCopies].sort();
+    if (expected.length === 0 || new Set(expected).size !== expected.length) {
+      throw new Error("the synthetic conflict paths are not known");
+    }
+    const expectedReport = () => window.webContents.executeJavaScript(`(async () => {
+      const id = ${JSON.stringify(bookId)};
+      const expected = ${JSON.stringify(expected)};
+      const prefix = "books/" + id + "/conflicts/";
+      if (!expected.every((path) => typeof path === "string" && path.startsWith(prefix) &&
+          path.slice(prefix.length).length > 3 && path.endsWith(".md") &&
+          !path.slice(prefix.length).includes("/") && !path.slice(prefix.length).includes(String.fromCharCode(92)))) return false;
+      const checked = await window.studio.sync.check();
+      const listed = await window.studio.conflicts.list(id);
+      if (!checked.ok || checked.data.clean !== false || !listed.ok ||
+          checked.data.entries.length !== expected.length || listed.data.length !== expected.length ||
+          !checked.data.entries.every((entry) => entry.kind === "conflict-copy" && entry.bookId === id) ||
+          !listed.data.every((entry) => entry.bookId === id)) return false;
+      const paths = checked.data.entries.map((entry) => entry.path).sort();
+      const copies = listed.data.map((entry) => entry.savedAs).sort();
+      return JSON.stringify(paths) === JSON.stringify(expected) && JSON.stringify(copies) === JSON.stringify(expected);
+    })()`);
+    if (!await expectedReport()) throw new Error("the synthetic Review changes report differs from the known conflict copies");
+    const reviewProbe = `(() => {
+      const dialogs = [...document.querySelectorAll('[role="dialog"][aria-modal="true"], [data-slot="dialog-content"][data-state="open"]')];
+      if (dialogs.length === 0) return "no-review";
+      if (dialogs.length !== 1) return "other-modal";
+      const dialog = dialogs[0];
+      if (dialog.querySelector('[data-slot="dialog-title"]')?.textContent?.trim() !== "Review changes") return "other-modal";
+      const rows = [...(dialog.querySelector('[data-testid="drift-entries"]')?.children ?? [])];
+      const expected = ${JSON.stringify(expected)};
+      const id = ${JSON.stringify(bookId)};
+      if (rows.length !== expected.length || !expected.every((path) => rows.filter((row) => {
+        const words = [...row.querySelectorAll("p")].map((node) => node.textContent?.trim());
+        return words[0] === "Conflict copy" &&
+          (words[1] === "Web Smoke Book · " + path || words[1] === id + " · " + path) &&
+          words[2] === "A conflict copy exists that this device has not reviewed.";
+      }).length === 1)) return "different-review";
+      const done = dialog.querySelector('[data-testid="drift-done"]');
+      if (!(done instanceof HTMLButtonElement) || done.disabled || done.textContent?.trim() !== "Done") return "done-unavailable";
+      const rect = done.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (rect.width < 44 || rect.height < 44 || rect.left < 0 || rect.top < 0 ||
+          rect.right > innerWidth || rect.bottom > innerHeight || !hit || !done.contains(hit)) return "done-obstructed";
+      return "ready";
+    })()`;
+    if (!await pollPage(`(${reviewProbe}) === "ready"`)) {
+      throw new Error("the expected conflict review is not actionable: " + await window.webContents.executeJavaScript(reviewProbe));
+    }
+    const closed = await window.webContents.executeJavaScript(`(() => {
+      const observed = ${reviewProbe};
+      if (observed !== "ready") return observed;
+      const done = document.querySelector('[data-testid="drift-done"]');
+      done.focus();
+      done.click();
+      return "ready";
+    })()`);
+    if (closed !== "ready") throw new Error("the expected conflict review changed: " + closed);
+    await waitPage(
+      `!document.querySelector('[role="dialog"][aria-modal="true"], [data-slot="dialog-content"][data-state="open"]')`,
+      "closed synthetic Review changes dialog"
+    );
+    if (!await expectedReport()) throw new Error("closing Review changes changed the retained conflict copies or review baseline");
   };
 
   const { createRunDir, redactLine } = await import(
@@ -157,6 +223,7 @@ app.whenReady().then(async () => {
         buildAgent: null,
         staleStatus: null,
         conflictCount: null,
+        conflictPaths: [],
         archiveEntries: null,
         archiveName: null,
         archiveBytes: null,
@@ -218,6 +285,11 @@ app.whenReady().then(async () => {
         out.staleStatus = stale.ok ? stale.data.status : null;
         const conflicts = await window.studio.conflicts.list(created.data.id);
         out.conflictCount = conflicts.ok ? conflicts.data.length : -1;
+        if (stale.ok && stale.data.status === "conflict" && conflicts.ok && conflicts.data.length === 1 &&
+            conflicts.data[0]?.bookId === created.data.id &&
+            conflicts.data[0]?.savedAs === stale.data.conflict.savedAs) {
+          out.conflictPaths = [stale.data.conflict.savedAs];
+        }
 
         const chunks = [];
         Object.defineProperty(window, "showSaveFilePicker", {
@@ -305,7 +377,7 @@ app.whenReady().then(async () => {
     try {
       // The books above were created through the bridge, bypassing the page's list state.
       // Reload so the library view fetches the committed books like a returning author would.
-      await reloadPage();
+      await reloadPage(result.book, result.conflictPaths);
       await waitPage(`document.querySelector('[data-testid="library-view"]')`, "library for the interface journey");
       const openBook = await window.webContents.executeJavaScript(`(() => {
         const cards = [...document.querySelectorAll('[data-testid="book-card"]')];
@@ -361,7 +433,7 @@ app.whenReady().then(async () => {
       }
       ui.saved = true;
 
-      await reloadPage();
+      await reloadPage(result.book, result.conflictPaths);
       await waitPage(`document.querySelector('[data-testid="library-view"]')`, "library after reload");
       const reopenBook = await window.webContents.executeJavaScript(`(() => {
         const cards = [...document.querySelectorAll('[data-testid="book-card"]')];
@@ -435,7 +507,7 @@ app.whenReady().then(async () => {
         throw new Error("the UI conflict did not name a newly kept copy");
       }
       ui.conflict = true;
-      await reloadPage();
+      await reloadPage(result.book, [...before.copies, activeCopy]);
       await waitPage(`document.querySelector('[data-testid="library-view"]')`, "library after the conflict");
       const reopenConflicted = await window.webContents.executeJavaScript(`(() => {
         const cards = [...document.querySelectorAll('[data-testid="book-card"]')];
@@ -536,7 +608,7 @@ app.whenReady().then(async () => {
       }
       ui.conflictListed = true;
 
-      await reloadPage();
+      await reloadPage(result.book, backed.copies);
       await waitPage(`document.querySelector('[data-testid="library-view"]')`, "library before export");
       await window.webContents.executeJavaScript(`(() => {
         window.__smokeChunks = [];
