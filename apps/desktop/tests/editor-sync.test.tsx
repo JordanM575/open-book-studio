@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import React from "react";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
+import { ambientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { DraftInput, LibraryChangeEvent, SaveChapterInput } from "@ai-book-studio/core/ipc";
 import type { Chapter } from "@ai-book-studio/core/schema";
 import { DraftBuffer } from "../src/main/drafts";
@@ -63,13 +64,13 @@ interface Workspace {
 
 interface MountOptions {
   undo?: (workspace: Workspace) => Promise<unknown>;
-  /** What the ambient strip is told about the book; only its actions matter here. */
-  ambient?: unknown;
+  /** Supply a full current-scope synthetic Ambient receipt with Undo available. */
+  ambient?: boolean;
   /** Hold each chapter save this long before the library sees it, like a slow synced folder. */
   saveDelayMs?: number;
 }
 
-async function mountWorkspace({ undo, ambient = null, saveDelayMs = 0 }: MountOptions = {}): Promise<Workspace> {
+async function mountWorkspace({ undo, ambient = false, saveDelayMs = 0 }: MountOptions = {}): Promise<Workspace> {
   const root = await mkdtemp(join(tmpdir(), "studio-editor-sync-"));
   roots.push(root);
   const library = await Library.open(root);
@@ -158,8 +159,19 @@ async function mountWorkspace({ undo, ambient = null, saveDelayMs = 0 }: MountOp
         agentListeners.add(callback);
         return () => agentListeners.delete(callback);
       },
-      // Without a status the ambient strip stays on "Looking at your book…".
-      ambient: async () => ok(ambient),
+      // Without a status the ambient strip stays on "Looking at your book…". The opt-in
+      // fixture must match the actual mounted Library book/chapter rather than invent partial data.
+      ambient: async (bookId: string, chapterId: string | null) => {
+        if (!ambient) return ok(null);
+        const detail = await library.readBook(bookId);
+        return ok(ambientStatus({
+          book: { id: detail.book.id, title: detail.book.title || detail.book.workingTitle || "Untitled book", stage: detail.book.stage },
+          chapters: detail.chapters.map(({ id, title, order, wordCount }) => ({ id, title, order, wordCount })),
+          activeChapterId: chapterId,
+          lastChange: { what: "I changed Chapter One", at: "2026-10-26T12:00:00.000Z" },
+          canUndo: true
+        }));
+      },
       start,
       stop: mock(async () => ok(null)),
       approve: mock(async () => ok(null)),
@@ -403,11 +415,7 @@ describe("the agent's edits reach the open editor (A2)", () => {
 
   test("after the ambient strip's undo rewrites the open chapter, the editor shows it and the next words save normally", async () => {
     const workspace = await mountWorkspace({
-      ambient: {
-        say: "You are in chapter one.",
-        working: false,
-        actions: [{ id: "undo", label: "Undo the last change", spoken: "Undo the last change.", available: true }]
-      },
+      ambient: true,
       undo: async ({ library, bookId, first }) => {
         await library.saveChapter(bookId, first.id, "The tide was in again.\n", {
           baseVersion: first.version,

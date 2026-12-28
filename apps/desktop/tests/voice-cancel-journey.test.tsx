@@ -9,6 +9,7 @@ import { hostFor } from "./support/voice-request-host";
 import { SpeechService } from "../src/main/speech";
 import { chunkForSpeech } from "@ai-book-studio/core/providers/tts";
 import type { VoiceOperationView } from "@ai-book-studio/core/ipc";
+import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 
 /*
  * The author-facing journey for a host-owned voice request, start to stop.
@@ -188,21 +189,25 @@ const OPENAI_CREDENTIAL: StoredCredential = {
   secret: "synthetic-openai-key"
 };
 
-const agentStub = {
-  ambient: async () => ({
-    ok: true as const,
-    data: {
-      say: "Chapter One. The storm is quieter now.",
-      chapterTitle: "Chapter One",
-      working: false,
-      actions: [{ id: "read_aloud", label: "Read it aloud", spoken: "Read it aloud", available: true, why: "Read the open chapter aloud." }]
-    }
-  }),
-  onEvent: () => () => {},
-  start: async () => ({ ok: true as const, data: { turnId: "turn_1", threadId: "thread_1" } }),
-  stop: async () => ({ ok: true as const, data: null }),
-  undoLast: async () => ({ ok: true as const, data: { restored: 0, skipped: 0 } })
-};
+function agentStub(wordCount: number) {
+  const status: AmbientStatus = {
+    book: { id: "book_000001", title: "The Salt Road", stage: "drafting" },
+    chapter: { id: "chapter_0001", title: "The Light", order: 1, wordCount },
+    progress: { chapters: 1, words: wordCount, lastOrder: 1 },
+    lastChange: null,
+    lastSaid: null,
+    say: "Chapter One. The storm is quieter now.",
+    working: false,
+    actions: [{ id: "read_aloud", label: "Read it aloud", spoken: "Read it aloud", available: true, why: "Read the open chapter aloud." }]
+  };
+  return {
+    ambient: async () => ({ ok: true as const, data: status }),
+    onEvent: () => () => {},
+    start: async () => ({ ok: true as const, data: { turnId: "turn_1", threadId: "thread_1" } }),
+    stop: async () => ({ ok: true as const, data: null }),
+    undoLast: async () => ({ ok: true as const, data: { restored: 0, skipped: 0 } })
+  };
+}
 
 function ttsProviderFacts(): ProviderService {
   return {
@@ -453,7 +458,7 @@ describe("the speaking journey", () => {
     );
 
     (window as { studio?: unknown }).studio = {
-      agent: agentStub,
+      agent: agentStub(chapter.trim().split(/\s+/).length),
       voice: {
         settings: async () => ({ ok: true, data: {
           transcription: { connectionId: null, model: null },
