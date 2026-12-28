@@ -36,6 +36,9 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
       !expected.messages || !["human", "assistant", "status"].every(role =>
         Array.isArray(expected.messages[role]) && expected.messages[role].length <= 8 &&
         expected.messages[role].every(text => typeof text === "string" && text.length > 0 && text.length <= 4096)) ||
+      typeof expected.menuToggleAvailable !== "boolean" || typeof expected.menuExpanded !== "boolean" ||
+      (expected.menuExpanded && !expected.menuToggleAvailable) ||
+      (expected.readingToggleLabel !== null && !["Pause reading","Resume reading"].includes(expected.readingToggleLabel)) ||
       typeof expected.composerAvailable !== "boolean" || typeof expected.sendAvailable !== "boolean" ||
       !Array.isArray(expected.eligibleStops) ||
       expected.eligibleStops.length > 3 || new Set(expected.eligibleStops).size !== expected.eligibleStops.length ||
@@ -45,7 +48,7 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
   for (const name of ["avatarPortal", "bubblePortal", "avatarSurface", "avatarButton", "bubbleSurface", "humanMessage",
     "assistantMessage", "statusMessage", "bubbleClose", "bubbleMove", "collapseBlocked",
     "legacyFlow", "listeningStop", "turnStop", "readingStop", "retryListeningStop", "retryTurnStop",
-    "composer", "send"]) {
+    "menuToggle", "readingToggle", "composer", "send"]) {
     if (typeof contract[name] !== "string" || contract[name].length === 0 || contract[name].length > 200)
       throw new Error("missing exact overlay selector");
   }
@@ -303,8 +306,14 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
         const screenReaderOnly = parent => {
           for (let el = parent; el && el !== meta; el = el.parentElement) {
             const style = getComputedStyle(el), box = rect(el);
-            const zeroClip = /^rect\(0(?:px)?[, ]+0(?:px)?[, ]+0(?:px)?[, ]+0(?:px)?\)$/.test(style.clip ?? "");
-            if (style.position === "absolute" && zeroClip && box && box.width >= 0 && box.height >= 0 &&
+            // Pinned Tailwind 4.3.3 sr-only uses clip-path: inset(50%), not legacy clip:rect.
+            // Admit only a zero-area clip, never an arbitrary clipped or masked control.
+            const legacyZeroClip = /^rect\(0(?:px)?[, ]+0(?:px)?[, ]+0(?:px)?[, ]+0(?:px)?\)$/.test(style.clip ?? "");
+            const zeroInset = /^inset\(50%(?: 50%){0,3}\)$/.test(style.clipPath ?? "");
+            const zeroClip = (legacyZeroClip && (!style.clipPath || style.clipPath === "none")) ||
+              (zeroInset && (style.clip === "auto" || legacyZeroClip));
+            if (style.position === "absolute" && zeroClip && style.transform === "none" &&
+                (!style.maskImage || style.maskImage === "none") && box && box.width >= 0 && box.height >= 0 &&
                 box.width <= 1 && box.height <= 1 && ["hidden","clip"].includes(style.overflowX) &&
                 ["hidden","clip"].includes(style.overflowY) &&
                 !el.matches('button,input,select,textarea,a[href],[role="button"],[tabindex],[contenteditable="true"]') &&
@@ -416,7 +425,7 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
     // Never turn two visible unexpected controls into null/absence through exact().
     const overlayRoles = ["avatarSurface", "avatarButton", "bubbleSurface", "bubbleClose", "bubbleMove",
       "collapseBlocked", "listeningStop", "turnStop", "readingStop", "retryListeningStop",
-      "retryTurnStop", "composer", "send"];
+      "retryTurnStop", "menuToggle", "readingToggle", "composer", "send"];
     const roleNodes = {};
     for (const role of overlayRoles) {
       const nodes = all(contract[role]);
@@ -425,7 +434,7 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
     }
     const physicalControls = new Set();
     for (const role of ["avatarButton", "bubbleClose", "bubbleMove", "listeningStop", "turnStop", "readingStop",
-      "retryListeningStop", "retryTurnStop", "composer", "send"]) {
+      "retryListeningStop", "retryTurnStop", "menuToggle", "readingToggle", "composer", "send"]) {
       const node = roleNodes[role];
       if (!node) continue;
       if (physicalControls.has(node)) reasons.push("aliased-physical-overlay-control");
@@ -527,6 +536,29 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
       if (!eligible && semanticallyEnabled(control)) reasons.push("unexpected-actionable-stop-" + role);
       stops[role] = measured ?? null;
     }
+    const ownMenu = roleNodes.menuToggle, ownReading = roleNodes.readingToggle;
+    const menuToggleTarget = ownMenu && target(ownMenu, safe);
+    const readingToggleTarget = ownReading && target(ownReading, safe);
+    let menuExpanded = false;
+    if (expected.menuToggleAvailable) {
+      const regions = bubble ? [...bubble.querySelectorAll('[data-testid="floating-voice-conversation-details"]')] : [];
+      const region = regions.length === 1 ? regions[0] : null;
+      menuExpanded = !!region && visible(region);
+      if (!wantedBubble || !ownMenu || !menuToggleTarget || !bubble || !bubble.contains(ownMenu) ||
+          !bubbleLayer || !inside(menuToggleTarget,bubbleLayer.box) ||
+          ownMenu.getAttribute("data-testid") !== "floating-voice-conversation-options" ||
+          ownMenu.textContent?.trim() !== "Reading actions & options" || !region?.id ||
+          ownMenu.getAttribute("aria-controls") !== region.id ||
+          ownMenu.getAttribute("aria-expanded") !== String(expected.menuExpanded) ||
+          region.hidden === expected.menuExpanded || menuExpanded !== expected.menuExpanded)
+        reasons.push("actual-reading-actions-menu-not-exposed");
+    } else if (ownMenu) reasons.push("unexpected-reading-actions-menu");
+    if (expected.readingToggleLabel !== null) {
+      if (!wantedBubble || !ownReading || !readingToggleTarget || !bubble || !bubble.contains(ownReading) ||
+          !bubbleLayer || !inside(readingToggleTarget,bubbleLayer.box) ||
+          ownReading.getAttribute("aria-label") !== expected.readingToggleLabel)
+        reasons.push("actual-reading-toggle-not-exposed");
+    } else if (ownReading) reasons.push("unexpected-reading-toggle");
     const ownComposer = roleNodes.composer, ownSend = roleNodes.send;
     const composerTarget = ownComposer && target(ownComposer, safe, true);
     const sendTarget = ownSend && target(ownSend, safe);
@@ -594,7 +626,7 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
       proseFragments: prose.length, manuscriptChrome: { metadataFragments, titleVisibleRect },
       protectedCount: protectedRects.length,
       avatar: avatarLayer, avatarTarget, bubble: bubbleLayer, bubbleTarget, moveTarget, strictFitExists,
-      collapseBlockedVisible, messages, stops, composerTarget, sendTarget,
+      collapseBlockedVisible, messages, stops, menuToggleTarget, readingToggleTarget, menuExpanded, composerTarget, sendTarget,
       reasons: [...new Set(reasons)].sort() };
   }, { contract, expected });
 }

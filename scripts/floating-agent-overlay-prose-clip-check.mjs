@@ -8,13 +8,14 @@ import { measureFloatingAgentOverlay } from "./floating-agent-overlay-geometry.m
 const contract = Object.fromEntries([
   "avatarPortal","bubblePortal","avatarSurface","avatarButton","bubbleSurface","humanMessage",
   "assistantMessage","statusMessage","bubbleClose","bubbleMove","collapseBlocked","legacyFlow",
-  "listeningStop","turnStop","readingStop","retryListeningStop","retryTurnStop","composer","send"
+  "listeningStop","turnStop","readingStop","retryListeningStop","retryTurnStop","menuToggle","readingToggle","composer","send"
 ].map(role => [role, '[data-regression-role="' + role + '"]']));
 const expected = {
   width: 320, height: 568, theme: "light", state: "owner-absent",
   firstLine: "First readable line.", secondLine: "Second readable line.",
   explicitBubbleOpen: false, editorComposing: false, collapseAllowed: false,
   collapseBlockedText: null, proseOverlapReceipt: "none", messages: { human: [], assistant: [], status: [] },
+  menuToggleAvailable:false, menuExpanded:false, readingToggleLabel:null,
   composerAvailable: false, sendAvailable: false, eligibleStops: []
 };
 
@@ -38,13 +39,15 @@ test("actual outer client clipping excludes only unseen prose; visible blocked p
         .manuscript-meta { height:24px; font:16px/24px sans-serif; }
         .sr-only { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden;
           clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+        .sr-only-tailwind-4 { position:absolute; width:1px; height:1px; padding:0; margin:-1px;
+          overflow:hidden; clip-path:inset(50%); white-space:nowrap; border-width:0; }
         .chapter-title { box-sizing:border-box; display:block; width:280px; height:24px; font:16px sans-serif; }
         .cm-line { height:24px; font:16px/24px sans-serif; white-space:nowrap; }
         #block { position:fixed; z-index:30; background:white; pointer-events:auto; }
       </style></head><body><div id="root"><div data-testid="workspace-view">
         <header data-testid="workspace-header"></header>
         <main class="workspace-main"><section class="thin-scroll">
-          <div class="manuscript-page"><div class="manuscript-meta"><span>Chapter 1 · 4 lines</span><span class="sr-only">Accessible unpainted metadata</span></div>
+          <div class="manuscript-page"><div class="manuscript-meta"><span>Chapter 1 · 4 lines</span><span class="sr-only">Accessible unpainted metadata</span><span class="sr-only-tailwind-4">Accessible Tailwind metadata</span></div>
             <input class="chapter-title" aria-label="Chapter title" value="Synthetic chapter">
             <div class="manuscript-body"><div class="cm-scroller"><div class="cm-content" data-testid="manuscript-text">
             <div class="cm-line">First readable line.</div><div class="cm-line">Second readable line.</div>
@@ -79,6 +82,20 @@ test("actual outer client clipping excludes only unseen prose; visible blocked p
       assert.deepEqual(clean.firstTwoReadable,[true,true]);
       assert.equal(clean.manuscriptChrome.metadataFragments,1);
       assert.deepEqual(clean.manuscriptChrome.titleVisibleRect,geometry.title);
+      // The actual pinned Tailwind rule is a zero-area inset. Verify the real
+      // Chromium computed form, then refuse partial clipping and focusable content.
+      const actualClip = await page.locator(".sr-only-tailwind-4").evaluate(el => getComputedStyle(el).clipPath);
+      assert.match(actualClip,/^inset\(50%(?: 50%){0,3}\)$/);
+      await page.locator(".sr-only-tailwind-4").evaluate(el => { el.style.clipPath = "inset(25%)"; });
+      const partiallyClipped = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.ok(partiallyClipped.reasons.includes("unqualified-metadata-ancestor-clip"));
+      await page.locator(".sr-only-tailwind-4").evaluate(el => { el.style.clipPath = ""; el.tabIndex = 0; });
+      const focusableClipped = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.ok(focusableClipped.reasons.includes("unqualified-metadata-ancestor-clip"));
+      await page.locator(".sr-only-tailwind-4").evaluate(el => { el.removeAttribute("tabindex"); });
+      const restoredTailwind = await measureFloatingAgentOverlay(page,contract,expected);
+      assert.deepEqual(restoredTailwind.reasons,[]);
+      assert.equal(restoredTailwind.manuscriptChrome.metadataFragments,1);
 
       // A blocker over text which is outside the actual outer scrollport cannot
       // masquerade as a visible prose obstruction.

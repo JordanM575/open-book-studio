@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FloatingVoiceAvatarIndicator } from "./FloatingVoiceAvatarIndicator";
-import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerRefusal, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
-import type { AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
+import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerProbeReceipt, type FloatingVoiceLayerRefusal, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
+import type { AmbientConversationGeometryDiagnostic, AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
 import { useAmbientIdleAvatar } from "../hooks/use-ambient-idle-avatar";
 import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
 import type { AmbientIdleMoreAccess } from "../lib/ambient-idle-more";
@@ -200,24 +200,40 @@ export function AmbientPanel({
   const whereButton = useRef<HTMLButtonElement>(null);
   const actionsToggle = useRef<HTMLButtonElement>(null);
   const ambientAnchor = useRef<HTMLElement>(null);
-  const removedWithFocus = useRef<HTMLButtonElement | null>(null);
+  const removedWithFocus = useRef<{ button: HTMLButtonElement; scopeEpoch: object; visit: object | null; intent: object | null } | null>(null);
   const readingControlRef = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
+    const scopeEpoch = floatingScopeEpoch.current;
+    const session = floatingSessionRef.current;
+    const visit = session?.visit ?? null, intent = session?.intent ?? null;
     return () => {
       // Ref cleanup runs before removal, while the browser can still identify the focused button.
-      removedWithFocus.current = button.ownerDocument.activeElement === button ? button : null;
+      removedWithFocus.current = button.ownerDocument.activeElement === button ? { button, scopeEpoch, visit, intent } : null;
     };
   }, []);
   useLayoutEffect(() => {
     const removed = removedWithFocus.current;
     removedWithFocus.current = null;
-    if (showReadingControl || !removed || removed.isConnected) return;
-    const ownerDocument = removed.ownerDocument;
+    if (showReadingControl || !removed || removed.button.isConnected || removed.scopeEpoch !== floatingScopeEpoch.current) return;
+    const session = floatingSessionRef.current;
+    if (removed.visit !== (session?.visit ?? null) || removed.intent !== (session?.intent ?? null)) return;
+    const ownerDocument = removed.button.ownerDocument;
     if (ownerDocument.activeElement !== ownerDocument.body) return;
+    if (session?.open) {
+      const field = floatingComposerRef.current;
+      const receipt = floatingLayerReceipt;
+      const fallback = floatingFallbackRef.current;
+      if (session.scopeEpoch === removed.scopeEpoch && field?.isConnected && field.ownerDocument === ownerDocument &&
+          !field.closest("[hidden],[inert],[aria-hidden=true]") &&
+          ((!!receipt && receipt.owner === session.owner && receipt.expandedIntent === session.intent && receipt.card.isConnected &&
+            receipt.card.getAttribute("data-paint-qualified") === "true" && receipt.card.contains(field)) ||
+            (!!fallback?.isConnected && !fallback.closest("[hidden],[inert],[aria-hidden=true]") && fallback.contains(field)))) field.focus({ preventScroll: true });
+      return;
+    }
     const where = whereButton.current;
-    const destination = where && !where.disabled ? where : actionsToggle.current;
-    destination?.focus();
-  }, [showReadingControl]);
+    const destination = where && !where.disabled && !where.closest("[hidden]") ? where : actionsToggle.current;
+    if (destination?.isConnected && !destination.closest("[hidden]")) destination.focus();
+  }, [showReadingControl, floatingLayerReceipt]);
   const [heard, setHeard] = useState<string | null>(null);
 
   useEffect(() => {
@@ -642,11 +658,12 @@ export function AmbientPanel({
     ? "pending-listening-stop" : dictating || transcribing ? "listening-stop" : null;
   const floatingSendEnabled = !running && !startUnconfirmed && dictation.state === "idle" && !!input.trim();
   const requiredLayerTargets = useMemo<readonly AmbientConversationTargetRole[]>(() => [
-    "status", "move", "composer", safeFloatingCollapse ? "close" : "collapse-blocked",
+    "status", "move", "composer", "menu-toggle", safeFloatingCollapse ? "close" : "collapse-blocked",
+    ...(showReadingControl ? ["reading-toggle" as const] : []),
     ...(speaking && speech.phase !== "cancelling" ? ["reading-stop" as const] : []),
     ...(activeTurnRole ? [activeTurnRole] : []), ...(listeningRole ? [listeningRole] : []),
     ...(floatingSendEnabled ? ["send" as const] : [])
-  ], [safeFloatingCollapse, speaking, speech.phase, activeTurnRole, listeningRole, floatingSendEnabled]);
+  ], [safeFloatingCollapse, showReadingControl, speaking, speech.phase, activeTurnRole, listeningRole, floatingSendEnabled]);
   const floatingProtected = !safeFloatingCollapse && (holdActions || floatingLocalPending > 0 || speaking || !!note || !!voiceReceipt || !!unconfirmedPrompt ||
     unavailableDeviceVoice !== null || !floatingSettled);
   const toggleBlocked = holdActions && !(floatingCurrent && !floatingOpenCurrent && safeFloatingCollapse);
@@ -730,7 +747,7 @@ export function AmbientPanel({
           ) : null}
         </div>
   );
-  const readingControls = (<>
+  const readingSafetyControls = (<>
 {showReadingControl ? (
             <Button
               ref={readingControlRef}
@@ -743,6 +760,7 @@ export function AmbientPanel({
               aria-label={speech.paused ? "Resume reading" : "Pause reading"}
               title={speech.paused ? "Resume reading" : "Pause reading"}
               className={floatingOpenCurrent ? "min-h-11 min-w-11" : undefined}
+              data-voice-layer-target={floatingOpenCurrent ? "reading-toggle" : undefined}
               data-testid="ambient-pause"
             >
               {speech.paused ? <Play size={16} /> : <Pause size={16} />}
@@ -763,6 +781,8 @@ export function AmbientPanel({
               <Square size={16} />
             </Button>
           ) : null}
+  </>);
+  const locationControl = (
           <Button
             ref={whereButton}
             onFocus={() => setHasActed(true)}
@@ -777,7 +797,8 @@ export function AmbientPanel({
           >
             <Volume2 size={16} />
           </Button>
-  </>);
+  );
+  const readingControls = <>{readingSafetyControls}{locationControl}</>;
   const localToggle = (
 <Button
             ref={actionsToggle}
@@ -801,9 +822,9 @@ export function AmbientPanel({
               showActions ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
           </Button>
   );
-  const quickActions = (
+  const renderQuickActions = (visibleActions: ReadonlyArray<AmbientStatus["actions"][number]>) => (
 <div className="flex flex-wrap gap-2">
-            {actions.map((action) => (
+            {visibleActions.map((action) => (
               <Button
                 key={action.id}
                 variant={action.id === "read_aloud" ? "primary" : "secondary"}
@@ -833,8 +854,14 @@ export function AmbientPanel({
             ))}
           </div>
   );
+  const quickActions = renderQuickActions(actions);
+  // Ordinary reading/writing verbs belong to the explicit scrollable disclosure, not the
+  // permanent footer. The independently acknowledged Stop is never moved into that disclosure.
+  const floatingSafetyActions = running ? renderQuickActions(actions.filter((action) => action.id === "stop")) : null;
+  const floatingOrdinaryActions = renderQuickActions(actions.filter((action) => action.id !== "stop" &&
+    (action.id !== "where_am_i" || action.available)));
   const conversationComposer = (<>
-<div className="mt-3 flex items-center gap-2">
+<div className={floatingOpenCurrent ? "flex items-center gap-2" : "mt-3 flex items-center gap-2"}>
             <Button
               variant={dictating ? "primary" : "secondary"}
               size="icon"
@@ -1011,10 +1038,13 @@ export function AmbientPanel({
   // A missing qualified nonmodal slot leaves this exact same owner's existing controls
   // reachable. The parent must qualify a separate dedicated window before replacing this
   // honest fallback; no modal or new conversation is opened by an observer.
-  const fallback = (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage) => (
+  const fallback = (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage,
+    diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt) => (
     <section ref={attachFloatingFallback} tabIndex={-1} className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
       aria-label="Reading and writing conversation, current fallback" data-testid="ambient-floating-conversation-fallback"
-      data-voice-layer-refusal={reason} data-voice-layer-refusal-stage={stage}>
+      data-voice-layer-refusal={reason} data-voice-layer-refusal-stage={stage}
+      data-voice-layer-diagnostic={diagnostic ? JSON.stringify(diagnostic) : undefined}
+      data-voice-layer-probe={probe?.name} data-voice-layer-probe-count={probe?.count}>
       <p role="status" className="text-xs text-muted-foreground" data-testid="ambient-floating-conversation-refusal">
         No checked floating slot is available. Reading and writing controls remain here.
       </p>
@@ -1082,8 +1112,9 @@ export function AmbientPanel({
           readEditorComposing={readEditorComposing}
           anchor={ambientAnchor.current} avatar={floatingAvatarButton} open={true} protectedOwner={floatingProtected}
           collapseAllowed={safeFloatingCollapse} onCollapse={collapseFloating} messages={floatingMessages}
-          status={statusContent} actions={<>{readingControls}{quickActions}</>} composer={conversationComposer}
-          details={readingOptions} required={requiredLayerTargets} checkedFallback={fallback}
+          status={statusContent} actions={<>{readingSafetyControls}{floatingSafetyActions}</>} composer={conversationComposer}
+          details={<><div className="flex flex-wrap items-center gap-2">{actions.some((action) => action.id === "where_am_i" && action.available) ? null : locationControl}{floatingOrdinaryActions}</div>{readingOptions}</>}
+          required={requiredLayerTargets} checkedFallback={fallback}
           onPresentation={receiveFloatingLayer} />
       ) : null}
     </>

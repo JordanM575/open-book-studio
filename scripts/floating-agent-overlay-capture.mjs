@@ -31,23 +31,52 @@ const IDLE_DISPOSITIONS = ["floating-avatar","more-fallback","launcher","strip"]
 const LAYER_REFUSALS = ["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space",
   "avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
 const LAYER_ROLES = ["status","alert","close","move","composer","send","listening-stop","turn-stop","reading-stop",
-  "retry-listening-stop","retry-turn-stop","pending-listening-stop","pending-turn-stop","details","collapse-blocked"];
+  "retry-listening-stop","retry-turn-stop","pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
 const LAYER_STAGES = ["input","owner-dom","viewport","safe-geometry","card-size","editor-surfaces","target-array",
   "target-record","target-identity","target-shape","collapse-controls","blocking-dialog","protected-bound","text-bound",
   "selection-bound","strict-search-bound","overlap-refused","protected-space","measure-exception","paint-receipt",
   "paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
   "paint-card-hit","paint-exception",...LAYER_ROLES.map(role=>"target-bounds-"+role),
   ...LAYER_ROLES.map(role=>"paint-target-exposure-"+role)];
+const LAYER_PROBES = ["standard","compact","narrow"];
+const NO_PROBE_REFUSALS = ["avatar-unavailable","owner-protected","targets-unavailable"];
+const OBSTACLE_KINDS = ["avatar","surface","control","prose","selection","focus"];
+const coarseNumber = (n,min) => Number.isSafeInteger(n) && n >= min && n <= 16384 && n % 8 === 0;
+const coarsePair = a => Array.isArray(a) && a.length === 2 && a.every(n => coarseNumber(n,8));
+const coarseRect = a => Array.isArray(a) && a.length === 4 && coarseNumber(a[0],-16384) &&
+  coarseNumber(a[1],-16384) && coarseNumber(a[2],0) && coarseNumber(a[3],0);
+function validCoarseDiagnostic(d,stage) {
+  const searchStage = ["protected-space","strict-search-bound","overlap-refused"].includes(stage);
+  if (d === null) return !searchStage && !(typeof stage === "string" && stage.startsWith("target-bounds-"));
+  if (!d || !isDeepStrictEqual(Object.keys(d).sort(),["card","obstacles","safe","target"]) ||
+      !coarsePair(d.card) || !coarsePair(d.safe) || (d.target !== null && !coarseRect(d.target)) ||
+      !Array.isArray(d.obstacles) || d.obstacles.length > 6) return false;
+  const kinds = new Set();
+  for (const group of d.obstacles) {
+    if (!group || !isDeepStrictEqual(Object.keys(group).sort(),["count","kind","largest"]) ||
+        !OBSTACLE_KINDS.includes(group.kind) || kinds.has(group.kind) || !Number.isSafeInteger(group.count) ||
+        group.count < 1 || group.count > 128 || !coarseRect(group.largest)) return false;
+    kinds.add(group.kind);
+  }
+  if (searchStage) return d.target === null && d.obstacles.some(g => g.kind === "avatar" && g.count === 1);
+  if (typeof stage === "string" && stage.startsWith("target-bounds-")) return d.obstacles.length === 0;
+  return stage === "card-size" && d.target === null && d.obstacles.length === 0;
+}
 function validLayerDiagnostic(value) {
   if (!value || !isDeepStrictEqual(Object.keys(value).sort(),
-      ["disposition","fallbackVisible","layerRefusal","layerRefusalStage","localVisible","refusalExact"]) ||
+      ["disposition","fallbackVisible","layerDiagnostic","layerProbe","layerProbeCount","layerRefusal",
+        "layerRefusalStage","localVisible","refusalExact"]) ||
       typeof value.localVisible !== "boolean" || typeof value.refusalExact !== "boolean") return false;
-  return value.fallbackVisible === true
-    ? value.disposition === "floating-conversation-fallback" && value.refusalExact === true &&
-      LAYER_REFUSALS.includes(value.layerRefusal) &&
-      (value.layerRefusalStage === null || LAYER_STAGES.includes(value.layerRefusalStage))
-    : value.fallbackVisible === false && IDLE_DISPOSITIONS.includes(value.disposition) &&
-      value.layerRefusal === null && value.layerRefusalStage === null;
+  if (value.fallbackVisible === false) return IDLE_DISPOSITIONS.includes(value.disposition) &&
+    value.layerRefusal === null && value.layerRefusalStage === null && value.layerDiagnostic === null &&
+    value.layerProbe === null && value.layerProbeCount === null;
+  if (value.fallbackVisible !== true || value.disposition !== "floating-conversation-fallback" ||
+      value.refusalExact !== true || !LAYER_REFUSALS.includes(value.layerRefusal) ||
+      (value.layerRefusalStage !== null && !LAYER_STAGES.includes(value.layerRefusalStage))) return false;
+  if (NO_PROBE_REFUSALS.includes(value.layerRefusal)) return value.layerDiagnostic === null &&
+    value.layerProbe === null && value.layerProbeCount === null && value.layerRefusalStage === null;
+  return LAYER_PROBES.includes(value.layerProbe) && value.layerProbeCount === LAYER_PROBES.indexOf(value.layerProbe)+1 &&
+    validCoarseDiagnostic(value.layerDiagnostic,value.layerRefusalStage);
 }
 const TITLE = "Synthetic Floating Conversation";
 const CHAPTER = "The Ferry";
@@ -78,6 +107,8 @@ const CONTRACT = Object.freeze({
   readingStop: '[data-testid="ambient-stop-speaking"]',
   retryListeningStop: '[data-voice-layer-target="retry-listening-stop"]',
   retryTurnStop: '[data-testid="ambient-action-stop"][data-voice-layer-target="retry-turn-stop"]',
+  menuToggle: '[data-voice-layer-target="menu-toggle"]',
+  readingToggle: '[data-voice-layer-target="reading-toggle"]',
   composer: '[data-testid="ambient-input"]',
   send: '[data-testid="ambient-send"]'
 });
@@ -395,7 +426,7 @@ async function walk(browser, port, size, theme, commit) {
   const context = await browser.newContext({ viewport: size, colorScheme: theme, serviceWorkers: "block",
     deviceScaleFactor: 1, acceptDownloads: false });
   let unsafe = false, pageError = false, page, fixture, before, buildIdentity, saved, portReceipt;
-  let baseline, closureBaseline, stage = "setup", idleDisposition = null;
+  let baseline, closureBaseline, stage = "setup", idleDisposition = null, menuReceipt = null;
   const shots = [], failures = [], diagnostics = [];
   try {
     await context.route("**/*", async route => {
@@ -420,12 +451,26 @@ async function walk(browser, port, size, theme, commit) {
         refuse(await panel.count() === 1 && await fallback.count() <= 1, "ambiguous-diagnostic-owner");
         const fallbackVisible = await fallback.isVisible();
         const refusal = fallback.getByTestId("ambient-floating-conversation-refusal");
+        let layerDiagnostic = null, layerProbe = null, layerProbeCount = null;
+        if (fallbackVisible) {
+          const raw = await fallback.getAttribute("data-voice-layer-diagnostic");
+          if (raw !== null) {
+            refuse(raw.length > 0 && raw.length <= 2048,"unqualified-layer-diagnostic-size");
+            try { layerDiagnostic = JSON.parse(raw); } catch { throw new CaptureRefusal("unqualified-layer-diagnostic-json"); }
+            refuse(layerDiagnostic !== null && JSON.stringify(layerDiagnostic) === raw,"unqualified-layer-diagnostic-json");
+          }
+          layerProbe = await fallback.getAttribute("data-voice-layer-probe");
+          const count = await fallback.getAttribute("data-voice-layer-probe-count");
+          refuse(count === null || /^[123]$/.test(count),"unqualified-layer-probe-count");
+          layerProbeCount = count === null ? null : Number(count);
+        }
         const evidence = { disposition: await panel.getAttribute("data-ambient-presentation"),
           localVisible: await panel.isVisible(), fallbackVisible,
           refusalExact: await refusal.count() === 1 && await refusal.textContent() ===
             "No checked floating slot is available. Reading and writing controls remain here.",
           layerRefusal: fallbackVisible ? await fallback.getAttribute("data-voice-layer-refusal") : null,
-          layerRefusalStage: fallbackVisible ? await fallback.getAttribute("data-voice-layer-refusal-stage") : null };
+          layerRefusalStage: fallbackVisible ? await fallback.getAttribute("data-voice-layer-refusal-stage") : null,
+          layerDiagnostic, layerProbe, layerProbeCount };
         refuse(validLayerDiagnostic(evidence), "unqualified-layer-diagnostic-enum");
         return evidence;
       };
@@ -500,6 +545,7 @@ async function walk(browser, port, size, theme, commit) {
         collapseBlockedText: hasBubble && options.collapseAllowed === false ? BLOCKED : null,
         messages: { human: options.human ? [SEED.prompt] : [], assistant: options.answer ? [SEED.answer] : [],
           status: hasBubble ? [owner.ambientSay, ...(options.notes ?? [])] : [] },
+        menuToggleAvailable: hasBubble, menuExpanded: false, readingToggleLabel: null,
         composerAvailable: hasBubble, sendAvailable: hasBubble && options.send === true,
         eligibleStops: options.stops ?? []
       };
@@ -509,6 +555,12 @@ async function walk(browser, port, size, theme, commit) {
       const evidence = await measureFloatingAgentOverlay(page, CONTRACT, expected);
       const png = await page.screenshot({ animations: "disabled", caret: "hide", scale: "css" });
       const after = await measureFloatingAgentOverlay(page, CONTRACT, expected);
+      if (hasBubble) {
+        const actual = page.locator('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]');
+        refuse(await actual.count() === 1 && await actual.isVisible() &&
+          await actual.getAttribute("data-inactive-prose-overlap") === actualOverlapReceipt,
+          "actual-overlap-receipt-changed-across-screenshot");
+      }
       const closureAfter = await flowClosure(page);
       checkSafe();
       refuse(isDeepStrictEqual(evidence,after) && isDeepStrictEqual(closure,closureAfter), "geometry-changed-across-screenshot");
@@ -544,6 +596,44 @@ async function walk(browser, port, size, theme, commit) {
       const bubble = page.locator(CONTRACT.bubbleSurface);
       const composer = page.locator(CONTRACT.composer);
       refuse(await bubble.evaluate(node => document.activeElement === node || node.contains(document.activeElement)), "explicit-open-focus-missing");
+      // The current product exposes progressive reading details in the real card.
+      // Prove an ordinary open/close on the same physical owner/button, no send,
+      // before continuing the existing eight named screenshot frames.
+      const menu = page.locator(CONTRACT.menuToggle);
+      const details = bubble.getByTestId("floating-voice-conversation-details");
+      const cardNode = await bubble.elementHandle(), menuNode = await menu.elementHandle();
+      refuse(cardNode && menuNode && await menu.count() === 1 && await details.count() === 1 &&
+        await menu.getAttribute("aria-expanded") === "false" && !(await details.isVisible()), "actual-menu-initial-state");
+      const sameMenuOwner = async () => await cardNode.evaluate((node,selector)=>node.isConnected && document.querySelector(selector)===node,
+        CONTRACT.bubbleSurface) && await menuNode.evaluate((node,selector)=>node.isConnected && document.querySelector(selector)===node,
+        CONTRACT.menuToggle);
+      const checkDisclosure = async expanded => {
+        if (await cardOutcome(page) !== "card") {
+          await diagnostic("open-fallback", "explicit-conversation-no-fit-refusal");
+          throw new CaptureRefusal("checked-dedicated-fallback-not-final-bubble");
+        }
+        await page.waitForFunction(({ selector, expanded })=>{
+          const button = document.querySelector(selector);
+          const controlled = button?.getAttribute("aria-controls");
+          const region = controlled ? document.getElementById(controlled) : null;
+          return !!region && button?.getAttribute("aria-expanded") === String(expanded) && region.hidden === !expanded;
+        },{ selector:CONTRACT.menuToggle,expanded });
+        refuse(await sameMenuOwner() && await details.count() === 1 &&
+          await menu.getAttribute("aria-controls") === await details.getAttribute("id") &&
+          await menu.getAttribute("aria-expanded") === String(expanded) && await details.isVisible() === expanded,
+          "actual-menu-owner-or-visibility");
+        const proof = await fixtureSnapshot(page);
+        refuse(proof.phase === "idle" && proof.calls.start === 0 && proof.calls.stop === 0 && proof.calls.refused === 0,
+          "menu-dispatched-without-send");
+        await readEditorOccurrence(page);
+      };
+      try {
+        await click44(menu,"reading-actions-open");
+        await checkDisclosure(true);
+        await click44(menu,"reading-actions-close");
+        await checkDisclosure(false);
+        menuReceipt = { opened:true, closed:true, sameCard:true, sameButton:true, noDispatch:true };
+      } finally { await cardNode.dispose(); await menuNode.dispose(); }
       // Type through the actual input; no setState, DOM mutation, draft injection or provider.
       await composer.fill(SEED.prompt);
       await page.locator(CONTRACT.send).waitFor({ state: "visible" });
@@ -655,9 +745,10 @@ async function walk(browser, port, size, theme, commit) {
   if (unsafe || pageError) throw new CaptureRefusal("unsafe-or-pageerror");
   const missing = VIEWS.filter(view => !shots.some(item => item.view === view));
   const qualified = !failures.length && !missing.length && !diagnostics.length && shots.every(x => x.qualified) &&
+    isDeepStrictEqual(menuReceipt,{opened:true,closed:true,sameCard:true,sameButton:true,noDispatch:true}) &&
     saved?.unchanged === true && saved.coldUnchanged === true && saved.coldRefusal === true &&
     portReceipt?.phase === "stopped" && portReceipt.calls.start === 1 && portReceipt.calls.stop === 1;
-  return { shots, diagnostics, failures, missing, saved, portReceipt, idleDisposition, buildIdentity, qualified };
+  return { shots, diagnostics, failures, missing, saved, portReceipt, idleDisposition, buildIdentity, menuReceipt, qualified };
 }
 function verifyPng(png, size, total) {
   refuse(png.length >= 57 && png.length <= 8 * 1024 * 1024 && png.length <= 256 * 1024 * 1024 - total &&
@@ -686,8 +777,10 @@ function verifyPng(png, size, total) {
  * actual source/build/cold-readback and synthetic port custody independently intact.
  * Unknown browser actions, arbitrary exceptions or incomplete readback get no manifest. */
 function expectedSafeDiagnostic(scenario, captures, diagnostics) {
-  if (!IDLE_DISPOSITIONS.includes(scenario.idleDisposition)) return false;
-  if (scenario.qualified) return scenario.idleDisposition === "floating-avatar";
+  if (!IDLE_DISPOSITIONS.includes(scenario.idleDisposition) ||
+      (scenario.menuReceipt !== null && !isDeepStrictEqual(scenario.menuReceipt,
+        {opened:true,closed:true,sameCard:true,sameButton:true,noDispatch:true}))) return false;
+  if (scenario.qualified) return scenario.idleDisposition === "floating-avatar" && scenario.menuReceipt !== null;
   if (!scenario.failures.length || !scenario.saved?.unchanged || !scenario.saved?.coldUnchanged ||
       !scenario.saved?.coldRefusal || !scenario.saved?.coldBuild ||
       !scenario.portReceipt?.originalRefusalsRetained || scenario.portReceipt.calls.refused !== 0 ||
@@ -781,6 +874,7 @@ async function main() {
       const result = await walk(browser,server.address().port,size,theme,commit);
       scenarios.push({ size, theme, missing: result.missing, failures: result.failures, saved: result.saved,
         portReceipt: result.portReceipt, idleDisposition: result.idleDisposition, buildIdentity: result.buildIdentity,
+        menuReceipt: result.menuReceipt,
         qualified: result.qualified, diagnosticReasons: result.diagnostics.map(x => x.reason) });
       for (const [items, destination, diagnostic] of [
         [result.shots,captures,false],[result.diagnostics,diagnosticCaptures,true]

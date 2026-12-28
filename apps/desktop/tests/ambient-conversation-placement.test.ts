@@ -12,7 +12,7 @@ beforeAll(async () => {
 afterAll(async () => { await unmountDom(); });
 
 /** Synthetic actual mounted DOM ownership/offsets, not native or browser paint evidence. */
-function fixture() {
+function fixture(withMenu = false) {
   const doc = document;
   const root = doc.createElement("div");
   root.id = "root";
@@ -39,16 +39,23 @@ function fixture() {
   const stop = doc.createElement("button"); stop.textContent = "Stop this turn";
   const composer = doc.createElement("textarea");
   const send = doc.createElement("button"); send.textContent = "Send";
-  card.append(status, close, blocked, move, stop, composer, send); doc.body.append(avatar, card);
+  const menu = doc.createElement("button"); menu.textContent = "Actions and options";
+  const reading = doc.createElement("button"); reading.textContent = "Pause reading";
+  card.append(status, close, blocked, move, stop, composer, send);
+  if (withMenu) card.append(menu, reading);
+  doc.body.append(avatar, card);
 
   const targets: AmbientConversationLayerInput["targets"] = [
     { role: "status", element: status }, { role: "close", element: close }, { role: "move", element: move },
-    { role: "turn-stop", element: stop }, { role: "composer", element: composer }, { role: "send", element: send }
+    { role: "turn-stop", element: stop }, { role: "composer", element: composer }, { role: "send", element: send },
+    ...(withMenu ? [{ role: "menu-toggle" as const, element: menu }, { role: "reading-toggle" as const, element: reading }] : [])
   ];
   let composing: boolean | null = false;
   const input: AmbientConversationLayerInput = { owner: {}, layoutRevision: {}, expandedIntent: {},
     anchor, avatar, card, targets, allowInactiveProseOverlap: true, collapseAllowed: true, readEditorComposing: () => composing };
   let cardX = 0, cardY = 0, selectionBlocks = false, cardSelection = false, edgeCovered = false;
+  let knownEmptySelection = false, caretSelection = false, coveredTarget: HTMLElement | null = null;
+  let uncertainIntersection: unknown = false;
   const prose = Array.from({ length: 28 }, (_, i) => new DOMRect(16, 80 + i * 25, 361, 22));
   const fixed = new Map<Element, DOMRect>([
     [root, new DOMRect(0, 0, 393, 852)], [workspace, new DOMRect(0, 0, 393, 852)],
@@ -61,7 +68,8 @@ function fixture() {
     [close, new DOMRect(244, 8, 44, 44)], [move, new DOMRect(196, 8, 44, 44)],
     [blocked, new DOMRect(12, 34, 170, 24)],
     [stop, new DOMRect(12, 60, 120, 44)], [composer, new DOMRect(12, 154, 212, 48)],
-    [send, new DOMRect(236, 154, 44, 48)]
+    [send, new DOMRect(236, 154, 44, 48)], [menu, new DOMRect(148, 60, 120, 44)],
+    [reading, new DOMRect(12, 106, 44, 44)]
   ]);
   const rectFor = (el: Element) => {
     const r = rel.get(el);
@@ -87,12 +95,15 @@ function fixture() {
   });
   override(doc, "getSelection", () => selectionBlocks
     ? { rangeCount: 1, getRangeAt: () => ({ getClientRects: () => [new DOMRect(16, 60, 361, 720)] }) }
+    : caretSelection ? { rangeCount: 1, getRangeAt: () => ({ startContainer: editor, endContainer: editor,
+        intersectsNode: () => true, getClientRects: () => [new DOMRect(200, 120, 0, 22)] }) }
     : cardSelection ? { rangeCount: 1, getRangeAt: () => ({ startContainer: status, endContainer: status,
-       getClientRects: () => [rectFor(status)] }) } : null);
+       intersectsNode: () => uncertainIntersection, getClientRects: () => [rectFor(status)] }) } : knownEmptySelection ? { rangeCount: 0 } : null);
   override(doc, "elementFromPoint", (x: number, y: number) => {
     if (within(rectFor(avatar), x, y)) return avatar;
     if (card.style.visibility !== "hidden" && within(rectFor(card), x, y)) {
       if (edgeCovered && x <= cardX + 2.5) return editor;
+      if (coveredTarget && within(rectFor(coveredTarget), x, y) && x <= rectFor(coveredTarget).x + 2.5) return editor;
       for (const { element } of targets) if (within(rectFor(element), x, y)) return element;
       return card;
     }
@@ -103,7 +114,17 @@ function fixture() {
     cardX = value.rect.x; cardY = value.rect.y;
     card.style.visibility = "visible"; card.removeAttribute("inert");
   }
-  return { input, avatar, card, editor, stop, close, blocked, nav, fixed, paint,
+  return { input, avatar, card, editor, stop, close, blocked, nav, fixed, paint, inner, outer, menu, reading,
+    ownScroll: () => { inner.tabIndex = -1; knownEmptySelection = true; },
+    unknownSelection: () => { knownEmptySelection = false; },
+    caret: () => { caretSelection = true; },
+    uncertainRange: (value: unknown) => { cardSelection = true; uncertainIntersection = value; },
+    coverTarget: (element: HTMLElement | null) => { coveredTarget = element; },
+    resizeTarget: (element: HTMLElement, bounds: DOMRect) => { rel.set(element, bounds); },
+    addRealControl: () => {
+      const button = doc.createElement("button"); button.textContent = "Actual editor control";
+      inner.append(button); fixed.set(button, new DOMRect(16, 60, 361, 720));
+    },
     scrollProseOut: () => { prose.splice(0, prose.length, new DOMRect(16, 800, 361, 22)); },
     overflowProse: () => {
       prose.splice(0, prose.length, ...Array.from({ length: 129 }, (_, i) => new DOMRect(16, 80 + i, 361, 22)));
@@ -185,6 +206,86 @@ describe("independent floating Ambient conversation card geometry", () => {
       expect(verify(painted.input, placed, report)).toBe(false);
       expect(stages.splice(0)).toEqual(["paint-card-hit"]);
     } finally { painted.dispose(); }
+  });
+
+  test("exact programmatic CodeMirror scrollDOM no longer masquerades as an inactive visible control", () => {
+    const f = fixture();
+    try {
+      f.ownScroll();
+      f.avatar.focus();
+      expect(measure({ ...f.input, allowInactiveProseOverlap: false })).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      const placed = measure(f.input);
+      expect(placed).toMatchObject({ kind: "placed", overlapsInactiveProse: true });
+      f.paint(placed);
+      expect(verify(f.input, placed)).toBe(true);
+      f.inner.focus();
+      expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      f.avatar.focus();
+      f.setComposing(true);
+      expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      f.setComposing(null);
+      expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      f.setComposing(false);
+      f.unknownSelection();
+      expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      f.ownScroll();
+      for (const unknown of [undefined, null, 0, "false"]) {
+        f.uncertainRange(unknown);
+        expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      }
+      f.uncertainRange(false);
+      f.inner.setAttribute("role", "button");
+      expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      f.inner.removeAttribute("role");
+      f.inner.tabIndex = 0;
+      expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      f.ownScroll();
+      f.addRealControl();
+      const refused = measure(f.input);
+      expect(refused).toMatchObject({ kind: "no-fit", reason: "protected-space", stage: "protected-space",
+        diagnostic: { card: [304, 224], safe: [384, 848], target: null,
+          obstacles: expect.arrayContaining([expect.objectContaining({ kind: "control", count: 1 })]) } });
+    } finally { f.dispose(); }
+    const caret = fixture();
+    try {
+      caret.ownScroll();
+      caret.avatar.focus();
+      caret.caret();
+      expect(measure(caret.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+    } finally { caret.dispose(); }
+  });
+
+  test("actual menu and reading toggles require their own complete 44px exposed button; bounds telemetry is coarse only", () => {
+    const f = fixture(true);
+    try {
+      const stages: AmbientConversationGeometryStage[] = [];
+      const report = (stage: AmbientConversationGeometryStage) => stages.push(stage);
+      const placed = measure(f.input);
+      expect(placed.kind).toBe("placed");
+      f.paint(placed);
+      expect(verify(f.input, placed, report)).toBe(true);
+      for (const [element, role, bounds] of [
+        [f.menu, "menu-toggle", new DOMRect(148, 60, 120, 44)],
+        [f.reading, "reading-toggle", new DOMRect(12, 106, 44, 44)]
+      ] as const) {
+        element.disabled = true;
+        expect(verify(f.input, placed, report)).toBe(false);
+        expect(stages.splice(0)).toEqual([`paint-target-exposure-${role}`]);
+        element.disabled = false;
+        f.coverTarget(element);
+        expect(verify(f.input, placed, report)).toBe(false);
+        expect(stages.splice(0)).toEqual([`paint-target-exposure-${role}`]);
+        f.coverTarget(null);
+        expect(verify(f.input, placed, report)).toBe(true);
+        f.resizeTarget(element, new DOMRect(bounds.x, bounds.y, 43, bounds.height));
+        expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "invalid-geometry", stage: `target-bounds-${role}`,
+          diagnostic: { card: [304, 224], safe: [384, 848], target: [Math.round(bounds.x / 8) * 8, Math.round(bounds.y / 8) * 8, 40, 48], obstacles: [] } });
+        expect(verify(f.input, placed, report)).toBe(false);
+        expect(stages.splice(0)).toEqual([`target-bounds-${role}`]);
+        f.resizeTarget(element, bounds);
+        expect(verify(f.input, placed, report)).toBe(true);
+      }
+    } finally { f.dispose(); }
   });
 
   test("active editor focus and actual selection cannot be covered by an expanded overlay", () => {
