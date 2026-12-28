@@ -77,7 +77,7 @@ describe("read-only portable voice intent in the Notebook", () => {
     expect(narrator.textContent).toContain("Provider voice playback is unavailable in this build.");
     expect(narrator.textContent).not.toContain("fixture-book-extra");
     expect(testing.within(narrator).queryByRole("button")).toBeNull();
-    testing.fireEvent.click(page.getByRole("button", { name: "People", exact: true }));
+    testing.fireEvent.click(page.getByRole("button", { name: /^People$/ }));
     testing.fireEvent.click(page.getByRole("button", { name: "Edit character Mara" }));
     const profile = testing.within(page.getByRole("dialog", { name: "Character profile" }));
     const name = profile.getByRole("textbox", { name: "Name of character 1" });
@@ -106,7 +106,7 @@ describe("read-only portable voice intent in the Notebook", () => {
     const narrator = page.getByTestId("narrator-voice-intent");
     expect(narrator.textContent).toContain("These saved details use a newer format.");
     expect(narrator.textContent).not.toContain("opaque-book-fixture");
-    testing.fireEvent.click(page.getByRole("button", { name: "People", exact: true }));
+    testing.fireEvent.click(page.getByRole("button", { name: /^People$/ }));
     testing.fireEvent.click(page.getByRole("button", { name: "Edit character Mara" }));
     const profile = testing.within(page.getByRole("dialog", { name: "Character profile" }));
     const voice = profile.getByTestId("character-voice-intent");

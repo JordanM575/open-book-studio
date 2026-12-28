@@ -34,7 +34,11 @@ export function CharacterProfileFields({
   const motivationRef = useRef<HTMLTextAreaElement>(null);
   const profileNavigation = useRef<HTMLFieldSetElement>(null);
   const wasDiscardPending = useRef(discardPending);
+  const previousView = useRef<{ section: CharacterProfileSection; discardPending: boolean } | null>(null);
   useLayoutEffect(() => {
+    const previous = previousView.current;
+    if (previous?.section === section && previous.discardPending === discardPending) return;
+    previousView.current = { section, discardPending };
     const body = profileNavigation.current?.closest<HTMLElement>('[data-slot="dialog-scroll-body"]');
     if (body) body.scrollTop = 0;
   }, [section, discardPending]);
