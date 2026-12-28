@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, type LucideIcon } from "lucide-react";
+import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, Volume2, type LucideIcon } from "lucide-react";
 import type {
   BookDetail,
   Chapter,
@@ -25,6 +25,8 @@ import { previewCatalogues, usableConnectionsFor, type PreviewCatalogueCache } f
 import { IllustrationDialog } from "../components/IllustrationDialog";
 import { AgentDialog } from "../components/AgentDialog";
 import { AmbientPanel } from "../components/AmbientPanel";
+import type { AmbientIdleMoreOffer } from "../lib/ambient-idle-more";
+import { createWorkspaceAmbientMoreOwner, type WorkspaceAmbientMoreOwner } from "../lib/workspace-ambient-more";
 import { StoryBibleDialog } from "../components/StoryBibleDialog";
 import { SearchDialog } from "../components/SearchDialog";
 import { FormatDialog, type FormatChange } from "../components/FormatDialog";
@@ -480,6 +482,11 @@ export function WorkspaceView({
   const chapterActionsIntent = useRef<{ ticket: ChapterActionsTicket; action: ChapterActionsIntent } | null>(null);
   const chapterDeleteFocus = useRef<ChapterDeleteFocus | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [ambientMoreUnavailable, setAmbientMoreUnavailable] = useState(false);
+  const ambientMoreMenu = useRef<HTMLDivElement | null>(null);
+  const ambientMoreCurrent = useRef<WorkspaceAmbientMoreOwner | null>(null);
+  const pendingAmbientMore = useRef<{ owner: WorkspaceAmbientMoreOwner; offer: AmbientIdleMoreOffer; menuEpoch: number; focusEpoch: number; identity: string } | null>(null);
+  const [ambientMoreRegistration, setAmbientMoreRegistration] = useState<{ owner: WorkspaceAmbientMoreOwner; offer: AmbientIdleMoreOffer } | null>(null);
   const [toolWindow, setToolWindow] = useState<"reader" | "saved" | "planning" | "continuation" | null>(null);
   const currentTool = useRef(toolWindow);
   currentTool.current = toolWindow;
@@ -592,6 +599,7 @@ export function WorkspaceView({
     toolCloseEpoch.current = null;
     toolCloseKind.current = null;
     pendingTool.current = null;
+    pendingAmbientMore.current = null;
     toolEditorFocus.current = null;
     suggestionEditorFocus.current = null;
     setToolWindow(null);
@@ -601,6 +609,7 @@ export function WorkspaceView({
     moreDialogFocus.current = null;
     return () => {
       pendingTool.current = null;
+      pendingAmbientMore.current = null;
       moreMenuEpoch.current++;
       moreFocusEpoch.current++;
       moreDialogFocus.current = null;
@@ -625,6 +634,114 @@ export function WorkspaceView({
   shownLibraryRoot.current = libraryRoot;
   const editorRef = useRef<EditorHandle>(null);
   const selected = detailIdentity.current === identity ? detail?.chapters.find((chapter) => chapter.id === selectedId) ?? null : null;
+  const ambientMoreChapterId = selected?.id ?? null;
+  const ambientMoreAccess = useMemo(() => {
+    const owner: WorkspaceAmbientMoreOwner = createWorkspaceAmbientMoreOwner(bookId, ambientMoreChapterId, () => {
+      const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]') ?? null;
+      const wide = window.matchMedia?.("(min-width: 700px)").matches ?? true;
+      const launcher = wide ? bookToolsLauncher.current
+        : workspace?.querySelector<HTMLButtonElement>('button[data-testid="mobile-more"]') ?? null;
+      return {
+        workspace, launcher, menu: ambientMoreMenu.current,
+        menuEpoch: String(moreMenuEpoch.current),
+        current: ambientMoreCurrent.current === owner && renderedIdentity.current === identity,
+        // Native titlebar hit geometry requires a separate actual platform receipt.
+        platformQualified: window.studio.platform === "web"
+      };
+    }, (source, offer) => {
+      // Child layout effects can register before the parent commit. Publish only for the
+      // actual current mounted owner after that commit; an old cleanup cannot evict a new one.
+      queueMicrotask(() => {
+        if (ambientMoreCurrent.current !== source) return;
+        setAmbientMoreRegistration(current => offer ? { owner: source, offer }
+          : current?.owner === source ? null : current);
+      });
+    });
+    return owner;
+  }, [bookId, ambientMoreChapterId, identity]);
+  // A floating card may overlap only inactive prose. Use the exact current mounted editor's
+  // own live composition receipt; a stale or absent editor is unknown, not inferred idle.
+  const ambientReadEditorComposing = useCallback((): boolean | null => {
+    const owner = editorRef.current;
+    if (!owner || !ambientMoreChapterId || renderedIdentity.current !== identity ||
+        detailIdentity.current !== identity || shownBookId.current !== bookId ||
+        shownLibraryRoot.current !== libraryRoot || typeof owner.getReviewSnapshot !== "function") return null;
+    try {
+      const live = owner.getReviewSnapshot();
+      if (!live || editorRef.current !== owner || renderedIdentity.current !== identity ||
+          detailIdentity.current !== identity || shownBookId.current !== bookId ||
+          shownLibraryRoot.current !== libraryRoot || live.identity.bookId !== bookId ||
+          live.identity.chapterId !== ambientMoreChapterId || typeof live.composing !== "boolean") return null;
+      return live.composing;
+    } catch { return null; }
+  }, [identity, bookId, libraryRoot, ambientMoreChapterId]);
+  const ambientRouteOffer = window.studio.platform === "web" && ambientMoreRegistration?.owner === ambientMoreAccess
+    ? ambientMoreRegistration.offer : null;
+  useLayoutEffect(() => {
+    ambientMoreCurrent.current = ambientMoreAccess;
+    ambientMoreAccess.refresh();
+    return () => {
+      if (ambientMoreCurrent.current === ambientMoreAccess) ambientMoreCurrent.current = null;
+      ambientMoreAccess.dispose();
+    };
+  }, [ambientMoreAccess]);
+  useLayoutEffect(() => {
+    ambientMoreAccess.commit(ambientRouteOffer);
+  }, [ambientMoreAccess, ambientRouteOffer]);
+  useLayoutEffect(() => {
+    if (!ambientRouteOffer) return;
+    // Coalesce painted geometry changes, including modal inertness and breakpoint/keyboard resize.
+    let frame: number | null = null;
+    const schedule = () => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => { frame = null; ambientMoreAccess.refresh(); });
+    };
+    const root = workspaceHeader.current?.closest('[data-testid="workspace-view"]');
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    if (root) resize?.observe(root);
+    if (workspaceHeader.current) resize?.observe(workspaceHeader.current);
+    const mutation = typeof MutationObserver === "undefined" ? null : new MutationObserver(schedule);
+    mutation?.observe(document.documentElement, { attributes: true, attributeFilter: ["aria-hidden", "aria-disabled", "aria-modal", "inert", "style", "class", "data-state", "disabled", "tabindex", "hidden", "role", "data-slot", "data-testid", "data-more-menu-epoch"],
+      childList: true, characterData: true, subtree: true });
+    const viewport = window.visualViewport;
+    const media = window.matchMedia?.("(min-width: 700px)");
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    document.addEventListener("focusin", schedule);
+    document.addEventListener("transitionend", schedule, true);
+    document.addEventListener("transitioncancel", schedule, true);
+    document.addEventListener("animationend", schedule, true);
+    document.addEventListener("animationcancel", schedule, true);
+    viewport?.addEventListener("resize", schedule);
+    viewport?.addEventListener("scroll", schedule);
+    media?.addEventListener?.("change", schedule);
+    schedule();
+    return () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      resize?.disconnect();
+      mutation?.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+      document.removeEventListener("focusin", schedule);
+      document.removeEventListener("transitionend", schedule, true);
+      document.removeEventListener("transitioncancel", schedule, true);
+      document.removeEventListener("animationend", schedule, true);
+      document.removeEventListener("animationcancel", schedule, true);
+      viewport?.removeEventListener("resize", schedule);
+      viewport?.removeEventListener("scroll", schedule);
+      media?.removeEventListener?.("change", schedule);
+    };
+  }, [ambientMoreAccess, ambientRouteOffer]);
+  const observeAmbientMoreDialog = useCallback((node: HTMLDivElement | null) => {
+    ambientMoreMenu.current = node;
+    const stop = observeMoreActionList(node);
+    ambientMoreAccess.refresh();
+    return () => {
+      stop?.();
+      if (ambientMoreMenu.current === node) ambientMoreMenu.current = null;
+      ambientMoreAccess.refresh();
+    };
+  }, [ambientMoreAccess]);
   const suggestionVisit = JSON.stringify([libraryRoot, bookId, selected?.id, reloadKey, editorReloadKey]);
   const structuralAttempt = useRef<StructuralChapterAttempt | null>(null);
   const chapterRevertAttempt = useRef<{ visit: object; request: ChapterRequest } | null>(null);
@@ -1864,21 +1981,75 @@ export function WorkspaceView({
 
   const openMore = () => {
     pendingTool.current = null;
+    pendingAmbientMore.current = null;
+    setAmbientMoreUnavailable(false);
     moreMenuEpoch.current++;
     moreFocusEpoch.current++;
     moreDialogFocus.current = null;
     setMoreOpen(true);
   };
   const chooseWorkspaceTool = (tool: NonNullable<typeof toolWindow> | MoreDialogDestination) => {
+    pendingAmbientMore.current = null;
     moreFocusEpoch.current++;
     moreDialogFocus.current = null;
     pendingTool.current = { destination: tool, identity, menuEpoch: moreMenuEpoch.current };
+    setMoreOpen(false);
+  };
+  const chooseAmbientReadingActions = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const offer = ambientRouteOffer;
+    if (!offer || ambientMoreCurrent.current !== ambientMoreAccess) return;
+    ambientMoreAccess.refresh();
+    const receipt = ambientMoreAccess.read(offer);
+    if (!receipt || receipt.mode !== "menu" || receipt.control !== event.currentTarget ||
+        receipt.menuEpoch !== String(moreMenuEpoch.current)) {
+      setAmbientMoreUnavailable(true);
+      return;
+    }
+    setAmbientMoreUnavailable(false);
+    pendingTool.current = null;
+    pendingAmbientMore.current = { owner: ambientMoreAccess, offer, identity,
+      menuEpoch: moreMenuEpoch.current, focusEpoch: ++moreFocusEpoch.current };
+    moreDialogFocus.current = null;
     setMoreOpen(false);
   };
   const openChosenWorkspaceTool = (event: Event) => {
     const scopeEpoch = event.currentTarget instanceof HTMLElement ? event.currentTarget.getAttribute("data-more-menu-epoch") : null;
     if (scopeEpoch !== String(moreMenuEpoch.current)) {
       if (scopeEpoch !== null) event.preventDefault();
+      return;
+    }
+    const reading = pendingAmbientMore.current;
+    if (reading && reading.menuEpoch === moreMenuEpoch.current && reading.identity === renderedIdentity.current) {
+      pendingAmbientMore.current = null;
+      event.preventDefault();
+      const closing = event.currentTarget;
+      // The menu has its own focus scope. Wait for ordinary close before checking the current launcher.
+      window.setTimeout(() => {
+        if (ambientMoreCurrent.current !== reading.owner || reading.identity !== renderedIdentity.current ||
+            reading.menuEpoch !== moreMenuEpoch.current || reading.focusEpoch !== moreFocusEpoch.current) return;
+        if (document.querySelector('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])')) return;
+        const launcher = currentMoreLauncher();
+        if (!(launcher instanceof HTMLButtonElement) || !launcher.isConnected || !isRendered(launcher)) {
+          reading.owner.refresh();
+          onNotice(new Error("Reading controls could not be opened from More. Use the local reading controls when visible."));
+          return;
+        }
+        const landed = document.activeElement;
+        const insideClosing = closing instanceof Node && landed !== null && closing.contains(landed);
+        if (landed instanceof HTMLElement && landed !== document.body && landed !== launcher && landed.isConnected &&
+            isRendered(landed) && !landed.closest('[aria-hidden="true"]') && !insideClosing) return;
+        launcher.focus({ preventScroll: true });
+        if (document.activeElement !== launcher) {
+          reading.owner.refresh();
+          onNotice(new Error("Reading controls could not be opened from More. Use the local reading controls when visible."));
+          return;
+        }
+        reading.owner.refresh();
+        const receipt = reading.owner.read(reading.offer);
+        if (receipt?.mode !== "launcher" || receipt.launcher !== launcher || !reading.offer.open(receipt)) {
+          onNotice(new Error("Reading controls could not be opened from More. Use the local reading controls when visible."));
+        }
+      }, 0);
       return;
     }
     const pending = pendingTool.current;
@@ -3376,6 +3547,7 @@ export function WorkspaceView({
               ref={bookToolsLauncher}
               variant="ghost"
               size="icon"
+              className="min-h-11 min-w-11"
               onClick={openMore}
               aria-label="Book tools"
               title="Book tools"
@@ -3688,6 +3860,8 @@ export function WorkspaceView({
       {!chatOpen ? <NoticeOutsideDialog placement="workspace" /> : null}
 
       <AmbientPanel
+        moreAccess={ambientMoreAccess}
+        readEditorComposing={ambientReadEditorComposing}
         bookId={bookId}
         chapterId={selected?.id ?? null}
         chapterTitle={selected?.title ?? ""}
@@ -3876,7 +4050,7 @@ export function WorkspaceView({
             "[&>.thin-scroll]:mt-[min(var(--more-block-space),var(--space-5))] [&>.thin-scroll]:py-[var(--space-1)]",
             "[&_[data-slot=dialog-description]]:sr-only"
           ].join(" ")}
-          ref={observeMoreActionList}
+          ref={observeAmbientMoreDialog}
           onFocus={(event) => revealMoreAction(event.currentTarget)}
           data-more-menu-epoch={moreMenuEpoch.current}
           onCloseAutoFocus={openChosenWorkspaceTool}
@@ -3904,6 +4078,14 @@ export function WorkspaceView({
               <Bot size={16} />
               Agent
             </Button>
+            {ambientRouteOffer ? (
+              <Button variant="ghost" className="justify-start" data-testid="more-reading-actions" onClick={chooseAmbientReadingActions}>
+                <Volume2 size={16} aria-hidden="true" /> Reading &amp; quick actions
+              </Button>
+            ) : null}
+            {ambientRouteOffer && ambientMoreUnavailable ? (
+              <p role="status" className="px-3 py-1 text-sm text-muted-foreground">Reading controls are not available through More in this layout. Close More and use the local reading controls when visible.</p>
+            ) : null}
             <Button variant="ghost" className="justify-start" data-testid="more-reader-review" onClick={() => chooseWorkspaceTool("reader")}>
               <FileSearch size={16} /> Reader review
             </Button>
