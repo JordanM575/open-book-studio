@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ChevronDown, ChevronUp, Plus, Trash2, X } from "lucide-react";
-import type { Chapter, ReorderDirection } from "@ai-book-studio/core/schema";
+import { MoreHorizontal, Plus, X } from "lucide-react";
+import type { Chapter } from "@ai-book-studio/core/schema";
 import { cn, formatCount } from "../lib/utils";
 import { Button } from "@ai-book-studio/ui/button";
 
@@ -11,9 +11,8 @@ interface Props {
   navigationNotice?: string | undefined;
   onSelect: (chapterId: string) => void | Promise<void>;
   onAdd: () => void | Promise<void>;
-  onMove: (chapter: Chapter, direction: ReorderDirection) => void | Promise<void>;
   onMoveTo: (chapter: Chapter, targetIndex: number) => void | Promise<void>;
-  onDelete: (chapter: Chapter) => void;
+  onActions: (chapterId: string, launcher: HTMLButtonElement) => void;
   className?: string;
   onClose?: () => void;
 }
@@ -25,9 +24,8 @@ export function ChapterRail({
   navigationNotice,
   onSelect,
   onAdd,
-  onMove,
   onMoveTo,
-  onDelete,
+  onActions,
   className,
   onClose
 }: Props) {
@@ -105,6 +103,7 @@ export function ChapterRail({
                     type="button"
                     onClick={() => void onSelect(chapter.id)}
                     aria-current={selected ? "page" : undefined}
+                    aria-keyshortcuts={selected ? "Meta+Alt+ArrowUp Control+Alt+ArrowUp Meta+Alt+ArrowDown Control+Alt+ArrowDown" : undefined}
                     data-testid="chapter-row"
                     data-chapter-id={chapter.id}
                     className={cn(
@@ -128,42 +127,20 @@ export function ChapterRail({
                       </span>
                     </span>
                   </button>
-                  <div className="chapter-actions absolute top-1.5 right-1 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover:opacity-100">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Move ${chapter.title || "chapter"} up`}
-                      aria-keyshortcuts="Meta+Alt+ArrowUp Control+Alt+ArrowUp"
-                      title="Move up"
-                      data-testid="move-chapter-up"
-                      disabled={busy || index === 0}
-                      onClick={() => void onMove(chapter, "up")}
-                    >
-                      <ChevronUp size={13} />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Move ${chapter.title || "chapter"} down`}
-                      aria-keyshortcuts="Meta+Alt+ArrowDown Control+Alt+ArrowDown"
-                      title="Move down"
-                      data-testid="move-chapter-down"
-                      disabled={busy || index === chapters.length - 1}
-                      onClick={() => void onMove(chapter, "down")}
-                    >
-                      <ChevronDown size={13} />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Delete ${chapter.title || "chapter"}`}
-                      title="Delete chapter"
-                      data-testid="delete-chapter"
-                      onClick={() => onDelete(chapter)}
-                    >
-                      <Trash2 size={13} />
-                    </Button>
-                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="min-h-11 min-w-11 shrink-0"
+                    aria-label={`Actions for ${chapter.title || "Untitled chapter"}`}
+                    aria-haspopup="dialog"
+                    title="Chapter actions"
+                    data-testid="chapter-actions-launcher"
+                    data-chapter-id={chapter.id}
+                    disabled={busy}
+                    onClick={(event) => onActions(chapter.id, event.currentTarget)}
+                  >
+                    <MoreHorizontal size={16} aria-hidden />
+                  </Button>
                 </li>
               );
             })}

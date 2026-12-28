@@ -277,6 +277,24 @@ async function expectSavedNormally(workspace: Workspace, chapter: Chapter, text:
   expect(workspace.notices).toEqual([]);
 }
 
+async function chooseChapterAction(launcher: HTMLElement | undefined, action: "move-chapter-down" | "delete-chapter"): Promise<void> {
+  if (!launcher) throw new Error("Missing chapter actions launcher");
+  launcher.focus();
+  await testing.act(async () => { testing.fireEvent.click(launcher); });
+  const dialog = await view().findByRole("dialog", { name: "Chapter actions" });
+  await testing.act(async () => { testing.fireEvent.click(testing.within(dialog).getByTestId(action)); });
+  await testing.waitFor(() => expect(view().queryByRole("dialog", { name: "Chapter actions" })).toBeNull());
+}
+
+async function moveFirstDown(): Promise<void> {
+  await chooseChapterAction(view().getAllByTestId("chapter-actions-launcher")[0], "move-chapter-down");
+}
+
+async function requestChapterDelete(title: string): Promise<void> {
+  await chooseChapterAction(view().getByRole("button", { name: `Actions for ${title}` }), "delete-chapter");
+  await view().findByRole("dialog", { name: "Delete this chapter?" });
+}
+
 /** The drag the rail listens for: pick up one row, hold it over another and let go. */
 async function drag(fromIndex: number, toIndex: number): Promise<void> {
   const items = view().getAllByTestId("chapter-item");
@@ -307,7 +325,7 @@ describe("moving the open chapter keeps the editor's base (QA D5)", () => {
     const editor = textarea();
 
     type("Mara counted the gulls.\n");
-    testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+    await moveFirstDown();
     await testing.waitFor(() => expect(railTitles()).toEqual(["Two", "One", "Three"]));
     expect(workspace.reorder).toHaveBeenCalledTimes(1);
 
@@ -393,7 +411,7 @@ describe("moving the open chapter keeps the editor's base (QA D5)", () => {
     if (!one) throw new Error("no first chapter");
 
     type("Mara counted the gulls.\n");
-    testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+    await moveFirstDown();
     await settle(100);
     type("She stopped at the gate.\n");
     await settle(900);
@@ -442,7 +460,7 @@ describe("moving the open chapter keeps the editor's base (QA D5)", () => {
     const [one] = workspace.chapters;
     if (!one) throw new Error("no first chapter");
 
-    testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+    await moveFirstDown();
     await testing.waitFor(() => expect(workspace.notices).toHaveLength(1));
     expect(String(workspace.notices[0])).toContain("The chapter order changed outside the studio.");
     workspace.notices.splice(0);
@@ -478,6 +496,63 @@ function expectNoStructuralWrites(workspace: Workspace): void {
 }
 
 describe("structural chapter actions require a checked current saved source", () => {
+  test("the single chapter actions window preserves edge guards, no mutation on cancel, and exact opener focus", async () => {
+    const workspace = await mountWorkspace();
+    const before = await savedStructure(workspace);
+    const first = view().getByRole("button", { name: "Actions for One" });
+    first.focus();
+    testing.fireEvent.click(first);
+    let dialog = await view().findByRole("dialog", { name: "Chapter actions" });
+    expect(document.querySelectorAll('[role="dialog"][data-state="open"]')).toHaveLength(1);
+    let menu = testing.within(dialog);
+    expect(menu.getByTestId("move-chapter-up")).toHaveProperty("disabled", true);
+    expect(menu.getByTestId("move-chapter-down")).toHaveProperty("disabled", false);
+    expect(menu.getByTestId("delete-chapter")).toHaveProperty("disabled", false);
+    for (const action of ["move-chapter-up", "move-chapter-down", "delete-chapter"]) {
+      expect(menu.getByTestId(action).classList.contains("min-h-11")).toBe(true);
+    }
+    testing.fireEvent.click(menu.getByRole("button", { name: "Done" }));
+    await testing.waitFor(() => expect(document.activeElement).toBe(first));
+    expectNoStructuralWrites(workspace);
+
+    const last = view().getByRole("button", { name: "Actions for Three" });
+    last.focus();
+    testing.fireEvent.click(last);
+    dialog = await view().findByRole("dialog", { name: "Chapter actions" });
+    menu = testing.within(dialog);
+    expect(menu.getByTestId("move-chapter-down")).toHaveProperty("disabled", true);
+    expect(menu.getByTestId("move-chapter-up")).toHaveProperty("disabled", false);
+    testing.fireEvent.click(menu.getByTestId("delete-chapter"));
+    const confirmation = await view().findByRole("dialog", { name: "Delete this chapter?" });
+    expect(view().queryByRole("dialog", { name: "Chapter actions" })).toBeNull();
+    expectNoStructuralWrites(workspace);
+    testing.fireEvent.click(testing.within(confirmation).getByRole("button", { name: "Keep chapter" }));
+    await testing.waitFor(() => expect(document.activeElement).toBe(last));
+    expectNoStructuralWrites(workspace);
+    expect(await savedStructure(workspace)).toEqual(before);
+
+    await requestChapterDelete("Three");
+    testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
+    await testing.waitFor(() => expect(workspace.remove).toHaveBeenCalledTimes(1));
+    const selected = view().getAllByTestId("chapter-row").find((row) => row.getAttribute("aria-current") === "page");
+    if (!selected) throw new Error("Missing surviving selected chapter");
+    await testing.waitFor(() => expect(document.activeElement).toBe(selected));
+    expect(last.isConnected).toBe(false);
+    expect((await savedStructure(workspace)).map((entry) => entry.id)).toEqual(before.slice(0, 2).map((entry) => entry.id));
+  }, 15_000);
+
+  test("deleting the only chapter through the separate confirmation returns focus to Add chapter", async () => {
+    const workspace = await mountWorkspace({ book: [{ title: "Only chapter", content: "Synthetic words.\n" }] });
+    await requestChapterDelete("Only chapter");
+    expectNoStructuralWrites(workspace);
+    testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
+    await testing.waitFor(() => expect(workspace.remove).toHaveBeenCalledTimes(1));
+    await testing.waitFor(() => expect(view().queryAllByTestId("chapter-row")).toHaveLength(0));
+    const railAdd = testing.within(view().getByTestId("chapter-rail")).getByRole("button", { name: "Add chapter" });
+    await testing.waitFor(() => expect(document.activeElement).toBe(railAdd));
+    expect(await savedStructure(workspace)).toEqual([]);
+  }, 15_000);
+
   for (const action of ["add", "button", "keyboard", "drag", "delete-current", "delete-other"] as const) {
     test(`${action} refuses a failed save without replacing the exact draft or touching chapter files`, async () => {
       const workspace = await mountWorkspace({ refuseSave: () => true });
@@ -489,11 +564,11 @@ describe("structural chapter actions require a checked current saved source", ()
       editor.selectionEnd = 9;
       expect([editor.selectionStart, editor.selectionEnd]).toEqual([3, 9]);
       if (action === "add") testing.fireEvent.click(view().getByRole("button", { name: "Add chapter" }));
-      if (action === "button") testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+      if (action === "button") await moveFirstDown();
       if (action === "keyboard") testing.fireEvent.keyDown(editor, { key: "ArrowDown", metaKey: true, altKey: true });
       if (action === "drag") await drag(2, 0);
       if (action === "delete-current" || action === "delete-other") {
-        testing.fireEvent.click(view().getByRole("button", { name: action === "delete-current" ? "Delete One" : "Delete Two" }));
+        await requestChapterDelete(action === "delete-current" ? "One" : "Two");
         expectNoStructuralWrites(workspace);
         testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
       }
@@ -554,7 +629,7 @@ describe("structural chapter actions require a checked current saved source", ()
     });
     expect(changed.status).toBe("saved");
     const before = await savedStructure(workspace);
-    testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+    await moveFirstDown();
     await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("The chapter change was not made"))).toBe(true));
     expectNoStructuralWrites(workspace);
     expect(textarea() === editor).toBe(true);
@@ -574,13 +649,13 @@ describe("structural chapter actions require a checked current saved source", ()
       await reply.promise;
       return ok(result);
     });
-    testing.fireEvent.click(view().getByRole("button", { name: "Delete One" }));
+    await requestChapterDelete("One");
     testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
     await testing.waitFor(() => expect(reading).toBe(true));
     testing.fireEvent.click(view().getByRole("button", { name: "Keep chapter" }));
     await testing.waitFor(() => expect(view().queryByRole("dialog", { name: "Delete this chapter?" })).toBeNull());
     await testing.act(async () => { reply.resolve(); await reply.promise; });
-    await testing.waitFor(() => expect(view().getAllByTestId("move-chapter-down")[0]?.hasAttribute("disabled")).toBe(false));
+    await testing.waitFor(() => expect(view().getAllByTestId("chapter-actions-launcher")[0]?.hasAttribute("disabled")).toBe(false));
     expectNoStructuralWrites(workspace);
     expect(textarea() === editor).toBe(true);
     expect(await savedStructure(workspace)).toEqual(before);
@@ -630,7 +705,7 @@ describe("structural chapter actions require a checked current saved source", ()
         if (lostAcknowledgement) throw new Error("Synthetic lost deletion acknowledgement");
         return ok(result);
       });
-      testing.fireEvent.click(view().getByRole("button", { name: "Delete One" }));
+      await requestChapterDelete("One");
       testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
       await testing.waitFor(() => expect(deleted).toBe(true));
       testing.fireEvent.click(view().getByRole("button", { name: "Keep chapter" }));
@@ -673,7 +748,7 @@ describe("structural chapter actions require a checked current saved source", ()
       await workspace.library.deleteChapter(bookId, chapterId);
       throw new Error("Synthetic lost deletion acknowledgement");
     });
-    testing.fireEvent.click(view().getByRole("button", { name: "Delete Two" }));
+    await requestChapterDelete("Two");
     testing.fireEvent.click(await view().findByRole("button", { name: "Delete chapter" }));
     await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("The delete outcome is unconfirmed"))).toBe(true));
     expect(workspace.remove).toHaveBeenCalledTimes(1);
@@ -714,7 +789,7 @@ describe("structural chapter actions require a checked current saved source", ()
       const second = workspace.chapters[1];
       if (!first || !second) throw new Error("missing open or next chapter");
       const editor = textarea();
-      testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+      await moveFirstDown();
       await testing.waitFor(() => expect(removed).toBe(true));
       type("Newer words during the move.\n");
       const typed = editorText();
@@ -763,7 +838,7 @@ describe("structural chapter actions require a checked current saved source", ()
     const [first, second, third] = workspace.chapters;
     if (!first || !second || !third) throw new Error("missing synthetic chapters");
     const editor = textarea();
-    testing.fireEvent.click(view().getAllByTestId("move-chapter-down")[0] as HTMLElement);
+    await moveFirstDown();
     await testing.waitFor(() => expect(moved).toBe(true));
     const obsolete: ChapterRequest = { bookId: workspace.bookId, chapterId: second.id, nonce: 10, revert: false };
     const latest: ChapterRequest = { bookId: workspace.bookId, chapterId: third.id, nonce: 11, revert: false };

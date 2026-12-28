@@ -90,6 +90,20 @@ export interface ChapterRequest {
 
 type ReaderNavigationResult = "selected" | "stale" | "unavailable";
 
+type ChapterActionsTicket = {
+  workspace: object;
+  identity: string;
+  epoch: number;
+  key: string;
+  serial: number;
+  chapterId: string;
+  launcher: HTMLButtonElement;
+  rail: HTMLElement;
+  compact: boolean;
+};
+type ChapterActionsIntent = "up" | "down" | "delete";
+type ChapterDeleteFocus = { ticket: ChapterActionsTicket; confirmation: number; outcome: "pending" | "cancel" | "deleted" };
+
 type StructuralChapterAttempt = {
   key: string;
   epoch: number;
@@ -447,6 +461,12 @@ export function WorkspaceView({
   // a new attempt, so a delete that settles after its confirmation was dismissed cannot arm the
   // launcher restore that a later confirmation cancel would consume.
   const deleteAttempt = useRef(0);
+  const [chapterActions, setChapterActions] = useState<{ ticket: ChapterActionsTicket; open: boolean } | null>(null);
+  const chapterActionsTicket = useRef<ChapterActionsTicket | null>(null);
+  const chapterActionsClosing = useRef<ChapterActionsTicket | null>(null);
+  const chapterActionsSerial = useRef(0);
+  const chapterActionsIntent = useRef<{ ticket: ChapterActionsTicket; action: ChapterActionsIntent } | null>(null);
+  const chapterDeleteFocus = useRef<ChapterDeleteFocus | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [toolWindow, setToolWindow] = useState<"reader" | "saved" | "planning" | "continuation" | null>(null);
   const currentTool = useRef(toolWindow);
@@ -622,6 +642,28 @@ export function WorkspaceView({
     selectedId: selected?.id ?? null, detail, busy, deletedDraftVisit: deletedDraftCurrent });
   structuralLive.current = { key: suggestionVisit, epoch: structuralEpoch.current.value, identity, bookId,
     selectedId: selected?.id ?? null, detail, busy, deletedDraftVisit: deletedDraftCurrent };
+  const chapterActionTarget = useCallback((ticket: ChapterActionsTicket) => {
+    const live = structuralLive.current;
+    if (requestWorkspaceVisit.current !== ticket.workspace || renderedIdentity.current !== ticket.identity ||
+        live.identity !== ticket.identity || live.epoch !== ticket.epoch || live.key !== ticket.key ||
+        detailIdentity.current !== ticket.identity || !ticket.rail.isConnected || !ticket.launcher.isConnected ||
+        !isRendered(ticket.launcher)) return null;
+    const chapters = live.detail?.chapters ?? [];
+    const matches = chapters.filter((chapter) => chapter.id === ticket.chapterId);
+    if (matches.length !== 1 || !matches[0]) return null;
+    return { chapter: matches[0], index: chapters.findIndex((chapter) => chapter.id === ticket.chapterId), length: chapters.length };
+  }, []);
+  useLayoutEffect(() => {
+    if (!chapterActions?.open) return;
+    const ticket = chapterActions.ticket;
+    if (ticket.identity === identity && ticket.key === suggestionVisit && (!ticket.compact || railOpen) &&
+        detail?.chapters.some((chapter) => chapter.id === ticket.chapterId) && chapterActionTarget(ticket)) return;
+    // An altered workspace/rail must not leave a hidden menu or a queued structural action.
+    if (chapterActionsTicket.current === ticket) chapterActionsTicket.current = null;
+    chapterActionsClosing.current = ticket;
+    chapterActionsIntent.current = null;
+    setChapterActions({ ticket, open: false });
+  }, [chapterActions, identity, suggestionVisit, railOpen, detail, chapterActionTarget]);
   // A structural owner or an unconfirmed retained manuscript is not an ordinary selection
   // opportunity. All entry points use this live fence, including stale rendered callbacks.
   const structuralNavigationBlocked = useCallback((): boolean => {
@@ -2051,27 +2093,98 @@ export function WorkspaceView({
   const resetDeleteFocusRestore = (): void => {
     deleteAttempt.current += 1;
     railRestoreAfterDelete.current = false;
+    chapterDeleteFocus.current = null;
   };
 
-  const openDeleteConfirmation = (chapter: Chapter): void => {
-    if (structuralAttempt.current) return;
+  const restoreChapterActionsFocus = (ticket: ChapterActionsTicket, closing: EventTarget | null, deleted = false): boolean => {
+    if (requestWorkspaceVisit.current !== ticket.workspace || renderedIdentity.current !== ticket.identity ||
+        chapterActionsSerial.current !== ticket.serial || (!deleted && !chapterActionTarget(ticket))) return false;
+    let target: HTMLElement | null = ticket.launcher;
+    if (deleted) {
+      if (ticket.compact) target = railLauncher.current;
+      else {
+        const selected = structuralLive.current.selectedId;
+        const rows = Array.from(ticket.rail.querySelectorAll<HTMLElement>('[data-testid="chapter-row"]'));
+        target = rows.find((row) => row.dataset.chapterId === selected) ??
+          ticket.rail.querySelector<HTMLElement>('button[aria-label="Add chapter"]');
+      }
+    }
+    if (!target?.isConnected || !isRendered(target)) return false;
+    const dialogs = Array.from(document.querySelectorAll('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])'));
+    if (dialogs.some((dialog) => dialog !== closing && !(dialog === railOverlay.current && dialog.contains(target)))) return false;
+    const landed = document.activeElement;
+    const insideClosing = closing instanceof Node && landed !== null && closing.contains(landed);
+    if (landed instanceof HTMLElement && landed !== document.body && landed !== target &&
+        landed.isConnected && !landed.closest('[aria-hidden="true"]') && isRendered(landed) && !insideClosing) return false;
+    target.focus({ preventScroll: true });
+    return document.activeElement === target;
+  };
+
+  const openChapterActions = (chapterId: string, launcher: HTMLButtonElement): void => {
+    const workspace = requestWorkspaceVisit.current;
+    const live = structuralLive.current;
+    const rail = launcher.closest<HTMLElement>('[data-testid="chapter-rail"]');
+    if (!workspace || !rail || live.busy || structuralAttempt.current || pendingDelete || chapterActions?.open) return;
+    // A background rail cannot open a second tool over the current modal. The compact rail
+    // itself is the only permitted underlying dialog, and must own this exact launcher.
+    const dialogs = Array.from(document.querySelectorAll('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])'));
+    if (dialogs.some((dialog) => dialog !== railOverlay.current || !dialog.contains(launcher))) return;
+    const ticket: ChapterActionsTicket = {
+      workspace, identity: live.identity, epoch: live.epoch, key: live.key,
+      serial: ++chapterActionsSerial.current, chapterId, launcher, rail,
+      compact: !!rail.closest('[data-compact-rail="true"]')
+    };
+    if (!chapterActionTarget(ticket)) return;
+    chapterActionsTicket.current = ticket;
+    chapterActionsClosing.current = null;
+    chapterActionsIntent.current = null;
+    setChapterActions({ ticket, open: true });
+  };
+
+  const closeChapterActions = (ticket: ChapterActionsTicket, action?: ChapterActionsIntent): void => {
+    if (chapterActionsTicket.current !== ticket || chapterActionsClosing.current === ticket || !chapterActions?.open || chapterActions.ticket !== ticket) return;
+    if (action) {
+      const target = chapterActionTarget(ticket);
+      if (!target || structuralLive.current.busy || structuralAttempt.current ||
+          (action === "up" && target.index === 0) || (action === "down" && target.index === target.length - 1)) return;
+    }
+    chapterActionsClosing.current = ticket;
+    chapterActionsIntent.current = action ? { ticket, action } : null;
+    setChapterActions({ ticket, open: false });
+  };
+
+  const openDeleteConfirmation = (chapter: Chapter, ticket: ChapterActionsTicket): void => {
+    if (structuralAttempt.current || !chapterActionTarget(ticket)) return;
     resetDeleteFocusRestore();
+    chapterDeleteFocus.current = { ticket, confirmation: deleteAttempt.current, outcome: "pending" };
     setPendingDelete(chapter);
   };
 
   const dismissDeleteConfirmation = (): void => {
+    const origin = chapterDeleteFocus.current;
+    const current = origin?.confirmation === deleteAttempt.current;
     resetDeleteFocusRestore();
+    if (origin && current) chapterDeleteFocus.current = { ticket: origin.ticket, confirmation: deleteAttempt.current, outcome: "cancel" };
     setPendingDelete(null);
   };
 
   const confirmDelete = async (): Promise<void> => {
     if (!pendingDelete || busy) return;
     const confirmation = deleteAttempt.current;
+    const receipt = chapterDeleteFocus.current;
+    const currentTarget = receipt?.confirmation === confirmation ? chapterActionTarget(receipt.ticket) : null;
+    if (!currentTarget || !structuralChapterReceipt(currentTarget.chapter, pendingDelete)) {
+      onNotice(new Error("The chapter changed. Close this confirmation and open its current actions before deleting."));
+      return;
+    }
     const deleting = pendingDelete;
     await runStructural(deleting.id, async (attempt) => {
       const retainDeletedDraft = (outcome: "deleted" | "unconfirmed") => {
         retainStructuralDraft({ key: attempt.key, epoch: attempt.epoch, outcome });
-        if (deleteAttempt.current === confirmation) setPendingDelete(null);
+        if (deleteAttempt.current === confirmation) {
+          if (chapterDeleteFocus.current?.confirmation === confirmation) chapterDeleteFocus.current.outcome = "cancel";
+          setPendingDelete(null);
+        }
         if (railOpen) closeChapterRail();
         const draft = attempt.origin?.getReviewSnapshot();
         if (draft && draft.identity.bookId === attempt.bookId && draft.identity.chapterId === deleting.id) {
@@ -2093,7 +2206,10 @@ export function WorkspaceView({
         return () => commitStructural(attempt, () => {
           if (attempt.selectedId === deleting.id && attempt.origin) retainDeletedDraft("unconfirmed");
           else {
-            if (deleteAttempt.current === confirmation) setPendingDelete(null);
+            if (deleteAttempt.current === confirmation) {
+              if (chapterDeleteFocus.current?.confirmation === confirmation) chapterDeleteFocus.current.outcome = "cancel";
+              setPendingDelete(null);
+            }
             onNotice(new Error("The delete outcome is unconfirmed. Your editor remains open. Reopen the book before another delete."));
           }
         });
@@ -2111,6 +2227,7 @@ export function WorkspaceView({
         const remaining = structuralLive.current.detail?.chapters.filter((chapter) => chapter.id !== deleting.id) ?? [];
         setDetail((current) => (current ? { ...current, chapters: remaining } : current));
         if (attempt.selectedId === deleting.id) setSelectedId(remaining[0]?.id ?? null);
+        if (chapterDeleteFocus.current?.confirmation === confirmation && deleteAttempt.current === confirmation) chapterDeleteFocus.current.outcome = "deleted";
         setPendingDelete(null);
         // The confirmation's opener leaves with the row, so close the compact drawer. Its close
         // auto-focus puts focus back on the launcher, which is a stable target below 700 px. A
@@ -3328,9 +3445,8 @@ export function WorkspaceView({
             onSelect={(chapterId) => { void select(chapterId, "wide-rail"); }}
             navigationNotice={ordinaryChapterNotice?.source === "wide-rail" ? ordinaryChapterNotice.message : undefined}
             onAdd={addChapter}
-            onMove={moveChapter}
             onMoveTo={moveChapterTo}
-            onDelete={openDeleteConfirmation}
+            onActions={openChapterActions}
           />
         </div>
 
@@ -3360,9 +3476,8 @@ export function WorkspaceView({
               onSelect={(chapterId) => { void select(chapterId, "compact-rail"); }}
               navigationNotice={ordinaryChapterNotice?.source === "compact-rail" ? ordinaryChapterNotice.message : undefined}
               onAdd={addChapter}
-              onMove={moveChapter}
               onMoveTo={moveChapterTo}
-              onDelete={openDeleteConfirmation}
+              onActions={openChapterActions}
               onClose={closeChapterRail}
             />
           </div>
@@ -3955,11 +4070,77 @@ export function WorkspaceView({
         />
       )}
 
+      {chapterActions ? (
+        <Dialog key={`chapter-actions:${chapterActions.ticket.serial}`} open={chapterActions.open}
+          onOpenChange={(open) => { if (!open) closeChapterActions(chapterActions.ticket); }}>
+          <DialogContent
+            title="Chapter actions"
+            description="Choose an action for this chapter. Moving checks the current draft first; deleting requires a separate confirmation."
+            className="[&_[aria-label=Close]]:min-h-11 [&_[aria-label=Close]]:min-w-11"
+            data-testid="chapter-actions-window"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              const ticket = chapterActions.ticket;
+              if (chapterActionsTicket.current !== ticket || chapterActionsClosing.current !== ticket) return;
+              const intent = chapterActionsIntent.current;
+              chapterActionsIntent.current = null;
+              const closing = event.currentTarget;
+              window.setTimeout(() => {
+                if (chapterActionsTicket.current !== ticket || chapterActionsClosing.current !== ticket) return;
+                chapterActionsTicket.current = null;
+                chapterActionsClosing.current = null;
+                const target = chapterActionTarget(ticket);
+                if (!target || !restoreChapterActionsFocus(ticket, closing) || intent?.ticket !== ticket ||
+                    structuralLive.current.busy || structuralAttempt.current) return;
+                if (intent.action === "delete") openDeleteConfirmation(target.chapter, ticket);
+                else if ((intent.action === "up" && target.index > 0) ||
+                    (intent.action === "down" && target.index < target.length - 1)) void moveChapter(target.chapter, intent.action);
+              }, 0);
+            }}
+            footer={<DialogFooter className="mt-0">
+              <Button variant="secondary" className="min-h-11 min-w-11" onClick={() => closeChapterActions(chapterActions.ticket)}>Done</Button>
+            </DialogFooter>}
+          >
+            {(() => {
+              const target = chapterActionTarget(chapterActions.ticket);
+              if (!target) return <p role="status">This chapter is no longer available in this view. Close and choose again.</p>;
+              const title = target.chapter.title || "Untitled chapter";
+              return <div className="min-w-0 space-y-2">
+                <p className="wrap-anywhere text-(length:--text-subheadline-size) font-medium">{title}</p>
+                <div className="flex min-w-0 flex-wrap gap-2">
+                  <Button variant="secondary" className="min-h-11 min-w-11" data-testid="move-chapter-up"
+                    aria-label={`Move ${title} up`} disabled={busy || target.index === 0}
+                    onClick={() => closeChapterActions(chapterActions.ticket, "up")}>Move up</Button>
+                  <Button variant="secondary" className="min-h-11 min-w-11" data-testid="move-chapter-down"
+                    aria-label={`Move ${title} down`} disabled={busy || target.index === target.length - 1}
+                    onClick={() => closeChapterActions(chapterActions.ticket, "down")}>Move down</Button>
+                  <Button variant="danger" className="min-h-11 min-w-11" data-testid="delete-chapter"
+                    aria-label={`Delete ${title}`} disabled={busy}
+                    onClick={() => closeChapterActions(chapterActions.ticket, "delete")}>Delete chapter…</Button>
+                </div>
+              </div>;
+            })()}
+          </DialogContent>
+        </Dialog>
+      ) : null}
+
       <Dialog open={pendingDelete !== null} onOpenChange={(open) => (open ? undefined : dismissDeleteConfirmation())}>
         <DialogContent
           title="Delete this chapter?"
           description="The chapter file moves to the library's trash folder. You can bring it back by moving it into the chapters folder again."
           onCloseAutoFocus={(event) => {
+            const receipt = chapterDeleteFocus.current;
+            chapterDeleteFocus.current = null;
+            if (receipt && receipt.confirmation === deleteAttempt.current) {
+              event.preventDefault();
+              railRestoreAfterDelete.current = false;
+              const closing = event.currentTarget;
+              window.setTimeout(() => {
+                if (deleteAttempt.current !== receipt.confirmation) return;
+                restoreChapterActionsFocus(receipt.ticket, closing, receipt.outcome === "deleted");
+              }, 0);
+              return;
+            }
             const launcher = railLauncher.current;
             if (!railRestoreAfterDelete.current) return;
             railRestoreAfterDelete.current = false;
