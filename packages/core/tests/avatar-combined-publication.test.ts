@@ -111,28 +111,50 @@ describe("checked shared storage entry fence", () => {
     }
   });
 
-  test.each(["hash", "journal"] as const)("exclusive writer retirement during %s never enters the create port", async (cut) => {
+  test.each(["hash", "journal-read", "journal-write"] as const)("exclusive writer retirement during %s never enters the create port", async (cut) => {
     const f = await fixture();
     const create = f.host.createImmutableFile;
     if (!create) throw new Error("Synthetic exclusive capability missing");
     const path = toLibraryPath(["books", f.book.id, "notes", "synthetic-exclusive-fence.txt"]);
     const bytes = encoder.encode("Exclusive synthetic note");
     const targetHash = await f.port.sha256(bytes);
+    // A brand-new path has an in-memory planned owner but no observed baseline to rewrite.
+    // An outside removal of a previously observed path creates the actual journal-write case:
+    // the destination is absent, yet a prior observed record still needs exact restoration.
+    if (cut === "journal-write") {
+      const prior = encoder.encode("Previously observed synthetic note");
+      const first = await f.host.withBook(f.book.id, () => create.call(f.host, path, prior));
+      if (first.status !== "written") throw new Error("Missing prior exclusive note");
+      await f.port.removeFile(path);
+    }
+    expect(await f.port.readFile(path)).toBeNull();
     const originalHash = f.port.sha256.bind(f.port);
     const originalCommit = f.port.commitFile.bind(f.port);
     const originalCreate = f.port.createImmutableFile.bind(f.port);
+    const originalRead = f.port.readFile.bind(f.port);
+    const journalName = syncJournalPath(f.library.deviceId).join("/");
     let active = true;
     let cuts = 0;
     let entries = 0;
     const before = (await readSyncJournal(f.port, f.library.deviceId))?.files[path.join("/")];
+    if (cut === "journal-write") expect(before).toBeDefined();
+    else expect(before).toBeUndefined();
     f.port.sha256 = async (value) => {
       const digest = await originalHash(value);
       if (cut === "hash" && digest === targetHash && active) { active = false; cuts++; }
       return digest;
     };
+    f.port.readFile = async (target, options) => {
+      const snapshot = await originalRead(target, options);
+      if (cut === "journal-read" && target.join("/") === journalName && entries === 0 && active) {
+        active = false;
+        cuts++;
+      }
+      return snapshot;
+    };
     f.port.commitFile = async (target, value, expected) => {
       const result = await originalCommit(target, value, expected);
-      if (cut === "journal" && target.join("/") === syncJournalPath(f.library.deviceId).join("/") &&
+      if (cut === "journal-write" && target.join("/") === journalName &&
           entries === 0 && active && decoder.decode(value).includes(targetHash)) {
         active = false;
         cuts++;
@@ -153,6 +175,7 @@ describe("checked shared storage entry fence", () => {
       f.port.sha256 = originalHash;
       f.port.commitFile = originalCommit;
       f.port.createImmutableFile = originalCreate;
+      f.port.readFile = originalRead;
     }
   });
 
