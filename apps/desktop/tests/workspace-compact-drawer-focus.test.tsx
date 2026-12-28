@@ -215,6 +215,17 @@ function deferred<T>(): Deferred<T> {
  * cancel a fresh confirmation in the reopened drawer. The first dismissal used to leave the
  * launcher restore armed for the second cancel, which put focus behind the still-open drawer.
  */
+async function openChapterDeleteFromDrawer(view: ReturnType<typeof testing.within>, drawer: HTMLElement, title: string): Promise<HTMLElement> {
+  const launcher = testing.within(drawer).getByRole("button", { name: `Actions for ${title}` });
+  launcher.focus();
+  testing.fireEvent.click(launcher);
+  const actions = await view.findByRole("dialog", { name: "Chapter actions" });
+  testing.fireEvent.click(testing.within(actions).getByTestId("delete-chapter"));
+  await view.findByRole("dialog", { name: "Delete this chapter?" });
+  expect(view.queryByRole("dialog", { name: "Chapter actions" })).toBeNull();
+  return launcher;
+}
+
 async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Promise<void> {
   const pending = deferred<{ ok: true; data: null }>();
   const mocks = studio(mock(() => pending.promise));
@@ -222,7 +233,7 @@ async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Prom
   await openBook(view);
 
   let overlay = openDrawer(view);
-  testing.fireEvent.click(testing.within(overlay).getByRole("button", { name: "Delete First" }));
+  await openChapterDeleteFromDrawer(view, overlay, "First");
   await testing.waitFor(() => expect(view.getByRole("button", { name: "Delete chapter" })).toBeTruthy());
   testing.fireEvent.click(view.getByRole("button", { name: "Delete chapter" }));
   await until(() => mocks.delete.mock.calls.length === 1, "the delete to start");
@@ -251,7 +262,7 @@ async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Prom
   );
 
   overlay = openDrawer(view);
-  testing.fireEvent.click(testing.within(overlay).getByRole("button", { name: "Delete Second" }));
+  const secondActions = await openChapterDeleteFromDrawer(view, overlay, "Second");
   await testing.waitFor(() => expect(view.getByRole("button", { name: "Delete chapter" })).toBeTruthy());
   testing.fireEvent.click(view.getByRole("button", { name: "Keep chapter" }));
   await until(
@@ -264,6 +275,7 @@ async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Prom
   // The dialog's fallback returns focus to its opener on a timer; one task is enough to settle it.
   await testing.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
   expect(overlay.contains(document.activeElement)).toBe(true);
+  expect(document.activeElement).toBe(secondActions);
   expect(document.activeElement).not.toBe(view.getByTestId("mobile-chapters"));
   expect(document.activeElement).not.toBe(document.body);
   for (let index = 0; index < 8; index += 1) {
@@ -1196,7 +1208,7 @@ describe("compact chapter drawer focus", () => {
     await openBook(view);
 
     const overlay = openDrawer(view);
-    testing.fireEvent.click(testing.within(overlay).getByRole("button", { name: "Delete First" }));
+    await openChapterDeleteFromDrawer(view, overlay, "First");
     await testing.waitFor(() => expect(view.getByRole("button", { name: "Delete chapter" })).toBeTruthy());
     testing.fireEvent.click(view.getByRole("button", { name: "Delete chapter" }));
 
@@ -1206,7 +1218,7 @@ describe("compact chapter drawer focus", () => {
       "the drawer to close after the delete"
     );
     expect(mocks.delete).toHaveBeenCalledTimes(1);
-    expect(view.queryByRole("button", { name: "Delete First" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Actions for First" })).toBeNull();
     expect(document.querySelectorAll("[role='dialog']")).toHaveLength(0);
     expect(document.activeElement).toBe(view.getByTestId("mobile-chapters"));
   });
