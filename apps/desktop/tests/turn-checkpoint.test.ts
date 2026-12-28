@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { copyFile, mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { copyFile, cp, mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { simulateReadableStream } from "ai";
@@ -130,7 +130,8 @@ type Step = StreamResult | (() => Promise<StreamResult>);
 async function runTurn(
   steps: Step[],
   answers: boolean[] = [],
-  duringPause: (index: number) => Promise<void> = async () => {}
+  duringPause: (index: number) => Promise<void> = async () => {},
+  studioOwner: Studio = { library, requireLibrary: () => library } as unknown as Studio
 ): Promise<{ runtime: AgentRuntime; finished: Done; results: ToolEnd[]; model: MockLanguageModelV4 }> {
   const script = [...steps];
   const model = new MockLanguageModelV4({
@@ -151,7 +152,7 @@ async function runTurn(
     deadline(reject, "The turn did not finish.");
   });
   const runtime = new AgentRuntime(
-    { library, requireLibrary: () => library } as unknown as Studio,
+    studioOwner,
     providers(),
     (event) => {
       if (event.type === "approval") {
@@ -238,6 +239,133 @@ async function conflictFiles(): Promise<string[]> {
 }
 
 describe("a turn's checkpoint", () => {
+  test("queued turn checkpoints stay in the captured library across a selected-root switch", async () => {
+    const door = await chapter("The Door", "The door was shut.\n");
+    const lamp = await chapter("The Lamp", "The lamp was lit.\n");
+    const otherRoot = await mkdtemp(join(tmpdir(), "studio-checkpoint-other-"));
+    let selected = library;
+    const studioOwner = { get library() { return selected; }, requireLibrary: () => selected } as unknown as Studio;
+    try {
+      // The same book and chapter IDs exist in another disposable library; a matching ID is not
+      // permission to write its checkpoint. The injected model alone drives the turn.
+      await Library.open(otherRoot);
+      await cp(join(root, "books", book.id), join(otherRoot, "books", book.id), { recursive: true });
+      const other = await Library.open(otherRoot);
+      const oldDoor = await other.readChapter(book.id, door.id);
+      const oldLamp = await other.readChapter(book.id, lamp.id);
+      const store = new CheckpointStore(library);
+      const otherStore = new CheckpointStore(other);
+      expect(await otherStore.latest(book.id)).toBeNull();
+      let firstFile: string | undefined;
+      const { finished } = await runTurn([
+        async () => {
+          // The actual runtime has captured A and built its tools before reaching this mock step.
+          selected = other;
+          return step([["append_to_chapter", { chapterId: door.id, text: "Wind came under it." }]]);
+        },
+        async () => {
+          // The tool has answered only after its queued checkpoint write.
+          try {
+            const written = await store.latest(book.id);
+            firstFile = written?.file;
+            expect(written?.entries.map((entry) => entry.chapterId)).toEqual([door.id]);
+            expect(written?.entries[0]?.before).toBe(door.content);
+            expect(await otherStore.latest(book.id)).toBeNull();
+          } catch (error) {
+            selected = library;
+            throw error;
+          }
+          return step([["append_to_chapter", { chapterId: lamp.id, text: "It smoked." }]]);
+        },
+        async () => {
+          try {
+            const written = await store.latest(book.id);
+            expect(firstFile).toBeDefined();
+            expect(written?.file).toBe(firstFile);
+            expect(written?.entries.map((entry) => entry.chapterId)).toEqual([door.id, lamp.id]);
+            expect(written?.entries.map((entry) => entry.before)).toEqual([door.content, lamp.content]);
+            expect(await otherStore.latest(book.id)).toBeNull();
+            expect(await other.readChapter(book.id, door.id)).toEqual(oldDoor);
+            expect(await other.readChapter(book.id, lamp.id)).toEqual(oldLamp);
+          } finally {
+            // Terminal usage ownership is a separate gate. Return to A before the mock finishes.
+            selected = library;
+          }
+          return step([], "Both changes are complete.");
+        }
+      ], [], async () => {}, studioOwner);
+      expect(finished.changed).toBe(2);
+      expect(finished.undoAvailable).toBe(true);
+      expect(await text(door.id)).toBe("The door was shut.\n\nWind came under it.\n");
+      expect(await text(lamp.id)).toBe("The lamp was lit.\n\nIt smoked.\n");
+      expect((await store.latest(book.id))?.file).toBe(firstFile);
+      expect(await checkpointFiles()).toHaveLength(1);
+      expect(await otherStore.latest(book.id)).toBeNull();
+    } finally {
+      selected = library;
+      await rm(otherRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("Undo consumes the captured library's checkpoint, not a same-name copy after a root switch", async () => {
+    const door = await chapter("The Door", "Before.\n");
+    const store = new CheckpointStore(library);
+    const file = await store.save({
+      turnId: "turn_custody0001", bookId: book.id, at: "2026-12-10T00:00:00.000Z", prompt: "Change the chapter.",
+      entries: [{ chapterId: door.id, title: door.title, before: door.content }]
+    });
+    await authorSaves(door.id, () => "After.\n");
+    const otherRoot = await mkdtemp(join(tmpdir(), "studio-undo-other-"));
+    let selected = library;
+    try {
+      await Library.open(otherRoot);
+      await cp(join(root, "books", book.id), join(otherRoot, "books", book.id), { recursive: true });
+      const other = await Library.open(otherRoot);
+      const otherStore = new CheckpointStore(other);
+      expect((await otherStore.latest(book.id))?.file).toBe(file);
+      const otherPath = join(otherRoot, "books", book.id, ".studio", "checkpoints", file);
+      const otherBytes = await readFile(otherPath);
+      const otherChapter = await other.readChapter(book.id, door.id);
+      let signalEntered!: () => void;
+      let releaseRead!: () => void;
+      const entered = new Promise<void>((resolve) => { signalEntered = resolve; });
+      const release = new Promise<void>((resolve) => { releaseRead = resolve; });
+      const readChapter = library.readChapter.bind(library);
+      const reading = spyOn(library, "readChapter").mockImplementation(async (bookId, chapterId) => {
+        signalEntered();
+        await release;
+        return readChapter(bookId, chapterId);
+      });
+      const studioOwner = { get library() { return selected; }, requireLibrary: () => selected } as unknown as Studio;
+      const runtime = new AgentRuntime(studioOwner, {} as ProviderService, () => {});
+      const pending = runtime.undoLast(book.id);
+      try {
+        await Promise.race([
+          entered,
+          pending.then(() => { throw new Error("Undo finished before the synthetic read barrier."); }),
+          new Promise<void>((_resolve, reject) => deadline(reject, "Undo did not reach the synthetic read barrier."))
+        ]);
+        // latest() already read A's checkpoint; now its removal must not resolve the live root.
+        selected = other;
+        releaseRead();
+        expect(await pending).toEqual({ restored: 1, skipped: 0 });
+      } finally {
+        releaseRead();
+        await pending.catch(() => {});
+        reading.mockRestore();
+      }
+      expect(await text(door.id)).toBe("Before.\n");
+      expect(await store.latest(book.id)).toBeNull();
+      expect(await checkpointFiles()).toHaveLength(0);
+      expect((await otherStore.latest(book.id))?.file).toBe(file);
+      expect(await readFile(otherPath)).toEqual(otherBytes);
+      expect(await other.readChapter(book.id, door.id)).toEqual(otherChapter);
+    } finally {
+      selected = library;
+      await rm(otherRoot, { recursive: true, force: true });
+    }
+  });
+
   test("holds a chapter changed after an approval, so one undo restores both", async () => {
     const door = await chapter("The Door", "The door was shut.\n");
     const lamp = await chapter("The Lamp", "The lamp was lit.\nIt smoked a little.\n");
