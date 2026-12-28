@@ -60,6 +60,7 @@ function renderComposer(
     readThread?: (bookId: string, threadId: string) => Promise<Result<AgentThreadRead>>;
     platform?: "darwin" | "web";
     onCommit?: React.ProfilerOnRenderCallback;
+    onChooseTurnModel?: (origin: import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin) => void;
   }
 ): ComposerMocks & {
   onChooseModel: ReturnType<typeof mock>;
@@ -140,7 +141,7 @@ function renderComposer(
     onChanged,
     onReconnect: () => {},
     onChooseModel,
-    onChooseTurnModel: () => {},
+    onChooseTurnModel: fixture?.onChooseTurnModel ?? (() => {}),
     ...(onPreviewModels ? { onPreviewModels } : {}),
     turnModel,
     onTurnModelUsed,
@@ -183,6 +184,47 @@ async function closeTurnOptions(view: ReturnType<typeof testing.within>): Promis
 }
 
 describe("chat composer", () => {
+  test("turn-model focus ownership cannot survive a chapter A to B to A visit or a reopened options window", async () => {
+    type Origin = import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin;
+    const origins: Origin[] = [];
+    const onChooseTurnModel = mock((origin: Origin) => { origins.push(origin); });
+    const { visit, start } = renderComposer(null, null, null, null, undefined, {
+      listThreads: async () => ({ ok: true, data: [] }), onChooseTurnModel
+    });
+    const { view, input } = composer();
+    const launcher = view.getByTestId("agent-turn-options");
+    const handoff = async () => {
+      const options = await openTurnOptions(view);
+      testing.fireEvent.click(options.getByTestId("agent-turn-model"));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+      await testing.waitFor(() => expect(origins.length).toBeGreaterThan(0));
+      const receipt = origins.at(-1);
+      if (!receipt) throw new Error("Missing current Agent origin");
+      expect(receipt.isCurrent()).toBe(true);
+      expect(document.activeElement === launcher).toBe(true);
+      return receipt;
+    };
+    const first = await handoff();
+    visit(BOOK, "ch_cmp000002");
+    visit(BOOK, CHAPTER);
+    expect(first.isCurrent()).toBe(false);
+    input.focus();
+    expect(first.restore(null)).toBe(false);
+    expect(document.activeElement === input).toBe(true);
+
+    const options = await openTurnOptions(view);
+    testing.fireEvent.click(options.getByTestId("agent-turn-model"));
+    await testing.waitFor(() => expect(origins).toHaveLength(2));
+    const second = origins[1];
+    if (!second) throw new Error("Missing second Agent origin");
+    expect(second.isCurrent()).toBe(true);
+    await openTurnOptions(view);
+    expect(second.isCurrent()).toBe(false);
+    expect(second.restore(null)).toBe(false);
+    await closeTurnOptions(view);
+    expect(start).not.toHaveBeenCalled();
+  });
+
   test("Turn options contains the preview and settings, and preserves dirty composer state across handoff", async () => {
     let focusAtHandoff: string | null | undefined;
     const onPreviewModels = mock(() => { focusAtHandoff = document.activeElement?.getAttribute("data-testid"); });

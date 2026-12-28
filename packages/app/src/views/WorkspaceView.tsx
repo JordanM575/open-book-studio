@@ -28,7 +28,7 @@ import { AmbientPanel } from "../components/AmbientPanel";
 import { StoryBibleDialog } from "../components/StoryBibleDialog";
 import { SearchDialog } from "../components/SearchDialog";
 import { FormatDialog, type FormatChange } from "../components/FormatDialog";
-import { ChatPanel } from "../components/ChatPanel";
+import { ChatPanel, type AgentTurnOptionsOrigin } from "../components/ChatPanel";
 import { SettingsDialog, type SettingsSection } from "../components/SettingsDialog";
 import {
   buildReviewReport,
@@ -346,6 +346,15 @@ export function WorkspaceView({
   // visit key, so a restore resyncs the editor while its dialog stays open on the same visit.
   const [editorReloadKey, setEditorReloadKey] = useState(0);
   const [modelOpen, setModelOpen] = useState(false);
+  type AgentDialogReceipt = { readonly epoch: number; readonly destination: "model" | "settings"; readonly origin: AgentTurnOptionsOrigin };
+  const agentDialogEpoch = useRef(0);
+  const agentDialogReceipt = useRef<AgentDialogReceipt | null>(null);
+  const [agentDialogTag, setAgentDialogTag] = useState<Pick<AgentDialogReceipt, "epoch" | "destination"> | null>(null);
+  const retireAgentDialog = useCallback(() => {
+    agentDialogEpoch.current++;
+    agentDialogReceipt.current = null;
+    setAgentDialogTag(null);
+  }, []);
   const [modelMode, setModelMode] = useState<"book" | "turn">("book");
   const [turnModel, setTurnModel] = useState<{ connectionId: string; modelId: string } | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -586,14 +595,17 @@ export function WorkspaceView({
   const readerApprovedSwitch = useRef<{ identity: string; reloadKey: number; selection: EditorSelection & { chapterId: string } } | null>(null);
   const isMac = window.studio.platform === "darwin";
 
-  const openSettings = useCallback((next?: SettingsSection) => {
+  const openSettings = useCallback((next?: SettingsSection, agentOrigin?: AgentDialogReceipt) => {
+    if (agentOrigin) {
+      if (agentDialogReceipt.current !== agentOrigin || agentOrigin.destination !== "settings" || !agentOrigin.origin.isCurrent()) return;
+    } else retireAgentDialog();
     // Direct and provider-origin openings keep their existing dialog focus owner.
     moreFocusEpoch.current++;
     moreDialogFocus.current = null;
     setSettingsMoreEpoch(undefined);
     setSettingsSection(next);
     setSettingsOpen(true);
-  }, []);
+  }, [retireAgentDialog]);
 
   const openRail = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     railLauncher.current = event.currentTarget;
@@ -601,9 +613,37 @@ export function WorkspaceView({
   }, []);
 
   const openModelPicker = useCallback((mode: "book" | "turn" = "book") => {
+    retireAgentDialog();
     setModelMode(mode);
     setModelOpen(true);
+  }, [retireAgentDialog]);
+
+  const openAgentTurnModel = useCallback((origin: AgentTurnOptionsOrigin) => {
+    if (!origin.isCurrent()) return;
+    const receipt: AgentDialogReceipt = { epoch: ++agentDialogEpoch.current, destination: "model", origin };
+    agentDialogReceipt.current = receipt;
+    setAgentDialogTag({ epoch: receipt.epoch, destination: receipt.destination });
+    setModelMode("turn");
+    setModelOpen(true);
   }, []);
+
+  const restoreAgentDialogFocus = (destination: AgentDialogReceipt["destination"], event: Event) => {
+    if (event.defaultPrevented) return;
+    const closing = event.currentTarget;
+    const epoch = closing instanceof HTMLElement ? closing.getAttribute("data-agent-dialog-epoch") : null;
+    if (epoch === null) return;
+    // A retired model must never restore focus over its successor Settings window.
+    event.preventDefault();
+    const receipt = agentDialogReceipt.current;
+    if (!receipt || receipt.destination !== destination || epoch !== String(receipt.epoch) ||
+        receipt.epoch !== agentDialogEpoch.current) return;
+    agentDialogReceipt.current = null;
+    setAgentDialogTag(null);
+    window.setTimeout(() => {
+      if (agentDialogEpoch.current !== receipt.epoch || agentDialogReceipt.current !== null) return;
+      receipt.origin.restore(closing);
+    }, 0);
+  };
 
   const openPreview = useCallback(() => {
     setPreviewStatus(undefined);
@@ -1276,6 +1316,7 @@ export function WorkspaceView({
       moreDialogFocus.current = { destination: tool, identity, epoch: moreFocusEpoch.current };
       currentMoreLauncher()?.focus({ preventScroll: true });
       if (tool === "settings") {
+        retireAgentDialog();
         setSettingsMoreEpoch(moreFocusEpoch.current);
         setSettingsSection(undefined);
         setSettingsOpen(true);
@@ -2902,7 +2943,7 @@ export function WorkspaceView({
             }}
             onReconnect={() => openSettings("providers")}
             onChooseModel={() => openModelPicker("book")}
-            onChooseTurnModel={() => openModelPicker("turn")}
+            onChooseTurnModel={openAgentTurnModel}
             turnModel={turnModel}
             onTurnModelUsed={() => setTurnModel(null)}
             onPreviewModels={detail ? openPreview : undefined}
@@ -2979,6 +3020,8 @@ export function WorkspaceView({
       {detail ? (
         <ModelPickerDialog
           open={modelOpen}
+          agentFocusEpoch={agentDialogTag?.destination === "model" ? agentDialogTag.epoch : undefined}
+          onCloseAutoFocus={(event) => restoreAgentDialogFocus("model", event)}
           book={detail.book}
           initial={modelMode === "turn" ? turnModel : null}
           onPick={
@@ -3012,13 +3055,24 @@ export function WorkspaceView({
           }}
           onConflictCopy={refreshConflicts}
           onOpenSettings={() => {
+            const tag = agentDialogTag?.destination === "model" ? agentDialogTag : null;
+            let next: AgentDialogReceipt | undefined;
+            if (tag) {
+              const current = agentDialogReceipt.current;
+              if (!current || current.destination !== "model" || current.epoch !== tag.epoch ||
+                  current.epoch !== agentDialogEpoch.current || !current.origin.isCurrent()) return;
+              // Preserve the original exact Agent opener, not the disappearing model button.
+              next = { ...current, destination: "settings" };
+              agentDialogReceipt.current = next;
+              setAgentDialogTag({ epoch: next.epoch, destination: next.destination });
+            }
             setModelOpen(false);
             if (previewHandoff) {
               setPreviewStatus("No model was chosen. Nothing changed.");
               setPreviewHandoff(null);
             }
             handoffConfirmed.current = false;
-            openSettings("providers");
+            openSettings("providers", next);
           }}
         />
       ) : null}
@@ -3275,6 +3329,7 @@ export function WorkspaceView({
       ) : null}
 
       <SettingsDialog
+        key={agentDialogTag?.destination === "settings" ? `agent-settings:${agentDialogTag.epoch}` : "ordinary-settings"}
         open={settingsOpen}
         onOpenChange={(open) => {
           setSettingsOpen(open);
@@ -3288,7 +3343,11 @@ export function WorkspaceView({
         onCheckForChanges={onCheckForChanges}
         section={settingsSection}
         moreFocusEpoch={settingsMoreEpoch}
-        onCloseAutoFocus={(event) => restoreMoreDialogFocus("settings", event)}
+        agentFocusEpoch={agentDialogTag?.destination === "settings" ? agentDialogTag.epoch : undefined}
+        onCloseAutoFocus={(event) => {
+          restoreAgentDialogFocus("settings", event);
+          restoreMoreDialogFocus("settings", event);
+        }}
         onVoiceConfigurationChanged={() => setVoiceStatusRevision((revision) => revision + 1)}
       />
 
