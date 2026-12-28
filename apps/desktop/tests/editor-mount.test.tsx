@@ -340,6 +340,55 @@ describe("mounted editor surface", () => {
     });
   });
 
+  test("keeps Replace selection contextual without remounting the mic or editor", async () => {
+    const mounted = mount();
+    const scope = testing.within(document.body);
+    const editor = mounted.editor();
+    const surface = mounted.surface();
+    const mic = scope.getByRole("button", { name: "Start dictation" });
+    const start = CHAPTER.content.indexOf(PASSAGE);
+    const selected = { anchor: start, head: start + PASSAGE.length };
+    const collapsed = { anchor: start, head: start };
+    const replace = () => scope.getByRole("button", { name: "Replace selection" });
+
+    expect(scope.queryByRole("button", { name: "Replace selection" })).toBeNull();
+    await testing.act(async () => { expect(editor.setSelection(selected)).toBe(true); });
+    expect(replace().getAttribute("aria-pressed")).toBe("false");
+    expect(replace().getAttribute("aria-disabled")).toBeNull();
+    expect(scope.getByRole("button", { name: "Start dictation" })).toBe(mic);
+
+    const focused = replace();
+    await testing.act(async () => { focused.focus(); });
+    expect(document.activeElement).toBe(focused);
+    await testing.act(async () => { expect(editor.setSelection(collapsed)).toBe(true); });
+    expect(replace()).toBe(focused);
+    expect(document.activeElement).toBe(focused);
+    expect(focused.getAttribute("aria-disabled")).toBe("true");
+    testing.fireEvent.click(focused);
+    expect(focused.getAttribute("aria-pressed")).toBe("false");
+    await testing.act(async () => { mic.focus(); });
+    expect(scope.queryByRole("button", { name: "Replace selection" })).toBeNull();
+
+    await testing.act(async () => { expect(editor.setSelection(selected)).toBe(true); });
+    const armed = replace();
+    testing.fireEvent.click(armed);
+    expect(armed.getAttribute("aria-pressed")).toBe("true");
+    await testing.act(async () => { expect(editor.setSelection(collapsed)).toBe(true); });
+    expect(replace()).toBe(armed);
+    expect(armed.getAttribute("aria-pressed")).toBe("true");
+    expect(armed.getAttribute("aria-disabled")).toBeNull();
+    testing.fireEvent.click(armed);
+    expect(scope.queryByRole("button", { name: "Replace selection" })).toBeNull();
+
+    expect(mounted.editor()).toBe(editor);
+    expect(mounted.surface()).toBe(surface);
+    expect(scope.getByRole("button", { name: "Start dictation" })).toBe(mic);
+    expect(editor.getSnapshot().body).toBe(CHAPTER.content);
+    expect(mounted.statuses.map(({ kind }) => kind)).toEqual(["saved"]);
+    expect(mounted.setDraft).not.toHaveBeenCalled();
+    expect(mounted.save).not.toHaveBeenCalled();
+  });
+
   test("each fast dictation refusal updates the same alert even when the wording repeats", async () => {
     const mounted = mount();
     const scope = testing.within(document.body);
