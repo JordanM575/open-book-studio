@@ -733,6 +733,11 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       const dialog = `[...document.querySelectorAll('[data-slot="dialog-title"]')]
         .find((title) => title.textContent?.trim() === "Chapter history")?.closest('[role="dialog"]')`;
       try {
+        // Electron can acknowledge the content-size request before the renderer observes it.
+        await waitUntil(
+          () => evaluate<boolean>(win, `window.innerWidth === 1024 && window.innerHeight === 672`),
+          "the renderer viewport to reach exactly 1024x672"
+        );
         const viewport = await evaluate<{ w: number; h: number }>(win, `({ w: window.innerWidth, h: window.innerHeight })`);
         if (viewport.w !== 1024 || viewport.h !== 672) {
           throw new Error(`expected a 1024x672 viewport, got ${viewport.w}x${viewport.h}`);
