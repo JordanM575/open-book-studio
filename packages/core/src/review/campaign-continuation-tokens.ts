@@ -404,8 +404,10 @@ export async function resolveContinuationTokens(input: readonly unknown[], strea
       throw error;
     }
     requireToken(snapshot.bytes.length === slot.bytes && snapshot.digest === slot.digest, "external-mismatch");
-    // The resolver's object can be mutable. Insert a detached copy of the exact hashed JSON bytes.
-    const detached: unknown = JSON.parse(new TextDecoder().decode(snapshot.bytes));
+    // Primitive strings are immutable, and the exact canonical bytes above already proved
+    // their well-formed Unicode, length and digest. Reuse that string instead of decoding and
+    // parsing another potentially 128 MiB copy. Mutable feedback still uses the hashed snapshot.
+    const detached: unknown = typeof value === "string" ? value : JSON.parse(new TextDecoder().decode(snapshot.bytes));
     Object.defineProperty(slot.parent, slot.key, { value: detached, enumerable: true, writable: true, configurable: true });
   }
   const content = await canonicalSnapshot(parsed.root, CONTINUATION_TOKEN_LIMITS.expandedBytes);
