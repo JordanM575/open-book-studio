@@ -21,6 +21,15 @@ interface Props {
 }
 
 /** How the conflict note names a field another writer changed too. */
+type NotebookSection = "overview" | "structure" | "people" | "notes";
+
+const NOTEBOOK_SECTIONS: { id: NotebookSection; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "structure", label: "Structure" },
+  { id: "people", label: "People" },
+  { id: "notes", label: "Notes" }
+];
+
 const EMPTY_ARC: StoryArc = {
   beginning: { overview: "", keyMoments: "", openQuestions: "" },
   middle: { overview: "", keyMoments: "", openQuestions: "" },
@@ -28,6 +37,12 @@ const EMPTY_ARC: StoryArc = {
 };
 
 export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFocusEpoch, onSaved, onConflictCopy, onNotice }: Props) {
+  const [notebookSection, setNotebookSection] = useState<NotebookSection>("overview");
+  const notebookNavigation = useRef<HTMLFieldSetElement>(null);
+  useLayoutEffect(() => {
+    const body = notebookNavigation.current?.closest(".thin-scroll");
+    if (body) body.scrollTop = 0;
+  }, [notebookSection]);
   const [title, setTitle] = useState(book.title);
   const [description, setDescription] = useState(book.description);
   const [genres, setGenres] = useState(book.genres.join(", "));
@@ -42,7 +57,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
   const invalidNoteRef = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     if (noteError) invalidNoteRef.current?.focus();
-  }, [noteError]);
+  }, [noteError, notebookSection]);
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<{ id: string } | null>(null);
   const [profile, setProfile] = useState<{ id: string; original: Character | null } | null>(null);
@@ -74,6 +89,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
       setCopy(null);
       return;
     }
+    setNotebookSection("overview");
     setTitle(book.title);
     setDescription(book.description);
     setGenres(book.genres.join(", "));
@@ -99,6 +115,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
     const cast = characters.filter((character) => !unusedCharacter(character, book.characters));
     const invalid = cast.find((character) => !book.characters.includes(character) && !character.name.trim());
     if (invalid) {
+      setNotebookSection("people");
       setProfile({ id: invalid.id, original: invalid });
       setProfileSection("identity");
       setDiscardProfile(false);
@@ -113,6 +130,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
       return (!original || original.text !== memory.text) && !memory.text.trim();
     });
     if (invalidNote) {
+      setNotebookSection("notes");
       setNoteError({ id: invalidNote.id });
       return;
     }
@@ -187,8 +205,8 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
         title={profile ? "Character profile" : "Notebook"}
         onCloseAutoFocus={onCloseAutoFocus}
         data-more-dialog-epoch={moreFocusEpoch}
-        description={profile ? "Draft only until Save changes." : "Keep notes, facts, and reference details for this book. The writing agent can use them; they are not part of the manuscript."}
-        className={profile ? "w-[calc(100vw-48px)] max-w-[680px] h-[75dvh] max-h-full [@media(max-width:360px)]:h-full [@media(max-width:360px)]:p-4 [@media(max-height:480px)]:h-full [@media(max-height:480px)]:p-4" : "w-[calc(100vw-48px)] max-w-[680px]"}
+        description={profile ? "Draft only until Save changes." : "Notes and reference details, separate from the manuscript. The writing agent can use them."}
+        className={profile ? "w-[calc(100vw-48px)] max-w-[680px] h-[75dvh] max-h-full [@media(max-width:360px)]:h-full [@media(max-width:360px)]:p-4 [@media(max-height:480px)]:h-full [@media(max-height:480px)]:p-4" : "w-[calc(100vw-48px)] max-w-[680px] h-[75dvh] max-h-full [@media(max-width:360px)]:h-full [@media(max-width:360px)]:p-4 [@media(max-height:480px)]:h-full [@media(max-height:480px)]:p-4"}
         footer={profile ? (
           <DialogFooter className="mt-0 flex-wrap [&_button]:h-auto [&_button]:min-h-11 [&_button]:min-w-0 [&_button]:whitespace-normal [&_button]:py-2 [@media(max-width:360px)]:grid [@media(max-width:360px)]:grid-cols-2">
             {discardProfile ? <>
@@ -215,7 +233,8 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                 </Button>
               </div>
             ) : null}
-            <DialogFooter className="mt-0">
+            {!title.trim() ? <p className="mb-2 text-(length:--text-caption-size) text-muted-foreground">Enter a title in Overview to save changes.</p> : null}
+            <DialogFooter className="mt-0 flex-wrap [&_button]:min-h-11 [&_button]:min-w-11">
               <Button variant="ghost" onClick={onClose}>
                 {copy ? "Close" : "Cancel"}
               </Button>
@@ -235,8 +254,18 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
               if (patch.name?.trim() && nameError?.id === profile.id) setNameError(null);
             }} />
         ) : (
-        <div className="space-y-6">
-          <section className="space-y-3">
+        <div className="min-w-0 space-y-4">
+          <fieldset ref={notebookNavigation} className="sticky top-0 z-10 grid min-w-0 grid-cols-2 gap-1 border-0 bg-background p-0 pb-2 min-[380px]:grid-cols-4">
+            <legend className="sr-only">Notebook sections</legend>
+            {NOTEBOOK_SECTIONS.map(({ id, label }) => (
+              <Button key={id} variant={notebookSection === id ? "secondary" : "ghost"}
+                className="min-h-11 min-w-0 whitespace-normal px-1 text-(length:--text-caption-size)"
+                aria-pressed={notebookSection === id} onClick={() => setNotebookSection(id)}>{label}</Button>
+            ))}
+          </fieldset>
+          <fieldset disabled={saving} className="min-w-0 space-y-4 border-0 p-0">
+          {notebookSection === "overview" ? (
+          <section className="space-y-3" aria-label="Book overview">
             <label className="block space-y-1.5">
               <span className="text-(length:--text-subheadline-size) font-medium">Title</span>
               <input
@@ -262,7 +291,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                 <input
                   value={genres}
                   onChange={(event) => setGenres(event.target.value)}
-                  placeholder="Literary fiction, mystery"
+                  placeholder="Journal, research, fiction"
                   className="h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
                 />
               </label>
@@ -271,13 +300,14 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                 <input
                   value={influences}
                   onChange={(event) => setInfluences(event.target.value)}
-                  placeholder="Ursula K. Le Guin"
+                  placeholder="Authors, sources, references"
                   className="h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
                 />
               </label>
             </div>
           </section>
-
+          ) : notebookSection === "structure" ? (
+          <div className="space-y-6">
           <section className="space-y-2">
             <h3 className="text-(length:--text-callout-size) font-semibold">Outline</h3>
             <textarea
@@ -322,7 +352,8 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
               ))}
             </div>
           </section>
-
+          </div>
+          ) : notebookSection === "people" ? (
           <section ref={rosterRef} className="space-y-2" aria-label="Characters">
             <div className="flex items-center justify-between">
               <h3 className="text-(length:--text-callout-size) font-semibold">Characters</h3>
@@ -332,7 +363,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
               </Button>
             </div>
             {characters.length === 0 ? (
-              <p className="text-(length:--text-subheadline-size) text-muted-foreground">No one yet. Add the people the agent should remember.</p>
+              <p className="text-(length:--text-subheadline-size) text-muted-foreground">No one yet. Add people or characters you want to keep track of.</p>
             ) : (
               <ul className="space-y-2">
                 {characters.map((character, index) => (
@@ -361,8 +392,8 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
               </ul>
             )}
           </section>
-
-          <section className="space-y-2">
+          ) : (
+          <section className="space-y-2" aria-label="Notes and reference">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-(length:--text-callout-size) font-semibold">Notes &amp; reference</h3>
               <Button variant="ghost" size="sm" className="min-h-11" onClick={() => setMemories((current) => [...current, blankMemory()])}>
@@ -391,7 +422,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                         }}
                         rows={3}
                         maxLength={180}
-                        className="w-full resize-y rounded-[var(--corner-sm)] bg-background px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                        className="w-full scroll-mt-28 resize-y rounded-[var(--corner-sm)] bg-background min-[380px]:scroll-mt-16 px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
                       />
                     </label>
                     {noteError?.id === memory.id && (
@@ -436,6 +467,8 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
               </div>
             )}
           </section>
+          )}
+          </fieldset>
         </div>
         )}
 

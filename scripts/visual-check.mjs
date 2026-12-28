@@ -690,9 +690,12 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       const bible = bibleWindow.dialog;
       await bible.getByLabel("What it is about", { exact: true }).fill("A fictional river crossing and a missing letter.");
       await bible.getByLabel("Genres", { exact: true }).fill("Literary fiction");
+      await bible.getByRole("button", { name: "Structure", exact: true }).click();
       await bible.getByPlaceholder("A crossing at low tide. Two sisters, one letter, and the town that remembers.").fill("Beginning: the ferry departs. Middle: a letter is found. End: the sisters reunite.");
+      await bible.getByRole("button", { name: "Overview", exact: true }).click();
       await bible.getByLabel("Title", { exact: true }).scrollIntoViewIfNeeded();
       await shot("story-bible");
+      await bible.getByRole("button", { name: "People", exact: true }).click();
       await bible.getByRole("button", { name: "Add character", exact: true }).click();
       // The same modal changes title and content; the Notebook locator no longer names it.
       const profile = page.getByRole("dialog", { name: "Character profile", exact: true });
