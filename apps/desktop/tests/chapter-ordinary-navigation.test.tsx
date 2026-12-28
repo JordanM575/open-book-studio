@@ -51,6 +51,38 @@ const B = "Mara walked on.\n";
 const OWN = "The tide was out.\nMy kept words.\n";
 const OTHER = "Another writer kept these words.\n";
 
+interface NavigationHostProps {
+  bookId: string;
+  root: string;
+  initialRequest: ChapterRequest | null;
+  onHandledRequest: (handled: ChapterRequest) => void;
+  onPublishRequest: (publish: (request: ChapterRequest) => void) => void;
+}
+
+function NavigationHost({ bookId, root, initialRequest, onHandledRequest, onPublishRequest }: NavigationHostProps) {
+  const [message, setMessage] = React.useState<string | null>(null);
+  const [request, setRequest] = React.useState<ChapterRequest | null>(initialRequest);
+  React.useLayoutEffect(() => {
+    onPublishRequest((next) => setRequest(next));
+  }, [onPublishRequest]);
+  const onHandled = React.useCallback((handled: ChapterRequest) => {
+    onHandledRequest(handled);
+    setRequest((current) => current === handled ? null : current);
+  }, [onHandledRequest]);
+  const onSchemaRefusal = React.useCallback(() => {}, []);
+  const onNotice = React.useCallback((error: unknown) => {
+    setMessage(error instanceof Error ? error.message : String(error));
+  }, []);
+  return (
+    <NoticePresentationProvider message={message} onDismiss={() => setMessage(null)}>
+      <WorkspaceView bookId={bookId} theme={{ choice: "light", set: () => {}, cycle: () => {} }}
+        libraryRoot={root} libraryStorage={undefined} onBack={() => {}}
+        chapterRequest={request} onChapterRequestHandled={onHandled}
+        onNotice={onNotice} onSchemaRefusal={onSchemaRefusal} />
+    </NoticePresentationProvider>
+  );
+}
+
 async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
   const root = await mkdtemp(join(tmpdir(), "studio-ordinary-navigation-"));
   const tasks = new Set<Promise<unknown>>();
@@ -133,28 +165,11 @@ async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
     }
   };
 
-  function Host() {
-    const [message, setMessage] = React.useState<string | null>(null);
-    const [request, setRequest] = React.useState<ChapterRequest | null>(initialRequest);
-    publishRequest = setRequest;
-    const onHandled = React.useCallback((handled: ChapterRequest) => {
-      handledRequests.push(handled);
-      setRequest((current) => current === handled ? null : current);
-    }, [handledRequests]);
-    const onSchemaRefusal = React.useCallback(() => {}, []);
-    const onNotice = React.useCallback((error: unknown) => {
-      setMessage(error instanceof Error ? error.message : String(error));
-    }, []);
-    return (
-      <NoticePresentationProvider message={message} onDismiss={() => setMessage(null)}>
-        <WorkspaceView bookId={created.id} theme={{ choice: "light", set: () => {}, cycle: () => {} }}
-          libraryRoot={root} libraryStorage={undefined} onBack={() => {}}
-          chapterRequest={request} onChapterRequestHandled={onHandled}
-          onNotice={onNotice} onSchemaRefusal={onSchemaRefusal} />
-      </NoticePresentationProvider>
-    );
-  }
-  testing.render(React.createElement(Host));
+  testing.render(React.createElement(NavigationHost, {
+    bookId: created.id, root, initialRequest,
+    onHandledRequest: (handled) => { handledRequests.push(handled); },
+    onPublishRequest: (publish) => { publishRequest = publish; }
+  }));
   if (initialHold) {
     try {
       await testing.act(async () => { await initialHold.entered.promise; });
@@ -224,6 +239,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
     const fixture = await mountWorkspace({ initialRequest: true });
     expect(editorText()).toBe(B);
     expectCurrent(fixture.second.id);
+    if (!fixture.initialRequest) throw new Error("Initial request fixture missing");
     expect(fixture.handledRequests).toEqual([fixture.initialRequest]);
     expect(fixture.saveOutcomes).toEqual([]);
     expect((await fixture.library.readBook(fixture.bookId)).chapters).toEqual([fixture.first, fixture.second]);
@@ -324,7 +340,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
       const controls = route === "compact-rail"
         ? testing.within(testing.within(dialog).getByTestId("chapter-rail"))
         : testing.within(dialog);
-      const close = controls.getByRole("button", { name: route === "compact-rail" ? "Close chapters" : "Close", exact: true });
+      const close = controls.getByRole("button", { name: route === "compact-rail" ? /^Close chapters$/ : /^Close$/ });
       click(close);
       try {
         await testing.waitFor(() => expect(dialog.isConnected).toBe(false));
