@@ -3,6 +3,7 @@ import { LibraryPortError } from "./errors";
 import type { LibraryPath } from "./path";
 
 export const WORKFLOW_CONFLICT_BYTES = 5_000_000;
+export const AVATAR_PIN_MAX_BYTES = 16 * 1024;
 
 /** Bounds also apply to whole-book trash; a scan or adapter readback must not bypass them. */
 export function workflowReadLimit(path: LibraryPath): number | undefined {
@@ -24,21 +25,32 @@ export function workflowReadLimit(path: LibraryPath): number | undefined {
   return WORKFLOW_LIMITS.recordBytes;
 }
 
-/** Caller limits can only tighten the mandatory workflow ceiling. */
+/** A device-local pending avatar slot stays bounded even in an adapter internal CAS read. */
+export function avatarPinReadLimit(path: LibraryPath): number | undefined {
+  return path[0] === ".studio" && path[1] === "avatar-intents" && path.length >= 3 ? AVATAR_PIN_MAX_BYTES : undefined;
+}
+
+function mandatoryReadLimit(path: LibraryPath): number | undefined {
+  const workflow = workflowReadLimit(path);
+  const avatar = avatarPinReadLimit(path);
+  return workflow === undefined ? avatar : avatar === undefined ? workflow : Math.min(workflow, avatar);
+}
+
+/** Caller limits can only tighten a mandatory path ceiling. */
 export function effectiveReadLimit(path: LibraryPath, options?: { maxBytes: number }): number | undefined {
   const requested = options?.maxBytes;
   if (requested !== undefined && (!Number.isSafeInteger(requested) || requested < 0)) {
     throw new LibraryPortError("invalid-path", "The requested read limit is invalid.");
   }
-  const workflow = workflowReadLimit(path);
-  if (requested === undefined) return workflow;
-  return workflow === undefined ? requested : Math.min(requested, workflow);
+  const mandatory = mandatoryReadLimit(path);
+  if (requested === undefined) return mandatory;
+  return mandatory === undefined ? requested : Math.min(requested, mandatory);
 }
 
 /** A copied/moved file must satisfy the ceiling at both its source and its destination. */
 export function moveReadLimit(from: LibraryPath, to: LibraryPath): number | undefined {
-  const source = workflowReadLimit(from);
-  const destination = workflowReadLimit(to);
+  const source = mandatoryReadLimit(from);
+  const destination = mandatoryReadLimit(to);
   if (source === undefined) return destination;
   return destination === undefined ? source : Math.min(source, destination);
 }
