@@ -247,7 +247,13 @@ async function measure(page, view, size, theme) {
         if (view === "agent-turn-options") {
           record("turn-options-done", dialog.querySelector('[data-testid="agent-options-done"]'), { control: true, bounds });
           const notice = dialog.querySelector('[data-testid="app-notice"]');
-          if (notice && !notice.textContent?.includes(refusal)) reasons.push("modal:browser-notice-differs");
+          if (notice) reasons.push("modal:unexpected-notice");
+          const status = [...document.querySelectorAll('[data-testid="agent-browser-unavailable"]')];
+          if (status.length !== 1 || !status[0]?.closest('[data-testid="chat-panel"]') ||
+              status[0]?.closest('[role="dialog"]') || status[0]?.getAttribute("role") !== "status" ||
+              status[0]?.textContent?.trim() !== refusal) reasons.push("modal:browser-capability-scope");
+          if ([...document.querySelectorAll('[data-testid="app-notice"]')].some((node) =>
+              node.textContent?.includes(refusal))) reasons.push("modal:duplicate-browser-notice");
         } else {
           const back = dialog.querySelector('[data-testid="more-back"]');
           if (!back) reasons.push("more:back-missing");
@@ -266,7 +272,7 @@ async function measure(page, view, size, theme) {
         const bounds = intersect(viewport, client(panel));
         const input = panel.querySelector('[data-testid="chat-input"]');
         const send = panel.querySelector('[data-testid="chat-send"]');
-        const notice = panel.querySelector('[data-testid="app-notice"]');
+        const notice = panel.querySelector('[data-testid="agent-browser-unavailable"]');
         const composer = panel.querySelector(".chat-sheet-composer");
         const transcript = panel.querySelector(".chat-sheet-conversation");
         record("agent-input", input, { control: true, bounds });
@@ -276,9 +282,11 @@ async function measure(page, view, size, theme) {
         record("agent-close", panel.querySelector('[aria-label="Close the writing agent"]'), { control: true, bounds });
         const cb = record("agent-composer", composer, { bounds });
         const tb = record("agent-transcript", transcript, { bounds });
-        const nb = record("agent-warning", notice, { bounds, required: view === "agent-empty" });
-        const warningTruthful = notice ? notice.textContent?.includes(refusal) === true : null;
-        if (view === "agent-empty" ? warningTruthful !== true : warningTruthful === false) reasons.push("agent:browser-refusal-differs");
+        const nb = record("agent-warning", notice, { bounds, required: true });
+        const warningTruthful = notice?.textContent?.trim() === refusal && notice?.getAttribute("role") === "status";
+        if (!warningTruthful || document.querySelectorAll('[data-testid="agent-browser-unavailable"]').length !== 1) reasons.push("agent:browser-refusal-differs");
+        if ([...document.querySelectorAll('[data-testid="app-notice"]')].some((node) =>
+            node.textContent?.includes(refusal))) reasons.push("agent:duplicate-browser-notice");
         if (!tb || tb.height <= 0 || !cb || tb.bottom > cb.top || (nb && nb.bottom > tb.top)) reasons.push("agent:conversation-space");
         if (panel.scrollWidth > panel.clientWidth + 1) reasons.push("agent:horizontal-overflow");
         const sendDisabled = send?.matches(":disabled") ?? null;
@@ -477,7 +485,7 @@ async function walk(browser, port, size, theme, commit) {
         const input = panel.getByTestId("chat-input");
         await panel.waitFor({ state: "visible" });
         try {
-          await panel.getByTestId("app-notice").filter({ hasText: BROWSER_REFUSAL }).waitFor({ state: "visible" });
+          await panel.getByTestId("agent-browser-unavailable").filter({ hasText: BROWSER_REFUSAL }).waitFor({ state: "visible" });
         } catch { failures.push({ stage, reasons: ["agent:browser-refusal-timeout"] }); }
         await shot("agent-empty");
 
