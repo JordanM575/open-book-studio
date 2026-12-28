@@ -85,6 +85,17 @@ describe("bounded canonical JSON visitor", () => {
       }
     }
     expect(getters).toBe(0);
+    // Refusal ordering also agrees when malformed Unicode straddles an exact run or escape
+    // boundary: a flushed prefix can reach the byte limit before later malformed input.
+    for (const text of [
+      `${"a".repeat(4095)}\ud800`,
+      `${"é".repeat(4096)}\udc00`,
+      `${"a".repeat(4095)}🧪\n\ud800`
+    ]) {
+      for (const limit of [1, 4095, 4096, 4097, 8192, 8193, 100_000]) {
+        expect(outcome(text, limit, false)).toBe(outcome(text, limit, true));
+      }
+    }
   });
 
   test("measures the real expanded-plan limit and refuses the next byte", () => {
