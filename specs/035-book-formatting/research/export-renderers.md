@@ -28,16 +28,21 @@ or publisher upload was used.
 
 - The same saved book builds to byte-identical document content: every `.xml`/`.rels` part
   except `docProps/core.xml` is identical across builds (premise test).
-- Zip entry dates are fixed by the packer across builds (premise test parses the local headers).
-- The only variance is wall-clock `dcterms:created`/`dcterms:modified` in `docProps/core.xml`
+- ZIP entry dates also follow the wall clock: `docx` 9.14.0 supplies no date to JSZip 3.10.2,
+  which defaults each entry to the current time and records UTC DOS timestamps at two-second
+  resolution. The original same-slot comparison masked the variance; hosted Verify run 129
+  exposed it when two builds crossed a slot. The corrected premise compares exact ordered entry
+  dates at controlled same and adjacent slots.
+- Wall-clock `dcterms:created`/`dcterms:modified` also appear in `docProps/core.xml`
   (premise test pins their presence and shape).
-- Consequence: a byte-identical container needs only core-timestamp normalization (fixed or
-  book-derived timestamps). Nothing in the document content fights determinism.
+- Consequence: a byte-identical container would need both ZIP entry-date and core-timestamp
+  normalization (fixed or book-derived timestamps). D-108 accepts content determinism; it
+  does not promise byte-identical DOCX containers.
 
 ## Alternatives
 
 - **`docx` 9.x (current, verified above).** Pure TypeScript, no native dependency, deterministic
-  content, fixed entry dates. Limits: no PDF or EPUB output; sets no explicit page size,
+  content, wall-clock ZIP entry dates. Limits: no PDF or EPUB output; sets no explicit page size,
   margins or trim (sections carry empty properties, so Word defaults apply); references fonts
   by name and embeds nothing; timestamps need normalization for byte-identical files.
 - **LibreOffice headless (`soffice --convert-to`).** Reference-fidelity DOCX→PDF used across

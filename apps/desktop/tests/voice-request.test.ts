@@ -130,8 +130,20 @@ describe("VoiceRequestHost reservations", () => {
       expect(outcome.message).toMatch(/unavailable/i);
       expect(outcome.receipt).not.toBeNull();
       expect(outcome.receipt?.charge).toEqual({ state: "none" });
-      const seen = fixture.host.operation(1, outcome.receipt?.operationId ?? -1);
-      expect(seen?.status).toBe("refusal");
+      const id = outcome.receipt?.operationId ?? -1;
+      // Pre-ledger refusals have no registry binding; the retired view must retain its owner.
+      expect(fixture.registry.ownerOf(id)).toBeNull();
+      const seen = fixture.host.operation(1, id);
+      if (!seen) throw new Error("owned refusal missing");
+      expect(seen.status).toBe("refusal");
+      const eventCount = fixture.events.length;
+      expect(fixture.host.operation(2, id)).toBeNull();
+      expect(fixture.host.cancel(2, id)).toEqual({
+        operationId: id, accepted: false, abortedLocally: false, released: false
+      });
+      expect(fixture.events).toHaveLength(eventCount);
+      // Neither foreign read nor cancel may mint a revision or retire the owner's receipt.
+      expect(fixture.host.operation(1, id)).toEqual({ ...seen, viewRevision: seen.viewRevision + 1 });
     }
   });
 
@@ -218,6 +230,9 @@ describe("VoiceRequestHost route pinning", () => {
       expect(secondBegin.status).toBe("refusal");
       expect(secondBegin.message).toBe(VOICE_BUSY_KIND_MESSAGE);
       expect(secondBegin.receipt?.charge).toEqual({ state: "none" });
+      expect(fixture.registry.ownerOf(second.publicId)).toBeNull();
+      expect(fixture.host.operation(2, second.publicId)).toBeNull();
+      expect(fixture.host.operation(1, second.publicId)?.status).toBe("refusal");
     }
   });
 
