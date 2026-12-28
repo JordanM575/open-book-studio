@@ -59,11 +59,23 @@ export function SearchDialog({ open, bookId, onClose, onOpenChapter, navigationN
     }
   };
 
+  const resultsStatus = searching
+    ? "Searching…"
+    : !error && ran
+      ? hits.length === 0
+        ? `No matches for “${query.trim()}”.`
+        : `${hits.length} ${hits.length === 1 ? "match" : "matches"}`
+      : "";
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent title="Search this book" description="Find a line and jump to its chapter." className="w-[640px]">
-        <form onSubmit={(event) => void submit(event)} className="flex items-center gap-2">
-          <div className="flex flex-1 items-center gap-2 rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] px-3">
+      <DialogContent
+        title="Search this book"
+        description="Search matches individual lines. Choose a result to open its chapter."
+        className="w-[640px] [&>[data-slot=dialog-scroll-body]]:mt-[var(--space-3)] [&_[data-slot=dialog-heading-row]>button]:size-[var(--touch-target)] [&_[data-slot=dialog-heading-row]>button]:shrink-0"
+      >
+        <form onSubmit={(event) => void submit(event)} className="flex flex-wrap items-center gap-[var(--space-2)]">
+          <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-[var(--space-2)] rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] px-[var(--space-3)] focus-within:border-[var(--input-focus)] focus-within:shadow-[0_0_0_1px_var(--input-focus)]">
             <Search size={15} className="shrink-0 text-muted-foreground" />
             <input
               autoFocus
@@ -80,10 +92,10 @@ export function SearchDialog({ open, bookId, onClose, onOpenChapter, navigationN
               placeholder="A word or phrase"
               aria-label="Search this book"
               data-testid="search-input"
-              className="h-9 w-full bg-transparent text-(length:--text-body-size) outline-none placeholder:text-muted-foreground"
+              className="h-[var(--touch-target)] min-w-0 w-full bg-transparent text-(length:--text-body-size) outline-none placeholder:text-muted-foreground"
             />
           </div>
-          <Button type="submit" variant="secondary" disabled={!query.trim() || searching} data-testid="search-submit">
+          <Button type="submit" variant="secondary" className="min-h-[var(--touch-target)] shrink-0" disabled={!query.trim() || searching} data-testid="search-submit">
             {searching ? "Searching…" : "Search"}
           </Button>
         </form>
@@ -94,41 +106,31 @@ export function SearchDialog({ open, bookId, onClose, onOpenChapter, navigationN
             {navigationNotice}
           </p>
         ) : null}
-        <div className="thin-scroll mt-4 max-h-[48vh] overflow-y-auto">
-          {error ? <p className="text-(length:--text-subheadline-size) text-[var(--destructive-text)]">{error}</p> : null}
-          {!error && ran && hits.length === 0 ? (
-            <p className="py-8 text-center text-(length:--text-subheadline-size) text-muted-foreground">
-              No matches for “{query.trim()}”.
-            </p>
-          ) : null}
-          {!error && !ran ? (
-            <p className="py-8 text-center text-(length:--text-subheadline-size) text-muted-foreground">
-              Search finds lines, not whole paragraphs.
-            </p>
-          ) : null}
+        {/* DialogContent owns the single scroll body. The full bounded search snippets should
+            use its remaining height instead of a second, 48vh-capped scrollport. */}
+        <div data-testid="search-results" className={searching || error || ran ? "mt-[var(--space-3)] space-y-[var(--space-2)]" : undefined}>
+          {error ? <p role="alert" className="wrap-anywhere text-(length:--text-subheadline-size) text-[var(--destructive-text)]">{error}</p> : null}
+          <p role="status" className={resultsStatus ? "wrap-anywhere text-(length:--text-subheadline-size) text-muted-foreground" : "sr-only"}>
+            {resultsStatus}
+          </p>
           {hits.length > 0 ? (
-            <>
-              <p className="mb-2 text-(length:--text-caption-size) text-muted-foreground">
-                {hits.length} {hits.length === 1 ? "match" : "matches"}
-              </p>
-              <ul className="space-y-1">
-                {hits.map((hit) => (
-                  <li key={`${hit.chapterId}-${hit.line}`}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenChapter(hit.chapterId)}
-                      data-testid="search-result"
-                      className="w-full rounded-[var(--corner-md)] px-3 py-2 text-left hover:bg-[var(--accent)]"
-                    >
-                      <span className="block text-(length:--text-caption-size) text-muted-foreground">
-                        Chapter {hit.order} · {hit.chapterTitle} · line {hit.line}
-                      </span>
-                      <span className="mt-0.5 block truncate text-(length:--text-subheadline-size)">{hit.text}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
+            <ul className="space-y-[var(--space-1)]">
+              {hits.map((hit) => (
+                <li key={`${hit.chapterId}-${hit.line}`}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenChapter(hit.chapterId)}
+                    data-testid="search-result"
+                    className="min-h-[var(--touch-target)] w-full rounded-[var(--corner-md)] px-[var(--space-3)] py-[var(--space-2)] text-left hover:bg-[var(--accent)] focus-visible:-outline-offset-2"
+                  >
+                    <span className="block wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
+                      Chapter {hit.order} · <bdi>{hit.chapterTitle}</bdi> · line {hit.line}
+                    </span>
+                    <span dir="auto" data-testid="search-result-context" className="mt-[var(--space-1)] block wrap-anywhere whitespace-pre-wrap text-start text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)]">{hit.text}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           ) : null}
         </div>
       </DialogContent>

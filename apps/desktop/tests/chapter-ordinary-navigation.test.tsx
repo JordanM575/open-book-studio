@@ -355,6 +355,50 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
     });
   }
 
+  test("Search presents the complete saved snippet in the dialog body without a nested scrollport", async () => {
+    const fixture = await mountWorkspace();
+    const line = `Mara ${"longword".repeat(22)} نهاية`;
+    const saved = await fixture.library.saveChapter(fixture.bookId, fixture.second.id, `${line}\n`, {
+      baseVersion: fixture.second.version, baseHash: fixture.second.hash
+    });
+    if (saved.status !== "saved") throw new Error("The synthetic search fixture did not save");
+    const before = await fixture.library.readBook(fixture.bookId);
+    testing.fireEvent.click(view().getByTestId("mobile-search"));
+    const dialog = view().getByRole("dialog", { name: "Search this book" });
+    const search = testing.within(dialog);
+    const results = search.getByTestId("search-results");
+    const status = testing.within(results).getByRole("status");
+    const input = search.getByTestId("search-input");
+    const submit = search.getByTestId("search-submit");
+    expect(results.closest('[data-slot="dialog-scroll-body"]') === null).toBe(false);
+    expect(results.classList.contains("overflow-y-auto")).toBe(false);
+    expect(results.classList.contains("max-h-[48vh]")).toBe(false);
+
+    testing.fireEvent.change(input, { target: { value: "unmatched synthetic phrase" } });
+    testing.fireEvent.click(submit);
+    await testing.waitFor(() => expect(status.textContent).toBe("No matches for “unmatched synthetic phrase”."));
+    expect(search.queryByTestId("search-result")).toBeNull();
+
+    testing.fireEvent.change(input, { target: { value: "Mara" } });
+    testing.fireEvent.click(submit);
+    const result = await testing.waitFor(() => search.getByTestId("search-result"));
+    expect(status.textContent).toBe("1 match");
+    const context = testing.within(result).getByTestId("search-result-context");
+    expect(context.textContent).toBe(line);
+    expect(context.getAttribute("dir")).toBe("auto");
+    expect(context.classList.contains("truncate")).toBe(false);
+    expect(context.classList.contains("wrap-anywhere")).toBe(true);
+    expect(result.classList.contains("min-h-[var(--touch-target)]")).toBe(true);
+    click(result);
+    await testing.waitFor(() => {
+      expect(editorText()).toBe(`${line}\n`);
+      expectCurrent(fixture.second.id);
+    }, { timeout: 4000 });
+    expect((await fixture.library.readBook(fixture.bookId)).chapters).toEqual(before.chapters);
+    expect(fixture.saveOutcomes).toEqual([]);
+    expect(fixture.providerStarts).not.toHaveBeenCalled();
+  });
+
   test("a new Search query retires a held prior result without closing the dialog", async () => {
     const fixture = await mountWorkspace();
     const node = editor();
