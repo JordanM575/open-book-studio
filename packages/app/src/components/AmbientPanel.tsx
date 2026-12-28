@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } from "lucide-react";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
@@ -72,6 +72,9 @@ export function AmbientPanel({
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
   const speech = useSpeech(voiceStatusRevision);
+  const voiceAvailabilityId = useId();
+  const unavailableDeviceVoice = speech.deviceVoiceURI !== null &&
+    !speech.deviceVoices.some((voice) => voice.uri === speech.deviceVoiceURI) ? speech.deviceVoiceURI : null;
   const showReadingControl = speech.speaking || speech.paused;
   const whereButton = useRef<HTMLButtonElement>(null);
   const actionsToggle = useRef<HTMLButtonElement>(null);
@@ -523,17 +526,26 @@ export function AmbientPanel({
               />
               <span>{speech.speed}×</span>
             </label>
-            {speech.deviceVoices.length > 0 ? (
+            {speech.deviceVoices.length > 0 || unavailableDeviceVoice !== null ? (
               <label className="flex items-center gap-2 text-(length:--text-caption-size)">
                 <span>Computer voice</span>
                 <NativeSelect
                   value={speech.deviceVoiceURI ?? ""}
-                  onChange={(event) => speech.setDeviceVoiceURI(event.target.value || null)}
+                  onChange={(event) => {
+                    const uri = event.target.value;
+                    if (uri === "" || speech.deviceVoices.some((voice) => voice.uri === uri)) {
+                      speech.setDeviceVoiceURI(uri || null);
+                    }
+                  }}
                   aria-label="Computer voice for reading"
+                  aria-describedby={unavailableDeviceVoice !== null ? voiceAvailabilityId : undefined}
                   data-testid="ambient-reading-voice"
                   className="min-w-0 flex-1"
                 >
                   <NativeSelectOption value="">Device default</NativeSelectOption>
+                  {unavailableDeviceVoice !== null ? (
+                    <NativeSelectOption value={unavailableDeviceVoice} disabled>Selected voice unavailable</NativeSelectOption>
+                  ) : null}
                   {speech.deviceVoices.map((voice) => (
                     <NativeSelectOption key={voice.uri} value={voice.uri}>
                       {voice.name}
@@ -542,6 +554,16 @@ export function AmbientPanel({
                 </NativeSelect>
               </label>
             ) : null}
+            <p
+              id={voiceAvailabilityId}
+              role="status"
+              data-testid="ambient-reading-voice-status"
+              className={unavailableDeviceVoice !== null ? "text-(length:--text-caption-size) text-muted-foreground" : "sr-only"}
+            >
+              {unavailableDeviceVoice !== null
+                ? "Your selected computer voice is no longer available locally. Your choice is kept. Choose an available local voice or Device default before using a computer voice."
+                : ""}
+            </p>
             <p className="text-(length:--text-caption-size) text-muted-foreground">
               Speed applies to read-aloud and spoken replies. The computer voice applies when no
               speaking service is selected; a provider voice is chosen in Settings. These choices
