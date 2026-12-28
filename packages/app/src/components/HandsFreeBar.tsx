@@ -115,18 +115,23 @@ export function HandsFreeBar({
       aria-label="Hands-free dictation"
       data-testid="hands-free"
     >
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={toolWindow ? "flex min-w-0 flex-col items-stretch gap-2" : "flex flex-wrap items-center gap-2"}>
         <span className="text-(length:--text-caption-size) font-medium text-muted-foreground">Hands-free</span>
         <span
           id={statusId}
-          className={`min-w-0 flex-1 text-(length:--text-caption-size) ${failed ? "text-[var(--destructive-text)]" : "text-muted-foreground"}`}
+          className={`min-w-0 ${toolWindow ? "w-full wrap-anywhere" : "flex-1"} text-(length:--text-caption-size) ${failed ? "text-[var(--destructive-text)]" : "text-muted-foreground"}`}
           role={failed ? "alert" : "status"}
           aria-live="polite"
           data-testid="hands-free-status"
         >
           {statusCopy(state, shownPhase)}
         </span>
-        <div className="flex shrink-0 items-center gap-1">
+        <div
+          data-testid="hands-free-actions"
+          className={toolWindow
+            ? "flex min-w-0 flex-wrap items-center gap-2 [&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-11 [&>button]:max-w-full [&>button]:whitespace-normal"
+            : "flex shrink-0 items-center gap-1"}
+        >
           {failure ? (
             <Button
               variant="ghost"
@@ -244,11 +249,12 @@ export function HandsFreeBar({
     <Dialog open={toolWindow.open} onOpenChange={(next) => { if (!next) closeWindow(); }}>
       <DialogContent
         title="Hands-free Discuss"
+        className="[&_[aria-label=Close]]:min-h-11 [&_[aria-label=Close]]:min-w-11"
         description={closeBlocked ? "Stop listening and wait for the session to settle before closing." : "Correct the captured words and explicitly confirm a Discuss turn. Nothing is sent just by opening this window."}
         closeDisabled={closeBlocked}
         onEscapeKeyDown={(event) => { if (hasBlockingSession()) event.preventDefault(); }}
         onPointerDownOutside={(event) => { if (hasBlockingSession()) event.preventDefault(); }}
-        footer={<DialogFooter className="flex-wrap">
+        footer={<DialogFooter className="flex-wrap [&>button]:h-auto [&>button]:min-h-11 [&>button]:min-w-11 [&>button]:max-w-full [&>button]:whitespace-normal">
           {toolWindow.onStopTurn ? <Button variant="danger" onClick={toolWindow.onStopTurn} data-testid="hands-free-stop-turn">Stop this turn</Button> : null}
           <Button variant="secondary" disabled={closeBlocked} onClick={closeWindow} data-testid="hands-free-window-done">Done</Button>
         </DialogFooter>}

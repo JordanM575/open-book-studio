@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ChevronDown, ChevronUp, Plus, Trash2, X } from "lucide-react";
-import type { Chapter, ReorderDirection } from "@ai-book-studio/core/schema";
+import { MoreHorizontal, Plus, X } from "lucide-react";
+import type { Chapter } from "@ai-book-studio/core/schema";
 import { cn, formatCount } from "../lib/utils";
 import { Button } from "@ai-book-studio/ui/button";
 
@@ -8,47 +8,67 @@ interface Props {
   chapters: Chapter[];
   selectedId: string | null;
   busy?: boolean;
+  navigationNotice?: string | undefined;
   onSelect: (chapterId: string) => void | Promise<void>;
   onAdd: () => void | Promise<void>;
-  onMove: (chapter: Chapter, direction: ReorderDirection) => void | Promise<void>;
   onMoveTo: (chapter: Chapter, targetIndex: number) => void | Promise<void>;
-  onDelete: (chapter: Chapter) => void;
+  onActions: (chapterId: string, launcher: HTMLButtonElement) => void;
   className?: string;
   onClose?: () => void;
+}
+
+// Match the spoken title, including blank/Untitled names and whitespace/case variants.
+function actionTitle(chapter: Chapter): string {
+  return chapter.title.trim() || "Untitled chapter";
+}
+
+function actionTitleKey(title: string): string {
+  return title.normalize("NFC").replace(/\s+/g, " ").toLowerCase();
 }
 
 export function ChapterRail({
   chapters,
   selectedId,
   busy = false,
+  navigationNotice,
   onSelect,
   onAdd,
-  onMove,
   onMoveTo,
-  onDelete,
+  onActions,
   className,
   onClose
 }: Props) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const titleCounts = new Map<string, number>();
+  for (const chapter of chapters) {
+    const key = actionTitleKey(actionTitle(chapter));
+    titleCounts.set(key, (titleCounts.get(key) ?? 0) + 1);
+  }
 
   return (
-    <aside className={cn("glass flex w-[248px] shrink-0 flex-col rounded-[var(--corner-xl)]", className)} data-testid="chapter-rail">
-      <div className="flex items-center justify-between px-3 pt-3 pb-2">
-        <h2 className="text-(length:--text-caption-size) font-medium tracking-[0.2px] text-muted-foreground">Chapters</h2>
-        <div className="flex items-center gap-2">
-          <Button variant="ghost" size="icon-sm" onClick={() => void onAdd()} aria-label="Add chapter" title="Add chapter">
+    <aside className={cn("glass flex min-h-0 w-[clamp(224px,30vw,248px)] shrink-0 flex-col rounded-[var(--corner-xl)]", className)} data-testid="chapter-rail">
+      <div className="flex min-h-11 shrink-0 items-center justify-between gap-1 px-2">
+        <h2 className="min-w-0 text-(length:--text-callout-size) font-semibold text-foreground">Chapters</h2>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button variant="ghost" size="icon-sm" className="min-h-11 min-w-11" onClick={() => void onAdd()} aria-label="Add chapter" title="Add chapter">
             <Plus size={15} />
           </Button>
           {onClose ? (
-            <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close chapters" title="Close chapters">
+            <Button variant="ghost" size="icon-sm" className="min-h-11 min-w-11" onClick={onClose} aria-label="Close chapters" title="Close chapters">
               <X size={15} />
             </Button>
           ) : null}
         </div>
       </div>
 
-      <div className="thin-scroll flex-1 overflow-y-auto px-2 pb-3">
+      {navigationNotice ? (
+        <p role="alert" data-testid="chapter-navigation-notice"
+          className="px-3 pb-2 wrap-anywhere text-(length:--text-caption-size) text-destructive-text">
+          {navigationNotice}
+        </p>
+      ) : null}
+      <div className="thin-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2" data-testid="chapter-list-scroll">
         {chapters.length === 0 ? (
           <p className="px-2 py-3 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground">
             No chapters yet. Add the first one to begin.
@@ -57,6 +77,13 @@ export function ChapterRail({
           <ul className="space-y-0.5">
             {chapters.map((chapter, index) => {
               const selected = chapter.id === selectedId;
+              const title = actionTitle(chapter);
+              const repeated = (titleCounts.get(actionTitleKey(title)) ?? 0) > 1;
+              // Keep normal names familiar. A distinct ordinal prefix cannot collide with
+              // a normal title's "Actions for …" label, even if an author names it that way.
+              const actionLabel = repeated
+                ? `${chapter.isPrologue ? `Prologue (position ${index + 1})` : `Chapter ${index + 1}`}: actions for ${title}`
+                : `Actions for ${title}`;
               return (
                 <li
                   key={chapter.id}
@@ -97,14 +124,15 @@ export function ChapterRail({
                     type="button"
                     onClick={() => void onSelect(chapter.id)}
                     aria-current={selected ? "page" : undefined}
+                    aria-keyshortcuts={selected ? "Meta+Alt+ArrowUp Control+Alt+ArrowUp Meta+Alt+ArrowDown Control+Alt+ArrowDown" : undefined}
                     data-testid="chapter-row"
                     data-chapter-id={chapter.id}
                     className={cn(
-                      "chapter-rail-row flex w-full items-start gap-2.5 rounded-[var(--corner-md)] px-2 py-2 text-left transition-colors duration-[var(--duration-fast)]",
+                      "chapter-rail-row flex min-h-11 w-full items-start gap-2 rounded-[var(--corner-md)] px-1.5 py-1 text-left transition-colors duration-[var(--duration-fast)]",
                       selected ? "bg-[var(--rail-item-selected)]" : "hover:bg-[var(--accent)]"
                     )}
                   >
-                    <span className="tabular mt-[3px] w-4 shrink-0 text-(length:--text-caption-size) text-muted-foreground">
+                    <span className="tabular min-w-5 shrink-0 text-end text-(length:--text-caption-size) leading-[var(--text-callout-leading)] text-muted-foreground">
                       {chapter.isPrologue ? "P" : index + 1}
                     </span>
                     <span className="min-w-0 flex-1">
@@ -115,47 +143,25 @@ export function ChapterRail({
                       >
                         {chapter.title || "Untitled chapter"}
                       </span>
-                      <span className="tabular mt-0.5 block text-(length:--text-caption-size) text-muted-foreground">
+                      <span className="tabular block text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground">
                         {formatCount(chapter.wordCount)} {chapter.wordCount === 1 ? "word" : "words"}
                       </span>
                     </span>
                   </button>
-                  <div className="chapter-actions absolute top-1.5 right-1 flex items-center gap-0.5 opacity-0 focus-within:opacity-100 group-hover:opacity-100">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Move ${chapter.title || "chapter"} up`}
-                      aria-keyshortcuts="Meta+Alt+ArrowUp Control+Alt+ArrowUp"
-                      title="Move up"
-                      data-testid="move-chapter-up"
-                      disabled={busy || index === 0}
-                      onClick={() => void onMove(chapter, "up")}
-                    >
-                      <ChevronUp size={13} />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Move ${chapter.title || "chapter"} down`}
-                      aria-keyshortcuts="Meta+Alt+ArrowDown Control+Alt+ArrowDown"
-                      title="Move down"
-                      data-testid="move-chapter-down"
-                      disabled={busy || index === chapters.length - 1}
-                      onClick={() => void onMove(chapter, "down")}
-                    >
-                      <ChevronDown size={13} />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Delete ${chapter.title || "chapter"}`}
-                      title="Delete chapter"
-                      data-testid="delete-chapter"
-                      onClick={() => onDelete(chapter)}
-                    >
-                      <Trash2 size={13} />
-                    </Button>
-                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    className="min-h-11 min-w-11 shrink-0 self-center"
+                    aria-label={actionLabel}
+                    aria-haspopup="dialog"
+                    title="Chapter actions"
+                    data-testid="chapter-actions-launcher"
+                    data-chapter-id={chapter.id}
+                    disabled={busy}
+                    onClick={(event) => onActions(chapter.id, event.currentTarget)}
+                  >
+                    <MoreHorizontal size={16} aria-hidden />
+                  </Button>
                 </li>
               );
             })}

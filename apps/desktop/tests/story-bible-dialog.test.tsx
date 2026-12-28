@@ -86,6 +86,75 @@ function renderDialog(book: BookMeta, handlers: { onSaved?: () => void; onClose?
 }
 
 describe("StoryBibleDialog", () => {
+  test("Notebook sections mount only their own fields while preserving every staged value until one checked save", async () => {
+    const saved = bibleBook();
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: saved } });
+    const { onClose } = renderDialog(saved);
+    const page = testing.within(document.body);
+    const select = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
+    const dialog = page.getByRole("dialog", { name: "Notebook" });
+    expect(dialog.className).toContain("h-[75dvh]");
+    expect(dialog.className).toContain("[@media(max-width:360px)]:h-full");
+    expect(dialog.className).toContain("[@media(max-height:480px)]:h-full");
+    expect(dialog.className).not.toContain("[@media(min-width:600px)_and_(min-height:600px)]:h-auto");
+    const overview = page.getByRole("button", { name: "Overview" });
+    const navigation = overview.closest("fieldset");
+    expect(navigation?.className).toContain("grid-cols-[repeat(auto-fit,minmax(min(100%,4rem),1fr))]");
+    const body = dialog.querySelector<HTMLElement>('[data-slot="dialog-scroll-body"]');
+    if (!body) throw new Error("Notebook scroll body missing");
+    expect(body.contains(navigation)).toBe(true);
+    expect(navigation?.classList.contains("sticky")).toBe(true);
+    expect(navigation?.classList.contains("bg-card")).toBe(true);
+    expect(navigation?.classList.contains("bg-background")).toBe(false);
+    const close = dialog.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+    expect(close).not.toBeNull();
+    expect(dialog.className).toContain("[&_[data-slot=dialog-heading-row]>button]:min-h-11");
+    for (const field of ["Title", "Genres", "Influences"]) {
+      expect(page.getByRole("textbox", { name: field }).classList.contains("min-h-11")).toBe(true);
+    }
+    expect(overview.getAttribute("aria-pressed")).toBe("true");
+    expect(overview.classList.contains("min-h-11")).toBe(true);
+    expect(page.queryByRole("button", { name: "Add character" })).toBeNull();
+    expect(page.queryByRole("textbox", { name: "Note 1" })).toBeNull();
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "Field journal" } });
+    body.scrollTop = 125;
+    expect(body.scrollTop).toBe(125);
+    select("Structure");
+    expect(body.scrollTop).toBe(0);
+    expect(page.getByRole("button", { name: /beginning/i }).classList.contains("min-h-11")).toBe(true);
+    const outline = page.getByPlaceholderText("A crossing at low tide. Two sisters, one letter, and the town that remembers.");
+    testing.fireEvent.change(outline, { target: { value: "Reference plan" } });
+    expect(page.queryByRole("textbox", { name: "Title" })).toBeNull();
+    select("People");
+    select("Edit character Mara");
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Name of character 1" }), { target: { value: "Mara Voss" } });
+    select("Done editing");
+    await testing.waitFor(() => expect(document.activeElement === page.getByRole("button", { name: "Edit character Mara Voss" })).toBe(true));
+    select("Notes");
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Note 1" }), { target: { value: "Archive reference" } });
+    expect(page.queryByRole("button", { name: "Edit character Mara Voss" })).toBeNull();
+    select("Overview");
+    expect((page.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Field journal");
+    select("Structure");
+    expect((page.getByPlaceholderText("A crossing at low tide. Two sisters, one letter, and the town that remembers.") as HTMLTextAreaElement).value).toBe("Reference plan");
+    select("People");
+    expect(page.getByRole("button", { name: "Edit character Mara Voss" })).toBeTruthy();
+    select("Notes");
+    expect((page.getByRole("textbox", { name: "Note 1" }) as HTMLTextAreaElement).value).toBe("Archive reference");
+    const save = page.getByTestId("save-story-bible");
+    expect(page.getByRole("textbox", { name: "Note 1" }).closest(".thin-scroll")?.contains(save)).toBe(false);
+    expect(edit).not.toHaveBeenCalled();
+    testing.fireEvent.click(save);
+    await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(edit.mock.calls[0]?.[1]).toMatchObject({
+      title: { from: saved.title, to: "Field journal" },
+      outline: { from: saved.outline, to: "Reference plan" },
+      characters: { from: saved.characters, to: [{ ...saved.characters[0], name: "Mara Voss" }] },
+      memories: { from: saved.memories, to: [{ ...saved.memories[0], text: "Archive reference", updatedAt: expect.any(String) }] }
+    });
+  });
+
   test("character labels stay visible and uniquely identify filled and newly added profiles", async () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
     renderDialog(bibleBook());
@@ -100,6 +169,7 @@ describe("StoryBibleDialog", () => {
       expect(caption?.classList.contains("sr-only")).toBe(false);
       return control;
     }
+    testing.fireEvent.click(page.getByRole("button", { name: "People" }));
     open("Edit character Mara");
     const name = field("Name", 1, "Mara");
     field("Role", 1, "Keeper");
@@ -120,17 +190,71 @@ describe("StoryBibleDialog", () => {
     expect(edit).not.toHaveBeenCalled();
   });
 
+  test("profile keeps compact header and actions separate from the scrollable identity fields", async () => {
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
+    renderDialog(bibleBook());
+    const page = testing.within(document.body);
+    testing.fireEvent.click(page.getByRole("button", { name: "People" }));
+    testing.fireEvent.click(page.getByRole("button", { name: "Edit character Mara" }));
+    const dialog = page.getByRole("dialog", { name: "Character profile" });
+    expect(dialog.className).toContain("h-[75dvh]");
+    expect(dialog.className).toContain("[@media(max-width:360px)]:h-full");
+    expect(dialog.className).toContain("[@media(max-height:480px)]:h-full");
+    expect(dialog.className).toContain("[@media(min-width:600px)_and_(min-height:600px)]:h-auto");
+    expect(dialog.className).toContain("[@media(min-width:600px)_and_(min-height:600px)]:max-h-[75dvh]");
+    const description = dialog.querySelector('[data-slot="dialog-description"]');
+    expect(description?.textContent).toBe("Draft only until Save changes.");
+    const scoped = testing.within(dialog);
+    const name = scoped.getByRole("textbox", { name: "Name of character 1" });
+    expect(name.closest("label")?.querySelector('[aria-hidden="true"]')?.textContent).toBe("M");
+    expect(name.closest('[class*="min-[600px]:grid-cols-2"]')).not.toBeNull();
+    expect(scoped.queryByTestId("character-profile-notes-identity")).toBeNull();
+    const body = name.closest<HTMLElement>(".thin-scroll");
+    if (!body) throw new Error("Profile scroll body missing");
+    const profileNavigation = scoped.getByRole("button", { name: "Identity" }).closest("fieldset");
+    expect(body.contains(profileNavigation)).toBe(true);
+    expect(profileNavigation?.classList.contains("sticky")).toBe(true);
+    expect(profileNavigation?.classList.contains("bg-card")).toBe(true);
+    expect(profileNavigation?.classList.contains("bg-background")).toBe(false);
+    expect(profileNavigation?.getAttribute("data-profile-section")).toBe("identity");
+    expect(body.scrollTop).toBe(0);
+    const footer = scoped.getByRole("button", { name: "Done editing" }).closest('[data-slot="dialog-footer"]');
+    expect(body?.classList.contains("min-h-0")).toBe(true);
+    expect(body?.classList.contains("overflow-y-auto")).toBe(true);
+    expect(body?.contains(scoped.getByRole("button", { name: "Motivation & notes" }))).toBe(true);
+    expect(body?.contains(footer)).toBe(false);
+    expect(footer?.className).toContain("[&_button]:min-h-11");
+    expect(footer?.className).toContain("[&_button]:h-auto");
+    expect(footer?.className).toContain("[@media(max-width:360px)]:grid-cols-2");
+    body.scrollTop = 100;
+    expect(body.scrollTop).toBe(100);
+    testing.fireEvent.click(scoped.getByRole("button", { name: "Motivation & notes" }));
+    expect(body.scrollTop).toBe(0);
+    expect(profileNavigation?.getAttribute("data-profile-section")).toBe("notes");
+    const notesIdentity = scoped.getByTestId("character-profile-notes-identity");
+    expect(notesIdentity.textContent).toContain("Mara");
+    expect(scoped.queryByRole("textbox", { name: "Name of character 1" })).toBeNull();
+    testing.fireEvent.click(scoped.getByRole("button", { name: "Identity" }));
+    expect(scoped.queryByTestId("character-profile-notes-identity")).toBeNull();
+    expect((scoped.getByRole("textbox", { name: "Name of character 1" }) as HTMLInputElement).value).toBe("Mara");
+    testing.fireEvent.click(scoped.getByRole("button", { name: "Done editing" }));
+    await testing.waitFor(() => expect(document.activeElement === page.getByRole("button", { name: "Edit character Mara" })).toBe(true));
+    expect(edit).not.toHaveBeenCalled();
+  });
+
   test("meaningful unnamed cards refuse every edit and focus the first invalid Name", () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
     const { onSaved, onClose } = renderDialog(bibleBook());
     const page = testing.within(document.body);
     const click = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
+    click("People");
     click("Add character");
     testing.fireEvent.change(page.getByRole("textbox", { name: "Description of character 2" }), { target: { value: "Keeps a tide journal." } });
     click("Done editing");
     click("Add character");
     testing.fireEvent.change(page.getByRole("textbox", { name: "Role of character 3" }), { target: { value: "Pilot" } });
     click("Done editing");
+    click("Overview");
     testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "Another title" } });
     testing.fireEvent.click(page.getByTestId("save-story-bible"));
     const name = page.getByRole("textbox", { name: "Name of character 2" });
@@ -162,6 +286,7 @@ describe("StoryBibleDialog", () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: { ...bibleBook(), characters: [] } } });
     const { onClose } = renderDialog(bibleBook());
     const page = testing.within(document.body);
+    testing.fireEvent.click(page.getByRole("button", { name: "People" }));
     testing.fireEvent.click(page.getByRole("button", { name: "Edit character Mara" }));
     for (const label of ["Name", "Role", "Description"]) {
       testing.fireEvent.change(page.getByRole("textbox", { name: `${label} of character 1` }), { target: { value: "" } });
@@ -187,6 +312,7 @@ describe("StoryBibleDialog", () => {
     const page = testing.within(document.body);
     const click = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
     testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "Other Notebook draft" } });
+    click("People");
     click("Edit character Mara");
     const identity = page.getByTestId("character-profile").getAttribute("data-character-id");
     click("Motivation & notes");
@@ -199,7 +325,9 @@ describe("StoryBibleDialog", () => {
     expect((page.getByRole("textbox", { name: "Notes of character 1" }) as HTMLTextAreaElement).value).toBe("Keeps a worn map.");
     click("Cancel profile");
     click("Discard profile changes");
+    click("Overview");
     expect((page.getByRole("textbox", { name: "Title" }) as HTMLInputElement).value).toBe("Other Notebook draft");
+    click("People");
     click("Edit character Mara");
     expect(page.getByTestId("character-profile").getAttribute("data-character-id")).toBe(identity);
     click("Motivation & notes");
@@ -227,6 +355,7 @@ describe("StoryBibleDialog", () => {
     testing.fireEvent.click(page.getByTestId("save-story-bible"));
     try {
       await testing.waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+      testing.fireEvent.click(page.getByRole("button", { name: "People" }));
       for (const name of ["Add character", "Edit character Mara", "Remove Mara"]) {
         const button = page.getByRole("button", { name }) as HTMLButtonElement;
         expect(button.disabled).toBe(true);
@@ -241,6 +370,65 @@ describe("StoryBibleDialog", () => {
     expect(edit).toHaveBeenCalledTimes(1);
   });
 
+  test("an existing note is removed only by its explicit Remove action", async () => {
+    const saved = { ...bibleBook(), memories: [] };
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: saved } });
+    const { onClose } = renderDialog(bibleBook());
+    const page = testing.within(document.body);
+    testing.fireEvent.click(page.getByRole("button", { name: "Notes" }));
+    const note = page.getByRole("textbox", { name: "Note 1" });
+    testing.fireEvent.change(note, { target: { value: " " } });
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
+    expect(document.activeElement === note).toBe(true);
+    expect(edit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Remove note 1" }));
+    expect(page.queryByRole("alert")).toBeNull();
+    testing.fireEvent.click(page.getByTestId("save-story-bible"));
+    await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(edit.mock.calls[0]?.[1]).toEqual({ memories: { from: bibleBook().memories, to: [] } });
+  });
+
+  test("a new note touched and returned to its default shape still requires text or explicit Remove", async () => {
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
+    const { onClose } = renderDialog(bibleBook());
+    const page = testing.within(document.body);
+    testing.fireEvent.click(page.getByRole("button", { name: "Notes" }));
+    const save = page.getByTestId("save-story-bible");
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    const text = page.getByRole("textbox", { name: "Note 2" });
+    testing.fireEvent.change(text, { target: { value: "A draft note" } });
+    testing.fireEvent.change(text, { target: { value: "" } });
+    testing.fireEvent.click(save);
+    expect(document.activeElement === text).toBe(true);
+    expect(text.getAttribute("aria-invalid")).toBe("true");
+    expect(edit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Remove note 2" }));
+    expect(page.queryByRole("alert")).toBeNull();
+
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    const importance = page.getByRole("combobox", { name: "Importance of note 2" });
+    testing.fireEvent.change(importance, { target: { value: "high" } });
+    testing.fireEvent.change(importance, { target: { value: "medium" } });
+    const blank = page.getByRole("textbox", { name: "Note 2" });
+    testing.fireEvent.click(save);
+    expect(document.activeElement === blank).toBe(true);
+    expect(blank.getAttribute("aria-invalid")).toBe("true");
+    expect(edit).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    testing.fireEvent.click(page.getByRole("button", { name: "Remove note 2" }));
+    expect(page.queryByRole("alert")).toBeNull();
+
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    testing.fireEvent.click(save);
+    // Only this never-touched placeholder may be omitted; nothing else changed.
+    await testing.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(edit.mock.calls[0]?.[1]).toEqual({});
+  });
+
   test("dark primary Save changes keeps an AA night label", () => {
     renderDialog(bibleBook());
     const save = testing.within(document.body).getByTestId("save-story-bible");
@@ -252,15 +440,17 @@ describe("StoryBibleDialog", () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: saved } });
     const { onSaved, onClose } = renderDialog(bibleBook());
 
+    testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "People" }));
     testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "Edit character Mara" }));
     testing.fireEvent.change(testing.within(document.body).getByPlaceholderText("Name") as HTMLInputElement, {
       target: { value: "Mara Voss" }
     });
     testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "Done editing" }));
+    testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "Notes" }));
     testing.fireEvent.change(testing.within(document.body).getByDisplayValue("The lighthouse went dark once.") as HTMLTextAreaElement, {
       target: { value: "The lighthouse went dark twice." }
     });
-    testing.fireEvent.change(testing.within(document.body).getByRole("combobox", { name: "Importance of memory 1" }), {
+    testing.fireEvent.change(testing.within(document.body).getByRole("combobox", { name: "Importance of note 1" }), {
       target: { value: "low" }
     });
     testing.fireEvent.click(testing.within(document.body).getByTestId("save-story-bible"));
@@ -284,6 +474,7 @@ describe("StoryBibleDialog", () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
     const { onClose } = renderDialog(bibleBook());
 
+    testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "People" }));
     testing.fireEvent.click(testing.within(document.body).getByLabelText("Remove Mara"));
     expect(testing.within(document.body).queryByRole("button", { name: "Edit character Mara" })).toBeNull();
     testing.fireEvent.click(testing.within(document.body).getByText("Cancel"));
@@ -327,11 +518,12 @@ describe("StoryBibleDialog", () => {
     ];
     renderDialog(book);
 
-    const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Story Bible" }));
+    const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Notebook" }));
+    testing.fireEvent.click(dialog.getByRole("button", { name: "Notes" }));
     function expectMemory(number: number, text: string, value: string) {
-      const textbox = dialog.getByRole("textbox", { name: `Memory ${number}` }) as HTMLTextAreaElement;
-      const importance = dialog.getByRole("combobox", { name: `Importance of memory ${number}` }) as HTMLSelectElement;
-      const remove = dialog.getByRole("button", { name: `Remove memory ${number}` });
+      const textbox = dialog.getByRole("textbox", { name: `Note ${number}` }) as HTMLTextAreaElement;
+      const importance = dialog.getByRole("combobox", { name: `Importance of note ${number}` }) as HTMLSelectElement;
+      const remove = dialog.getByRole("button", { name: `Remove note ${number}` });
       expect(textbox.value).toBe(text);
       expect(importance.value).toBe(value);
       return { textbox, importance, remove };
@@ -345,7 +537,7 @@ describe("StoryBibleDialog", () => {
     expectMemory(1, "The lighthouse went dark twice.", "high");
     expectMemory(2, "Mara keeps a spare key.", "medium");
 
-    testing.fireEvent.click(dialog.getByRole("button", { name: "Add memory" }));
+    testing.fireEvent.click(dialog.getByRole("button", { name: "Add note" }));
     expectMemory(1, "The lighthouse went dark twice.", "high");
     expectMemory(2, "Mara keeps a spare key.", "medium");
     expectMemory(3, "", "medium");
@@ -353,9 +545,9 @@ describe("StoryBibleDialog", () => {
     testing.fireEvent.click(first.remove);
     expectMemory(1, "Mara keeps a spare key.", "medium");
     expectMemory(2, "", "medium");
-    expect(dialog.queryByRole("textbox", { name: "Memory 3" })).toBeNull();
-    expect(dialog.queryByRole("combobox", { name: "Importance of memory 3" })).toBeNull();
-    expect(dialog.queryByRole("button", { name: "Remove memory 3" })).toBeNull();
+    expect(dialog.queryByRole("textbox", { name: "Note 3" })).toBeNull();
+    expect(dialog.queryByRole("combobox", { name: "Importance of note 3" })).toBeNull();
+    expect(dialog.queryByRole("button", { name: "Remove note 3" })).toBeNull();
   });
 });
 
@@ -433,6 +625,7 @@ describe("StoryBibleDialog over a book another writer changes", () => {
   }
 
   function typeOutline(from: string, to: string): void {
+    testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "Structure" }));
     testing.fireEvent.change(testing.within(document.body).getByDisplayValue(from) as HTMLTextAreaElement, {
       target: { value: to }
     });
@@ -448,10 +641,12 @@ describe("StoryBibleDialog over a book another writer changes", () => {
     const { onSaved, onClose } = renderDialog(opened);
     const page = testing.within(document.body);
     const click = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
+    click("People");
     click("Edit character Mara");
     testing.fireEvent.change(page.getByRole("textbox", { name: "Name of character 1" }), { target: { value: " " } });
     click("Done editing");
     typeOutline("Two sisters.", "Two sisters and a letter.");
+    click("People");
     click("Add character");
     testing.fireEvent.change(page.getByRole("textbox", { name: "Description of character 2" }), { target: { value: "Keeps a lost letter." } });
     click("Done editing");
@@ -486,6 +681,61 @@ describe("StoryBibleDialog over a book another writer changes", () => {
     const reopened = (await fresh.readBook(book.id)).book;
     expect(reopened.characters).toEqual(disk.characters);
     expect(reopened.outline).toBe("Two sisters and a letter.");
+  });
+
+  test("clearing a saved note refuses without writing; corrected notes reopen with original IDs and unknown fields", async () => {
+    const { root, library, book, path } = await realStudio();
+    await writtenElsewhere(path, (raw) => {
+      raw.memories[0].futureReference = { category: "Research", source: "Synthetic reference" };
+      raw.memories.push({ id: "mem_legacy000001", text: " ", importance: "low", createdAt: NOW, updatedAt: NOW, futureReference: { retained: true } });
+      raw.memories.push({ id: "mem_legacy000002", text: "Long retained reference ".repeat(12), importance: "medium", createdAt: NOW, updatedAt: NOW, futureReference: { retained: true } });
+    });
+    const { book: opened } = await library.readBook(book.id);
+    const original = await readFile(path);
+    const { onSaved, onClose } = renderDialog(opened);
+    const page = testing.within(document.body);
+    testing.fireEvent.click(page.getByRole("button", { name: "Notes" }));
+    const first = page.getByRole("textbox", { name: "Note 1" }) as HTMLTextAreaElement;
+    expect(first.getAttribute("maxlength")).toBe("180");
+    testing.fireEvent.change(first, { target: { value: "" } });
+    typeOutline("Two sisters.", "A reference index.");
+    const save = page.getByTestId("save-story-bible");
+    testing.fireEvent.click(save);
+    const focusedNote = page.getByRole("textbox", { name: "Note 1" });
+    expect(document.activeElement === focusedNote).toBe(true);
+    expect(focusedNote.getAttribute("aria-invalid")).toBe("true");
+    expect(focusedNote.getAttribute("aria-describedby")).toBe(page.getByRole("alert").id);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(await readFile(path)).toEqual(original);
+
+    testing.fireEvent.change(focusedNote, { target: { value: "  Research source: archive 7.\nFollow up.  " } });
+    testing.fireEvent.change(page.getByRole("combobox", { name: "Importance of note 2" }), { target: { value: "medium" } });
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    const fourth = page.getByRole("textbox", { name: "Note 4" }) as HTMLTextAreaElement;
+    testing.fireEvent.change(page.getByRole("combobox", { name: "Importance of note 4" }), { target: { value: "high" } });
+    testing.fireEvent.click(save);
+    expect(document.activeElement === fourth).toBe(true);
+    expect(fourth.getAttribute("aria-invalid")).toBe("true");
+    expect(await readFile(path)).toEqual(original);
+    testing.fireEvent.change(fourth, { target: { value: "Reference citation" } });
+    testing.fireEvent.click(page.getByRole("button", { name: "Add note" }));
+    // A truly empty new default placeholder has no authored data.
+    testing.fireEvent.click(save);
+    await testing.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const disk = await readRaw(path);
+    expect(disk.memories).toHaveLength(4);
+    expect(disk.memories[0]).toMatchObject({ id: opened.memories[0]?.id, text: "  Research source: archive 7.\nFollow up.  ", importance: "high", futureReference: { category: "Research", source: "Synthetic reference" } });
+    expect(disk.memories[1]).toMatchObject({ ...opened.memories[1], importance: "medium", updatedAt: expect.any(String) });
+    expect(disk.memories[2]).toEqual(opened.memories[2]);
+    expect(disk.memories[3]).toMatchObject({ text: "Reference citation", importance: "high" });
+    expect(disk.memories[3].id).toMatch(/^mem_[a-f0-9]{12}$/);
+    expect(disk.characters).toEqual(opened.characters);
+    const fresh = await Library.open(root);
+    const reopened = (await fresh.readBook(book.id)).book;
+    expect(reopened.memories).toEqual(disk.memories);
+    expect(reopened.outline).toBe("A reference index.");
   });
 
   test("a character another device added while the dialog was open survives the author's outline edit", async () => {
@@ -535,6 +785,7 @@ describe("StoryBibleDialog over a book another writer changes", () => {
       raw.outline = "Three sisters.";
     });
     typeOutline("Two sisters.", "Two sisters and a letter.");
+    testing.fireEvent.click(testing.within(document.body).getByRole("button", { name: "Overview" }));
     testing.fireEvent.change(testing.within(document.body).getByDisplayValue("A crossing at low tide.") as HTMLTextAreaElement, {
       target: { value: "A crossing at high tide." }
     });

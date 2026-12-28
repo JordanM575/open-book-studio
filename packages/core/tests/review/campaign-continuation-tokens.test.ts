@@ -85,6 +85,65 @@ describe("conditional continuation token grammar", () => {
     requireCampaignPlan(fresh);
   });
 
+  test("repeated immutable strings retain each hole occurrence and exact independent resolver checks", async () => {
+    const plan = await planned(await campaignInput("word ".repeat(256)));
+    const { digest: _digest, ...content } = plan;
+    const stream = await tokenizeCampaignPlan(plan);
+    const holes = inspectContinuationTokens(stream.tokens, "plan").holes;
+    const firstIndex = holes.findIndex((hole) => hole.kind === "source-text");
+    const first = holes[firstIndex];
+    if (!first) throw new Error("Missing synthetic source hole");
+    const value = atPath(content, first.path);
+    if (typeof value !== "string" || value.length < 512) throw new Error("Missing sizable synthetic text");
+    const repeatedIndex = holes.findIndex((hole, index) => index > firstIndex &&
+      hole.kind === "source-text" && atPath(content, hole.path) === value);
+    const repeated = holes[repeatedIndex];
+    if (!repeated) throw new Error("Missing repeated synthetic text");
+    const expectedBytes = new TextEncoder().encode(canonicalJsonText(value));
+    const expectedDigest = createHash("sha256").update(expectedBytes).digest("hex");
+    for (const hole of [first, repeated]) {
+      expect(hole.bytes).toBe(expectedBytes.length);
+      expect(hole.digest).toBe(expectedDigest);
+    }
+    expect(stream.holeBytes).toBe(holes.reduce((sum, hole) => sum + hole.bytes, 0));
+    const paths = holes.map((hole) => canonicalJsonText(hole.path));
+    const calls: string[] = [];
+    const resolved = await resolveContinuationTokens(stream.tokens, "plan", ({ path }) => {
+      calls.push(canonicalJsonText(path));
+      return atPath(content, path);
+    });
+    expect(calls).toEqual(paths);
+    expect(resolved.contentDigest).toBe(plan.digest);
+    expect(canonicalJsonText(resolved.root)).toBe(canonicalJsonText(content));
+
+    // Same-sized but different raw text cannot reuse the first exact string's digest.
+    const unequal = (value.startsWith("x") ? "y" : "x") + value.slice(1);
+    expect(unequal.length).toBe(value.length);
+    expect(new TextEncoder().encode(canonicalJsonText(unequal)).length).toBe(expectedBytes.length);
+    calls.length = 0;
+    expect(await refusal(() => resolveContinuationTokens(stream.tokens, "plan", ({ path }) => {
+      const key = canonicalJsonText(path);
+      calls.push(key);
+      return key === paths[repeatedIndex] ? unequal : atPath(content, path);
+    }))).toBe("external-mismatch");
+    expect(calls).toEqual(paths.slice(0, repeatedIndex + 1));
+
+    // A cached exact string must still satisfy this occurrence's claimed canonical byte count.
+    const tokenIndices = stream.tokens.flatMap((token, index) => token.t === "H" ? [index] : []);
+    const repeatedTokenIndex = tokenIndices[repeatedIndex];
+    if (repeatedTokenIndex === undefined) throw new Error("Missing repeated token index");
+    const token = stream.tokens[repeatedTokenIndex];
+    if (token?.t !== "H") throw new Error("Missing repeated token");
+    const short = [...stream.tokens];
+    short[repeatedTokenIndex] = { ...token, bytes: token.bytes - 1 };
+    calls.length = 0;
+    expect(await refusal(() => resolveContinuationTokens(short, "plan", ({ path }) => {
+      calls.push(canonicalJsonText(path));
+      return atPath(content, path);
+    }))).toBe("external-mismatch");
+    expect(calls).toEqual(paths.slice(0, repeatedIndex + 1));
+  });
+
   test("handles actual 70k and 250k word planner inputs with exact resolved digests", async () => {
     for (const words of [70_000, 250_000]) {
       const plan = await planned(withSynthesis(await campaignInput("word ".repeat(words))));
@@ -159,6 +218,70 @@ describe("conditional continuation token grammar", () => {
       [{ t: "V", value: 1, future: true }], [{ t: "V", value: {} }]
     ]) expect(() => inspectContinuationTokens(invalid, "plan")).toThrow();
     expect(() => inspectContinuationTokens([external], "checkpoint")).toThrow(ContinuationTokenError);
+  });
+
+  test("validates each observed array entry and never reads an accessor to consume it", () => {
+    const values = [
+      { t: "A" }, { t: "V", value: null }, { t: "V", value: true }, { t: "A" },
+      { t: "V", value: "🧪" }, { t: "]" }, { t: "]" }
+    ];
+    expect(inspectContinuationTokens(values, "checkpoint").root).toEqual([null, true, ["🧪"]]);
+    const refused = (tokens: readonly unknown[]): string => {
+      try { inspectContinuationTokens(tokens, "checkpoint"); return "accepted"; }
+      catch (error) { return refusalCode(error); }
+    };
+    const hidden = [...values];
+    Object.defineProperty(hidden, "1", { enumerable: false });
+    expect(refused(hidden)).toBe("corrupt");
+    const hiddenClose = [...values];
+    Object.defineProperty(hiddenClose, String(hiddenClose.length - 1), { enumerable: false });
+    expect(refused(hiddenClose)).toBe("corrupt");
+    let getters = 0;
+    const accessor = [...values];
+    Object.defineProperty(accessor, "1", { enumerable: true, get: () => { getters++; return values[1]; } });
+    expect(refused(accessor)).toBe("ReviewRecordError");
+    const propertyAccessor = [...values];
+    propertyAccessor[1] = Object.defineProperty({ t: "V" }, "value", {
+      enumerable: true, get: () => { getters++; return null; }
+    });
+    expect(refused(propertyAccessor)).toBe("ReviewRecordError");
+    expect(getters).toBe(0);
+
+    // Array lookahead and consumption are separate observations of untrusted descriptors.
+    // A hostile descriptor that changes on the second read must not become accepted.
+    for (const index of ["1", String(values.length - 1)]) {
+      let reads = 0;
+      const changed = new Proxy(values, {
+        getOwnPropertyDescriptor(target, property) {
+          const descriptor = Reflect.getOwnPropertyDescriptor(target, property);
+          if (property === index && ++reads === 2 && descriptor) return { ...descriptor, enumerable: false };
+          return descriptor;
+        }
+      });
+      expect(refused(changed)).toBe("corrupt");
+      expect(reads).toBe(2);
+    }
+  });
+
+  test("fixed token key sets are exact regardless of input insertion order", () => {
+    const checkpoint = [{ t: "O" }, { value: "key", t: "K" }, { value: "🧪", t: "V" }, { t: "}" }];
+    expect(inspectContinuationTokens(checkpoint, "checkpoint").root).toEqual({ key: "🧪" });
+    const hole = { kind: "stage-prompt", digest: "0".repeat(64), bytes: 2, t: "H" };
+    const plan = [
+      { t: "O" }, { value: "stages", t: "K" }, { t: "A" }, { t: "O" },
+      { t: "K", value: "envelope" }, { t: "O" }, { value: "prompt", t: "K" },
+      hole, { t: "}" }, { t: "}" }, { t: "]" }, { t: "}" }
+    ];
+    expect(inspectContinuationTokens(plan, "plan").holes).toEqual([
+      { path: ["stages", 0, "envelope", "prompt"], kind: "stage-prompt", bytes: 2, digest: "0".repeat(64) }
+    ]);
+    for (const changed of [{ ...hole, extra: true }, { ...hole, digest: undefined }, { t: "H", kind: hole.kind, bytes: hole.bytes, other: hole.digest }]) {
+      const tokens = plan.map((token) => token === hole ? changed : token);
+      expect(() => inspectContinuationTokens(tokens, "plan")).toThrow();
+    }
+    for (const changed of [{ t: "K", value: "key", extra: true }, { t: "K", other: "key" }]) {
+      expect(() => inspectContinuationTokens([checkpoint[0], changed, checkpoint[2], checkpoint[3]], "checkpoint")).toThrow();
+    }
   });
 
   test("enforces the actual serialized token boundary for values and keys, including wrapper and escaping", async () => {

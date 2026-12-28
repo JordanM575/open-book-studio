@@ -141,6 +141,7 @@ function savedRestoration(chapter: Chapter): HistoryMutationResult {
 
 function studio(history: ReturnType<typeof historyClient> | undefined, save: Mock<(input: SaveChapterInput) => Promise<Result<SaveChapterResult>>> = mock(async () => saved(FIRST.content, 1))) {
   const book = bookSchema.parse({ id: BOOK, title: "The Salt Road", outline: "Two sisters.", createdAt: NOW, updatedAt: NOW });
+  const remove = mock(async () => ({ ok: true as const, data: null }));
   (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
     platform: "darwin",
     books: { open: mock(async () => ({ ok: true, data: { book, chapters: [FIRST, SECOND], chapterReadIssues: [] } })), edit: mock(async () => ({ ok: true, data: null })) },
@@ -148,7 +149,7 @@ function studio(history: ReturnType<typeof historyClient> | undefined, save: Moc
       create: mock(async () => ({ ok: true, data: FIRST })),
       reorder: mock(async () => ({ ok: true, data: { status: "saved", chapters: [FIRST, SECOND] } })),
       move: mock(async () => ({ ok: true, data: { status: "saved", chapters: [FIRST, SECOND] } })),
-      delete: mock(async () => ({ ok: true, data: null })),
+      delete: remove,
       save
     },
     conflicts: { list: mock(async () => ({ ok: true, data: [] })), reveal: mock(async () => ({ ok: true, data: null })) },
@@ -163,17 +164,17 @@ function studio(history: ReturnType<typeof historyClient> | undefined, save: Moc
     },
     ...(history ? { history } : {})
   };
-  return { save, history };
+  return { save, history, remove };
 }
 
-function renderWorkspace() {
+function renderWorkspace(onNotice: (error: unknown) => void = () => {}) {
   testing.render(React.createElement(WorkspaceView, {
     bookId: BOOK,
     theme: { choice: "light" as const, set: () => {}, cycle: () => {} },
     libraryRoot: LIBRARY,
     libraryStorage: undefined,
     onBack: () => {},
-    onNotice: () => {},
+    onNotice,
     onSchemaRefusal: () => {}
   }));
   return testing.within(document.body);
@@ -226,12 +227,15 @@ function conflictReply(): Result<SaveChapterResult> {
 }
 
 /** The other chapter's rail control, then the confirm button. The open chapter stays selected. */
-function deleteOtherChapter(view: ReturnType<typeof renderWorkspace>): void {
-  const row = document.querySelector("[data-chapter-id='ch_hist0002']");
-  const control = row?.parentElement?.querySelector("[data-testid='delete-chapter']");
-  if (!(control instanceof HTMLElement)) throw new Error("The other chapter has no delete control.");
+async function deleteOtherChapter(view: ReturnType<typeof renderWorkspace>): Promise<void> {
+  const control = document.querySelector("[data-testid='chapter-actions-launcher'][data-chapter-id='ch_hist0002']");
+  if (!(control instanceof HTMLElement)) throw new Error("The other chapter has no actions launcher.");
+  control.focus();
   testing.fireEvent.click(control);
-  testing.fireEvent.click(view.getByRole("button", { name: "Delete chapter" }));
+  const actions = await view.findByRole("dialog", { name: "Chapter actions" });
+  testing.fireEvent.click(testing.within(actions).getByTestId("delete-chapter"));
+  const confirmation = await view.findByRole("dialog", { name: "Delete this chapter?" });
+  testing.fireEvent.click(testing.within(confirmation).getByRole("button", { name: "Delete chapter" }));
 }
 
 function pageText(): string {
@@ -442,11 +446,54 @@ describe("desktop chapter history entry", () => {
     const conflicted = "A conflict is unresolved. Editor drafts and conflict copies are excluded from comparisons.";
     const failed = "The last save failed. Unsaved editor text is excluded from comparisons.";
 
+    // The structural gate now refuses Delete until the current editor is checked saved.
+    // Every former failure/history scenario must retain the chapter, draft and original view.
+    const notices = mock((_error: unknown) => {});
+    const refused = async (view: ReturnType<typeof renderWorkspace>, remove: ReturnType<typeof studio>["remove"],
+      editor: HTMLElement, words: string, status: string) => {
+      const priorNotices = notices.mock.calls.length;
+      const visit = viewId();
+      const api = workspace().historyApi;
+      if (!api) throw new Error("The original open history has no adapter.");
+      // The original synthetic background rail click is no longer an ordinary route while
+      // Chapter history is modal. Prove it cannot stack another action window, then close it.
+      const history = view.getByRole("dialog", { name: "Chapter history" });
+      const control = document.querySelector("[data-testid='chapter-actions-launcher'][data-chapter-id='ch_hist0002']");
+      if (!(control instanceof HTMLElement)) throw new Error("The other chapter has no actions launcher.");
+      testing.fireEvent.click(control);
+      expect(view.queryByRole("dialog", { name: "Chapter actions" })).toBeNull();
+      expect(view.getByRole("dialog", { name: "Chapter history" })).toBe(history);
+      expect(remove).not.toHaveBeenCalled();
+      testing.fireEvent.click(testing.within(history).getByRole("button", { name: "Close" }));
+      await until(() => !view.queryByRole("dialog", { name: "Chapter history" }), "history did not close");
+      await deleteOtherChapter(view);
+      await until(() => notices.mock.calls.slice(priorNotices).some(([notice]) =>
+        String(notice).includes("The chapter change was not made.")),
+      "the unsafe delete was not explicitly refused");
+      expect(remove).not.toHaveBeenCalled();
+      expect(otherChapterPresent()).toBe(true);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect((editor as HTMLTextAreaElement).value).toBe(words);
+      expect(pageText().includes(CLEAN_HISTORY)).toBe(false);
+      expect(view.getByRole("dialog", { name: "Delete this chapter?" })).toBeTruthy();
+      testing.fireEvent.click(view.getByRole("button", { name: "Keep chapter" }));
+      await until(() => !view.queryByRole("dialog", { name: "Delete this chapter?" }), "delete confirmation did not close");
+      expect(remove).not.toHaveBeenCalled();
+      expect(otherChapterPresent()).toBe(true);
+      // Reopen the original history visit after the ordinary refusal. Closing presentation
+      // must not replace the selected editor, reset its provenance, or invent a clean state.
+      expect(openHistory(view)).toBe(api);
+      await until(() => pageText().includes(status), "the original unsafe history state was not retained");
+      expect(viewId()).toBe(visit);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect((editor as HTMLTextAreaElement).value).toBe(words);
+      expect(pageText().includes(CLEAN_HISTORY)).toBe(false);
+      expect(dialogTitles()).toContain("Chapter history");
+    };
+
     const saveDirty = mock(async (): Promise<Result<SaveChapterResult>> => diskFull);
-    const deleteChapter = mock(async () => ({ ok: true as const, data: null }));
-    studio(historyClient(), saveDirty);
-    (globalThis as unknown as { window: { studio: { chapters: { delete: typeof deleteChapter } } } }).window.studio.chapters.delete = deleteChapter;
-    const dirtyView = renderWorkspace();
+    const dirty = studio(historyClient(), saveDirty);
+    const dirtyView = renderWorkspace(notices);
     await openBook(dirtyView);
     testing.fireEvent.change(dirtyView.getByTestId("manuscript-text"), { target: { value: "Dirty line.\n" } });
     openHistory(dirtyView);
@@ -454,11 +501,10 @@ describe("desktop chapter history entry", () => {
     const dirtyVisit = viewId();
     const dirtyRevision = revisionOf();
     const dirtyStarted = Date.now();
-    deleteOtherChapter(dirtyView);
-    await until(() => !otherChapterPresent() && pageText().includes(failed), "dirty delete did not finish as a failed save");
+    await refused(dirtyView, dirty.remove, dirtyView.getByTestId("manuscript-text"), "Dirty line.\n", failed);
     expect(Date.now() - dirtyStarted).toBeLessThan(1200);
     expect(saveDirty.mock.calls).toHaveLength(1);
-    expect(deleteChapter.mock.calls).toHaveLength(1);
+    expect(dirty.remove.mock.calls).toHaveLength(0);
     expect(pageText().includes(CLEAN_HISTORY)).toBe(false);
     expect(viewId()).toBe(dirtyVisit);
     expect(revisionOf()).toBeGreaterThan(dirtyRevision);
@@ -468,8 +514,8 @@ describe("desktop chapter history entry", () => {
     let releaseSave!: (value: Result<SaveChapterResult>) => void;
     let reply: Result<SaveChapterResult> | Promise<Result<SaveChapterResult>> = saved("Dirty line.\n", 2);
     const savePending = mock(async () => reply);
-    studio(historyClient(), savePending);
-    const pendingView = renderWorkspace();
+    const pending = studio(historyClient(), savePending);
+    const pendingView = renderWorkspace(notices);
     await openBook(pendingView);
     testing.fireEvent.change(pendingView.getByTestId("manuscript-text"), { target: { value: "Dirty line.\n" } });
     reply = new Promise<Result<SaveChapterResult>>((resolve) => { releaseSave = resolve; });
@@ -483,8 +529,7 @@ describe("desktop chapter history entry", () => {
     await until(() => pageText().includes(conflicted), "the pending save did not become a conflict");
     expect(revisionOf()).toBeGreaterThan(pendingRevision);
     const conflictedRevision = revisionOf();
-    deleteOtherChapter(pendingView);
-    await until(() => !otherChapterPresent(), "the other chapter stayed after the saving delete");
+    await refused(pendingView, pending.remove, pendingView.getByTestId("manuscript-text"), "Dirty line.\n", conflicted);
     expect(pageText().includes(CLEAN_HISTORY)).toBe(false);
     expect(pageText().includes(conflicted)).toBe(true);
     expect(viewId()).toBe(pendingVisit);
@@ -493,8 +538,8 @@ describe("desktop chapter history entry", () => {
     testing.cleanup();
 
     const saveConflict = mock(async (): Promise<Result<SaveChapterResult>> => conflictReply());
-    studio(historyClient(), saveConflict);
-    const conflictView = renderWorkspace();
+    const conflict = studio(historyClient(), saveConflict);
+    const conflictView = renderWorkspace(notices);
     await openBook(conflictView);
     testing.fireEvent.change(conflictView.getByTestId("manuscript-text"), { target: { value: "Conflicting line.\n" } });
     testing.fireEvent.blur(conflictView.getByTestId("manuscript-text"));
@@ -504,14 +549,13 @@ describe("desktop chapter history entry", () => {
     const conflictVisit = viewId();
     const conflictRevision = revisionOf();
     const conflictSaves = saveConflict.mock.calls.length;
-    deleteOtherChapter(conflictView);
-    await until(() => !otherChapterPresent(), "the other chapter stayed after the conflict delete");
+    await refused(conflictView, conflict.remove, conflictView.getByTestId("manuscript-text"), "Conflicting line.\n", conflicted);
     expect(pageText().includes(CLEAN_HISTORY)).toBe(false);
     expect(pageText().includes(conflicted)).toBe(true);
     expect(viewId()).toBe(conflictVisit);
     expect(revisionOf()).toBe(conflictRevision);
     expect(saveConflict.mock.calls).toHaveLength(conflictSaves);
-    testing.fireEvent.change(conflictView.getByTestId("manuscript-text"), { target: { value: "Edited after the other chapter was deleted.\n" } });
+    testing.fireEvent.change(conflictView.getByTestId("manuscript-text"), { target: { value: "Edited after the other chapter delete was refused.\n" } });
     expect(viewId()).toBe(conflictVisit);
     expect(revisionOf()).toBeGreaterThan(conflictRevision);
     expect(pageText().includes(CLEAN_HISTORY)).toBe(false);
@@ -519,8 +563,8 @@ describe("desktop chapter history entry", () => {
     testing.cleanup();
 
     const saveError = mock(async (): Promise<Result<SaveChapterResult>> => diskFull);
-    studio(historyClient(), saveError);
-    const errorView = renderWorkspace();
+    const error = studio(historyClient(), saveError);
+    const errorView = renderWorkspace(notices);
     await openBook(errorView);
     testing.fireEvent.change(errorView.getByTestId("manuscript-text"), { target: { value: "Failed line.\n" } });
     testing.fireEvent.blur(errorView.getByTestId("manuscript-text"));
@@ -529,8 +573,7 @@ describe("desktop chapter history entry", () => {
     const errorVisit = viewId();
     const errorRevision = revisionOf();
     const errorSaves = saveError.mock.calls.length;
-    deleteOtherChapter(errorView);
-    await until(() => !otherChapterPresent() && pageText().includes(failed), "error delete did not keep the failed save");
+    await refused(errorView, error.remove, errorView.getByTestId("manuscript-text"), "Failed line.\n", failed);
     expect(pageText().includes(CLEAN_HISTORY)).toBe(false);
     expect(viewId()).toBe(errorVisit);
     expect(revisionOf()).toBeGreaterThan(errorRevision);
