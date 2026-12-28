@@ -162,6 +162,43 @@ describe("drift report dialog", () => {
     expect(calls.close).toHaveLength(1);
   });
 
+  test("two long retained conflict rows scroll separately from the fixed Done and export actions", () => {
+    const first = entry({ kind: "conflict-copy", path: "books/book_test000001/conflicts/0001-one.conflict-version.device_test000001.2026-11-03T12-00-00-000Z.md" });
+    const second = entry({ kind: "conflict-copy", path: "books/book_test000001/conflicts/0001-one.conflict-version.device_test000001.2026-11-03T12-01-00-000Z.md" });
+    const { body, calls } = renderDialog(report({ entries: [first, second], counts: counts({ "conflict-copy": 2 }) }));
+    const rows = body.getByTestId("drift-entries");
+    const scrollport = rows.closest(".thin-scroll");
+    expect(scrollport?.classList.contains("min-h-0")).toBe(true);
+    expect(scrollport?.classList.contains("overflow-y-auto")).toBe(true);
+    for (const [index, copy] of [first, second].entries()) {
+      const row = body.getByTestId("drift-entry-" + index);
+      const path = [...row.querySelectorAll("p")].find((node) => node.textContent?.includes(copy.path));
+      expect(path?.textContent).toBe("The Salt Road · " + copy.path);
+      expect(path?.classList.contains("wrap-anywhere")).toBe(true);
+      expect(scrollport?.contains(row)).toBe(true);
+    }
+    const done = body.getByTestId("drift-done");
+    const exportButton = body.getByTestId("drift-export");
+    const footer = done.closest('[data-slot="dialog-footer"]');
+    expect(footer?.classList.contains("flex-wrap")).toBe(true);
+    expect(footer?.parentElement?.classList.contains("shrink-0")).toBe(true);
+    expect(scrollport?.contains(footer)).toBe(false);
+    for (const button of [done, exportButton]) {
+      expect(footer?.contains(button)).toBe(true);
+      expect(button.classList.contains("min-h-11")).toBe(true);
+      expect(button.classList.contains("min-w-11")).toBe(true);
+    }
+    testing.fireEvent.click(done);
+    expect(calls.close).toEqual([[]]);
+    expect(calls.review).toEqual([]);
+    expect(calls.keepDisk).toEqual([]);
+    expect(calls.keepMine).toEqual([]);
+    expect(calls.openBoth).toEqual([]);
+    expect(calls.export).toEqual([]);
+    testing.fireEvent.click(exportButton);
+    expect(calls.export).toEqual([[]]);
+  });
+
   test("a missing baseline shows the warning line", () => {
     const { body } = renderDialog(report({ entries: [], warning: "No sync baseline exists yet." }));
     expect(body.getByTestId("drift-warning").textContent).toContain("baseline");
