@@ -130,7 +130,7 @@ export function BookActionsDialog({ book, onOpenChange, onSaved, onDeleted, onNo
   return (
     <Dialog open={book !== null} onOpenChange={onOpenChange}>
       <DialogContent
-        title="Book settings"
+        title="Manage book"
         description={
           canExportImages
             ? "Rename this book, export its images, or move the whole folder to the library trash."

@@ -196,7 +196,7 @@ function type(text: string): void {
 function railTitles(): string[] {
   return view()
     .getAllByTestId("chapter-row")
-    .map((row: HTMLElement) => row.querySelector(".truncate")?.textContent ?? "");
+    .map((row: HTMLElement) => row.querySelector('[data-testid="chapter-title"]')?.textContent ?? "");
 }
 
 function saveStatus(): string {
