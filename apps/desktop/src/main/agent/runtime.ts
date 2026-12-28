@@ -227,6 +227,56 @@ function recordPersistenceError(state: TurnState, kind: keyof typeof PERSISTENCE
 /** Replaceable at the edge so tests and future provider adapters do not need a network. */
 export type AgentModelFactory = (credential: StoredCredential, modelId: string) => LanguageModel;
 
+/** Main-process-only admission evidence. The Library instance is never a renderer claim or
+ * a serializable/native ownership token. It is not a durable or terminal receipt. */
+export interface AmbientStartAdmissionReceipt {
+  readonly kind: "process-local-admitted";
+  readonly library: Library;
+  readonly bookId: string;
+  readonly turnId: string;
+  readonly threadId: string;
+  readonly mode: "edit";
+}
+
+type AmbientStartCaptureState = {
+  readonly library: Library;
+  readonly bookId: string;
+  claimed: boolean;
+  admitted: AmbientStartAdmissionReceipt | null;
+};
+const ambientStartCaptures = new WeakMap<AmbientStartAdmissionCapture, AmbientStartCaptureState>();
+
+/** One host invocation may retain this capture before calling start. A missing receipt is
+ * uncertainty, not proof that nothing was written or admitted. No existing caller supplies it. */
+export class AmbientStartAdmissionCapture {
+  constructor(library: Library, bookId: string) {
+    ambientStartCaptures.set(this, { library, bookId, claimed: false, admitted: null });
+  }
+
+  receipt(): AmbientStartAdmissionReceipt | null {
+    return ambientStartCaptures.get(this)?.admitted ?? null;
+  }
+}
+
+/** Consume before any validation or await; an early failure is not a retry authorization. */
+function takeAmbientStartCapture(capture: AmbientStartAdmissionCapture): AmbientStartCaptureState | null {
+  const state = ambientStartCaptures.get(capture);
+  if (!state || state.claimed) return null;
+  state.claimed = true;
+  return state;
+}
+
+/** Only this runtime module can bind a capture. A caller cannot manufacture its receipt. */
+function bindAmbientStartCapture(state: AmbientStartCaptureState, library: Library, input: AgentTurnInput):
+  ((turnId: string, threadId: string) => void) | null {
+  if (library !== state.library || input.bookId !== state.bookId || input.mode !== "edit" ||
+      input.plan !== undefined || input.planProposal === true || (input.threadId !== null && input.threadId !== undefined)) return null;
+  return (turnId, threadId) => {
+    if (state.admitted) return;
+    state.admitted = Object.freeze({ kind: "process-local-admitted", library, bookId: state.bookId, turnId, threadId, mode: "edit" });
+  };
+}
+
 /**
  * Runs one author turn at a time per turn id, in the main process. The model and tools live here;
  * the renderer only receives text, tool names and a final usage line. Every turn is written to the
@@ -610,7 +660,11 @@ export class AgentRuntime {
     });
   }
 
-  async start(input: AgentTurnInput): Promise<AgentTurnStarted> {
+  async start(input: AgentTurnInput, ambientCapture?: AmbientStartAdmissionCapture): Promise<AgentTurnStarted> {
+    const ambientReservation = ambientCapture === undefined ? null : takeAmbientStartCapture(ambientCapture);
+    if (ambientCapture !== undefined && !ambientReservation) {
+      throw new ProviderError("invalid-request", "The Ambient start capture is unavailable or already used.");
+    }
     // Capture caller-owned objects before the first await. A live turn cannot be steered by mutation.
     input = structuredClone(input);
     this.assertNotStopping(input.bookId);
@@ -647,6 +701,10 @@ export class AgentRuntime {
     }
 
     const library = this.studio.requireLibrary();
+    const bindAmbient = ambientReservation ? bindAmbientStartCapture(ambientReservation, library, input) : null;
+    if (ambientReservation && !bindAmbient) {
+      throw new ProviderError("invalid-request", "The Ambient start capture does not match this library and ordinary Edit turn.");
+    }
     const { book, chapters } = await library.readBook(input.bookId).catch((error: unknown) => {
       if (error instanceof LibraryError && error.code === "format" && /settings\.agent\.(tone|answerLength)/.test(error.message)) {
         throw new ProviderError("invalid-request", "The saved book guidance is invalid and has been kept. Shorten tone to 500 characters and choose Brief, Standard or Detailed before sending.");
@@ -922,6 +980,9 @@ export class AgentRuntime {
         completion: Promise.resolve()
       };
       this.active.set(turnId, active);
+      // Host-local ownership must be observable before any run event, including one delivered
+      // before the ordinary IPC start reply. This does not grant or activate an IPC route.
+      bindAmbient?.(turnId, prepared.thread.id);
 
       active.completion = this.run(
         turnId,
