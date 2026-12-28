@@ -118,7 +118,7 @@ export function TaskPreviewDialog({ open, data, now, onClose, onOpenModelPicker,
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent
         title="Preview models"
-        description="Choose a task to see which connected models match what the catalogues report. Looking never changes your model or sends a request."
+        description={noCatalogues ? "Looking never changes your model or sends a request." : "Choose a task to see which connected models match what the catalogues report. Looking never changes your model or sends a request."}
         className="w-[calc(100vw-48px)] max-w-[600px]"
         footer={(
           <DialogFooter className="mt-0 flex-wrap">
@@ -132,6 +132,17 @@ export function TaskPreviewDialog({ open, data, now, onClose, onOpenModelPicker,
         )}
       >
         <div data-testid="task-preview" className="space-y-4">
+          {noCatalogues ? (
+            <div className="space-y-1" data-testid="task-preview-no-catalogues">
+              <p className="text-(length:--text-subheadline-size) font-medium">No model list is loaded yet.</p>
+              <p className="text-(length:--text-subheadline-size) text-muted-foreground">
+                This preview uses only a model list the model picker has already loaded. It never fetches one.
+                Nothing here has changed your model. Choose in the model picker to load your models, then return
+                to this preview, or close it.
+              </p>
+            </div>
+          ) : null}
+
           {profiles.length === 0 ? (
             <p className="text-(length:--text-subheadline-size) text-muted-foreground">
               No task profiles are available yet.
@@ -164,17 +175,6 @@ export function TaskPreviewDialog({ open, data, now, onClose, onOpenModelPicker,
               </div>
             </div>
           )}
-
-          {noCatalogues ? (
-            <div className="space-y-1" data-testid="task-preview-no-catalogues">
-              <p className="text-(length:--text-subheadline-size) font-medium">No model list is loaded yet.</p>
-              <p className="text-(length:--text-subheadline-size) text-muted-foreground">
-                This preview uses only a model list the model picker has already loaded. It never fetches one.
-                Nothing here has changed your model. Choose in the model picker to load your models, then return
-                to this preview, or close it.
-              </p>
-            </div>
-          ) : null}
 
           {outcome?.kind === "malformed" ? (
             <div className="space-y-1" data-testid="task-preview-malformed">
