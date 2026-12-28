@@ -88,7 +88,7 @@ import type { AgentRuntime } from "./agent/runtime";
 import type { VoiceService } from "./voice";
 import type { SpeechService } from "./speech";
 import type { VoiceCancelRegistry } from "./voice-cancel-registry";
-import { VoiceRequestHost, VOICE_BUSY_MESSAGE } from "./voice-request";
+import { isRendererVoiceRequestId, VoiceRequestHost, VOICE_BUSY_MESSAGE } from "./voice-request";
 import { ttsCapability, ttsModels, chunkForSpeech } from "@ai-book-studio/core/providers/tts";
 import { inspectWav, speechModels } from "@ai-book-studio/core/providers/speech";
 import { isValidStoredVoicePreferences, voicePreferencesSchema } from "@ai-book-studio/core/providers/voice-preferences";
@@ -120,7 +120,10 @@ const versionInput = z.number().int().min(0);
 const hashInput = z.string().regex(/^[a-f0-9]{64}$/);
 const connectionId = connectionIdSchema;
 
+const rendererVoiceRequestIdInput = z.string().refine(isRendererVoiceRequestId).optional();
+
 const speakInput = z.object({
+  rendererRequestId: rendererVoiceRequestIdInput,
   text: z.string().min(1).max(200_000),
   speed: z.number().min(0.25).max(4).optional()
 }).strict();
@@ -1447,6 +1450,7 @@ export function registerIpc(
   handle(IPC.voice.connections, () => voice.connections());
 
   const voiceInput = z.object({
+    rendererRequestId: rendererVoiceRequestIdInput,
     audio: z.union([z.instanceof(ArrayBuffer), z.instanceof(Uint8Array)]),
     expectedSelection: z.object({
       connectionId: connectionIdSchema,
@@ -1471,7 +1475,7 @@ export function registerIpc(
     if (!voiceRequests) {
       return { status: "refusal", message: "Voice requests are not available in this build.", receipt: null };
     }
-    const reservation = voiceRequests.reserve("stt", 1, owner.windowId, input.expectedSelection);
+    const reservation = voiceRequests.reserve("stt", 1, owner.windowId, input.expectedSelection, input.rendererRequestId);
     if (!reservation) {
       return { status: "refusal", message: VOICE_BUSY_MESSAGE, receipt: null };
     }
@@ -1550,7 +1554,7 @@ export function registerIpc(
     if (!voiceRequests) {
       return { status: "refusal", message: "Voice requests are not available in this build.", receipt: null };
     }
-    const reservation = voiceRequests.reserve("tts", parts.length, owner.windowId);
+    const reservation = voiceRequests.reserve("tts", parts.length, owner.windowId, undefined, input.rendererRequestId);
     if (!reservation) {
       return { status: "refusal", message: VOICE_BUSY_MESSAGE, receipt: null };
     }
