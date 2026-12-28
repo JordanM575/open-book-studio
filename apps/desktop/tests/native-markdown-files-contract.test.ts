@@ -31,7 +31,7 @@ const directory = {
   fileName: "manuscript.md",
   qualification: "local-exclusive-no-replace",
   outsideSelectedLibrary: true
-};
+} as const;
 const stage = {
   stageId: "stage_fixture",
   selectionId: directory.selectionId,
