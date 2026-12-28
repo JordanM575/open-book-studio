@@ -40,7 +40,41 @@ export type SaveStatus =
  */
 export const SAVE_RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 10_000, 30_000];
 
+/** Exact live manuscript presentation facts from one physical, mounted editor.
+ * A receipt is read-only local evidence, not admission to open a window or publish anything. */
+export interface ReadManuscriptSnapshot {
+  readonly owner: object;
+  readonly libraryId: string;
+  readonly bookId: string;
+  readonly chapterId: string;
+  readonly viewGeneration: string;
+  readonly sourceEpoch: number;
+  readonly revision: number;
+  readonly titleEpoch: number;
+  readonly interactionEpoch: number;
+  readonly version: number;
+  readonly hash: string;
+  readonly path: string;
+  readonly savedTitle: string;
+  readonly title: string;
+  readonly body: string;
+  readonly selection: Readonly<TextSelection>;
+  /** Both actual manuscript scroll surfaces, or no qualified scroll receipt. */
+  readonly scroll: Readonly<{ outer: Readonly<{ top: number; left: number }>; inner: Readonly<{ top: number; left: number }> }> | null;
+  readonly bodyDirty: boolean;
+  readonly titleDirty: boolean;
+  readonly draftPresent: boolean;
+  readonly pending: boolean;
+  readonly titlePending: boolean;
+  readonly composing: boolean;
+  readonly held: boolean;
+  readonly scalarComplete: boolean;
+  readonly saveStatus: SaveStatus["kind"];
+}
+
 export interface EditorHandle {
+  /** Read the exact current local title/body/selection without flushing, focusing or changing them. */
+  getReadManuscriptSnapshot: () => ReadManuscriptSnapshot | null;
   /** Flush pending chapter text and report whether the saved source is confirmed. */
   flush: () => Promise<SaveStatus>;
   /** The live buffer status, without waiting for the mirrored React state to land. */
@@ -169,6 +203,20 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 ) {
   const [content, setContent] = useState(chapter.content);
   const [title, setTitle] = useState(chapter.title);
+  // Track the exact local title before a batched React render, including title-only ABA edits.
+  const liveTitle = useRef(chapter.title);
+  const titleEpoch = useRef(0);
+  const titleComposing = useRef(false);
+  const titlesInFlight = useRef(0);
+  const setLiveTitle = (next: string): void => {
+    if (liveTitle.current !== next) titleEpoch.current++;
+    liveTitle.current = next;
+    setTitle(next);
+  };
+  const observeTitleComposition = (composing: boolean): void => {
+    if (titleComposing.current !== composing) titleEpoch.current++;
+    titleComposing.current = composing;
+  };
   const [status, setStatus] = useState<SaveStatus>({ kind: "saved", at: Date.now() });
   const [voiceError, setVoiceError] = useState<{ message: string; occurrence: number } | null>(null);
   const voiceErrorOccurrence = useRef(0);
@@ -188,6 +236,12 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const statusRef = useRef(status);
 
   const base = useRef<Base>({ version: chapter.version, hash: chapter.hash, content: chapter.content, title: chapter.title });
+  const readPath = useRef(chapter.path);
+  const readOwner = useRef<{ leaf: InlineEditor; token: object } | null>(null);
+  const readMounted = useRef(false);
+  const readCache = useRef<ReadManuscriptSnapshot | null>(null);
+  const interactionEpoch = useRef(0);
+  const queuedSaves = useRef(0);
   const latest = useRef(content);
   const textEditGeneration = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -213,6 +267,15 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   /** Every save-state or saved-base change is a source transition, including A → B → A. */
   const touchSource = useCallback(() => {
     sourceEpoch.current += 1;
+  }, []);
+
+  useLayoutEffect(() => {
+    readMounted.current = true;
+    return () => {
+      readMounted.current = false;
+      readOwner.current = null;
+      readCache.current = null;
+    };
   }, []);
 
   const onStatusRef = useRef(onStatus);
@@ -363,6 +426,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         const saved = result.data.chapter;
         const savedBase = { version: saved.version, hash: saved.hash, content: saved.content, title: saved.title };
         base.current = savedBase;
+        readPath.current = saved.path;
         pendingSavedNewline.current = null;
         // Reflect only a final LF the writer added. Removing empty lines while the author
         // pauses can join paragraphs when they type on. An added LF keeps the caret in place.
@@ -403,7 +467,15 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         timer.current = null;
       }
       const editGeneration = textEditGeneration.current;
+      queuedSaves.current++;
+      interactionEpoch.current++;
       const run = queue.current.then(() => saveNow(text, editGeneration));
+      const observeSettled = () => {
+        queuedSaves.current--;
+        interactionEpoch.current++;
+      };
+      // Observe queue settlement without changing the returned promise or its save ordering.
+      void run.then(observeSettled, observeSettled);
       queue.current = run.catch(() => {});
       return run;
     },
@@ -415,6 +487,65 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const applyTextRef = useRef<(next: string) => void>(() => {});
 
+  const readManuscriptSnapshot = useCallback((): ReadManuscriptSnapshot | null => {
+    const leaf = editorRef.current;
+    if (!readMounted.current || !leaf) return null;
+    const snapshot = leaf.getSnapshot();
+    if (!snapshot.available || snapshot.destroyed || snapshot.body !== latest.current) return null;
+    if (!readOwner.current || readOwner.current.leaf !== leaf) {
+      readOwner.current = { leaf, token: Object.freeze({}) };
+      readCache.current = null;
+    }
+    const owner = readOwner.current.token;
+    const saved = base.current;
+    // The actual Workspace uses a direct main.workspace-main > section.thin-scroll
+    // outer scrollport. CodeMirror owns a second inner .cm-scroller around the live text.
+    // A lookalike wrapper or missing surface is unknown, never an invented zero offset.
+    const bodySurface = surface.current;
+    const outer = bodySurface?.closest<HTMLElement>("main.workspace-main > section.thin-scroll");
+    const textSurfaces = bodySurface?.querySelectorAll<HTMLElement>('[data-testid="manuscript-text"]');
+    const inner = textSurfaces?.length === 1 ? textSurfaces[0]?.closest<HTMLElement>(".cm-scroller") : null;
+    const scroll = bodySurface?.isConnected && outer?.isConnected && inner?.isConnected &&
+      !!outer.closest('[data-testid="workspace-view"]') && outer.contains(bodySurface) && bodySurface.contains(inner) &&
+      [outer.scrollTop, outer.scrollLeft, inner.scrollTop, inner.scrollLeft].every(Number.isFinite)
+      ? { outer: Object.freeze({ top: outer.scrollTop, left: outer.scrollLeft }),
+        inner: Object.freeze({ top: inner.scrollTop, left: inner.scrollLeft }) } : null;
+    const title = liveTitle.current;
+    const current = {
+      owner, libraryId: snapshot.libraryId, bookId: snapshot.bookId, chapterId: snapshot.chapterId,
+      viewGeneration: snapshot.viewGeneration, sourceEpoch: snapshot.sourceEpoch, revision: snapshot.revision,
+      titleEpoch: titleEpoch.current, interactionEpoch: interactionEpoch.current,
+      version: snapshot.version, hash: snapshot.rawHash, path: readPath.current, savedTitle: saved.title,
+      title, body: snapshot.body, selection: snapshot.selection, scroll,
+      bodyDirty: snapshot.body !== saved.content, titleDirty: title !== saved.title,
+      draftPresent: draftPresent.current, pending: snapshot.pending || queuedSaves.current > 0,
+      titlePending: titlesInFlight.current > 0, composing: snapshot.composing || titleComposing.current,
+      held: snapshot.held, scalarComplete: isWellFormedScalarText(title) && isWellFormedScalarText(snapshot.body),
+      saveStatus: statusRef.current.kind
+    } satisfies ReadManuscriptSnapshot;
+    const prior = readCache.current;
+    // Cache one immutable occurrence for exact unchanged facts. Selection/title epoch and
+    // leaf revision retire even ABA edits; equality of title/body alone cannot revive a receipt.
+    if (prior && prior.owner === owner && prior.libraryId === current.libraryId && prior.bookId === current.bookId &&
+        prior.chapterId === current.chapterId && prior.viewGeneration === current.viewGeneration &&
+        prior.sourceEpoch === current.sourceEpoch && prior.revision === current.revision &&
+        prior.titleEpoch === current.titleEpoch && prior.interactionEpoch === current.interactionEpoch &&
+        prior.version === current.version && prior.hash === current.hash && prior.path === current.path &&
+        prior.savedTitle === current.savedTitle && prior.title === current.title && prior.body === current.body &&
+        prior.selection.anchor === current.selection.anchor && prior.selection.head === current.selection.head &&
+        prior.scroll?.outer.top === current.scroll?.outer.top && prior.scroll?.outer.left === current.scroll?.outer.left &&
+        prior.scroll?.inner.top === current.scroll?.inner.top && prior.scroll?.inner.left === current.scroll?.inner.left &&
+        prior.bodyDirty === current.bodyDirty && prior.titleDirty === current.titleDirty &&
+        prior.draftPresent === current.draftPresent && prior.pending === current.pending &&
+        prior.titlePending === current.titlePending && prior.composing === current.composing &&
+        prior.held === current.held && prior.scalarComplete === current.scalarComplete && prior.saveStatus === current.saveStatus) return prior;
+    const receipt: ReadManuscriptSnapshot = Object.freeze({
+      ...current, selection: Object.freeze({ ...current.selection }), scroll: scroll ? Object.freeze(scroll) : null
+    });
+    readCache.current = receipt;
+    return receipt;
+  }, []);
+
   // The editor remounts for another chapter, so its id is fixed for the life of these handles.
   const chapterId = chapter.id;
   useImperativeHandle(
@@ -425,6 +556,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       getTextEditGeneration: () => textEditGeneration.current,
       getBaseHash: () => base.current.hash,
       getEvidenceSnapshot: evidenceSnapshot,
+      getReadManuscriptSnapshot: readManuscriptSnapshot,
       getReviewSnapshot: (): ReviewLiveSnapshot | null => {
         const snapshot = editorRef.current?.getSnapshot();
         if (!snapshot) return null;
@@ -470,11 +602,16 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         const file = chapters.find((item) => item.id === chapterId);
         if (!file) return false;
         const currentBase = base.current;
-        if (file.hash === currentBase.hash) return true;
+        if (file.hash === currentBase.hash) {
+          if (readPath.current !== file.path) interactionEpoch.current++;
+          readPath.current = file.path;
+          return true;
+        }
         if (file.content !== currentBase.content || file.title !== currentBase.title) return false;
         const previous = readSourceRef.current();
         const rebased = { ...currentBase, version: file.version, hash: file.hash };
         base.current = rebased;
+        readPath.current = file.path;
         // The verified metadata update kept the saved body; carry its pending LF acknowledgement.
         const pending = pendingSavedNewline.current;
         if (pending?.savedBase === currentBase && pending.editor === editorRef.current && pending.submitted === latest.current) {
@@ -486,7 +623,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         return true;
       }
     }),
-    [chapterId, evidenceCurrent, evidenceSnapshot, settleSavedNewline, touchSource]
+    [chapterId, evidenceCurrent, evidenceSnapshot, readManuscriptSnapshot, settleSavedNewline, touchSource]
   );
 
   // A close or quit asks for the newest text before the main process saves its drafts: the draft
@@ -645,6 +782,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const onSelectionRef = useRef<(selection: TextSelection) => void>(() => {});
   onSelectionRef.current = (selection) => {
+    interactionEpoch.current++;
     setSelectionEmpty(selection.anchor === selection.head);
   };
 
@@ -672,6 +810,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const onEditorReadyRef = useRef(onEditorReady);
   onEditorReadyRef.current = onEditorReady;
   const onReady = useCallback((next: InlineEditor | null) => {
+    if (editorRef.current !== next) {
+      readOwner.current = next ? { leaf: next, token: Object.freeze({}) } : null;
+      readCache.current = null;
+    }
     editorRef.current = next;
     setEditor(next);
     onEditorReadyRef.current?.(next);
@@ -780,9 +922,11 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const commitTitle = async (): Promise<void> => {
     const next = title.trim();
     if (!next || next === base.current.title) {
-      setTitle(base.current.title);
+      setLiveTitle(base.current.title);
       return;
     }
+    titlesInFlight.current++;
+    titleEpoch.current++;
     try {
       const result = await window.studio.chapters.updateMeta(
         bookId,
@@ -801,12 +945,16 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       const saved = result.data.chapter;
       const previous = readSourceRef.current();
       base.current = { version: saved.version, hash: saved.hash, content: saved.content, title: saved.title };
+      readPath.current = saved.path;
       touchSource();
       editorRef.current?.rebase(previous);
       onSaved(saved);
       updateStatus({ kind: "saved", at: Date.now() });
     } catch (error) {
       updateStatus({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      titlesInFlight.current--;
+      titleEpoch.current++;
     }
   };
 
@@ -864,7 +1012,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
         <input
           value={title}
-          onChange={(event) => setTitle(event.target.value)}
+          onChange={(event) => setLiveTitle(event.target.value)}
+          onCompositionStart={() => observeTitleComposition(true)}
+          onCompositionEnd={() => observeTitleComposition(false)}
           onBlur={() => void commitTitle()}
           onKeyDown={(event) => {
             if (event.key === "Enter") {

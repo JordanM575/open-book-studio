@@ -115,6 +115,8 @@ interface Mounted {
   surface(): HTMLElement;
   editor(): InlineEditor;
   save: ReturnType<typeof studioWithSave>["save"];
+  updateMeta: ReturnType<typeof studioWithSave>["updateMeta"];
+  unmount: () => void;
   setDraft: ReturnType<typeof studioWithSave>["setDraft"];
   rerender: (extra: Record<string, unknown>) => void;
   statuses: SaveStatus[];
@@ -122,7 +124,8 @@ interface Mounted {
 
 function mount(
   extra: Record<string, unknown> = {},
-  reply?: (input: { content: string }) => unknown
+  reply?: (input: { content: string }) => unknown,
+  wrapper?: React.ComponentType<{ children: React.ReactNode }>
 ): Mounted {
   const studio = studioWithSave(reply);
   let editor: InlineEditor | null = null;
@@ -141,7 +144,7 @@ function mount(
       },
       ...props
     });
-  const rendered = testing.render(element(extra));
+  const rendered = testing.render(element(extra), wrapper ? { wrapper } : undefined);
   const surface = () => testing.within(document.body).getByTestId("manuscript-text");
   return {
     ref,
@@ -151,6 +154,8 @@ function mount(
       return editor;
     },
     save: studio.save,
+    updateMeta: studio.updateMeta,
+    unmount: rendered.unmount,
     setDraft: studio.setDraft,
     rerender: (next: Record<string, unknown>) => rendered.rerender(element(next)),
     statuses
@@ -277,6 +282,190 @@ async function reviewRequest(snapshot: InlineSource) {
     completedAt: LATER
   };
 }
+
+function ReadWorkspaceScrollWrapper({ children }: { children: React.ReactNode }) {
+  return React.createElement("div", { "data-testid": "workspace-view" },
+    React.createElement("main", { className: "workspace-main" },
+      React.createElement("section", { className: "thin-scroll min-w-0 flex-1 overflow-y-auto" }, children)));
+}
+
+describe("exact live manuscript read receipt", () => {
+  test("requires the exact actual Workspace outer and CodeMirror inner scroll surfaces, and captures both offsets", () => {
+    const standalone = mount();
+    expect(mountedHandle(standalone).getReadManuscriptSnapshot()?.scroll).toBeNull();
+    standalone.unmount();
+    const mounted = mount({}, undefined, ReadWorkspaceScrollWrapper);
+    const handle = mountedHandle(mounted);
+    const surface = mounted.surface();
+    const outer = surface.closest<HTMLElement>("main.workspace-main > section.thin-scroll");
+    const inner = surface.closest<HTMLElement>(".cm-scroller");
+    if (!outer || !inner) throw new Error("Missing actual synthetic Workspace scroll surfaces");
+    // Happy DOM provides no layout; these are direct synthetic offsets on the actual owned DOM.
+    for (const [node, top, left] of [[outer, 132, 3], [inner, 37, 2]] as const) {
+      Object.defineProperty(node, "scrollTop", { configurable: true, writable: true, value: top });
+      Object.defineProperty(node, "scrollLeft", { configurable: true, writable: true, value: left });
+    }
+    const receipt = handle.getReadManuscriptSnapshot();
+    if (!receipt) throw new Error("Missing current scroll receipt");
+    expect(receipt.scroll).toEqual({ outer: { top: 132, left: 3 }, inner: { top: 37, left: 2 } });
+    expect(Object.isFrozen(receipt.scroll) && Object.isFrozen(receipt.scroll?.outer) && Object.isFrozen(receipt.scroll?.inner)).toBe(true);
+    expect(handle.getReadManuscriptSnapshot() === receipt).toBe(true);
+    inner.scrollTop = 52;
+    const moved = handle.getReadManuscriptSnapshot();
+    expect(moved === receipt).toBe(false);
+    expect(moved?.scroll).toEqual({ outer: { top: 132, left: 3 }, inner: { top: 52, left: 2 } });
+    const workspace = outer.closest('[data-testid="workspace-view"]');
+    if (!workspace) throw new Error("Missing exact Workspace owner");
+    workspace.removeAttribute("data-testid");
+    expect(handle.getReadManuscriptSnapshot()?.scroll).toBeNull();
+    workspace.setAttribute("data-testid", "workspace-view");
+    expect(handle.getReadManuscriptSnapshot()?.scroll).toEqual(moved?.scroll);
+    expect(mounted.save).not.toHaveBeenCalled();
+    expect(mounted.updateMeta).not.toHaveBeenCalled();
+  });
+  test("local title and raw body, selection, title ABA and natural dirty state without a read-triggered write", async () => {
+    const mounted = mount();
+    const handle = mountedHandle(mounted);
+    const editor = mounted.editor();
+    const input = testing.within(document.body).getByRole("textbox", { name: "Chapter title" }) as HTMLInputElement;
+    const saved = handle.getReadManuscriptSnapshot();
+    if (!saved) throw new Error("Missing saved local read receipt");
+    expect(handle.getReadManuscriptSnapshot() === saved).toBe(true);
+    expect(saved.title).toBe(CHAPTER.title);
+    expect(saved.body).toBe(CHAPTER.content);
+    expect(saved.path).toBe(CHAPTER.path);
+    expect(saved.version).toBe(CHAPTER.version);
+    expect(saved.hash).toBe(HASH);
+    expect(saved.bodyDirty || saved.titleDirty || saved.pending || saved.titlePending || saved.composing).toBe(false);
+    expect(Object.isFrozen(saved) && Object.isFrozen(saved.selection)).toBe(true);
+
+    testing.fireEvent.change(input, { target: { value: "A local title" } });
+    type(CHAPTER.content + "Unsaved words.");
+    await testing.act(async () => { expect(editor.setSelection({ anchor: 1, head: 4 })).toBe(true); });
+    const dirty = handle.getReadManuscriptSnapshot();
+    if (!dirty) throw new Error("Missing dirty local read receipt");
+    expect(dirty.owner === saved.owner && dirty.viewGeneration === saved.viewGeneration).toBe(true);
+    expect(dirty.title).toBe("A local title");
+    expect(dirty.savedTitle).toBe(CHAPTER.title);
+    expect(dirty.body).toBe(CHAPTER.content + "Unsaved words.");
+    expect(dirty.selection).toEqual({ anchor: 1, head: 4 });
+    expect(dirty.bodyDirty && dirty.titleDirty && dirty.draftPresent && dirty.scalarComplete).toBe(true);
+    expect(dirty.saveStatus).toBe("dirty");
+    expect(dirty.pending || dirty.titlePending).toBe(false);
+    expect(mounted.save).not.toHaveBeenCalled();
+    expect(mounted.updateMeta).not.toHaveBeenCalled();
+    expect(mounted.setDraft).not.toHaveBeenCalled();
+
+    testing.fireEvent.change(input, { target: { value: CHAPTER.title } });
+    const titleRestored = handle.getReadManuscriptSnapshot();
+    expect(titleRestored?.titleDirty).toBe(false);
+    expect((titleRestored?.titleEpoch ?? -1) > dirty.titleEpoch).toBe(true);
+    await testing.act(async () => { expect(editor.setSelection({ anchor: 4, head: 4 })).toBe(true); });
+    await testing.act(async () => { expect(editor.setSelection({ anchor: 1, head: 4 })).toBe(true); });
+    const selectionRestored = handle.getReadManuscriptSnapshot();
+    expect(selectionRestored?.selection).toEqual(dirty.selection);
+    expect((selectionRestored?.interactionEpoch ?? -1) > dirty.interactionEpoch).toBe(true);
+    expect(selectionRestored === dirty).toBe(false);
+    testing.fireEvent.keyDown(mounted.surface(), { key: "z", metaKey: true });
+    expect(handle.getReadManuscriptSnapshot()?.body).toBe(CHAPTER.content);
+    expect(mounted.editor() === editor).toBe(true);
+    expect(mounted.save).not.toHaveBeenCalled();
+    expect(mounted.updateMeta).not.toHaveBeenCalled();
+  });
+
+  test("natural checked title save exposes immediate pending truth and exact settled base", async () => {
+    const mounted = mount();
+    const handle = mountedHandle(mounted);
+    let settle!: (value: { ok: boolean; data: { status: string; chapter: Chapter } }) => void;
+    mounted.updateMeta.mockImplementation(() => new Promise((resolve) => { settle = resolve; }));
+    const input = testing.within(document.body).getByRole("textbox", { name: "Chapter title" }) as HTMLInputElement;
+    const saved = handle.getReadManuscriptSnapshot();
+    if (!saved) throw new Error("Missing initial read receipt");
+    testing.fireEvent.change(input, { target: { value: "New title" } });
+    expect(handle.getReadManuscriptSnapshot()?.titlePending).toBe(false);
+    expect(mounted.updateMeta).not.toHaveBeenCalled();
+    testing.fireEvent.blur(input);
+    const pending = handle.getReadManuscriptSnapshot();
+    expect(pending?.titlePending).toBe(true);
+    expect(pending?.title).toBe("New title");
+    expect(pending?.version).toBe(saved.version);
+    expect(mounted.updateMeta).toHaveBeenCalledTimes(1);
+    expect(mounted.updateMeta).toHaveBeenCalledWith(BOOK, CHAPTER_ID, { title: "New title" },
+      { baseVersion: CHAPTER.version, baseHash: HASH });
+    const chapter = { ...CHAPTER, title: "New title", path: "0001-new-title.md",
+      version: CHAPTER.version + 1, hash: "e".repeat(64) };
+    await testing.act(async () => settle({ ok: true, data: { status: "saved", chapter } }));
+    const current = handle.getReadManuscriptSnapshot();
+    expect(current?.titlePending).toBe(false);
+    expect(current?.titleDirty).toBe(false);
+    expect(current?.savedTitle).toBe("New title");
+    expect(current?.path).toBe(chapter.path);
+    expect(current?.version).toBe(chapter.version);
+    expect(current?.hash).toBe(chapter.hash);
+    expect(current?.body).toBe(CHAPTER.content);
+    expect(mounted.save).not.toHaveBeenCalled();
+    expect(mounted.updateMeta).toHaveBeenCalledTimes(1);
+  });
+
+  test("failed checked save leaves the exact local draft and error fact without another write", async () => {
+    const mounted = mount({ retryDelaysMs: [] }, () => ({ ok: false, error: { code: "io", message: "Synthetic write failure." } }));
+    const handle = mountedHandle(mounted);
+    const local = CHAPTER.content + "A draft to keep.";
+    type(local);
+    await testing.act(async () => { await handle.flush(); });
+    await testing.waitFor(() => expect(handle.getReadManuscriptSnapshot()?.pending).toBe(false));
+    const refused = handle.getReadManuscriptSnapshot();
+    expect(refused?.body).toBe(local);
+    expect(refused?.bodyDirty && refused.draftPresent).toBe(true);
+    expect(refused?.saveStatus).toBe("error");
+    expect(refused?.version).toBe(CHAPTER.version);
+    expect(refused?.hash).toBe(HASH);
+    expect(handle.getReadManuscriptSnapshot() === refused).toBe(true);
+    expect(mounted.save).toHaveBeenCalledTimes(1);
+    expect(mounted.updateMeta).not.toHaveBeenCalled();
+  });
+
+  test("body and title composition, queued save/hold and retired physical owner stay visible as facts", async () => {
+    let finish!: (result: unknown) => void;
+    const mounted = mount({}, () => new Promise((resolve) => { finish = resolve; }));
+    const handle = mountedHandle(mounted);
+    const saved = handle.getReadManuscriptSnapshot();
+    if (!saved) throw new Error("Missing initial read receipt");
+    const title = testing.within(document.body).getByRole("textbox", { name: "Chapter title" });
+    testing.fireEvent.compositionStart(title);
+    expect(handle.getReadManuscriptSnapshot()?.composing).toBe(true);
+    testing.fireEvent.compositionEnd(title);
+    expect(handle.getReadManuscriptSnapshot()?.composing).toBe(false);
+    expect((handle.getReadManuscriptSnapshot()?.titleEpoch ?? -1) > saved.titleEpoch).toBe(true);
+    testing.fireEvent.compositionStart(mounted.surface());
+    expect(handle.getReadManuscriptSnapshot()?.composing).toBe(true);
+    testing.fireEvent.compositionEnd(mounted.surface(), { data: "" });
+    await testing.waitFor(() => expect(handle.getReadManuscriptSnapshot()?.composing).toBe(false));
+    const body = CHAPTER.content + "A local draft.\n";
+    type(body);
+    const saving = handle.flush(); // Explicit test trigger; the accessor itself never flushes.
+    expect(handle.getReadManuscriptSnapshot()?.pending).toBe(true);
+    await testing.waitFor(() => expect(mounted.save).toHaveBeenCalledTimes(1));
+    expect(handle.getReadManuscriptSnapshot()?.saveStatus).toBe("saving");
+    await testing.act(async () => {
+      finish(canonicalSave({ content: body }));
+      await saving;
+    });
+    await testing.waitFor(() => expect(handle.getReadManuscriptSnapshot()?.pending).toBe(false));
+    expect(handle.getReadManuscriptSnapshot()?.bodyDirty).toBe(false);
+    await handle.hold(async () => {
+      expect(handle.getReadManuscriptSnapshot()?.held).toBe(true);
+    });
+    expect(handle.getReadManuscriptSnapshot()?.held).toBe(false);
+    const last = handle.getReadManuscriptSnapshot();
+    expect(last?.owner === saved.owner && last.revision > saved.revision).toBe(true);
+    mounted.unmount();
+    expect(handle.getReadManuscriptSnapshot()).toBeNull();
+    const next = mountedHandle(mount()).getReadManuscriptSnapshot();
+    expect(next?.owner === saved.owner).toBe(false);
+    expect(next?.viewGeneration === saved.viewGeneration).toBe(false);
+  });
+});
 
 describe("mounted editor surface", () => {
   test("replaces the textarea with one plain-text editor and keeps the smoke hooks", () => {
