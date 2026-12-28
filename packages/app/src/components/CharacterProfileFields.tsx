@@ -54,7 +54,7 @@ export function CharacterProfileFields({
   return <section data-testid="character-profile" data-character-id={character.id} className="min-w-0 space-y-4">
     {discardPending ? <p role="alert" className="text-(length:--text-subheadline-size) text-destructive-text">Discard the changes made in this profile? Other Notebook drafts stay intact.</p> : null}
     <fieldset disabled={discardPending} className="min-w-0 space-y-3">
-      <fieldset ref={profileNavigation} data-profile-section={section} className="sticky top-0 z-10 grid min-w-0 grid-cols-2 gap-2 border-0 bg-background p-0 pb-1">
+      <fieldset ref={profileNavigation} data-profile-section={section} className="sticky top-0 z-10 grid min-w-0 grid-cols-2 gap-2 border-0 bg-card p-0 pb-1">
         <legend className="sr-only">Character profile sections</legend>
         <Button variant={section === "identity" ? "secondary" : "ghost"} className="min-h-11 whitespace-normal"
           aria-pressed={section === "identity"} onClick={() => onSection("identity")}>Identity</Button>
