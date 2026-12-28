@@ -134,6 +134,8 @@ export type VoiceChargeView =
 export interface VoiceOperationView {
   /** The public, host-minted id. Never the internal ledger id. */
   operationId: number;
+  /** Optional opaque renderer attempt id for matching receipts. Never cancellation or route authority. */
+  rendererRequestId?: string;
   /** Monotonic per operation; the renderer ignores an older revision. */
   viewRevision: number;
   kind: "stt" | "tts";
@@ -916,6 +918,8 @@ export interface StudioApi {
     /** Connections that can accept audio. Empty means dictation is not configured. */
     connections(): Promise<Result<ConnectionSummary[]>>;
     transcribe(input: {
+      /** Optional per-attempt correlation id. The host still mints the operation id. */
+      rendererRequestId?: string;
       /** Mono 16-bit PCM WAV at 16 kHz or 24 kHz. The main process validates it. */
       audio: ArrayBuffer;
       /** Choice read before recording; main refuses if the saved choice no longer matches. */
@@ -932,6 +936,8 @@ export interface StudioApi {
      * joins the audio back into one sound, so the caller plays one thing and stops one thing.
      */
     speak(input: {
+      /** Optional per-attempt correlation id. The host still mints the operation id. */
+      rendererRequestId?: string;
       text: string;
       speed?: number;
     }): Promise<Result<VoiceSpokenOutcome>>;
