@@ -269,6 +269,62 @@ async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Prom
   expect(document.activeElement).toBe(view.getByTestId("mobile-chapters"));
 }
 
+describe("dedicated workspace book tool windows", () => {
+  test("desktop and compact launch actual windows, detach them on close and preserve continuation input", async () => {
+    mediaMatches = true;
+    studio();
+    const view = renderWorkspace();
+    await openBook(view);
+    const manuscript = view.getByTestId("manuscript-text");
+    expect(view.queryByRole("button", { name: "Open reader review" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Saved reviews" })).toBeNull();
+    expect(view.queryByRole("textbox", { name: "Campaign identity" })).toBeNull();
+    const desktop = view.getByTestId("open-book-tools");
+
+    const openTool = async (launcher: HTMLElement, name: string) => {
+      launcher.focus();
+      testing.fireEvent.click(launcher);
+      const more = await view.findByRole("dialog", { name: "More" });
+      testing.fireEvent.click(testing.within(more).getByRole("button", { name }));
+      await until(() => view.queryByRole("dialog", { name: "More" }) === null, "More to close");
+      const tool = await view.findByRole("dialog", { name });
+      await until(() => tool.contains(document.activeElement), "the tool window to receive focus");
+      return tool;
+    };
+    const closeTool = async (tool: HTMLElement, launcher: HTMLElement) => {
+      testing.fireEvent.click(testing.within(tool).getByRole("button", { name: "Close" }));
+      await until(() => !tool.isConnected, "the tool window to detach");
+      await until(() => document.activeElement === launcher, "the current Book tools launcher to receive focus");
+      expect(launcher.closest('[aria-hidden="true"]')).toBeNull();
+      expect(document.body.style.pointerEvents).not.toBe("none");
+    };
+    for (const name of ["Reader review", "Saved reviews", "Planning"]) {
+      const tool = await openTool(desktop, name);
+      await closeTool(tool, desktop);
+    }
+    const first = await openTool(desktop, "Continuation check-in");
+    const input = testing.within(first).getByRole("textbox", { name: "Campaign identity" }) as HTMLInputElement;
+    testing.fireEvent.change(input, { target: { value: "synthetic-campaign" } });
+    await testing.act(async () => {
+      mediaMatches = false;
+      for (const listener of mediaListeners) listener();
+    });
+    const compact = view.getByTestId("mobile-more");
+    await closeTool(first, compact);
+    expect(input.isConnected).toBe(false);
+    const second = await openTool(compact, "Continuation check-in");
+    expect(testing.within(second).getByRole("textbox", { name: "Campaign identity" }) === input).toBe(true);
+    expect(input.value).toBe("synthetic-campaign");
+    await testing.act(async () => {
+      mediaMatches = true;
+      for (const listener of mediaListeners) listener();
+    });
+    await closeTool(second, desktop);
+    expect(view.getByTestId("manuscript-text") === manuscript).toBe(true);
+    expect(view.queryByRole("textbox", { name: "Campaign identity" })).toBeNull();
+  });
+});
+
 describe("explicit agent panel close focus", () => {
   for (const [wide, returnWide] of [[true, true], [false, false], [true, false], [false, true]] as const) {
     test(`opens from ${wide ? "desktop" : "compact Agent"} and restores the ${returnWide ? "desktop" : "compact Agent"} launcher`, async () => {

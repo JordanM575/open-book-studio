@@ -28,6 +28,8 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
   const [lifetime] = useState(() => ++nextLifetime);
   const identityPrefix = useId();
   const serial = useRef(0);
+  const focusOwner = useRef<{ viewGeneration: PlanningView["viewGeneration"]; opener: HTMLButtonElement; parent: Element } | null>(null);
+  const goalButton = useRef<HTMLButtonElement>(null);
   const [session, setSession] = useState<(PlanningView & Editor) | null>(null);
   const [planning, setPlanning] = useState<Planning | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -56,16 +58,32 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
   }, []);
-  const open = (editor: Editor) => {
+  const open = (editor: Editor, opener: HTMLButtonElement) => {
     if (!api) return;
     const view = { bookId, viewGeneration: `${lifetime}:${++serial.current}` };
     if (!navigation.begin(view)) return;
+    const parent = opener.closest('[data-testid="planning-window"]');
+    focusOwner.current = parent ? { viewGeneration: view.viewGeneration, opener, parent } : null;
     setSession({ ...view, ...editor });
   };
   const close = (view: PlanningView) => {
     if (!navigation.close(view)) throw new Error("The planning session changed.");
     setSession(null);
     setRevision((value) => value + 1);
+  };
+  const restoreEditorFocus = (view: PlanningView, event: Event) => {
+    const owner = focusOwner.current;
+    if (!owner || owner.viewGeneration !== view.viewGeneration || !owner.parent.isConnected) return;
+    event.preventDefault();
+    // Radix dispatches close autofocus before the nested scope has fully unwound.
+    queueMicrotask(() => {
+      if (focusOwner.current !== owner) return;
+      focusOwner.current = null;
+      if (!owner.parent.isConnected || owner.parent.closest('[aria-hidden="true"]')) return;
+      const button = [owner.opener, goalButton.current].find((candidate) =>
+        candidate?.isConnected && !candidate.disabled && owner.parent.contains(candidate));
+      button?.focus({ preventScroll: true });
+    });
   };
   const label = (record: { name?: unknown; title?: unknown; kind: string; when?: unknown }, index: number, action: "Edit" | "Archive" | "Restore") => {
     const title = String(record.kind === "worldbuilding" ? record.name : record.title);
@@ -75,7 +93,7 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
   };
   return <section aria-label="Book planning" className="glass mb-4 rounded-[var(--corner-lg)] p-3 space-y-3 [&_button]:min-h-11 [&_button]:min-w-11">
     <div className="flex flex-wrap gap-2">
-      <Button variant="secondary" disabled={!api} onClick={() => open({ kind: "goal" })}>Set saved-word goal</Button>
+      <Button ref={goalButton} variant="secondary" disabled={!api} onClick={(event) => open({ kind: "goal" }, event.currentTarget)}>Set saved-word goal</Button>
       <Button variant="secondary" disabled={!api} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>World details</Button>
       <Button variant="secondary" disabled={!api} aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>Story planning</Button>
       <Button variant="ghost" disabled={!api} onClick={() => setRevision((value) => value + 1)}>Refresh planning</Button>
@@ -89,14 +107,14 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
         {!planning?.worldbuilding.some((record) => !record.archived) && <p>No world details yet. Add a place, custom or other detail.</p>}
         <ul>{planning?.worldbuilding.map((record, index) => record.archived ? null : <li key={record.id} className="min-w-0 break-words">
           <p id={`${identityPrefix}-${record.id}`} className="break-all text-muted-foreground">Identity: <code>{record.id}</code></p>
-          <Button variant="ghost" aria-label={label(record, index, "Edit")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={() => open({ kind: "world", recordId: record.id })}>{record.name}</Button>
-          <Button variant="ghost" aria-label={label(record, index, "Archive")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={() => open({ kind: "archive-worldbuilding", recordId: record.id, archived: true })}>Archive {record.name}</Button>
+          <Button variant="ghost" aria-label={label(record, index, "Edit")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={(event) => open({ kind: "world", recordId: record.id }, event.currentTarget)}>{record.name}</Button>
+          <Button variant="ghost" aria-label={label(record, index, "Archive")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={(event) => open({ kind: "archive-worldbuilding", recordId: record.id, archived: true }, event.currentTarget)}>Archive {record.name}</Button>
         </li>)}</ul>
-        <Button variant="secondary" onClick={() => open({ kind: "world" })}>New world detail</Button>
+        <Button variant="secondary" onClick={(event) => open({ kind: "world" }, event.currentTarget)}>New world detail</Button>
         {planning?.worldbuilding.map((record, index) => !record.archived ? null : <div key={record.id} className="min-w-0 break-words">
           <span>{record.name} · archived</span>
           <p id={`${identityPrefix}-${record.id}`} className="break-all text-muted-foreground">Identity: <code>{record.id}</code></p>
-          <Button variant="ghost" aria-label={label(record, index, "Restore")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={() => open({ kind: "archive-worldbuilding", recordId: record.id, archived: false })}>Restore {record.name}</Button>
+          <Button variant="ghost" aria-label={label(record, index, "Restore")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={(event) => open({ kind: "archive-worldbuilding", recordId: record.id, archived: false }, event.currentTarget)}>Restore {record.name}</Button>
         </div>)}
         {(["timeline", "beat"] as const).map((kind) => {
           const order = (kind === "timeline" ? planning?.timelineOrder : planning?.beatOrder) ?? [];
@@ -108,21 +126,21 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
               const record = records.find((entry) => entry.id === id);
               if (!record) return null;
               return <li key={id} className="flex flex-wrap items-center gap-2 break-words">
-                {record.archived ? <span>{record.title} · archived</span> : <Button variant="ghost" aria-label={label(record, index, "Edit")} onClick={() => open({ kind, recordId: id })}>{record.title}</Button>}
+                {record.archived ? <span>{record.title} · archived</span> : <Button variant="ghost" aria-label={label(record, index, "Edit")} onClick={(event) => open({ kind, recordId: id }, event.currentTarget)}>{record.title}</Button>}
                 {kind === "timeline" && <span className="whitespace-pre-wrap">{String(record.when ?? "")}</span>}
-                <Button variant="ghost" aria-label={label(record, index, record.archived ? "Restore" : "Archive")} onClick={() => open({ kind: kind === "timeline" ? "archive-timeline" : "archive-beat", recordId: id, archived: !record.archived })}>
+                <Button variant="ghost" aria-label={label(record, index, record.archived ? "Restore" : "Archive")} onClick={(event) => open({ kind: kind === "timeline" ? "archive-timeline" : "archive-beat", recordId: id, archived: !record.archived }, event.currentTarget)}>
                   {record.archived ? "Restore" : "Archive"} {record.title}
                 </Button>
               </li>;
             })}</ol>
-            <Button variant="secondary" onClick={() => open({ kind })}>{kind === "timeline" ? "New timeline event" : "New outline beat"}</Button>
-            <Button variant="secondary" disabled={!order.length} onClick={() => open({ kind: kind === "timeline" ? "order-timeline" : "order-beats" })}>{kind === "timeline" ? "Order timeline" : "Order beats"}</Button>
+            <Button variant="secondary" onClick={(event) => open({ kind }, event.currentTarget)}>{kind === "timeline" ? "New timeline event" : "New outline beat"}</Button>
+            <Button variant="secondary" disabled={!order.length} onClick={(event) => open({ kind: kind === "timeline" ? "order-timeline" : "order-beats" }, event.currentTarget)}>{kind === "timeline" ? "Order timeline" : "Order beats"}</Button>
           </section>;
         })}
         <section aria-label="Story notes" className="space-y-2">
           <h3 className="font-medium">Story notes</h3>
           {!planning?.storyNotes && <p>Optional working notes, style notes and synopsis. Opening the editor creates nothing.</p>}
-          <Button variant="secondary" onClick={() => open({ kind: "notes" })}>Edit story notes</Button>
+          <Button variant="secondary" onClick={(event) => open({ kind: "notes" }, event.currentTarget)}>Edit story notes</Button>
         </section>
       </>}
     </div>}
@@ -130,12 +148,12 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
     {session && api && (session.kind === "goal" ? <GoalDialog open {...session} bookTitle={bookTitle}
       read={(id) => planningValue(api.readGoal(id))} save={(request) => saveValue(api.saveGoal(request)).finally(() => setRevision((value) => value + 1))}
       readProgress={readProgress} sourceGeneration={`${sourceGeneration}:${revision}`} manuscriptState={manuscriptState}
-      onClose={close} onSessionState={(view, state) => navigation.register(view, state)} onResult={() => setRevision((value) => value + 1)} />
+      onClose={close} onCloseAutoFocus={(event) => restoreEditorFocus(session, event)} onSessionState={(view, state) => navigation.register(view, state)} onResult={() => setRevision((value) => value + 1)} />
       : session.kind === "world" ? <WorldbuildingDialog open {...session} bookTitle={bookTitle}
         read={(id) => planningValue(api.read(id))} save={(request) => saveValue(api.save(request)).finally(() => setRevision((value) => value + 1))}
-        onClose={close} onSessionState={(view, state) => navigation.register(view, state)} onResult={() => setRevision((value) => value + 1)} />
+        onClose={close} onCloseAutoFocus={(event) => restoreEditorFocus(session, event)} onSessionState={(view, state) => navigation.register(view, state)} onResult={() => setRevision((value) => value + 1)} />
       : <ManualPlanningDialog open {...session} editor={session as ManualEditor} bookTitle={bookTitle}
         read={(id) => planningValue(api.read(id))} save={(request) => saveValue(api.save(request)).finally(() => setRevision((value) => value + 1))}
-        onClose={close} onSessionState={(view, state) => navigation.register(view, state)} onResult={() => setRevision((value) => value + 1)} />)}
+        onClose={close} onCloseAutoFocus={(event) => restoreEditorFocus(session, event)} onSessionState={(view, state) => navigation.register(view, state)} onResult={() => setRevision((value) => value + 1)} />)}
   </section>;
 }

@@ -29,6 +29,10 @@ interface Props {
    * Optional host preview. It re-reads the report and chapter and opens the labelled dialog; a
    * refusal never opens a dialog and never writes. The panel itself only displays stored data.
    */
+  /** A dedicated window can dismiss read-only work without unmounting its owner. */
+  windowOpen?: boolean;
+  /** An already checked selection closes its window without retiring that successful result. */
+  windowClosingForEvidence?: boolean;
   onPreviewSuggestion?: (input: {
     report: SavedReview;
     scope: ReviewRecordScope;
@@ -81,7 +85,7 @@ export function SavedReviewsPanel(props: Props) {
   return <SavedReviewsSession key={JSON.stringify([props.libraryKey, props.bookId])} {...props} />;
 }
 
-function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggestion }: Props) {
+function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggestion, windowOpen, windowClosingForEvidence }: Props) {
   const heading = useId();
   const content = useId();
   const [viewId] = useState(() => globalThis.crypto.randomUUID());
@@ -110,10 +114,44 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
   const alive = useRef(false);
   const generation = useRef(0);
   const pending = useRef(false);
+  const pendingKind = useRef<"read" | "write" | "clipboard" | null>(null);
+  const wasWindowOpen = useRef(windowOpen);
+  useLayoutEffect(() => {
+    const wasOpen = wasWindowOpen.current;
+    wasWindowOpen.current = windowOpen;
+    if (wasOpen !== true || windowOpen !== false) return;
+    // Retire only abandoned reads. A dispatched filesystem change or clipboard request still
+    // belongs to this mounted session, so its eventual receipt remains available on reopening.
+    const retiredRead = pending.current && pendingKind.current === "read";
+    const retiredNavigation = !windowClosingForEvidence && navigationController.current !== null;
+    const retiredPreview = previewController.current !== null;
+    if (!windowClosingForEvidence) {
+      navigationController.current?.abort();
+      navigationController.current = null;
+      setNavigationBusy(false);
+    }
+    previewController.current?.abort();
+    previewController.current = null;
+    setPreviewBusy(false);
+    if (retiredRead) {
+      generation.current++;
+      pending.current = false;
+      pendingKind.current = null;
+      setBusy(false);
+      setInspection((previous) => previous?.dispositionError === "Loading saved dispositions…"
+        ? { ...previous, dispositionError: "Inspect the report again to finish reading saved dispositions." } : previous);
+    }
+    setRecoveryReady(false);
+    setConfirmed(false);
+    if (!pending.current && (retiredRead || retiredNavigation || retiredPreview)) {
+      setMessage("A pending review read was retired when this window closed. Reopen and refresh or inspect to continue.");
+    }
+  }, [windowOpen, windowClosingForEvidence]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: an API replacement retires its callbacks and bound Library scope
   useLayoutEffect(() => {
     alive.current = true;
     pending.current = false;
+    pendingKind.current = null;
     navigationController.current?.abort();
     navigationController.current = null;
     previewController.current?.abort();
@@ -145,6 +183,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
     setPreviewBusy(false);
     const ticket = ++generation.current;
     pending.current = true;
+    pendingKind.current = "read";
     setBusy(true);
     setMessage("Loading saved reviews…");
     try {
@@ -161,7 +200,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
       if (result.ok) { setList(result.data); setMessage("Saved review list loaded · Your inspected feedback and local choices are retained."); }
       else setMessage(reviewRecordFailureText(result.error));
     } catch { if (current(ticket)) setMessage("Saved reviews could not be loaded. Your inspected feedback and local choices are retained. Refresh the list when ready."); }
-    finally { if (current(ticket)) { pending.current = false; setBusy(false); } }
+    finally { if (current(ticket)) { pending.current = false; pendingKind.current = null; setBusy(false); } }
   }
 
   async function inspect(id: string, hash: string) {
@@ -176,6 +215,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
     setNavigationRefusals(new Map());
     const ticket = ++generation.current;
     pending.current = true;
+    pendingKind.current = "read";
     setBusy(true);
     setRecoveryReady(false);
     setConfirmed(false);
@@ -194,13 +234,14 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         dispositionError: dispositions.ok ? null : reviewRecordFailureText(dispositions.error) }));
       setMessage("Review opened · Quotations were verified at capture; use Show exact passage to recheck one quotation against the current saved chapter. The rest of the report stays historical.");
     } catch { if (current(ticket)) setMessage("The selected review could not be verified. Your inspected feedback and local choices are retained."); }
-    finally { if (current(ticket)) { pending.current = false; setBusy(false); } }
+    finally { if (current(ticket)) { pending.current = false; pendingKind.current = null; setBusy(false); } }
   }
 
   async function copyMarkdown() {
     if (!inspection || pending.current) return;
     const ticket = ++generation.current;
     pending.current = true;
+    pendingKind.current = "clipboard";
     setBusy(true);
     setMessage("Preparing Markdown from the saved report…");
     try {
@@ -221,7 +262,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
     } catch {
       if (current(ticket)) setMessage("Markdown could not be copied. The saved report was not changed.");
     } finally {
-      if (current(ticket)) { pending.current = false; setBusy(false); }
+      if (current(ticket)) { pending.current = false; pendingKind.current = null; setBusy(false); }
     }
   }
 
@@ -243,14 +284,14 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         setMessage(result === "stale"
           ? "The passage is stale or the editor is not ready · Its historical quotation remains here; no replacement passage was selected. Inspect the review again after saving or finishing edits to retry."
           : "The passage is unavailable · Its historical quotation remains here; no replacement passage was selected. Inspect the review again to recheck.");
-        status.current?.focus();
+        if (status.current?.isConnected) status.current.focus();
         return;
       }
       setMessage("Exact passage selected · This one quotation was rechecked and selected. Other quotations in this report remain historical.");
     } catch {
       if (alive.current && navigationController.current === controller && !controller.signal.aborted) {
         setMessage("The passage could not be opened · Its historical quotation remains here. Try again after checking the source.");
-        status.current?.focus();
+        if (status.current?.isConnected) status.current.focus();
       }
     } finally {
       if (navigationController.current === controller) {
@@ -275,12 +316,12 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         setMessage("Preview opened · Review the exact before and after text before applying. Nothing is replaced until you choose Apply replacement.");
       } else {
         setMessage(suggestionRefusalMessage(result.code));
-        status.current?.focus();
+        if (status.current?.isConnected) status.current.focus();
       }
     } catch {
       if (alive.current && previewController.current === controller && !controller.signal.aborted) {
         setMessage(suggestionRefusalMessage(undefined));
-        status.current?.focus();
+        if (status.current?.isConnected) status.current.focus();
       }
     } finally {
       if (previewController.current === controller) {
@@ -296,6 +337,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
     if (blockedDrafts.has(key)) return;
     const ticket = ++generation.current;
     pending.current = true;
+    pendingKind.current = "write";
     setBusy(true);
     const { report } = inspection;
     const dispositions = draft.baseline;
@@ -334,7 +376,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         setMessage("Disposition saved · Exact history and note confirmed. Any newer local edits are retained.");
       } else setMessage(reviewRecordFailureText(result.error));
     } catch { if (current(ticket)) setMessage("The disposition save could not be confirmed. Your local choice and note are retained."); }
-    finally { if (current(ticket)) { pending.current = false; setBusy(false); } }
+    finally { if (current(ticket)) { pending.current = false; pendingKind.current = null; setBusy(false); } }
   }
 
   async function recover(action: "list" | "active" | "inspect" | "move", groupId?: string, offset = 0) {
@@ -342,6 +384,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
     if (action === "move" && (!recovery || !recoveryReady || !confirmed)) return;
     const ticket = ++generation.current;
     pending.current = true;
+    pendingKind.current = action === "move" ? "write" : "read";
     setBusy(true);
     setRecoveryReady(false);
     setConfirmed(false);
@@ -373,13 +416,14 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         }
       }
     } catch { if (current(ticket)) setMessage("Recovery outcome could not be confirmed. Inspect active reviews and review trash before another action. Your drafts and inspected contents are retained."); }
-    finally { if (current(ticket)) { pending.current = false; setBusy(false); } }
+    finally { if (current(ticket)) { pending.current = false; pendingKind.current = null; setBusy(false); } }
   }
 
   function toggle() {
     if (open) {
       generation.current++;
       pending.current = false;
+      pendingKind.current = null;
       navigationController.current?.abort();
       navigationController.current = null;
       previewController.current?.abort();

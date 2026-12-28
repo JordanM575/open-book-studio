@@ -234,6 +234,7 @@ export function CheckedDraftDialog<T, Draft, Request extends RequestBase>(props:
   return (
     <Dialog open onOpenChange={(next) => { if (!next) requestClose(); }}>
       <DialogContent title={session.definition.title} description={`Book: ${session.bookTitle}`} aria-busy={pending}
+        onCloseAutoFocus={(event) => { if (closed.current) session.onCloseAutoFocus?.(event); }}
         className="w-[calc(100vw-48px)] max-w-[680px] [&_button]:min-h-11 [&_button]:min-w-11"
         footer={<DialogFooter className="mt-0 flex-wrap">
           <Button variant="ghost" disabled={pending} onClick={requestClose}>Close editor</Button>
