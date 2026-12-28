@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { APICallError, ToolLoopAgent, isStepCount, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
-import { AGENT_ERROR_LIMITS, agentErrorPartSchema, messageText, type AgentApprovalPart } from "@ai-book-studio/core/agent/messages";
+import { AGENT_ERROR_LIMITS, agentErrorPartSchema, agentMessageSchema, messageText, type AgentApprovalPart } from "@ai-book-studio/core/agent/messages";
 import type { StoredCredential } from "@ai-book-studio/core/providers/types";
 import type { BookMeta } from "@ai-book-studio/core/schema";
 import type { ProviderService } from "../src/main/providers";
@@ -1624,6 +1624,81 @@ describe("agent runtime contract", () => {
     expect(zombie).toMatchObject({ status: "expired" });
     expect(zombie?.resolvedAt).toBeTruthy();
     expect((await library.readBook(book.id)).book.memories).toHaveLength(1);
+  });
+
+  test("stale approval expiry uses the captured thread store even after selection changes", async () => {
+    const thread = await library.threads.create(book.id, "Synthetic stale approval");
+    const oldTurn = "turn_expiry000001";
+    const oldApproval = "approval-expiryfixture";
+    const requestedAt = "2026-12-28T00:00:00.000Z";
+    await library.threads.appendMessage(book.id, thread.id, agentMessageSchema.parse({
+      id: "msg_expiry000001",
+      role: "assistant",
+      mode: "edit",
+      turnId: oldTurn,
+      createdAt: requestedAt,
+      parts: [{ type: "approval", approvalId: oldApproval, turnId: oldTurn, name: "remove_memory",
+        input: { memoryId: MEMORY.id }, status: "pending", requestedAt }]
+    }));
+    const otherRoot = await mkdtemp(join(tmpdir(), "studio-approval-expiry-other-"));
+    const store = library.threads;
+    const append = store.appendMessage;
+    let selected = library;
+    let foreign: Library | undefined;
+    let before: Uint8Array | undefined;
+    const studioOwner = { get library() { return selected; }, requireLibrary: () => selected } as unknown as Studio;
+    const model = textModel("Synthetic fresh answer.");
+    type Done = Extract<AgentEvent, { type: "done" }>;
+    let resolveDone!: (event: Done) => void;
+    let rejectDone!: (error: Error) => void;
+    const done = new Promise<Done>((resolve, reject) => {
+      resolveDone = resolve;
+      rejectDone = reject;
+      deadline(reject, "The synthetic stale-approval turn did not finish.");
+    });
+    void done.catch(() => {});
+    const runtime = new AgentRuntime(studioOwner, providersFor(), (event) => {
+      if (event.type === "done") resolveDone(event);
+      else if (event.type === "error" || event.type === "stopped") rejectDone(new Error("The synthetic turn did not complete."));
+    }, () => model);
+    store.appendMessage = async (...args) => {
+      const prepared = await append.apply(store, args);
+      // The user message has been prepared in A. Clone its exact IDs and pending
+      // approval to a second library, then switch before the expiry write.
+      await Library.open(otherRoot);
+      await cp(join(root, "books", book.id), join(otherRoot, "books", book.id), { recursive: true });
+      foreign = await Library.open(otherRoot);
+      before = await readFile(join(otherRoot, "books", book.id, "threads", thread.id + ".json"));
+      selected = foreign;
+      return prepared;
+    };
+    let turnId: string | undefined;
+    let completion: Promise<void> | undefined;
+    try {
+      const started = await runtime.start({
+        mode: "edit", bookId: book.id, threadId: thread.id, prompt: "Say something new."
+      });
+      turnId = started.turnId;
+      completion = (runtime as unknown as { active: Map<string, { completion: Promise<void> }> }).active.get(turnId)?.completion;
+      const terminal = await done;
+      expect(terminal.turnId).toBe(turnId);
+      expect(terminal.text).toBe("Synthetic fresh answer.");
+      expect(terminal.persistenceError).toBeUndefined();
+      expect(model.doStreamCalls).toHaveLength(1);
+      expect(foreign).toBeDefined();
+      expect(before).toBeDefined();
+      const readApproval = async (owner: Library) => (await owner.threads.read(book.id, thread.id))?.messages
+        .flatMap((message) => message.parts).find((part) => part.type === "approval" && part.approvalId === oldApproval);
+      expect(await readApproval(library)).toMatchObject({ approvalId: oldApproval, status: "expired", resolvedAt: expect.any(String) });
+      expect(await readApproval(foreign!)).toMatchObject({ approvalId: oldApproval, status: "pending" });
+      expect(await readFile(join(otherRoot, "books", book.id, "threads", thread.id + ".json"))).toEqual(before!);
+    } finally {
+      if (turnId) await runtime.stop(turnId).catch(() => {});
+      await completion?.catch(() => {});
+      store.appendMessage = append;
+      selected = library;
+      await rm(otherRoot, { recursive: true, force: true });
+    }
   });
 
   test("waits for approval before overwriting a chapter and can undo it", async () => {

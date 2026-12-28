@@ -798,7 +798,7 @@ export class AgentRuntime {
         undefined,
         { forceNew: planRef !== undefined }
       );
-      await this.expireStaleApprovals(input.bookId, prepared.thread);
+      await this.expireStaleApprovals(library.threads, input.bookId, prepared.thread);
       const activeChapter = input.chapterId ? (chapters.find((chapter) => chapter.id === input.chapterId) ?? null) : null;
       const skills = await readBookSkills(
         library.root,
@@ -1297,13 +1297,12 @@ export class AgentRuntime {
    * starts on the thread, so it can never resume and never shows as waiting again. Approvals
    * held by a live turn are untouched.
    */
-  private async expireStaleApprovals(bookId: string, thread: AgentThread): Promise<void> {
-    const library = this.studio.requireLibrary();
+  private async expireStaleApprovals(threadStore: ThreadStore, bookId: string, thread: AgentThread): Promise<void> {
     for (const message of thread.messages) {
       for (const part of message.parts) {
         if (part.type !== "approval" || part.status !== "pending") continue;
         if (this.active.has(part.turnId)) continue;
-        await library.threads.updateApproval(bookId, thread.id, message.id, part.approvalId, "expired");
+        await threadStore.updateApproval(bookId, thread.id, message.id, part.approvalId, "expired");
       }
     }
   }
