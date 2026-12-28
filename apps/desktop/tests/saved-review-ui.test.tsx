@@ -380,7 +380,7 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
       expect(textarea.selectionStart).toBe(citation.start);
       expect(textarea.selectionEnd).toBe(citation.end);
     }, { timeout: 3000 });
-    await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" })).toBeNull());
+    await testing.waitFor(() => expect(page().queryByRole("dialog", { name: "Saved reviews" }) === null).toBe(true));
     await testing.waitFor(() => expect(document.activeElement === page().getByTestId("manuscript-text")).toBe(true));
     expect(opens - opensAtClick).toBe(1);
     await openSavedWindow();

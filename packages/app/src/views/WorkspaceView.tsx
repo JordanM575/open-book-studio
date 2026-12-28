@@ -16,6 +16,7 @@ import { findModel, canRunAgent } from "@ai-book-studio/core/providers/models";
 import type { ProviderId } from "@ai-book-studio/core/providers/types";
 import { WRITING_TASK_PROFILES } from "@ai-book-studio/core/routing";
 import { Button } from "@ai-book-studio/ui/button";
+import { NoticeOutsideDialog } from "@ai-book-studio/ui/notice";
 import { Dialog, DialogContent, DialogFooter } from "@ai-book-studio/ui/dialog";
 import { ChapterRail } from "../components/ChapterRail";
 import { ModelPickerDialog, type TurnHandoff } from "../components/ModelPickerDialog";
@@ -2886,6 +2887,7 @@ export function WorkspaceView({
         {chatOpen ? (
           <ChatPanel
             className="chat-sheet"
+            notice={<NoticeOutsideDialog placement="inline" />}
             bookId={bookId}
             chapterId={selectedId}
             chapters={detail?.chapters ?? []}
@@ -2906,6 +2908,8 @@ export function WorkspaceView({
           />
         ) : null}
       </main>
+
+      {!chatOpen ? <NoticeOutsideDialog /> : null}
 
       <AmbientPanel
         bookId={bookId}

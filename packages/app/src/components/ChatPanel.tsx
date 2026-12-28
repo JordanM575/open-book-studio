@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement } from "react";
-import { Cpu, GitBranch, History, Monitor, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Cpu, GitBranch, History, ListChecks, Monitor, Pencil, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
 import type { AgentEvent, AgentPlanTurnRef, AgentTurnInput } from "@ai-book-studio/core/agent";
 import { agentModeSchema, AGENT_PLAN_LIMITS, type AgentMode, type AgentPlan, type AgentThread } from "@ai-book-studio/core/agent/messages";
 import type { AgentPlanExpiry, AgentPlanRuntime } from "@ai-book-studio/core/ipc";
@@ -10,7 +10,6 @@ import { Button } from "@ai-book-studio/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@ai-book-studio/ui/dialog";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ai-book-studio/ui/components/tooltip";
 import { Bubble, BubbleContent } from "@ai-book-studio/ui/components/bubble";
-import { InputGroupAddon } from "@ai-book-studio/ui/components/input-group";
 import { Marker, MarkerContent } from "@ai-book-studio/ui/components/marker";
 import { Message as MessageRow, MessageContent, MessageFooter } from "@ai-book-studio/ui/components/message";
 import { Checkpoint, CheckpointIcon, CheckpointTrigger } from "@ai-book-studio/ui/ai-elements/checkpoint";
@@ -32,7 +31,6 @@ import {
 import {
   Conversation,
   ConversationContent,
-  ConversationEmptyState,
   ConversationItem,
   ConversationScrollButton
 } from "@ai-book-studio/ui/ai-elements/conversation";
@@ -93,6 +91,7 @@ interface Props {
   /** A tool kept a conflict copy, so the workspace can count it. */
   onConflictCopy?: () => void;
   onNotice: (error: unknown) => void;
+  notice?: ReactElement | null | undefined;
   /**
    * A trusted hands-free host adapter. This build ships none: without one the Discuss bar says so
    * and records nothing. A synthetic test adapter proves the mounted controls and binding.
@@ -190,6 +189,7 @@ export function ChatPanel({
   onTurnModelUsed,
   onConflictCopy,
   onNotice,
+  notice,
   handsFreePort,
   className
 }: Props) {
@@ -203,6 +203,7 @@ export function ChatPanel({
   const [background, setBackground] = useState(false);
   const [threadId, setThreadId] = useState<string | null>(null);
   const [turnOptionsOpen, setTurnOptionsOpen] = useState(false);
+  const [handsFreeOpen, setHandsFreeOpen] = useState(false);
   const turnOptionsLauncher = useRef<HTMLButtonElement>(null);
   const turnOptionsHandoff = useRef<{ scope: string; action: () => void } | null>(null);
   const turnOptionsScope = JSON.stringify([bookId, chapterId, threadId, openThreadId]);
@@ -1600,10 +1601,9 @@ export function ChatPanel({
       >
         {planProposalAnnouncement}
       </p>
-      <header className="flex items-center justify-between border-b border-[var(--glass-outline)] px-4 py-3">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--glass-outline)] px-3 py-2">
         <div>
           <h2 className="text-(length:--text-headline-size) font-semibold">Writing agent</h2>
-          <p className="text-(length:--text-caption-size) text-muted-foreground">Discuss ideas or choose Edit to change your book.</p>
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <Hint label="New conversation">
@@ -1646,26 +1646,10 @@ export function ChatPanel({
         </div>
       </header>
 
+      {notice}
+
       <Conversation className="chat-sheet-conversation min-h-0 flex-1">
         <ConversationContent>
-          {messages.length === 0 ? (
-            <ConversationEmptyState
-              className="rounded-[var(--corner-lg)] bg-[var(--secondary)] px-4 py-3"
-              description="Discuss reads your book without changing it. To request changes, choose Edit for a new turn; destructive changes still ask for approval."
-            >
-              <Suggestions>
-                {SUGGESTIONS.map((suggestion) => (
-                  <Suggestion
-                    key={suggestion}
-                    suggestion={suggestion}
-                    onClick={fillSuggestion}
-                    data-testid="agent-suggestion"
-                  />
-                ))}
-              </Suggestions>
-            </ConversationEmptyState>
-          ) : null}
-
           {messages.map((message, index) => {
             const previousModel = messages
               .slice(0, index)
@@ -1965,174 +1949,180 @@ export function ChatPanel({
         <ConversationScrollButton />
       </Conversation>
 
-      <div className="chat-sheet-composer flex min-h-0 flex-col border-t border-[var(--glass-outline)] max-h-[calc(100%-16rem)]">
-        <div className="chat-sheet-composer-options min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-3 pb-0 [@media(max-height:760px)]:pt-2">
-        <div className="mb-2 space-y-2 text-xs text-muted-foreground [@media(max-height:760px)]:space-y-1">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <label className="flex items-center gap-2">
-              Mode for next turn
-              <select
-                value={mode}
-                onChange={(event) => setMode(agentModeSchema.parse(event.target.value))}
-                disabled={running}
-                data-testid="agent-mode"
-                className="rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-foreground focus-visible:outline-2"
-              >
-                <option value="discuss">Discuss</option>
-                <option value="edit">Edit</option>
-              </select>
-            </label>
-            <Button
-              ref={turnOptionsLauncher}
-              variant={guidanceTooLong ? "outline" : "secondary"}
-              size="sm"
-              className="h-auto max-w-full whitespace-normal py-1.5 text-left"
-              onClick={() => setTurnOptionsOpen(true)}
-              aria-haspopup="dialog"
-              aria-expanded={turnOptionsOpen}
-              aria-describedby={guidanceTooLong ? "agent-turn-options-error" : undefined}
-              data-testid="agent-turn-options"
-            >
-              {guidanceTooLong ? "Turn options · guidance too long" : "Turn options"}
-            </Button>
-          </div>
-          <p role="status">
-            {running ? "The sent turn's mode and guidance are fixed. Stop it and send a new turn to change them." :
-              mode === "discuss" ? "Read-only. Send a new turn in Edit mode to request changes." :
-              "Changes use checked saves and turn undo. Destructive actions still ask for approval."}
-          </p>
-          <p className="flex flex-wrap gap-x-3 gap-y-1">
-            <span className="min-w-0 wrap-anywhere" data-testid="agent-turn-model-summary">{modelLabel}</span>
-            <span data-testid="agent-background-summary">Background: {background ? "On" : "Off"}</span>
-            {guidance.length > 0 ? <span>Guidance: {guidance.length.toLocaleString()} characters</span> : null}
-          </p>
-          {guidanceTooLong ? <p id="agent-turn-options-error" role="alert">Open Turn options and shorten guidance to 2,000 characters before sending. Your text is kept.</p> : null}
-        </div>
-        {mode === "edit" ? (
-          <div className="mb-2">
-            <Button
-              ref={planFirstLauncher}
-              variant="secondary"
-              size="sm"
-              data-testid="open-plan-first"
-              aria-haspopup="dialog"
-              aria-expanded={planFirstOpen}
-              disabled={running && planAction !== "propose"}
-              onClick={() => {
-                planFirstPresent.current = true;
-                changePlanFirstOpen(true);
-              }}
-            >
-              {planAction === "propose" ? "Plan first · Proposing…" : "Plan first"}
-            </Button>
-            <PlanFirstControl
-              key={planFirstVisit}
-              formVisible={planFirstOpen}
-              renderForm={(form) => (
-                <Dialog open={planFirstOpen} onOpenChange={changePlanFirstOpen}>
-                  <DialogContent
-                    title="Plan first"
-                    description="Prepare a proposal for review. Asking for a plan does not start the stored plan."
-                    onCloseAutoFocus={(event) => {
-                      if (planFirstVisit !== planFirstGeneration.current || planFirstOpenRef.current) {
-                        event.preventDefault();
-                        return;
-                      }
-                      planFirstPresent.current = false;
-                      const handoff = planFirstHandoff.current;
-                      planFirstHandoff.current = null;
-                      if (handoff) {
-                        event.preventDefault();
-                        if (handoff.generation === planFirstGeneration.current && handoff.threadId === threadIdRef.current) {
-                          setPlanFocusTarget(handoff.planId);
-                          setPlanFocusRequest((current) => current + 1);
-                        }
-                        return;
-                      }
-                      const launcher = planFirstLauncher.current;
-                      if (!launcher?.isConnected) return;
-                      event.preventDefault();
-                      launcher.focus({ preventScroll: true });
-                    }}
-                    footer={(
-                      <DialogFooter className="mt-0 flex-wrap">
-                        {running ? (
-                          <Button variant="danger" data-testid="plan-window-stop" onClick={() => {
-                            changePlanFirstOpen(false);
-                            void stop();
-                          }}>Stop this turn</Button>
-                        ) : null}
-                        <Button variant="secondary" data-testid="plan-window-done" onClick={() => changePlanFirstOpen(false)}>Done</Button>
-                      </DialogFooter>
-                    )}
-                  >{form}</DialogContent>
-                </Dialog>
-              )}
-              mode={mode}
-              running={running}
-              proposing={planAction === "propose"}
-              plan={currentPlan}
-              notice={planNotice ?? expiryNotice}
-              stale={currentPlan !== null && currentPlan.id === stalePlanId}
-              modelLabel={modelLabel}
-              onPropose={proposePlan}
-              onStart={startPlan}
-              live={currentPlan !== null && currentPlan.id === livePlanId && running}
-              stopping={currentPlan !== null && currentPlan.id === stoppingPlanId}
-              resuming={planAction === "resume"}
-              pauseSummary={pauseSummary?.planId === currentPlan?.id ? pauseSummary : null}
-              cancelling={currentPlan !== null && (currentPlan.id === cancellingPlanId || planAction === "cancel")}
-              cancelSummary={cancelSummary?.planId === currentPlan?.id ? cancelSummary : null}
-              onPause={() => void stop()}
-              onResume={resumePlan}
-              onCancel={cancelPlan}
-              onRefreshGuidance={refreshPlanGuidance}
-              refreshing={planAction === "refresh"}
-              showStoredPlan={false}
+      <div className="chat-sheet-composer flex shrink-0 flex-col border-t border-[var(--glass-outline)]">
+        <p role="status" className="sr-only">
+          {running ? "The sent turn's mode and guidance are fixed. Stop it and send a new turn to change them." :
+            mode === "discuss" ? "Read-only. Send a new turn in Edit mode to request changes." :
+            "Changes use checked saves and turn undo. Destructive actions still ask for approval."}
+        </p>
+        <span className="sr-only" data-testid="agent-turn-model-summary">{modelLabel}</span>
+        <span className="sr-only" data-testid="agent-background-summary">Background: {background ? "On" : "Off"}</span>
+        <div className="px-3 py-2">
+          {guidanceTooLong ? <p id="agent-turn-options-error" role="alert" className="mb-1 text-xs text-destructive-text">Open Turn options and shorten guidance to 2,000 characters before sending. Your text is kept.</p> : null}
+          <p id="chat-keyboard-help" className="sr-only">Enter sends · Shift Enter adds a line</p>
+          <PromptInput onSubmit={(event) => void send(event)} groupClassName="rounded-[var(--corner-lg)]">
+            <PromptInputTextarea
+              ref={inputRef}
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              rows={3}
+              className="chat-sheet-input min-h-12 px-3 py-2"
+              placeholder={mode === "discuss" ? "What would you like to discuss?" : "What should change?"}
+              aria-label="Message the writing agent"
+              aria-describedby="chat-keyboard-help"
+              data-testid="chat-input"
             />
-          </div>
-        ) : null}
-        {mode === "discuss" ? (
-          <HandsFreeBar
-            bookId={bookId}
-            chapterId={chapterId}
-            threadId={threadId}
-            {...(handsFreePort ? { port: handsFreePort } : {})}
-            onSendTurn={sendVoiceTurn}
-            onNotice={onNotice}
-            disabled={running}
-          />
-        ) : null}
-        </div>
-        <div className="shrink-0 px-3 pb-3">
-        <PromptInput onSubmit={(event) => void send(event)} groupClassName="rounded-[var(--corner-lg)]">
-          <PromptInputTextarea
-            ref={inputRef}
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            rows={4}
-            className="min-h-24 px-3.5 py-3 [@media(max-height:760px)]:h-12 [@media(max-height:760px)]:max-h-12 [@media(max-height:760px)]:min-h-12"
-            placeholder={mode === "discuss" ? "What would you like to discuss?" : "What should change?"}
-            aria-label="Message the writing agent"
-            data-testid="chat-input"
-          />
-          <PromptInputFooter className="items-end justify-end">
-            {running ? (
-              <PromptInputSubmit className="chat-sheet-submit" status="streaming" onStop={() => void stop()} data-testid="chat-stop" />
-            ) : (
-              <PromptInputSubmit className="chat-sheet-submit" disabled={!input.trim() || guidanceTooLong} data-testid="chat-send" />
-            )}
-          </PromptInputFooter>
-          {/* Keep the keyboard hint off the narrow composer. */}
-          <InputGroupAddon
-            align="block-end"
-            className="chat-sheet-keyboard-hint hidden cursor-default pt-0 text-xs font-normal text-muted-foreground min-[520px]:flex"
-          >
-            Enter sends · Shift Enter adds a line
-          </InputGroupAddon>
-        </PromptInput>
+            <PromptInputFooter className="flex-wrap items-center justify-between gap-1" onClick={(event) => {
+              if (event.target instanceof Element && event.target.closest("button, select, label")) return;
+              inputRef.current?.focus();
+            }}>
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
+                <label className="flex shrink-0 items-center">
+                  <span className="sr-only">Mode for next turn</span>
+                  <select
+                    value={mode}
+                    onChange={(event) => setMode(agentModeSchema.parse(event.target.value))}
+                    disabled={running}
+                    data-testid="agent-mode"
+                    className="min-h-11 min-w-11 rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 text-sm text-foreground focus-visible:outline-2"
+                  >
+                    <option value="discuss">Discuss</option>
+                    <option value="edit">Edit</option>
+                  </select>
+                </label>
+                <Button
+                  ref={turnOptionsLauncher}
+                  variant={guidanceTooLong ? "outline" : "secondary"}
+                  size="icon-sm"
+                  className="min-h-11 min-w-11"
+                  title="Turn options"
+                  onClick={() => setTurnOptionsOpen(true)}
+                  aria-haspopup="dialog"
+                  aria-expanded={turnOptionsOpen}
+                  aria-describedby={guidanceTooLong ? "agent-turn-options-error" : undefined}
+                  data-testid="agent-turn-options"
+                >
+                  <SlidersHorizontal size={16} aria-hidden="true" />
+                  <span className="sr-only">{guidanceTooLong ? "Turn options · guidance too long" : "Turn options"}</span>
+                </Button>
+                  {mode === "edit" ? (
+                    <div className="shrink-0">
+                      <Button
+                        ref={planFirstLauncher}
+                        variant="secondary"
+                        size="icon-sm"
+                        className="min-h-11 min-w-11"
+                        title="Plan first"
+                        data-testid="open-plan-first"
+                        aria-haspopup="dialog"
+                        aria-expanded={planFirstOpen}
+                        disabled={running && planAction !== "propose"}
+                        onClick={() => {
+                          planFirstPresent.current = true;
+                          changePlanFirstOpen(true);
+                        }}
+                      >
+                        <ListChecks size={16} aria-hidden="true" />
+                        <span className="sr-only">{planAction === "propose" ? "Plan first · Proposing…" : "Plan first"}</span>
+                      </Button>
+                    </div>
+                  ) : null}
+              </div>
+              {running ? (
+                <PromptInputSubmit className="chat-sheet-submit" status="streaming" onStop={() => void stop()} data-testid="chat-stop" />
+              ) : (
+                <PromptInputSubmit className="chat-sheet-submit" disabled={!input.trim() || guidanceTooLong} data-testid="chat-send" />
+              )}
+            </PromptInputFooter>
+          </PromptInput>
         </div>
       </div>
+
+      {mode === "edit" ? (
+        <PlanFirstControl
+          key={planFirstVisit}
+          formVisible={planFirstOpen}
+          renderForm={(form) => (
+            <Dialog open={planFirstOpen} onOpenChange={changePlanFirstOpen}>
+              <DialogContent
+                title="Plan first"
+                description="Prepare a proposal for review. Asking for a plan does not start the stored plan."
+                onCloseAutoFocus={(event) => {
+                  if (planFirstVisit !== planFirstGeneration.current || planFirstOpenRef.current) {
+                    event.preventDefault();
+                    return;
+                  }
+                  planFirstPresent.current = false;
+                  const handoff = planFirstHandoff.current;
+                  planFirstHandoff.current = null;
+                  if (handoff) {
+                    event.preventDefault();
+                    if (handoff.generation === planFirstGeneration.current && handoff.threadId === threadIdRef.current) {
+                      setPlanFocusTarget(handoff.planId);
+                      setPlanFocusRequest((current) => current + 1);
+                    }
+                    return;
+                  }
+                  const launcher = planFirstLauncher.current;
+                  if (!launcher?.isConnected) return;
+                  event.preventDefault();
+                  launcher.focus({ preventScroll: true });
+                }}
+                footer={(
+                  <DialogFooter className="mt-0 flex-wrap">
+                    {running ? (
+                      <Button variant="danger" data-testid="plan-window-stop" onClick={() => {
+                        changePlanFirstOpen(false);
+                        void stop();
+                      }}>Stop this turn</Button>
+                    ) : null}
+                    <Button variant="secondary" data-testid="plan-window-done" onClick={() => changePlanFirstOpen(false)}>Done</Button>
+                  </DialogFooter>
+                )}
+              >{form}</DialogContent>
+            </Dialog>
+          )}
+          mode={mode}
+          running={running}
+          proposing={planAction === "propose"}
+          plan={currentPlan}
+          notice={planNotice ?? expiryNotice}
+          stale={currentPlan !== null && currentPlan.id === stalePlanId}
+          modelLabel={modelLabel}
+          onPropose={proposePlan}
+          onStart={startPlan}
+          live={currentPlan !== null && currentPlan.id === livePlanId && running}
+          stopping={currentPlan !== null && currentPlan.id === stoppingPlanId}
+          resuming={planAction === "resume"}
+          pauseSummary={pauseSummary?.planId === currentPlan?.id ? pauseSummary : null}
+          cancelling={currentPlan !== null && (currentPlan.id === cancellingPlanId || planAction === "cancel")}
+          cancelSummary={cancelSummary?.planId === currentPlan?.id ? cancelSummary : null}
+          onPause={() => void stop()}
+          onResume={resumePlan}
+          onCancel={cancelPlan}
+          onRefreshGuidance={refreshPlanGuidance}
+          refreshing={planAction === "refresh"}
+          showStoredPlan={false}
+        />
+      ) : null}
+
+      {mode === "discuss" ? (
+        <HandsFreeBar
+          bookId={bookId}
+          chapterId={chapterId}
+          threadId={threadId}
+          {...(handsFreePort ? { port: handsFreePort } : {})}
+          onSendTurn={sendVoiceTurn}
+          onNotice={onNotice}
+          disabled={running}
+          toolWindow={{
+            open: handsFreeOpen,
+            onClose: () => setHandsFreeOpen(false),
+            waitingForTurn: running && waiting,
+            ...(running && !waiting ? { onStopTurn: () => void stop() } : {})
+          }}
+        />
+      ) : null}
 
       <Dialog open={turnOptionsOpen} onOpenChange={setTurnOptionsOpen}>
         <DialogContent
@@ -2158,6 +2148,21 @@ export function ChatPanel({
           }
         >
           <div className="space-y-4 text-(length:--text-subheadline-size)">
+            <p className="text-xs text-muted-foreground">
+              {running ? "The sent turn's mode and guidance are fixed. Stop it and send a new turn to change them." :
+                mode === "discuss" ? "Discuss reads your book without changing it. Choose Edit to request changes." :
+                "Changes use checked saves and turn undo. Destructive actions still ask for approval."}
+            </p>
+            {messages.length === 0 && !running ? (
+              <div className="space-y-2">
+                <p className="text-xs text-muted-foreground">Starter ideas (optional)</p>
+                <Suggestions>
+                  {SUGGESTIONS.map((suggestion) => (
+                    <Suggestion key={suggestion} suggestion={suggestion} onClick={() => openFromTurnOptions(() => fillSuggestion(suggestion))} data-testid="agent-suggestion" />
+                  ))}
+                </Suggestions>
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-2">
               <Hint label="Choose a model for the next message only">
                 <Button
@@ -2177,6 +2182,11 @@ export function ChatPanel({
                     Preview models
                   </Button>
                 </Hint>
+              ) : null}
+              {mode === "discuss" ? (
+                <Button variant="secondary" size="sm" disabled={running} onClick={() => openFromTurnOptions(() => setHandsFreeOpen(true))} data-testid="open-hands-free">
+                  Hands-free Discuss
+                </Button>
               ) : null}
             </div>
             <label className="block">
