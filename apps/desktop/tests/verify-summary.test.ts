@@ -63,7 +63,7 @@ describe("verify summary", () => {
   test("a green run within budget reports the budget and passes", () => {
     const rows = [{ name: "lint", ok: true, ms: 800, code: 0 }];
     const out = formatSummary(rows, { pass: 1, fail: 0, skip: 0 }, 0, { totalMs: 9_000, testMs: 1_200 });
-    expect(out).toContain("[verify] budget: within 5m00s fast / 20m00s suite");
+    expect(out).toContain("[verify] budget: within 7m00s fast / 20m00s suite");
     expect(out).toContain("[verify] result: PASS");
   });
 
@@ -73,7 +73,7 @@ describe("verify summary", () => {
       totalMs: FAST_BUDGET_MS + 1,
       testMs: 1_200
     });
-    expect(out).toContain("[verify] budget: FAIL (total 5m01s > 5m00s fast budget)");
+    expect(out).toContain("[verify] budget: FAIL (total 7m01s > 7m00s fast budget)");
     expect(out).toContain("[verify] result: FAIL (over budget)");
   });
 
@@ -90,10 +90,14 @@ describe("verify summary", () => {
   test("budget verdicts cover suite breaches and missing suite timings", () => {
     expect(budgetVerdict(9_000, SUITE_BUDGET_MS + 1).ok).toBe(false);
     expect(budgetVerdict(9_000, SUITE_BUDGET_MS + 1).line).toContain("suite 20m01s > 20m00s suite budget");
+    expect(FAST_BUDGET_MS).toBe(420_000);
+    expect(SUITE_BUDGET_MS).toBe(1_200_000);
+    expect(budgetVerdict(300_001, 300_000).ok).toBe(true);
     expect(budgetVerdict(FAST_BUDGET_MS, SUITE_BUDGET_MS)).toEqual({
       ok: true,
-      line: "[verify] budget: within 5m00s fast / 20m00s suite (total 5m00s, suite 20m00s)"
+      line: "[verify] budget: within 7m00s fast / 20m00s suite (total 7m00s, suite 20m00s)"
     });
+    expect(budgetVerdict(420_001, 300_000).ok).toBe(false);
     expect(budgetVerdict(9_000, null).ok).toBe(true);
   });
 

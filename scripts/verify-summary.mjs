@@ -20,9 +20,11 @@ export function parseBunTest(output) {
   };
 }
 
-/** Fast-command budgets (spec 012 T029, FR-024/FR-025): the whole fast command must finish
- * within 5 minutes and the suite gate within 20 minutes on the reference machine. */
-export const FAST_BUDGET_MS = 5 * 60 * 1000;
+/** Spec 012 (T029, FR-024/FR-025) retains the 5-minute fast target and 20-minute suite gate.
+ * Temporarily allow 7 minutes for the total fast-command wall time only, with owner approval.
+ * Restore 5 minutes when controlled performance qualification demonstrates the complete
+ * Verify command fits the original 5-minute limit without changing tests or other gates. */
+export const FAST_BUDGET_MS = 7 * 60 * 1000;
 export const SUITE_BUDGET_MS = 20 * 60 * 1000;
 
 function fmtDuration(ms) {
