@@ -7,6 +7,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@ai-book-st
 import { NativeSelect, NativeSelectOption } from "@ai-book-studio/ui/components/native-select";
 import { conflictFieldsText, editBook, keptCopyText, must } from "../lib/utils";
 import { CharacterProfileFields, CharacterInitials, type CharacterProfileSection } from "./CharacterProfileFields";
+import { PortableVoiceIntentNotice } from "./PortableVoiceIntentNotice";
 
 interface Props {
   open: boolean;
@@ -307,6 +308,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                 />
               </label>
             </div>
+            <PortableVoiceIntentNotice scope="narrator" metadata={book.studioMetadata} browserBuild={window.studio?.platform === "web"} />
           </section>
           ) : notebookSection === "structure" ? (
           <div className="space-y-6">

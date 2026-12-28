@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 import { UserRound } from "lucide-react";
 import type { Character } from "@ai-book-studio/core/schema";
 import { Button } from "@ai-book-studio/ui/button";
+import { PortableVoiceIntentNotice } from "./PortableVoiceIntentNotice";
 
 export type CharacterProfileSection = "identity" | "notes";
 
@@ -77,6 +78,7 @@ export function CharacterProfileFields({
           <textarea value={character.description} placeholder="Who they are, what they want, what they hide" rows={3}
             onChange={(event) => onChange({ description: event.target.value })} className={`${fieldClass} resize-none leading-[var(--text-subheadline-leading)]`} />
         </label>
+        <PortableVoiceIntentNotice scope="character" metadata={character.studioMetadata} browserBuild={window.studio?.platform === "web"} />
       </div> : <div className="space-y-3">
         <div data-testid="character-profile-notes-identity" className="flex min-w-0 items-center gap-2">
           <CharacterInitials name={character.name} />
