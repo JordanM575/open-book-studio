@@ -181,10 +181,14 @@ describe("disconnected native Markdown Files acceptance contract (synthetic)", (
     const state = staged();
     for (const patch of [
       { sceneId: "scene_other" }, { libraryRegistration: "library_other" }, { visitId: "visit_new_A" },
-      { bookId: "book_other" }, { captureId: "capture_other" }
+      { bookId: "book_other01" }, { captureId: "capture_other" }
     ]) expect(advanceNativeMarkdownFiles(state, liveEvent("begin-commit", {
       directory, stage, live: { ...binding, ...patch }
     }))).toEqual({ status: "refused", reason: "stale-owner", state });
+    // A malformed identity is refused at the event schema before ownership is compared.
+    expect(advanceNativeMarkdownFiles(state, liveEvent("begin-commit", {
+      directory, stage, live: { ...binding, bookId: "book_other" }
+    }))).toEqual({ status: "refused", reason: "invalid-event", state });
     expect(advanceNativeMarkdownFiles(state, hostEvent("cancel", { binding: { ...binding, attemptId: "attempt_other" } })))
       .toEqual({ status: "refused", reason: "foreign-attempt", state });
     const refused = advance(state, hostEvent("refuse", { reason: "owner-revoked", cleanup: "removed" }));
