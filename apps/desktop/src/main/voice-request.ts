@@ -41,6 +41,12 @@ const MAX_RETIRED_VIEWS = 256;
 const MAX_MESSAGE = 512;
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 
+/** Canonical UUID v4 correlation only; never a renderer-minted operation or grant. */
+export function isRendererVoiceRequestId(value: unknown): value is string {
+  return typeof value === "string" && value.length === 36 &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
 export const VOICE_BUSY_MESSAGE = "The studio is already starting another voice request. Wait for it to finish.";
 export const VOICE_HISTORY_FULL_MESSAGE =
   "The studio's voice request history is full. Restart the studio before making another voice request; older receipts cannot be discarded.";
@@ -116,6 +122,7 @@ export interface VoiceReservation {
   readonly kind: "stt" | "tts";
   readonly planned: number;
   readonly ownerWindowId: number;
+  readonly rendererRequestId?: string;
   readonly expectedSelection?: { connectionId: string; model: string };
   readonly controller: AbortController;
   state: "waiting" | "resolving" | "began" | "closed";
@@ -316,8 +323,21 @@ export class VoiceRequestHost {
     kind: "stt" | "tts",
     planned: number,
     ownerWindowId: number,
-    expectedSelection?: { connectionId: string; model: string }
+    expectedSelection?: { connectionId: string; model: string },
+    rendererRequestId?: string
   ): VoiceReservation | null {
+    if (rendererRequestId !== undefined) {
+      if (!isRendererVoiceRequestId(rendererRequestId)) return null;
+      // Reuse cannot distinguish a late receipt from a newer attempt. Only live/retained
+      // records are checked; no unbounded renderer-controlled identity store is added.
+      for (const entry of this.reservations.values()) {
+        if (entry.ownerWindowId === ownerWindowId && entry.rendererRequestId === rendererRequestId) return null;
+      }
+      for (const entry of this.retired.values()) {
+        if (entry.ownerWindowId === ownerWindowId && entry.view.rendererRequestId === rendererRequestId) return null;
+      }
+      if (this.deps.registry.hasRendererRequestId(ownerWindowId, rendererRequestId)) return null;
+    }
     let pending = 0;
     for (const entry of this.reservations.values()) {
       if (entry.state !== "began") pending += 1;
@@ -329,6 +349,7 @@ export class VoiceRequestHost {
     if (this.nextRequestId > MAX_SAFE) this.nextRequestId = 1; // wraps only after 2^53 mints; ids stay unique per process
     const reservation: ReservationInternal = {
       publicId, kind, planned, ownerWindowId,
+      ...(rendererRequestId === undefined ? {} : { rendererRequestId }),
       ...(expectedSelection ? { expectedSelection } : {}),
       controller: new AbortController(),
       state: "waiting",
@@ -406,6 +427,7 @@ export class VoiceRequestHost {
     internal.state = "began";
     this.deps.registry.bind(publicId, internalId, {
       ownerWindowId: reservation.ownerWindowId,
+      ...(reservation.rendererRequestId === undefined ? {} : { rendererRequestId: reservation.rendererRequestId }),
       kind: reservation.kind,
       connectionLabel: pinned.connectionLabel,
       model: pinned.route.model,
@@ -532,6 +554,7 @@ export class VoiceRequestHost {
     this.reservations.delete(internal.publicId);
     const view: VoiceOperationView = {
       operationId: internal.publicId,
+      ...(internal.rendererRequestId === undefined ? {} : { rendererRequestId: internal.rendererRequestId }),
       viewRevision: this.mintViewRevision(),
       kind: internal.kind,
       phase: "settled",
@@ -561,6 +584,7 @@ export class VoiceRequestHost {
   ): VoiceOperationView {
     return {
       operationId: reservation.publicId,
+      ...(reservation.rendererRequestId === undefined ? {} : { rendererRequestId: reservation.rendererRequestId }),
       viewRevision: this.mintViewRevision(),
       kind: reservation.kind,
       phase,
@@ -594,6 +618,7 @@ export class VoiceRequestHost {
   ): VoiceOperationView {
     return {
       operationId: reservation.publicId,
+      ...(reservation.rendererRequestId === undefined ? {} : { rendererRequestId: reservation.rendererRequestId }),
       viewRevision: this.mintViewRevision(),
       kind: reservation.kind,
       phase: "settled",

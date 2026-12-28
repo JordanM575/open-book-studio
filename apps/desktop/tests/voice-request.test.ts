@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_VOICE_PREFERENCES, type VoicePreferences } from "@ai-book-studio/core/providers/voice-preferences";
-import { VOICE_BUSY_KIND_MESSAGE } from "../src/main/voice-request";
+import { isRendererVoiceRequestId, VOICE_BUSY_KIND_MESSAGE } from "../src/main/voice-request";
 import { hostFor, metaCredential, voiceFixture, runSpeaking, runTranscription, META_SELECTION } from "./support/voice-request-host";
 import { SpeechService } from "../src/main/speech";
 
@@ -52,6 +52,110 @@ describe("VoiceRequestHost reservations", () => {
     const starts = fixture.events.filter((view) => view.phase === "starting");
     expect(starts.map((view) => view.operationId)).toEqual([1, 2]);
     expect(starts.every((view) => view.charge.state === "pending")).toBe(true);
+    expect(starts.every((view) => !("rendererRequestId" in view))).toBe(true);
+  });
+
+  test("correlates distinct pending renderer attempts and refuses malformed or retained duplicate ids without minting", async () => {
+    const fixture = hostFor(
+      {
+        list: async () => [],
+        credential: async () => { throw new Error("no credential"); }
+      },
+      DEFAULT_VOICE_PREFERENCES
+    );
+    const a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const b = "bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb";
+    for (const invalid of ["", a.toUpperCase(), `${a}\n`, a.replace("-4aaa-", "-1aaa-"), a.replace("-8aaa-", "-7aaa-")]) {
+      expect(isRendererVoiceRequestId(invalid)).toBe(false);
+      expect(fixture.host.reserve("tts", 1, 7, undefined, invalid)).toBeNull();
+    }
+    expect(isRendererVoiceRequestId(a)).toBe(true);
+    expect(isRendererVoiceRequestId(null)).toBe(false);
+    expect(fixture.events).toHaveLength(0);
+
+    const first = fixture.host.reserve("tts", 1, 7, undefined, a);
+    // Correlation is unique within the owning renderer, even across voice kinds.
+    expect(fixture.host.reserve("stt", 1, 7, undefined, a)).toBeNull();
+    const second = fixture.host.reserve("tts", 1, 7, undefined, b);
+    const foreign = fixture.host.reserve("tts", 1, 8, undefined, a);
+    if (!first || !second || !foreign) throw new Error("distinct renderer requests refused");
+    expect([first.publicId, second.publicId, foreign.publicId]).toEqual([1, 2, 3]);
+    expect(fixture.events.map((view) => [view.operationId, view.rendererRequestId])).toEqual([
+      [1, a], [2, b], [3, a]
+    ]);
+
+    for (const reservation of [first, second, foreign]) {
+      const begun = await fixture.host.begin(reservation);
+      if (begun.ok) throw new Error("missing route admitted");
+      expect(begun.status).toBe("refusal");
+      expect(begun.receipt).toMatchObject({
+        operationId: reservation.publicId, rendererRequestId: reservation.rendererRequestId, charge: { state: "none" }
+      });
+      expect(fixture.registry.ownerOf(reservation.publicId)).toBeNull();
+      expect(fixture.host.operation(reservation.ownerWindowId, reservation.publicId)?.rendererRequestId).toBe(reservation.rendererRequestId);
+      const other = reservation.ownerWindowId === 7 ? 8 : 7;
+      expect(fixture.host.operation(other, reservation.publicId)).toBeNull();
+      expect(fixture.host.cancel(other, reservation.publicId).accepted).toBe(false);
+    }
+
+    const priorEvents = fixture.events.length;
+    expect(fixture.host.reserve("tts", 1, 7, undefined, a)).toBeNull();
+    expect(fixture.host.reserve("tts", 1, 7, undefined, b)).toBeNull();
+    expect(fixture.host.reserve("tts", 1, 8, undefined, a)).toBeNull();
+    expect(fixture.events).toHaveLength(priorEvents);
+    const legacy = fixture.host.reserve("tts", 1, 7);
+    if (!legacy) throw new Error("legacy request refused");
+    expect(legacy.publicId).toBe(4);
+    expect(fixture.events.at(-1)).not.toHaveProperty("rendererRequestId");
+    expect(fixture.host.cancel(7, legacy.publicId).released).toBe(true);
+
+    const cancelledId = "eeeeeeee-eeee-4eee-aeee-eeeeeeeeeeee";
+    const cancelled = fixture.host.reserve("tts", 1, 7, undefined, cancelledId);
+    if (!cancelled) throw new Error("cancel fixture refused");
+    expect(fixture.host.cancel(8, cancelled.publicId).accepted).toBe(false);
+    expect(fixture.host.cancel(7, cancelled.publicId).released).toBe(true);
+    const stopped = await fixture.host.begin(cancelled);
+    if (stopped.ok) throw new Error("cancelled request was admitted");
+    expect(stopped.status).toBe("cancellation");
+    expect(stopped.receipt).toMatchObject({
+      operationId: cancelled.publicId, rendererRequestId: cancelledId, charge: { state: "none" }
+    });
+    // Keep the existing pre-resolution cancellation policy: no retired queryable view.
+    expect(fixture.host.operation(7, cancelled.publicId)).toBeNull();
+  });
+
+  test("a correlated speech invoke receipt and host notices retain the same id through binding and settlement", async () => {
+    const fixture = openAiFixture();
+    const rendererRequestId = "cccccccc-cccc-4ccc-accc-cccccccccccc";
+    let fetches = 0;
+    const speech = new SpeechService(
+      openAiProviders as never,
+      (async () => {
+        fetches++;
+        return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "audio/mpeg" } });
+      }) as unknown as typeof fetch
+    );
+    const reservation = fixture.host.reserve("tts", 1, 7, undefined, rendererRequestId);
+    if (!reservation) throw new Error("reserve refused");
+    const begun = await fixture.host.begin(reservation);
+    if (!begun.ok) throw new Error("begin refused");
+    expect(fixture.registry.view(reservation.publicId)?.rendererRequestId).toBe(rendererRequestId);
+    expect(fixture.registry.hasRendererRequestId(7, rendererRequestId)).toBe(true);
+    expect(fixture.registry.hasRendererRequestId(8, rendererRequestId)).toBe(false);
+    expect(fixture.host.reserve("tts", 1, 7, undefined, rendererRequestId)).toBeNull();
+    const outcome = await speech.speak({ text: "Hello." }, begun.scope);
+    if (outcome.status !== "success") throw new Error("synthetic speech refused");
+    expect(fetches).toBe(1);
+    expect(outcome.receipt).toMatchObject({ operationId: reservation.publicId, rendererRequestId, status: "success" });
+    fixture.host.emitSettled(7, outcome.receipt);
+    expect(fixture.events.map((view) => view.phase)).toEqual(["starting", "in-flight", "settled"]);
+    expect(fixture.events.every((view) => view.operationId === reservation.publicId && view.rendererRequestId === rendererRequestId)).toBe(true);
+    expect(fixture.host.operation(8, reservation.publicId)).toBeNull();
+    expect(fixture.host.cancel(8, reservation.publicId).accepted).toBe(false);
+    expect(fixture.host.operation(7, reservation.publicId)?.rendererRequestId).toBe(rendererRequestId);
+    const priorEvents = fixture.events.length;
+    expect(fixture.host.reserve("stt", 1, 7, undefined, rendererRequestId)).toBeNull();
+    expect(fixture.events).toHaveLength(priorEvents);
   });
 
   test("caps concurrent reservations at eight and mints nothing past the cap", () => {
