@@ -108,6 +108,14 @@ async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
     nextRead = hold;
     return hold;
   };
+  let nextSearchFailure: ReadHold | null = null;
+  const holdNextSearchFailure = (): ReadHold => {
+    if (nextSearchFailure) throw new Error("Search failure already held");
+    const hold = { entered: deferred(), release: deferred() };
+    releases.push(hold.release.resolve);
+    nextSearchFailure = hold;
+    return hold;
+  };
   const drain = async (): Promise<void> => {
     while (tasks.size) await Promise.allSettled([...tasks]);
   };
@@ -130,7 +138,16 @@ async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
         }
         return ok(book);
       })()),
-      search: (bookId: string, query: string) => track(library.search(bookId, query).then(ok))
+      search: (bookId: string, query: string) => track((async () => {
+        const hold = nextSearchFailure;
+        nextSearchFailure = null;
+        if (hold) {
+          hold.entered.resolve();
+          await hold.release.promise;
+          throw new Error("Synthetic search retry refused");
+        }
+        return ok(await library.search(bookId, query));
+      })())
     },
     chapters: {
       save: (input: SaveChapterInput) => track((async () => {
@@ -180,7 +197,7 @@ async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
     }
   }
   await testing.waitFor(() => expect(editorText()).toBe(initialRequest ? B : A));
-  return { root, library, bookId: created.id, first, second, saveOutcomes, providerStarts, holdNextRead, drain,
+  return { root, library, bookId: created.id, first, second, saveOutcomes, providerStarts, holdNextRead, holdNextSearchFailure, drain,
     initialRequest, handledRequests, publishRequest: (request: ChapterRequest) => publishRequest(request) };
 }
 
@@ -395,6 +412,46 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
       expectCurrent(fixture.second.id);
     }, { timeout: 4000 });
     expect((await fixture.library.readBook(fixture.bookId)).chapters).toEqual(before.chapters);
+    expect(fixture.saveOutcomes).toEqual([]);
+    expect(fixture.providerStarts).not.toHaveBeenCalled();
+  });
+
+  test("a same-query Search retry does not offer previous results while pending or refused", async () => {
+    const fixture = await mountWorkspace();
+    const previous = await targetControl("search", fixture.second);
+    const dialog = view().getByRole("dialog", { name: "Search this book" });
+    const search = testing.within(dialog);
+    const results = testing.within(search.getByTestId("search-results"));
+    const submit = search.getByTestId("search-submit");
+    const hold = fixture.holdNextSearchFailure();
+    try {
+      testing.fireEvent.click(submit);
+      await testing.act(async () => { await hold.entered.promise; });
+      expect(search.queryByTestId("search-result")).toBeNull();
+      expect(previous.isConnected).toBe(false);
+      expect(results.getByRole("status").textContent).toBe("Searching…");
+      expect(editorText()).toBe(A);
+      expectCurrent(fixture.first.id);
+    } finally {
+      await testing.act(async () => { hold.release.resolve(); await fixture.drain(); });
+    }
+    await testing.waitFor(() => expect(results.getByRole("alert").textContent).toBe("Synthetic search retry refused"));
+    expect(search.queryByTestId("search-result")).toBeNull();
+    expect(editorText()).toBe(A);
+    expectCurrent(fixture.first.id);
+    expect(fixture.saveOutcomes).toEqual([]);
+    expect((await fixture.library.readBook(fixture.bookId)).chapters).toEqual([fixture.first, fixture.second]);
+
+    testing.fireEvent.click(submit);
+    const fresh = await testing.waitFor(() => search.getByTestId("search-result"));
+    expect(results.queryByRole("alert")).toBeNull();
+    expect(results.getByRole("status").textContent).toBe("1 match");
+    click(fresh);
+    await testing.waitFor(() => {
+      expect(editorText()).toBe(B);
+      expectCurrent(fixture.second.id);
+    }, { timeout: 4000 });
+    expect((await fixture.library.readBook(fixture.bookId)).chapters).toEqual([fixture.first, fixture.second]);
     expect(fixture.saveOutcomes).toEqual([]);
     expect(fixture.providerStarts).not.toHaveBeenCalled();
   });

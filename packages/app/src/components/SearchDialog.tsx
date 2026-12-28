@@ -113,7 +113,9 @@ export function SearchDialog({ open, bookId, onClose, onOpenChapter, navigationN
           <p role="status" className={resultsStatus ? "wrap-anywhere text-(length:--text-subheadline-size) text-muted-foreground" : "sr-only"}>
             {resultsStatus}
           </p>
-          {hits.length > 0 ? (
+          {/* A retry has a new request receipt. Never offer previous hits as the current
+              result while that request is pending or has failed. */}
+          {!searching && !error && ran && hits.length > 0 ? (
             <ul className="space-y-[var(--space-1)]">
               {hits.map((hit) => (
                 <li key={`${hit.chapterId}-${hit.line}`}>
