@@ -357,7 +357,7 @@ describe("coverage failure diagnostics", () => {
       { stderr: complete.replace("% Lines", "% Stmts"), reason: "table-unavailable" },
       { stderr: failedOutput([`(fail) rectangle > ${name} [unfinished`]), reason: "result-unreadable" },
       { stderr: failedOutput([failed("synthetic lookalike"), failed(name)], 1), reason: "result-count-mismatch",
-        counts: "[coverage] result counts: footerFail=1 stderrFail=2 footerErrors=none" },
+        counts: "[coverage] result counts: footerFail=1 stderrFail=2 footerErrors=none repeatedRecords=0 anonymousRecords=0 outOfScopeRecords=0" },
       { stderr: failedOutput([failed(secretName)]), reason: "safe-candidates-unavailable" },
       { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable" },
       { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable" },
@@ -382,13 +382,19 @@ describe("coverage failure diagnostics", () => {
 
   test("a count mismatch reports only bounded counts and never a candidate identity", () => {
     const cases = [
-      { stderr: failedOutput([], 1), counts: "footerFail=1 stderrFail=0 footerErrors=none" },
+      { stderr: failedOutput([], 1), counts: "footerFail=1 stderrFail=0 footerErrors=none repeatedRecords=0 anonymousRecords=0 outOfScopeRecords=0" },
       { stderr: failedOutput([failed(secretName)], 2).replace(" 2 expect() calls", " 1 error\n 2 expect() calls"),
-        counts: "footerFail=2 stderrFail=1 footerErrors=1" },
+        counts: "footerFail=2 stderrFail=1 footerErrors=1 repeatedRecords=0 anonymousRecords=0 outOfScopeRecords=0" },
       { stderr: failedOutput([failed(name)], 1_000_001).replace(" 2 expect() calls", " 1000001 errors\n 2 expect() calls"),
-        counts: "footerFail=other stderrFail=1 footerErrors=other" },
+        counts: "footerFail=other stderrFail=1 footerErrors=other repeatedRecords=0 anonymousRecords=0 outOfScopeRecords=0" },
       { stderr: failedOutput([failed(name), failed(secretName)], 1).replace(" 2 expect() calls", " 1 error\n 2 errors\n 2 expect() calls"),
-        counts: "footerFail=1 stderrFail=2 footerErrors=other" }
+        counts: "footerFail=1 stderrFail=2 footerErrors=other repeatedRecords=0 anonymousRecords=0 outOfScopeRecords=0" },
+      { stderr: failedOutput([failed(name), `(fail) rectangle > ${name} [12.00ms]`], 1).replace(" 2 expect() calls", " 1 error\n 2 expect() calls"),
+        counts: "footerFail=1 stderrFail=2 footerErrors=1 repeatedRecords=1 anonymousRecords=0 outOfScopeRecords=0" },
+      { stderr: failedOutput([failed(secretName), `(fail) (unnamed) [0.01ms]`, `(fail) (unhandled error) [0.02ms]`], 1, untracked).replace(" 2 expect() calls", " 1 error\n 2 expect() calls"),
+        counts: "footerFail=1 stderrFail=3 footerErrors=1 repeatedRecords=0 anonymousRecords=2 outOfScopeRecords=0" },
+      { stderr: failedOutput([failed(name), `../${file}:`, failed(name)], 1),
+        counts: "footerFail=1 stderrFail=2 footerErrors=none repeatedRecords=0 anonymousRecords=0 outOfScopeRecords=1" }
     ];
     for (const { stderr, counts } of cases) {
       expect(check.judge({ status: 1, stderr }, root)).toEqual(generic);
