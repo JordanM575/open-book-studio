@@ -3857,7 +3857,7 @@ export function WorkspaceView({
         ) : null}
       </main>
 
-      {!chatOpen ? <NoticeOutsideDialog /> : null}
+      {!chatOpen ? <NoticeOutsideDialog placement="workspace" /> : null}
 
       <AmbientPanel
         moreAccess={ambientMoreAccess}
