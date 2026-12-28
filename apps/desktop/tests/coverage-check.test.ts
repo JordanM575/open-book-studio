@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { TEST_TIMEOUT_MS } from "../../../scripts/verify-gates.mjs";
 
 /*
  * The coverage ratchet reads bun's per-file table and averages only the repository's own files.
@@ -25,6 +26,7 @@ interface Measured extends Numbers {
 
 interface CoverageCheck {
   FLOOR: Numbers;
+  COVERAGE_TEST_ARGS: readonly string[];
   coverageTempRoot(base?: string): string;
   coverageScratchEnv(
     scratchDir: string | null,
@@ -206,6 +208,10 @@ describe("coverage ratchet", () => {
 describe("coverage failure diagnostics", () => {
   const file = "apps/desktop/tests/rectangle.test.ts";
   const untracked = "apps/desktop/tests/generated.test.ts";
+  const suggestionFile = "apps/desktop/tests/saved-suggestion-apply.test.tsx";
+  const suggestionName = "previews exact text and applies one replacement through the ordinary checked save";
+  const suggestionFailure = `(fail) mounted suggestion preview and apply > ${suggestionName} [0.51ms]`;
+  const suggestionMarker = "studio-saved-suggestion-phase:";
   const name = "reports a mismatched area";
   const longName = `${"checks the dimensions of a rectangle ".repeat(5)}using a synthetic input`;
   const secretName = `${longName} ${["sk", "or", "SYNTHETIC", "MARKER"].join("-")}`;
@@ -229,9 +235,10 @@ describe("coverage failure diagnostics", () => {
       [name, secretName, ...cases].map((title) => `test(${JSON.stringify(title)}, () => {});`).join("\n")
     );
     writeFileSync(join(root, untracked), `test(${JSON.stringify(name)}, () => {});\n`);
+    writeFileSync(join(root, suggestionFile), `test(${JSON.stringify(suggestionName)}, () => {});\n`);
     for (const args of [
       ["init", "--quiet", "--template="],
-      ["add", "--", file],
+      ["add", "--", file, suggestionFile],
       ["-c", "commit.gpgsign=false", "-c", "user.name=Coverage Test", "-c", "user.email=coverage@example.invalid",
         "commit", "--quiet", "-m", "Synthetic test declarations"]
     ]) {
@@ -319,6 +326,53 @@ describe("coverage failure diagnostics", () => {
         messages: [...generic.messages, ["error", "[coverage] failure diagnostic: grouped-results-unverified"],
           ["error", `[coverage] child: status=1 signal=none error=none stdoutBytes=0 stderrBytes=${Buffer.byteLength(stderr, "utf8")}`]]
       });
+    }
+  });
+
+  test("reports only one allowlisted saved-suggestion phase after the exact verified primary failure", () => {
+    const marker = suggestionMarker + "editor-ready";
+    const identity = `[coverage] failed test in ${suggestionFile} · ${suggestionName}`;
+    for (const stderr of [
+      failedOutput([marker, "synthetic private assertion", suggestionFailure], 1, suggestionFile),
+      groupedOutput([marker, "synthetic private assertion", suggestionFailure], ["1 test failed:", suggestionFailure], 1, suggestionFile)
+    ]) {
+      expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [...generic.messages, ["error", identity], ["error", "[coverage] saved suggestion phase: editor-ready"]]
+      });
+      expect(check.judge({ status: 1, stderr }, root)).toEqual({
+        code: 1, messages: [...generic.messages, ["error", identity]]
+      });
+    }
+  });
+
+  test("wrong, duplicate, unverified and malformed suggestion breadcrumbs never become phase diagnostics", () => {
+    const marker = suggestionMarker + "editor-ready";
+    const complete = groupedOutput([marker, suggestionFailure], ["1 test failed:", suggestionFailure], 1, suggestionFile);
+    const validFailure = failedOutput([suggestionFailure], 1, suggestionFile);
+    const secret = "synthetic assertion detail must not escape";
+    for (const stderr of [
+      validFailure,
+      failedOutput([marker, failed(name)], 1),
+      failedOutput([marker, suggestionFailure], 1, untracked),
+      failedOutput([marker, suggestionFailure.replace("mounted suggestion preview and apply", "wrong suite")], 1, suggestionFile),
+      failedOutput([marker, marker, suggestionFailure], 1, suggestionFile),
+      failedOutput([marker, suggestionMarker + "caret", suggestionFailure], 1, suggestionFile),
+      failedOutput([suggestionMarker + secret, suggestionFailure], 1, suggestionFile),
+      failedOutput([marker, "(pass) unrelated [0.50ms]", suggestionFailure], 1, suggestionFile),
+      failedOutput([suggestionFailure, marker], 1, suggestionFile),
+      failedOutput([marker, suggestionFailure, suggestionFailure], 2, suggestionFile),
+      complete.replace("::endgroup::", ""),
+      complete.replace("1 test failed:", "2 tests failed:"),
+      complete.replace("1 test failed:", marker + "\n1 test failed:"),
+      complete.replace(marker, suggestionMarker + secret),
+      complete.replace(" 1 fail", " 2 fail"),
+      complete.replace(marker, "").replace("::endgroup::", "::endgroup::\n" + marker)
+    ]) {
+      const verdict = check.judge({ status: 1, stderr }, root, { diagnostics: true });
+      expect(verdict.code).toBe(1);
+      expect(verdict.messages.some(([, message]) => message.includes("saved suggestion phase:"))).toBe(false);
+      expect(verdict.messages.some(([, message]) => message.includes(secret) || message.includes(suggestionMarker))).toBe(false);
     }
   });
 
@@ -498,6 +552,13 @@ describe("coverage failure diagnostics", () => {
  * fails with EDQUOT even though the assertions are sound, so the runner gives it an owned local
  * scratch. These cover the pure path and env plumbing, not the filesystem Creation itself.
  */
+describe("coverage test command", () => {
+  test("runs full coverage with the existing bounded Verify per-test timeout", () => {
+    expect(TEST_TIMEOUT_MS).toBe(60_000);
+    expect([...check.COVERAGE_TEST_ARGS]).toEqual(["test", "--coverage", "--timeout", String(TEST_TIMEOUT_MS)]);
+  });
+});
+
 describe("coverage scratch directory", () => {
   test("names a stable root under an owned base", () => {
     expect(check.coverageTempRoot("/home/author")).toBe("/home/author/.open-book-studio/coverage-tmp");
