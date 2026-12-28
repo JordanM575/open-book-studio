@@ -663,7 +663,9 @@ describe("plan first control", () => {
     expect(plan.getByTestId("plan-propose")).toHaveProperty("disabled", true);
     testing.fireEvent.click(plan.getByRole("button", { name: "Add step" }));
     expect(plan.getAllByTestId("plan-step")).toHaveLength(2);
-    expect(document.activeElement).toBe(plan.getAllByTestId("plan-step")[1]);
+    const addedStep = plan.getAllByTestId("plan-step")[1];
+    if (!addedStep) throw new Error("Expected the added step");
+    expect(document.activeElement).toBe(addedStep);
     testing.fireEvent.change(plan.getByTestId("plan-guidance"), { target: { value: "Only this proposal" } });
     expect(chat.start).not.toHaveBeenCalled();
     await closePlanFirstWindow(view, dialog);
