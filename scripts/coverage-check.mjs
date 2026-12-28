@@ -151,6 +151,66 @@ const MAX_TEST_NAME = 120;
 const MAX_TEST_PATH = 160;
 const TEST_PATH = /^(?:apps|packages)\/[\w-]+\/tests\/(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const BUN_FOOTER = /\r?\n[ ]*([1-9]\d*) fail\r?\n(?:[ ]*\d+ (?:errors?|expect\(\) calls?|snapshots?, \d+ expect\(\) calls?)\r?\n)*Ran \d+ tests? across \d+ files?\. \[\d+(?:\.\d+)?(?:ms|s)\]\r?\n$/;
+const FAILURE_RECORD = /^\(fail\) (.+) \[\d+(?:\.\d+)?(?:ms|s)\]$/;
+const ROOT_TEST_PATH = /^tests\/(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+// Bun on GitHub Actions frames primary test results in raw workflow-command groups, and
+// can repeat the same complete failed records in a final count-prefixed recap outside
+// every group. The recap is not a second assertion or a source of file identity.
+function groupedFailureRecords(lines, footerFail) {
+  if (!lines.some((line) => line.startsWith("::group::") || line.startsWith("::endgroup::"))) return null;
+  if (!Number.isSafeInteger(footerFail) || footerFail < 1 || footerFail > 1_000_000) return false;
+  const primary = [];
+  const groups = new Set();
+  const primaryLines = new Set();
+  const primaryLabels = new Map();
+  const recapLines = new Set();
+  let file = null;
+  let recapRemaining = null;
+  let primaryAmbiguous = false;
+  for (const line of lines) {
+    if (recapRemaining !== null && recapRemaining > 0) {
+      if (!FAILURE_RECORD.test(line) || recapLines.has(line)) return false;
+      recapLines.add(line);
+      recapRemaining -= 1;
+      continue;
+    }
+    if (line.startsWith("::group::")) {
+      const header = /^::group::(.+):$/.exec(line);
+      if (file !== null || recapRemaining !== null || !header || header[1].length > MAX_TEST_PATH ||
+          (!TEST_PATH.test(header[1]) && !ROOT_TEST_PATH.test(header[1])) || groups.has(header[1])) return false;
+      file = header[1];
+      groups.add(file);
+      primaryLabels.set(file, new Set());
+      continue;
+    }
+    if (line.startsWith("::endgroup::")) {
+      if (line !== "::endgroup::" || file === null || recapRemaining !== null) return false;
+      file = null;
+      continue;
+    }
+    const recap = /^([1-9]\d*) tests? failed:$/.exec(line);
+    if (recap) {
+      if (file !== null || recapRemaining !== null || Number(recap[1]) !== footerFail ||
+          primary.length !== footerFail || primaryAmbiguous) return false;
+      recapRemaining = footerFail;
+      continue;
+    }
+    if (!line.startsWith("(fail)")) continue;
+    const failure = FAILURE_RECORD.exec(line);
+    if (file === null || recapRemaining !== null || !failure || primary.length >= footerFail) return false;
+    const labels = primaryLabels.get(file);
+    if (!labels || labels.has(failure[1])) return false;
+    labels.add(failure[1]);
+    if (primaryLines.has(line)) primaryAmbiguous = true;
+    primaryLines.add(line);
+    primary.push({ file, label: failure[1] });
+  }
+  if (file !== null || primary.length !== footerFail) return false;
+  if (recapRemaining !== null && (recapRemaining !== 0 || recapLines.size !== primaryLines.size ||
+      ![...recapLines].every((line) => primaryLines.has(line)))) return false;
+  return primary;
+}
 
 function failedTests(stderr, root) {
   const footer = BUN_FOOTER.exec(stderr);
@@ -161,21 +221,28 @@ function failedTests(stderr, root) {
     return { identities: [], reason: "table-unavailable" };
   }
 
+  const lines = stderr.slice(0, footer.index).split(/\r?\n/);
+  const grouped = groupedFailureRecords(lines, Number(footer[1]));
+  if (grouped === false) return { identities: [], reason: "grouped-results-unverified" };
+  const records = grouped ?? [];
+  if (grouped === null) {
+    let file = "";
+    for (const line of lines) {
+      const header = /^(.+\.[cm]?[jt]sx?):$/.exec(line);
+      if (header) file = header[1];
+      if (!line.startsWith("(fail)")) continue;
+      const failure = FAILURE_RECORD.exec(line);
+      if (!failure) return { identities: [], reason: "result-unreadable" };
+      records.push({ file, label: failure[1] });
+    }
+  }
   const candidates = [];
   const recordLabels = new Map();
   let repeatedRecords = 0;
   let anonymousRecords = 0;
   let outOfScopeRecords = 0;
-  let file = "";
-  let count = 0;
-  for (const line of stderr.slice(0, footer.index).split(/\r?\n/)) {
-    const header = /^(.+\.[cm]?[jt]sx?):$/.exec(line);
-    if (header) file = header[1];
-    if (!line.startsWith("(fail)")) continue;
-    const failure = /^\(fail\) (.+) \[\d+(?:\.\d+)?(?:ms|s)\]$/.exec(line);
-    if (!failure) return { identities: [], reason: "result-unreadable" };
-    count += 1;
-    const label = failure[1];
+  const count = records.length;
+  for (const { file, label } of records) {
     // Scope/duplication are aggregate diagnostics, not evidence that any record is authentic.
     let labels = recordLabels.get(file);
     if (!labels) {
