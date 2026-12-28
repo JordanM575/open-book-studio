@@ -25,9 +25,9 @@ describe("bounded canonical JSON visitor", () => {
     const values = [
       '""', JSON.stringify(plain),
       String.raw`"lead\"\\\/\b\t\n\f\r\u0000\u00e9\uD83E\uDDEAend"`,
-      String.raw`"\uD83E\uDDEA🧪\u0041"`,
+      String.raw`"\uD83E\uDDEA${String.fromCodePoint(0x1f9ea)}\u0041"`,
       JSON.stringify({ [plain.slice(0, 4097)]: plain, short: "quote\"\n\\", end: "" }),
-      String.raw`{"\u005f_proto__":{"x":"🧪"},"a\u0062":"\u0001tail"}`
+      String.raw`{"\u005f_proto__":{"x":"${String.fromCodePoint(0x1f9ea)}"},"a\u0062":"\u0001tail"}`
     ];
     for (const raw of values) {
       const expected: unknown = JSON.parse(raw);
