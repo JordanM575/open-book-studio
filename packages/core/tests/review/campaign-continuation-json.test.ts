@@ -45,6 +45,48 @@ describe("bounded canonical JSON visitor", () => {
     expect(() => visitCanonicalJsonBytes(value, -1)).toThrow(ReviewRecordError);
   });
 
+  test("measurement-only and byte delivery agree on scalar widths, chunk edges, limits and refusal categories", () => {
+    const values: unknown[] = [
+      null, false, true, 0, -1.5, 1e-7, Number.MAX_SAFE_INTEGER, [], {},
+      { text: String.fromCodePoint(0, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff) },
+      { text: `${"a".repeat(4095)}🧪é中\\"\n` },
+      { text: `${"é".repeat(4095)}🧪${"中".repeat(4097)}\u0001` },
+      { ["🧪".repeat(2049)]: ["\u0000\b\t\n\f\r\"\\", "𐀀"] }
+    ];
+    const outcome = (value: unknown, limit: number, deliver: boolean): string => {
+      try {
+        return String(visitCanonicalJsonBytes(value, limit, deliver ? () => {} : undefined));
+      } catch (error) {
+        if (error instanceof ReviewRecordError) return error.code;
+        throw error;
+      }
+    };
+    for (const value of values) {
+      const expected = new TextEncoder().encode(canonicalJsonText(value));
+      expect(visitCanonicalJsonBytes(value, expected.length)).toBe(expected.length);
+      const chunks: Uint8Array[] = [];
+      expect(visitCanonicalJsonBytes(value, expected.length, (chunk) => { chunks.push(chunk); })).toBe(expected.length);
+      expect(Buffer.concat(chunks)).toEqual(Buffer.from(expected));
+      expect(outcome(value, expected.length - 1, false)).toBe("too-large");
+      expect(outcome(value, expected.length - 1, true)).toBe("too-large");
+      // Delivered arrays stay independent of one another and later measurements.
+      const copies = chunks.map((chunk) => chunk.slice());
+      visitCanonicalJsonBytes(value, expected.length);
+      expect(chunks).toEqual(copies);
+    }
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    let getters = 0;
+    const accessor = Object.defineProperty({}, "x", { enumerable: true, get: () => { getters++; return 1; } });
+    for (const value of ["\ud800", "\udc00", { "\ud800": true }, undefined, NaN, Infinity, -0,
+      new Date(), new Array(2), accessor, { [Symbol("x")]: 1 }, cycle]) {
+      for (const limit of [0, 1, 100_000]) {
+        expect(outcome(value, limit, false)).toBe(outcome(value, limit, true));
+      }
+    }
+    expect(getters).toBe(0);
+  });
+
   test("measures the real expanded-plan limit and refuses the next byte", () => {
     const limit = 134_217_728;
     const text = "x".repeat(limit - 2);

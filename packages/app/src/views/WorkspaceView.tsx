@@ -2783,8 +2783,8 @@ export function WorkspaceView({
                 setBibleMoreEpoch(undefined);
                 setBibleOpen(true);
               }}
-              aria-label="Story Bible"
-              title="Story Bible"
+              aria-label="Notebook"
+              title="Notebook"
               data-testid="open-story-bible"
             >
               <BookOpen size={16} />
@@ -3422,7 +3422,7 @@ export function WorkspaceView({
               onClick={() => chooseWorkspaceTool("bible")}
             >
               <BookOpen size={16} />
-              Story Bible
+              Notebook
             </Button>
             <Button
               variant="ghost"
