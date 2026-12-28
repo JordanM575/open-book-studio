@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DRAFT_FLUSH_CHANNEL } from "@ai-book-studio/core/ipc";
 import { LibraryPortError } from "@ai-book-studio/core/library/errors";
 import type { Chapter } from "@ai-book-studio/core/schema";
-import { DraftBuffer } from "../src/main/drafts";
+import { DraftBuffer, type FlushObservation } from "../src/main/drafts";
 import { Library } from "../src/main/library/store";
 import { createFlushRequests } from "../src/preload/flush-requests";
 
@@ -184,8 +184,10 @@ describe("flush before a close or quit", () => {
     const editor = async () =>
       library.saveChapter(bookId, one.id, "The tide was out, and the road showed.", { baseVersion: one.version, baseHash: one.hash });
 
-    await drafts.flushBeforeExit(library, windowFor(drafts, [editor], sent));
+    const observations: FlushObservation[] = [];
+    await drafts.flushBeforeExit(library, windowFor(drafts, [editor], sent), undefined, (entry) => observations.push(entry));
 
+    expect(observations).toEqual([{ requestDisposition: "answered", heldBeforeRequest: 1, heldAfterRequest: 1, heldAfterFlush: 0 }]);
     expect(sent).toEqual([DRAFT_FLUSH_CHANNEL]);
     expect(await onDisk(root, bookId, one)).toContain("The tide was out, and the road showed.");
     expect(await onDisk(root, bookId, two)).toContain("Mara walked on, salt in her boots.");
@@ -201,7 +203,9 @@ describe("flush before a close or quit", () => {
     const started = Date.now();
     expect(await drafts.requestNewest(silent, 120)).toBe("timed-out");
     expect(Date.now() - started).toBeGreaterThanOrEqual(100);
-    await drafts.flushBeforeExit(library, silent, 120);
+    const observations: FlushObservation[] = [];
+    await drafts.flushBeforeExit(library, silent, 120, (entry) => observations.push(entry));
+    expect(observations).toEqual([{ requestDisposition: "timed-out", heldBeforeRequest: 1, heldAfterRequest: 1, heldAfterFlush: 0 }]);
     expect(await onDisk(root, bookId, one)).toContain("The tide was out, and the road showed.");
   });
 
