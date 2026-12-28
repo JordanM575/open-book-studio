@@ -162,6 +162,10 @@ function failedTests(stderr, root) {
   }
 
   const candidates = [];
+  const recordLabels = new Map();
+  let repeatedRecords = 0;
+  let anonymousRecords = 0;
+  let outOfScopeRecords = 0;
   let file = "";
   let count = 0;
   for (const line of stderr.slice(0, footer.index).split(/\r?\n/)) {
@@ -171,8 +175,18 @@ function failedTests(stderr, root) {
     const failure = /^\(fail\) (.+) \[\d+(?:\.\d+)?(?:ms|s)\]$/.exec(line);
     if (!failure) return { identities: [], reason: "result-unreadable" };
     count += 1;
-    if (candidates.length === MAX_FAILURES || file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) continue;
     const label = failure[1];
+    // Scope/duplication are aggregate diagnostics, not evidence that any record is authentic.
+    let labels = recordLabels.get(file);
+    if (!labels) {
+      labels = new Set();
+      recordLabels.set(file, labels);
+    }
+    if (labels.has(label)) repeatedRecords += 1;
+    else labels.add(label);
+    if (label === "(unnamed)" || label === "(unhandled error)") anonymousRecords += 1;
+    if (file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) outOfScopeRecords += 1;
+    if (candidates.length === MAX_FAILURES || file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) continue;
     if (/[\p{C}\p{Zl}\p{Zp}]/u.test(label) || redactLine(label) !== label || redactLine(file) !== file) continue;
     candidates.push({ file, name: label.split(" > ").at(-1) });
   }
@@ -184,7 +198,7 @@ function failedTests(stderr, root) {
       ? String(value) : "other";
     const errors = [...footer[0].matchAll(/^[ ]*(\d+) errors?\r?$/gm)];
     const footerErrors = errors.length === 0 ? "none" : errors.length === 1 ? bounded(Number(errors[0][1])) : "other";
-    const counts = `[coverage] result counts: footerFail=${bounded(Number(footer[1]))} stderrFail=${bounded(count)} footerErrors=${footerErrors}`;
+    const counts = `[coverage] result counts: footerFail=${bounded(Number(footer[1]))} stderrFail=${bounded(count)} footerErrors=${footerErrors} repeatedRecords=${bounded(repeatedRecords)} anonymousRecords=${bounded(anonymousRecords)} outOfScopeRecords=${bounded(outOfScopeRecords)}`;
     return { identities: [], reason: "result-count-mismatch", counts };
   }
   if (candidates.length === 0) return { identities: [], reason: "safe-candidates-unavailable" };
