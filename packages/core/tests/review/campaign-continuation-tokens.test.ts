@@ -161,6 +161,27 @@ describe("conditional continuation token grammar", () => {
     expect(() => inspectContinuationTokens([external], "checkpoint")).toThrow(ContinuationTokenError);
   });
 
+  test("fixed token key sets are exact regardless of input insertion order", () => {
+    const checkpoint = [{ t: "O" }, { value: "key", t: "K" }, { value: "🧪", t: "V" }, { t: "}" }];
+    expect(inspectContinuationTokens(checkpoint, "checkpoint").root).toEqual({ key: "🧪" });
+    const hole = { kind: "stage-prompt", digest: "0".repeat(64), bytes: 2, t: "H" };
+    const plan = [
+      { t: "O" }, { value: "stages", t: "K" }, { t: "A" }, { t: "O" },
+      { t: "K", value: "envelope" }, { t: "O" }, { value: "prompt", t: "K" },
+      hole, { t: "}" }, { t: "}" }, { t: "]" }, { t: "}" }
+    ];
+    expect(inspectContinuationTokens(plan, "plan").holes).toEqual([
+      { path: ["stages", 0, "envelope", "prompt"], kind: "stage-prompt", bytes: 2, digest: "0".repeat(64) }
+    ]);
+    for (const changed of [{ ...hole, extra: true }, { ...hole, digest: undefined }, { t: "H", kind: hole.kind, bytes: hole.bytes, other: hole.digest }]) {
+      const tokens = plan.map((token) => token === hole ? changed : token);
+      expect(() => inspectContinuationTokens(tokens, "plan")).toThrow();
+    }
+    for (const changed of [{ t: "K", value: "key", extra: true }, { t: "K", other: "key" }]) {
+      expect(() => inspectContinuationTokens([checkpoint[0], changed, checkpoint[2], checkpoint[3]], "checkpoint")).toThrow();
+    }
+  });
+
   test("enforces the actual serialized token boundary for values and keys, including wrapper and escaping", async () => {
     const bytes = (value: unknown) => new TextEncoder().encode(canonicalJsonText(value)).length;
     const valueSize = bytes({ t: "V", value: "" });

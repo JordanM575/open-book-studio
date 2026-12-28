@@ -1,6 +1,7 @@
 import { Loader2, Mic, MicOff, Send, Square, Undo2, X } from "lucide-react";
 import { useId } from "react";
 import { Button } from "@ai-book-studio/ui/button";
+import { Dialog, DialogContent, DialogFooter } from "@ai-book-studio/ui/dialog";
 import type {
   HandsFreePhase,
   HandsFreePort,
@@ -20,6 +21,8 @@ interface Props {
   onNotice?: (error: unknown) => void;
   /** A turn is already running in this conversation. */
   disabled?: boolean;
+  /** In Chat this owner stays mounted while its dedicated dialog is closed. */
+  toolWindow?: { open: boolean; onClose: () => void; onStopTurn?: (() => void) | undefined; waitingForTurn?: boolean | undefined } | undefined;
 }
 
 /**
@@ -76,9 +79,10 @@ export function HandsFreeBar({
   onSendTurn,
   onNotice,
   disabled = false,
+  toolWindow,
 }: Props) {
   const statusId = useId();
-  const { state, phase, start, stop, confirm, correct, discard, continueSession, acknowledge } =
+  const { state, phase, startingRequest, hasBlockingSession, start, stop, confirm, correct, discard, continueSession, acknowledge } =
     useHandsFreeSession({
       scope: { bookId, chapterId, threadId },
       ...(port ? { port } : {}),
@@ -90,9 +94,9 @@ export function HandsFreeBar({
   const draft = session.draft;
   const failure = session.failures.stt ?? session.failures.work ?? session.failures.tts;
   const showDraft = phase === "correcting";
-  const canStart = state.availability.ready && !session.active && phase !== "stopping" &&
+  const canStart = state.availability.ready && !startingRequest && !session.active && phase !== "stopping" &&
     phase !== "stop-unconfirmed" && state.send.status !== "sending" && !disabled && !failure;
-  const canStop = (session.active || phase === "stop-unconfirmed") && phase !== "stopping";
+  const canStop = (startingRequest || session.active || phase === "stop-unconfirmed") && phase !== "stopping";
   const canConfirm = phase === "correcting" && draft.trim().length > 0 && !disabled && !session.correctionPending;
   const canContinue =
     session.active && !failure &&
@@ -100,7 +104,12 @@ export function HandsFreeBar({
   const canDiscard = session.active && (state.editing || Boolean(draft));
   const failed = Boolean(failure) || state.send.status === "failed" || state.stop.status === "failed";
 
-  return (
+  const closeBlocked = startingRequest || session.active || phase === "stopping" || phase === "stop-unconfirmed" || state.send.status === "sending";
+  const closeWindow = () => {
+    if (!hasBlockingSession()) toolWindow?.onClose();
+  };
+  const shownPhase = startingRequest && !session.active && phase !== "stop-unconfirmed" ? "starting" : phase;
+  const controls = (
     <section
       className="mb-2 rounded-[var(--corner-md)] border border-[var(--glass-outline)] px-2.5 py-2"
       aria-label="Hands-free dictation"
@@ -115,7 +124,7 @@ export function HandsFreeBar({
           aria-live="polite"
           data-testid="hands-free-status"
         >
-          {statusCopy(state, phase)}
+          {statusCopy(state, shownPhase)}
         </span>
         <div className="flex shrink-0 items-center gap-1">
           {failure ? (
@@ -155,7 +164,7 @@ export function HandsFreeBar({
               Discard
             </Button>
           ) : null}
-          {session.active || phase === "stop-unconfirmed" ? (
+          {startingRequest || session.active || phase === "stop-unconfirmed" ? (
             <Button
               variant="outline"
               size="sm"
@@ -164,7 +173,7 @@ export function HandsFreeBar({
               data-testid="hands-free-stop"
             >
               {phase === "stopping" ? <Loader2 size={14} className="animate-spin" /> : <Square size={13} />}
-              Stop
+              {toolWindow ? "Stop listening" : "Stop"}
             </Button>
           ) : (
             <Button
@@ -229,5 +238,24 @@ export function HandsFreeBar({
         Voice turns use Discuss and stay in this conversation.
       </p>
     </section>
+  );
+  if (!toolWindow) return controls;
+  return (
+    <Dialog open={toolWindow.open} onOpenChange={(next) => { if (!next) closeWindow(); }}>
+      <DialogContent
+        title="Hands-free Discuss"
+        description={closeBlocked ? "Stop listening and wait for the session to settle before closing." : "Correct the captured words and explicitly confirm a Discuss turn. Nothing is sent just by opening this window."}
+        closeDisabled={closeBlocked}
+        onEscapeKeyDown={(event) => { if (hasBlockingSession()) event.preventDefault(); }}
+        onPointerDownOutside={(event) => { if (hasBlockingSession()) event.preventDefault(); }}
+        footer={<DialogFooter className="flex-wrap">
+          {toolWindow.onStopTurn ? <Button variant="danger" onClick={toolWindow.onStopTurn} data-testid="hands-free-stop-turn">Stop this turn</Button> : null}
+          <Button variant="secondary" disabled={closeBlocked} onClick={closeWindow} data-testid="hands-free-window-done">Done</Button>
+        </DialogFooter>}
+      >
+        {toolWindow.waitingForTurn ? <p role="status" className="mb-2 text-(length:--text-caption-size) text-muted-foreground">Waiting for the agent to acknowledge the turn. Stop this turn will become available after acknowledgement.</p> : null}
+        {controls}
+      </DialogContent>
+    </Dialog>
   );
 }

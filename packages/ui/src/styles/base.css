@@ -132,55 +132,42 @@
   }
 }
 
+/* The transcript is the only primary scrollport. The composer, including its native mode
+   and Send/Stop controls, owns its intrinsic height at every width and short viewport. */
+.chat-sheet > header {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.chat-sheet > header > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-sheet .chat-sheet-conversation {
+  min-height: 0;
+  flex: 1 1 0%;
+}
+.chat-sheet .chat-sheet-composer {
+  flex: 0 0 auto;
+  max-height: none;
+}
+.chat-sheet .chat-sheet-input {
+  min-height: 2.75rem;
+  height: clamp(3rem, 12vh, 6rem);
+  max-height: 6rem;
+}
+.chat-sheet .chat-sheet-submit {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+}
+@supports (height: 100dvh) {
+  .chat-sheet .chat-sheet-input {
+    height: clamp(3rem, 12dvh, 6rem);
+  }
+}
 @media not all and (min-width: 1000px) {
-  /* The sheet covers the viewport, outside #root's own padded content box. Keep
-     the message input and its Send/Stop footer together, even in a short frame. */
   .chat-sheet {
-    overflow-x: hidden;
-    overflow-y: auto;
+    overflow: hidden;
     overscroll-behavior: contain;
-  }
-  .chat-sheet > header {
-    flex-shrink: 0;
-    min-width: 0;
-  }
-  .chat-sheet > header > div:first-child {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .chat-sheet .chat-sheet-conversation {
-    min-height: 2.5rem;
-  }
-  .chat-sheet .chat-sheet-composer {
-    flex: 0 0 auto;
-    max-height: none;
-  }
-  .chat-sheet .chat-sheet-composer-options {
-    flex: 0 1 auto;
-    max-height: min(20vh, 10rem);
-    overscroll-behavior: contain;
-  }
-  .chat-sheet .chat-sheet-submit {
-    min-width: 2.75rem;
-    min-height: 2.75rem;
-  }
-  @supports (height: 100dvh) {
-    .chat-sheet .chat-sheet-composer-options {
-      max-height: min(20dvh, 10rem);
-    }
-  }
-  @media (max-height: 480px) {
-    .chat-sheet .chat-sheet-composer-options {
-      max-height: min(20vh, 2.5rem);
-    }
-    @supports (height: 100dvh) {
-      .chat-sheet .chat-sheet-composer-options {
-        max-height: min(20dvh, 2.5rem);
-      }
-    }
-    .chat-sheet .chat-sheet-keyboard-hint {
-      display: none;
-    }
   }
 }
 
