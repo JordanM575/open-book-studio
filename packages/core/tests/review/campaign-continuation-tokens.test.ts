@@ -161,6 +161,70 @@ describe("conditional continuation token grammar", () => {
     expect(() => inspectContinuationTokens([external], "checkpoint")).toThrow(ContinuationTokenError);
   });
 
+  test("validates each observed array entry and never reads an accessor to consume it", () => {
+    const values = [
+      { t: "A" }, { t: "V", value: null }, { t: "V", value: true }, { t: "A" },
+      { t: "V", value: "🧪" }, { t: "]" }, { t: "]" }
+    ];
+    expect(inspectContinuationTokens(values, "checkpoint").root).toEqual([null, true, ["🧪"]]);
+    const refused = (tokens: readonly unknown[]): string => {
+      try { inspectContinuationTokens(tokens, "checkpoint"); return "accepted"; }
+      catch (error) { return refusalCode(error); }
+    };
+    const hidden = [...values];
+    Object.defineProperty(hidden, "1", { enumerable: false });
+    expect(refused(hidden)).toBe("corrupt");
+    const hiddenClose = [...values];
+    Object.defineProperty(hiddenClose, String(hiddenClose.length - 1), { enumerable: false });
+    expect(refused(hiddenClose)).toBe("corrupt");
+    let getters = 0;
+    const accessor = [...values];
+    Object.defineProperty(accessor, "1", { enumerable: true, get: () => { getters++; return values[1]; } });
+    expect(refused(accessor)).toBe("ReviewRecordError");
+    const propertyAccessor = [...values];
+    propertyAccessor[1] = Object.defineProperty({ t: "V" }, "value", {
+      enumerable: true, get: () => { getters++; return null; }
+    });
+    expect(refused(propertyAccessor)).toBe("ReviewRecordError");
+    expect(getters).toBe(0);
+
+    // Array lookahead and consumption are separate observations of untrusted descriptors.
+    // A hostile descriptor that changes on the second read must not become accepted.
+    for (const index of ["1", String(values.length - 1)]) {
+      let reads = 0;
+      const changed = new Proxy(values, {
+        getOwnPropertyDescriptor(target, property) {
+          const descriptor = Reflect.getOwnPropertyDescriptor(target, property);
+          if (property === index && ++reads === 2 && descriptor) return { ...descriptor, enumerable: false };
+          return descriptor;
+        }
+      });
+      expect(refused(changed)).toBe("corrupt");
+      expect(reads).toBe(2);
+    }
+  });
+
+  test("fixed token key sets are exact regardless of input insertion order", () => {
+    const checkpoint = [{ t: "O" }, { value: "key", t: "K" }, { value: "🧪", t: "V" }, { t: "}" }];
+    expect(inspectContinuationTokens(checkpoint, "checkpoint").root).toEqual({ key: "🧪" });
+    const hole = { kind: "stage-prompt", digest: "0".repeat(64), bytes: 2, t: "H" };
+    const plan = [
+      { t: "O" }, { value: "stages", t: "K" }, { t: "A" }, { t: "O" },
+      { t: "K", value: "envelope" }, { t: "O" }, { value: "prompt", t: "K" },
+      hole, { t: "}" }, { t: "}" }, { t: "]" }, { t: "}" }
+    ];
+    expect(inspectContinuationTokens(plan, "plan").holes).toEqual([
+      { path: ["stages", 0, "envelope", "prompt"], kind: "stage-prompt", bytes: 2, digest: "0".repeat(64) }
+    ]);
+    for (const changed of [{ ...hole, extra: true }, { ...hole, digest: undefined }, { t: "H", kind: hole.kind, bytes: hole.bytes, other: hole.digest }]) {
+      const tokens = plan.map((token) => token === hole ? changed : token);
+      expect(() => inspectContinuationTokens(tokens, "plan")).toThrow();
+    }
+    for (const changed of [{ t: "K", value: "key", extra: true }, { t: "K", other: "key" }]) {
+      expect(() => inspectContinuationTokens([checkpoint[0], changed, checkpoint[2], checkpoint[3]], "checkpoint")).toThrow();
+    }
+  });
+
   test("enforces the actual serialized token boundary for values and keys, including wrapper and escaping", async () => {
     const bytes = (value: unknown) => new TextEncoder().encode(canonicalJsonText(value)).length;
     const valueSize = bytes({ t: "V", value: "" });

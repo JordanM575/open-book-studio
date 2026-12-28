@@ -1128,7 +1128,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       return result;
     });
 
-    await check("the Story Bible opens", async () => {
+    await check("the Notebook opens", async () => {
       const clicked = await evaluate<boolean>(
         win,
         `(() => {
@@ -1138,10 +1138,10 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           return true;
         })()`
       );
-      if (!clicked) throw new Error("the Story Bible button was not found");
+      if (!clicked) throw new Error("the Notebook button was not found");
       await waitUntil(
-        () => evaluate<boolean>(win, inPage(`(document.body.innerText || "").includes("Story Bible")`)),
-        "the Story Bible dialog"
+        () => evaluate<boolean>(win, inPage(`Array.from(document.querySelectorAll('[role="dialog"] [data-slot="dialog-title"]')).some((title) => title.textContent?.trim() === "Notebook")`)),
+        "the Notebook dialog"
       );
       const closed = await evaluate<boolean>(
         win,
@@ -1152,7 +1152,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           return true;
         })()`
       );
-      if (!closed) throw new Error("the Story Bible had no Cancel button");
+      if (!closed) throw new Error("the Notebook had no Cancel button");
       return "book fields, cast and memories in one place";
     });
 
@@ -2013,26 +2013,40 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       let reason = "";
       await chmod(folder, 0o555);
       try {
-        const typed = await evaluate<boolean>(
+        const typedBody = await evaluate<string | null>(
           win,
           `(() => {
             const el = document.querySelector('[data-testid="manuscript-text"]');
-            if (!el) return false;
+            if (!el) return null;
             el.value = el.value + ${JSON.stringify(`\n${sentence}`)};
             el.dispatchEvent(new Event("input", { bubbles: true }));
-            return true;
+            return el.value;
           })()`
         );
-        if (!typed) throw new Error("the editor was not found");
+        if (typedBody === null) throw new Error("the editor was not found");
+        if (!typedBody.endsWith(sentence)) throw new Error("the editor did not retain the synthetic final words");
         // A quit straight after the last key: the editor's own save fails, so it hands its newest text
         // to the main process, which keeps what the library refuses.
-        unsaved = await studio.flushDrafts(win.webContents);
+        unsaved = await studio.flushDrafts(win.webContents, (observation) => {
+          console.log("[smoke] quit recovery handoff", JSON.stringify(observation));
+        });
+        console.log("[smoke] quit recovery result", JSON.stringify({ unsavedCount: unsaved.length,
+          heldAfterRecovery: studio.drafts.size, keptCount: unsaved.filter((entry) => entry.keptId !== null).length }));
         await waitUntil(
           () => evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="save-problem"]')`)),
           "the save status to give the reason"
         );
         reason = await evaluate<string>(win, `document.querySelector('[data-testid="save-problem"]')?.textContent ?? ""`);
-        // The author's "Quit and keep the words", then the book is closed while the folder still refuses.
+        console.log("[smoke] quit recovery status", JSON.stringify({ heldAfterStatus: studio.drafts.size,
+          writeRefused: reason.includes("cannot be written") }));
+        const keptId = unsaved.length === 1 ? unsaved[0]?.keptId : null;
+        if (!keptId) throw new Error(`expected one kept draft, got ${JSON.stringify(unsaved.map((entry) => entry.keptId))}`);
+        const kept = await studio.recovery.read(keptId);
+        if (!kept || kept.content !== typedBody || kept.bookId !== book.id || kept.chapterId !== first.id ||
+            kept.baseVersion !== before.version || kept.baseHash !== before.hash) throw new Error("the kept copy differs from the exact newest draft");
+        if (!(await readFile(file)).equals(bytes)) throw new Error("the chapter file changed while its folder refused writes");
+        if (!reason.includes("cannot be written")) throw new Error(`the save status read ${JSON.stringify(reason)}`);
+        // Only after proving the kept draft, model the author's "Quit and keep the words".
         studio.letGo(unsaved);
         await evaluate(win, `document.querySelector('[aria-label="Back to library"]')?.click()`);
         await waitUntil(
@@ -2043,11 +2057,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         await chmod(folder, 0o755);
       }
 
-      const keptId = unsaved.length === 1 ? unsaved[0]?.keptId : null;
-      if (!keptId) throw new Error(`expected one kept draft, got ${JSON.stringify(unsaved.map((entry) => entry.keptId))}`);
-      if (!(await studio.recovery.read(keptId))?.content.includes(sentence)) throw new Error("the kept copy lacks the newest words");
-      if (!(await readFile(file)).equals(bytes)) throw new Error("the chapter file changed while its folder refused writes");
-      if (!reason.includes("cannot be written")) throw new Error(`the save status read ${JSON.stringify(reason)}`);
+      if (!(await readFile(file)).equals(bytes)) throw new Error("the chapter file changed before closing the book");
 
       await evaluate(win, `document.querySelector('[data-testid="book-card"]')?.click()`);
       await waitUntil(

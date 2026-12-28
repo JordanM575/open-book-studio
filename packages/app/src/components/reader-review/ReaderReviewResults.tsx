@@ -9,7 +9,7 @@ import {
   sourceStatusCopy, staleSourceStatusCopy, unavailableSourceStatusCopy,
   type ReaderReviewProps, type ReaderSourceCheck, type VolatileReaderRun
 } from "./contracts";
-import { ProfileAttribution, reviewActionClass, reviewTextClass, SelectedScope } from "./ReviewDisclosure";
+import { notebookEvidenceLabel, notebookSourceChangeLabel, ProfileAttribution, reviewActionClass, reviewTextClass, SelectedScope } from "./ReviewDisclosure";
 import { SaveReviewControl, type ReviewPersistence } from "./SaveReviewControl";
 
 export function navigationKey(run: ReaderRun, citation: Citation): string {
@@ -220,7 +220,7 @@ function completedComparisonBody(before: VolatileReaderRun, after: VolatileReade
     {comparison.sources.length > 0 ? <ul aria-label="Source changes between the latest two runs" className="list-disc pl-5">
       {comparison.sources.map((change, index) =>
         // biome-ignore lint/suspicious/noArrayIndexKey: The comparison derives changes deterministically oldest-first; labels may repeat across books, so index is the stable tiebreak.
-        <li key={`${index}-${change.kind}-${change.label}`}>{change.label} · {sourceChangeSuffix(change)}</li>)}
+        <li key={`${index}-${change.kind}-${change.label}`}>{notebookSourceChangeLabel(change.label, [...beforeRun.envelope.sources, ...afterRun.envelope.sources])} · {sourceChangeSuffix(change)}</li>)}
     </ul> : null}
     <details>
       <summary className={reviewActionClass}>Counts by category</summary>
@@ -324,7 +324,10 @@ export function ReaderReviewResults({ runs, attempts, sourceCheck, editor, navig
         {run.findings.length === 0 ? <p>No findings returned. This does not establish that the manuscript has no issues.</p> : null}
         {run.findings.map((finding) => {
         const labelCounts = new Map<string, number>();
-        for (const item of finding.evidence) labelCounts.set(item.label, (labelCounts.get(item.label) ?? 0) + 1);
+        for (const item of finding.evidence) {
+          const label = notebookEvidenceLabel(item, run.envelope.sources);
+          labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+        }
         return <section key={finding.findingId} aria-label={`${finding.category.replaceAll("-", " ")} finding`} className="space-y-2">
           <h4 className="font-semibold">{finding.category.replaceAll("-", " ")} · Subjective {finding.claim === "contradiction" && finding.evidenceState !== "complete" ? "question" : finding.claim}</h4>
           <p className={reviewTextClass}>{finding.interpretation}</p>
@@ -334,12 +337,13 @@ export function ReaderReviewResults({ runs, attempts, sourceCheck, editor, navig
             const navigation = !refusal && sources ? navigationDetail(run, evidence.citation, sources, editor) : null;
             const copy = evidenceStateCopy(sourceCheck, sources, navigation, refusal);
             const ready = !refusal && navigation?.status === "ready";
-            const duplicateLabel = (labelCounts.get(evidence.label) ?? 0) > 1;
-            const accessibleName = `Show exact passage for ${finding.findingId}, ${evidence.label}${duplicateLabel ? `, evidence ${index + 1}` : ""}`;
+            const displayLabel = notebookEvidenceLabel(evidence, run.envelope.sources);
+            const duplicateLabel = (labelCounts.get(displayLabel) ?? 0) > 1;
+            const accessibleName = `Show exact passage for ${finding.findingId}, ${displayLabel}${duplicateLabel ? `, evidence ${index + 1}` : ""}`;
             // biome-ignore lint/suspicious/noArrayIndexKey: An immutable run fixes evidence order for its entire lifetime, including duplicate quotes.
             return <div key={`${finding.findingId}-${index}`} className="space-y-2">
               <blockquote className={reviewTextClass}>{evidence.citation.quote}</blockquote>
-              <p className="text-muted-foreground">{evidence.label} · Historical quotation · {copy}</p>
+              <p className="text-muted-foreground">{displayLabel} · Historical quotation · {copy}</p>
               <Button className={reviewActionClass} aria-label={accessibleName} disabled={navigationBusy || !ready} onClick={() => onNavigate(run, evidence.citation)}>
                 Show exact passage
               </Button>

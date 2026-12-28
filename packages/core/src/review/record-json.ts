@@ -389,6 +389,27 @@ export function canonicalJsonText(value: unknown, options: { maxDepth?: number }
   return visit(value, 0);
 }
 
+/** Byte length only, matching TextEncoder's treatment of UTF-16 including replacement scalars. */
+function utf8ByteLength(text: string): number {
+  let bytes = text.length;
+  for (let index = 0; index < text.length; index++) {
+    const unit = text.charCodeAt(index);
+    if (unit <= 0x7f) continue;
+    if (unit <= 0x7ff) {
+      bytes++;
+    } else {
+      // A supplementary scalar occupies two UTF-16 units and four UTF-8 bytes. A lone
+      // surrogate would encode as a three-byte replacement scalar (quote rejects it first).
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        const low = text.charCodeAt(index + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) index++;
+      }
+      bytes += 2;
+    }
+  }
+  return bytes;
+}
+
 /**
  * Visit the canonical UTF-8 spelling without first constructing the complete JSON text or byte
  * array. The supplied limit is an operation budget, not a change to the saved-record limit. The
@@ -413,21 +434,37 @@ export function visitCanonicalJsonBytes(
     throw new ReviewRecordError("invalid", "The canonical JSON depth limit is not valid.");
   }
   const active = new Set<object>();
+  const measureOnly = visit === undefined || visit === null;
   let total = 0;
-  const emit = (text: string): void => {
-    if (!text) return;
-    const bytes = encoder.encode(text);
+  const account = (length: number): void => {
     // Subtraction avoids a potentially overflowing addition and refuses before delivering the chunk.
-    if (bytes.byteLength > maxBytes - total) {
+    if (length > maxBytes - total) {
       throw new ReviewRecordError("too-large", "The canonical JSON value exceeds its operation byte limit.");
     }
-    total += bytes.byteLength;
-    visit?.(bytes);
+    total += length;
+  };
+  const emit = (text: string): void => {
+    if (!text) return;
+    if (measureOnly) account(utf8ByteLength(text));
+    else {
+      const bytes = encoder.encode(text);
+      account(bytes.byteLength);
+      visit?.(bytes);
+    }
   };
   const quote = (text: string): void => {
     emit('"');
     let start = 0;
     let index = 0;
+    let runExtraBytes = 0;
+    // In measurement mode the validation scan already knows each scalar width. Account each
+    // exact original run boundary without allocating a substring or scanning it again.
+    const flushRun = (end: number): void => {
+      if (measureOnly) account(end - start + runExtraBytes);
+      else emit(text.slice(start, end));
+      start = end;
+      runExtraBytes = 0;
+    };
     while (index < text.length) {
       const code = text.charCodeAt(index);
       let escaped: string | undefined;
@@ -446,18 +483,17 @@ export function visitCanonicalJsonBytes(
         width = 2;
       } else requireValue(code < 0xdc00 || code > 0xdfff, "invalid-unicode");
       if (escaped !== undefined) {
-        emit(text.slice(start, index));
+        flushRun(index);
         emit(escaped);
         start = index + width;
+      } else if (measureOnly && code > 0x7f) {
+        runExtraBytes += width === 2 ? 2 : code <= 0x7ff ? 1 : 2;
       }
       index += width;
       // Keep UTF-8 encoding allocations bounded, without splitting a surrogate pair.
-      if (index - start >= 4096) {
-        emit(text.slice(start, index));
-        start = index;
-      }
+      if (index - start >= 4096) flushRun(index);
     }
-    emit(text.slice(start));
+    flushRun(text.length);
     emit('"');
   };
   const walk = (input: unknown, depth: number): void => {

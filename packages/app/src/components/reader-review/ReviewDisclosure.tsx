@@ -5,6 +5,36 @@ import type { PreparedReaderReview } from "./contracts";
 export const reviewActionClass = "min-h-11 whitespace-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]";
 export const reviewTextClass = "whitespace-pre-wrap break-words text-(length:--text-subheadline-size)";
 
+type EvidenceDisplaySource = {
+  readonly sourceId: string;
+  readonly kind: string;
+  readonly bookTitle: string;
+  readonly capturedAt: string;
+  readonly label?: string;
+};
+
+/** Alias only the canonical generated marker at display time; never edit retained evidence labels or author text. */
+export function notebookEvidenceLabel(
+  evidence: { readonly label: string; readonly citation: { readonly kind: string; readonly sourceId: string } },
+  sources: readonly EvidenceDisplaySource[]
+): string {
+  if (evidence.citation.kind !== "story-bible" || !Array.isArray(sources)) return evidence.label;
+  const source = sources.find((item) => item?.kind === "story-bible" && item.sourceId === evidence.citation.sourceId);
+  if (!source || typeof source.bookTitle !== "string" || typeof source.label !== "string" || typeof source.capturedAt !== "string") return evidence.label;
+  const tail = ` · ${source.label} · captured ${source.capturedAt}`;
+  if (evidence.label !== `${source.bookTitle} · Story Bible${tail}`) return evidence.label;
+  return `${source.bookTitle} · Notebook${tail}`;
+}
+
+/** Comparison labels are derived from the two captured scopes; leave ambiguous/authored labels alone. */
+export function notebookSourceChangeLabel(label: string, sources: ReviewEnvelope["sources"]): string {
+  if (sources.some((source) => source.kind === "chapter" &&
+      label === `${source.bookTitle} · Chapter ${source.position}: ${source.title}`)) return label;
+  const source = sources.find((candidate) => candidate.kind === "story-bible" &&
+    label === `${candidate.bookTitle} · Story Bible · ${candidate.label}`);
+  return source?.kind === "story-bible" ? `${source.bookTitle} · Notebook · ${source.label}` : label;
+}
+
 function count(value: number): string {
   return value.toLocaleString("en-US");
 }
@@ -47,7 +77,7 @@ export function SelectedScope({ envelope }: { envelope: ReviewEnvelope }) {
           <pre className={reviewTextClass}>{segment.text}</pre>
         </div>)}
       </> : <>
-        <p className="font-semibold">{source.bookTitle} · Story Bible · {source.label}</p>
+        <p className="font-semibold">{source.bookTitle} · Notebook · {source.label}</p>
         <p className="text-muted-foreground">Selected field · Captured {source.capturedAt}</p>
         <pre className={reviewTextClass}>{source.text}</pre>
       </>}

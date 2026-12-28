@@ -19,6 +19,7 @@ import {
   type SearchHit,
   type SaveChapterResult
 } from "../schema";
+import { bookStudioMetadataSchema, type BookStudioMetadata } from "../portable-metadata";
 import {
   FormatError,
   chapterFileName,
@@ -258,7 +259,11 @@ export class LibraryService {
   get writeHost(): LibraryWriteHost {
     return {
       withBook: (bookId, work) => this.serializeWrite(bookId, work),
-      commitFile: (path, bytes, expected) => this.commitBytes(path, bytes, expected),
+      commitFile: (path, bytes, expected, beforePort) => this.commitBytes(path, bytes, expected, beforePort),
+      ...(typeof this.env.storage.createImmutableFile === "function"
+        ? { createImmutableFile: (path: LibraryPath, bytes: Uint8Array, beforePort?: () => boolean) =>
+          this.createImmutableBytes(path, bytes, beforePort) }
+        : {}),
       moveFile: (from, to) => this.env.storage.moveFile(from, to)
     };
   }
@@ -449,7 +454,12 @@ export class LibraryService {
     title: string;
     description?: string | undefined;
     outline?: string | undefined;
+    studioMetadata?: BookStudioMetadata | undefined;
   }): Promise<BookMeta> {
+    // New metadata is validated before allocating an identity or touching the library layout.
+    const metadata = input.studioMetadata === undefined ? undefined : bookStudioMetadataSchema.safeParse(input.studioMetadata);
+    if (metadata && !metadata.success) throw new LibraryError("invalid", "The book details are not valid.");
+    const studioMetadata = metadata?.success ? metadata.data : undefined;
     const now = this.env.runtime.now();
     const id = this.env.runtime.newId("book");
     const book = bookSchema.parse({
@@ -458,6 +468,7 @@ export class LibraryService {
       title: input.title.trim() || "Untitled book",
       description: input.description ?? "",
       outline: input.outline ?? "",
+      ...(studioMetadata && (studioMetadata.tags?.length || studioMetadata.narrator) ? { studioMetadata } : {}),
       createdAt: now,
       updatedAt: now
     });
@@ -1472,12 +1483,17 @@ export class LibraryService {
   }
 
   /** Journal-aware genuine no-replace creation, for immutable continuation intents/segments. */
-  private async createImmutableBytes(path: LibraryPath, bytes: Uint8Array): Promise<CommitFileResult> {
+  private async createImmutableBytes(path: LibraryPath, bytes: Uint8Array, beforePort?: () => boolean): Promise<CommitFileResult> {
     const create = this.env.storage.createImmutableFile;
     if (!create) {
       throw new LibraryPortError("unsupported", "This storage cannot create immutable files without replacing an existing file.");
     }
+    const assertOwner = () => {
+      if (beforePort && beforePort() !== true) throw new LibraryError("invalid", "The checked write owner is no longer current.");
+    };
+    assertOwner();
     const intendedHash = await this.env.runtime.sha256(bytes);
+    assertOwner();
     const planned = await notePlannedWrite({
       storage: this.env.storage,
       deviceId: this.device.id,
@@ -1485,8 +1501,11 @@ export class LibraryService {
       sha256: intendedHash,
       now: this.env.runtime.now()
     });
-    let publication: PlannedWriteOutcome = "possible";
+    let publication: PlannedWriteOutcome = "not-published";
     try {
+      // No asynchronous work may separate the owner fence from exclusive port entry.
+      assertOwner();
+      publication = "possible";
       const result = await create.call(this.env.storage, path, bytes);
       if (result.status === "changed" && result.publication !== "uncertain") publication = "not-published";
       if (result.status === "written" && result.snapshot.sha256 === intendedHash &&
@@ -1508,8 +1527,13 @@ export class LibraryService {
     return this.commitBytes(path, textEncoder.encode(text), expected);
   }
 
-  private async commitBytes(path: LibraryPath, bytes: Uint8Array, expected: FileExpectation): Promise<CommitFileResult> {
+  private async commitBytes(path: LibraryPath, bytes: Uint8Array, expected: FileExpectation, beforePort?: () => boolean): Promise<CommitFileResult> {
+    const assertOwner = () => {
+      if (beforePort && beforePort() !== true) throw new LibraryError("invalid", "The checked write owner is no longer current.");
+    };
+    assertOwner();
     const intendedHash = await this.env.runtime.sha256(bytes);
+    assertOwner();
     const planned = await notePlannedWrite({
       storage: this.env.storage,
       deviceId: this.device.id,
@@ -1517,8 +1541,11 @@ export class LibraryService {
       sha256: intendedHash,
       now: this.env.runtime.now()
     });
-    let publication: PlannedWriteOutcome = "possible";
+    let publication: PlannedWriteOutcome = "not-published";
     try {
+      // Nothing asynchronous may intervene between this guard and actual port entry.
+      assertOwner();
+      publication = "possible";
       const result = await this.env.storage.commitFile(path, bytes, expected);
       if (result.status === "changed" && result.publication !== "uncertain") publication = "not-published";
       if (result.status === "written" && result.snapshot.sha256 === intendedHash &&

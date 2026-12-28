@@ -107,7 +107,7 @@ export interface Message {
 
 const TOOL_LABELS: Record<string, string> = {
   table_of_contents: "Read the chapter list",
-  read_story_bible: "Read the Story Bible",
+  read_story_bible: "Read the Notebook",
   read_chapter: "Read a chapter",
   find_in_chapter: "Searched a chapter",
   find_in_chapters: "Searched the book",

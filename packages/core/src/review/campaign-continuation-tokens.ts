@@ -60,6 +60,27 @@ async function canonicalSnapshot(value: unknown, limit: number): Promise<{ bytes
   return { bytes, digest };
 }
 
+/**
+ * The encoder constructs these tokens from a separately validated virtual value. Measure their
+ * fixed canonical wrappers directly, while retaining the ordinary scalar visitor for keys and
+ * nontrivial values. Untrusted input tokens still use the complete canonical/shape checks below.
+ */
+function measureConstructedToken(token: ContinuationToken): number {
+  if (token.t === "O" || token.t === "}" || token.t === "A" || token.t === "]") return 9; // {"t":"O"}
+  if (token.t === "K" || token.t === "V") {
+    const wrapperBytes = 18; // {"t":"V","value":} (without the canonical scalar)
+    const value = token.value;
+    const bytes = value === null ? 4 : typeof value === "boolean" ? (value ? 4 : 5) :
+      visitCanonicalJsonBytes(value, CONTINUATION_TOKEN_LIMITS.tokenBytes - wrapperBytes + 1);
+    // Match the original canonical visitor: the closing brace is accounted after the scalar.
+    if (bytes > CONTINUATION_TOKEN_LIMITS.tokenBytes - wrapperBytes) {
+      throw new ReviewRecordError("too-large", "The canonical JSON value exceeds its operation byte limit.");
+    }
+    return wrapperBytes + bytes;
+  }
+  return visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
+}
+
 export interface TokenizedContinuation {
   readonly tokens: readonly ContinuationToken[];
   readonly holeBytes: number;
@@ -78,7 +99,7 @@ function preflight(root: unknown, stream: "plan" | "checkpoint", tokenLimit: num
   let preflightHoleBytes = 0;
   const check = (token: ContinuationToken): void => {
     requireToken(preflightTokens < tokenLimit, "too-large");
-    const canonicalBytes = visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
+    const canonicalBytes = measureConstructedToken(token);
     onToken?.(token, preflightTokens, canonicalBytes);
     preflightTokens++;
   };
@@ -142,7 +163,7 @@ async function tokenize(root: unknown, stream: "plan" | "checkpoint", tokenLimit
   let holes = 0;
   const emit = (token: ContinuationToken): void => {
     requireToken(tokens.length < tokenLimit, "too-large");
-    visitCanonicalJsonBytes(token, CONTINUATION_TOKEN_LIMITS.tokenBytes);
+    measureConstructedToken(token);
     tokens.push(token);
   };
   const walk = async (value: unknown, path: (string | number)[], depth: number): Promise<void> => {
@@ -214,10 +235,10 @@ interface HoleSlot extends InspectedContinuationHole {
   key: string | number;
 }
 
-function ownKeysExactly(value: Record<string, unknown>, expected: readonly string[]): boolean {
+/** Callers supply the fixed expected keys in lexicographic order. */
+function ownKeysExactly(value: Record<string, unknown>, expectedSorted: readonly string[]): boolean {
   const actual = Object.keys(value).sort();
-  const sorted = [...expected].sort();
-  return actual.length === sorted.length && actual.every((key, index) => key === sorted[index]);
+  return actual.length === expectedSorted.length && actual.every((key, index) => key === expectedSorted[index]);
 }
 
 function readToken(input: unknown): ContinuationToken {
@@ -241,7 +262,7 @@ function readToken(input: unknown): ContinuationToken {
     return { t: "V", value: token.value };
   }
   if (tag === "H") {
-    requireToken(ownKeysExactly(token, ["t", "kind", "bytes", "digest"]), "unsupported");
+    requireToken(ownKeysExactly(token, ["bytes", "digest", "kind", "t"]), "unsupported");
     const { kind, bytes, digest } = token;
     requireToken(kind === "source-text" || kind === "stage-prompt" || kind === "prior-feedback", "unsupported");
     requireToken(typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0, "corrupt");
