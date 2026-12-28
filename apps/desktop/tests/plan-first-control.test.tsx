@@ -1938,7 +1938,9 @@ describe("plan guidance refresh", () => {
     const chatView = chat.view;
     await chatView.findByTestId("plan-region");
     testing.fireEvent.change(chatView.getByTestId("agent-mode"), { target: { value: "edit" } });
-    expect(chatView.getByTestId("plan-guidance")).toHaveProperty("disabled", true);
+    const planDialog = await openPlanFirstWindow(chatView);
+    expect(testing.within(planDialog).getByTestId("plan-guidance")).toHaveProperty("disabled", true);
+    await closePlanFirstWindow(chatView, planDialog);
     expect(chatView.getAllByTestId("plan-card")).toHaveLength(1);
   });
 });
