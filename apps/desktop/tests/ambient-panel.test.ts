@@ -309,6 +309,7 @@ beforeEach(() => {
   };
   Object.defineProperty(window, "speechSynthesis", {
     value: {
+      getVoices: () => [{ voiceURI: "synthetic-local-default", name: "Synthetic local", lang: "en-US", default: true, localService: true }],
       speak: (utterance: { text: string; onstart?: (() => void) | null; onend?: (() => void) | null; onerror?: (() => void) | null }) => {
         if (!utteranceAutoEnd) {
           const { onend, onerror } = utterance;
