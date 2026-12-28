@@ -346,6 +346,23 @@ describe("mounted editor surface", () => {
     const editor = mounted.editor();
     const surface = mounted.surface();
     const mic = scope.getByRole("button", { name: "Start dictation" });
+    const counts = scope.getByTestId("manuscript-chapter-counts");
+    const lineCount = scope.getByTestId("manuscript-line-count");
+    const meta = counts.closest(".manuscript-meta");
+    const page = meta?.closest(".manuscript-page");
+    const title = scope.getByRole("textbox", { name: "Chapter title" });
+    expect(counts.textContent).toContain("Chapter 1");
+    expect(counts.textContent).toContain("15 words");
+    expect(lineCount.textContent?.trim()).toBe("3 lines");
+    expect(lineCount.classList.contains("sr-only")).toBe(true);
+    expect(lineCount.classList.contains("min-[700px]:not-sr-only")).toBe(true);
+    expect(meta?.contains(mic)).toBe(true);
+    expect(mic.classList.contains("size-11")).toBe(true);
+    expect(meta?.classList.contains("mb-1")).toBe(true);
+    expect(meta?.classList.contains("min-[700px]:mb-2")).toBe(true);
+    expect(page?.classList.contains("pt-3")).toBe(true);
+    expect(page?.querySelector(".manuscript-body")?.classList.contains("mt-3")).toBe(true);
+    expect(meta?.parentElement === page && title.parentElement === page).toBe(true);
     const start = CHAPTER.content.indexOf(PASSAGE);
     const selected = { anchor: start, head: start + PASSAGE.length };
     const collapsed = { anchor: start, head: start };
@@ -356,6 +373,8 @@ describe("mounted editor surface", () => {
     expect(replace().getAttribute("aria-pressed")).toBe("false");
     expect(replace().getAttribute("aria-disabled")).toBeNull();
     expect(scope.getByRole("button", { name: "Start dictation" })).toBe(mic);
+    expect(meta?.contains(replace())).toBe(true);
+    expect(replace().classList.contains("h-11")).toBe(true);
 
     const focused = replace();
     await testing.act(async () => { focused.focus(); });
