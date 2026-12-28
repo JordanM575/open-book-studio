@@ -812,7 +812,18 @@ describe("compact Agent sheet layout contract", () => {
     expect(editor.querySelector(".manuscript-meta")).toBeTruthy();
     expect(editor.querySelector(".manuscript-body")?.contains(manuscript)).toBe(true);
     expect(view.getByRole("textbox", { name: "Chapter title" })).toBeTruthy();
-    expect(view.getByTestId("replace-selection")).toBeTruthy();
+    const dictation = view.getByRole("button", { name: "Start dictation" });
+    expect(view.queryByTestId("replace-selection")).toBeNull();
+    await testing.act(async () => {
+      expect(Reflect.set(manuscript, "selectionStart", 0)).toBe(true);
+      expect(Reflect.set(manuscript, "selectionEnd", 1)).toBe(true);
+    });
+    expect(view.getByTestId("replace-selection").getAttribute("aria-pressed")).toBe("false");
+    await testing.act(async () => {
+      expect(Reflect.set(manuscript, "selectionEnd", 0)).toBe(true);
+    });
+    expect(view.queryByTestId("replace-selection")).toBeNull();
+    expect(view.getByRole("button", { name: "Start dictation" })).toBe(dictation);
 
     testing.fireEvent.click(view.getByTestId("mobile-agent"));
     const chat = await view.findByTestId("chat-panel");
