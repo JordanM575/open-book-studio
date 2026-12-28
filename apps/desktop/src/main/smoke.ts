@@ -1709,6 +1709,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
 
       const historyDialog = `[...document.querySelectorAll('[data-slot="dialog-title"]')]
         .find((title) => title.textContent?.trim() === "Conversations")?.closest('[role="dialog"]')`;
+      let journeyFailure: { error: unknown } | undefined;
       try {
         const started = await evaluate<boolean>(
           win,
@@ -1750,9 +1751,15 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         if (state !== "empty") {
           throw new Error("the history dialog did not explain the empty state (observed " + state + ")");
         }
-      } finally {
-        // Do not leave a failed assertion obstructing the chapter-history controls.
-        // Close only the named conversation dialog through its actual Close action.
+      } catch (error) {
+        journeyFailure = { error };
+      }
+
+      // Always attempt the two owner-specific cleanups without replacing the journey failure.
+      // If a modal remains open, do not click through it to the writing agent underneath.
+      const cleanupFailures: string[] = [];
+      const failureText = (error: unknown): string => redactLine(error instanceof Error ? error.message : String(error));
+      try {
         const historyPresent = await evaluate<boolean>(win, inPage(historyDialog));
         if (historyPresent) {
           const closed = await evaluate<boolean>(win, `(() => {
@@ -1764,21 +1771,33 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           if (!closed) throw new Error("the conversation history dialog had no Close button");
           await waitUntil(() => evaluate<boolean>(win, inPage(`!(${historyDialog})`)), "the conversation history dialog to close");
         }
+      } catch (error) {
+        cleanupFailures.push("conversation history: " + failureText(error));
+      }
+      try {
         const closed = await evaluate<boolean>(
           win,
           `(() => {
+            if (document.querySelector('[role="dialog"][aria-modal="true"], [data-slot="dialog-content"][data-state="open"]')) return false;
             const button = document.querySelector('[data-testid="chat-panel"] [aria-label="Close the writing agent"]');
             if (!button || button.disabled) return false;
             button.click();
             return true;
           })()`
         );
-        if (!closed) throw new Error("the agent panel had no close button");
+        if (!closed) throw new Error("the agent panel Close button is unavailable or blocked by a modal");
         await waitUntil(
           () => evaluate<boolean>(win, inPage(`!document.querySelector('[data-testid="chat-panel"]')`)),
           "the writing agent panel to close"
         );
+      } catch (error) {
+        cleanupFailures.push("writing agent: " + failureText(error));
       }
+      if (journeyFailure) {
+        if (cleanupFailures.length === 0) throw journeyFailure.error;
+        throw new Error(failureText(journeyFailure.error) + "; cleanup failed: " + cleanupFailures.join("; "));
+      }
+      if (cleanupFailures.length > 0) throw new Error("Cleanup failed: " + cleanupFailures.join("; "));
       return "new conversation and history dialog";
     });
 
