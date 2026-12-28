@@ -12,6 +12,7 @@ import type {
   SearchHit,
   SaveChapterResult
 } from "./schema";
+import type { BookStudioMetadata } from "./portable-metadata";
 import type { Catalogue } from "./providers/models";
 import type { ImageSize } from "./providers/images";
 import type { ImageRecord } from "./images/schema";
@@ -766,7 +767,7 @@ export interface StudioApi {
     listWithIssues(): Promise<Result<BookListing>>;
     /** Show a book folder in the file manager. `folder` is its name under `books/`. */
     reveal(folder: string): Promise<Result<null>>;
-    create(input: { title: string; description?: string }): Promise<Result<BookMeta>>;
+    create(input: { title: string; description?: string; studioMetadata?: BookStudioMetadata }): Promise<Result<BookMeta>>;
     /** Publish a complete imported manuscript staged from the author's confirmed preview mapping. */
     importManuscript(input: ImportManuscriptInput): Promise<Result<BookDetail>>;
     /** Choose a manuscript file and read it in the main process. Nothing is written. */

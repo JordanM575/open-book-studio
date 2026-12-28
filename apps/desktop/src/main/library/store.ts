@@ -12,6 +12,7 @@ import type {
   SearchHit,
   SaveChapterResult
 } from "@ai-book-studio/core/schema";
+import type { BookStudioMetadata } from "@ai-book-studio/core/portable-metadata";
 import {
   LibraryService,
   type BookPatch,
@@ -57,7 +58,7 @@ export class Library {
       root,
       service,
       new ThreadStore(environment.storage, environment.runtime, service.writeHost),
-      new ImageStore(environment)
+      new ImageStore(environment, service.writeHost)
     );
   }
 
@@ -117,6 +118,7 @@ export class Library {
     title: string;
     description?: string | undefined;
     outline?: string | undefined;
+    studioMetadata?: BookStudioMetadata | undefined;
   }): Promise<BookMeta> {
     return this.service.createBook(input);
   }

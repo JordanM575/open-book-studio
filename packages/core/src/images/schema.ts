@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isWellFormedScalarText } from "../unicode";
 
 export const IMAGE_SCHEMA_VERSION = 1;
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
@@ -47,6 +48,43 @@ export const imageManifestSchema = z.object({
 });
 
 export type ImageManifest = z.infer<typeof imageManifestSchema>;
+
+/** Version 1 remains the ordinary gallery format. Only explicit avatar assignment upgrades it. */
+export const AVATAR_MANIFEST_SCHEMA_VERSION = 2;
+export const AVATAR_MANIFEST_CONTRACT = "character-avatar-v1";
+const avatarCharacterId = z.string().regex(/^char_[A-Za-z0-9-]{6,}$/);
+const avatarBookId = z.string().regex(/^book_[A-Za-z0-9-]{6,}$/);
+const avatarHash = z.string().regex(/^[a-f0-9]{64}$/);
+const avatarAltText = z.string().max(256).refine((value) =>
+  isWellFormedScalarText(value) && [...value].every((character) => {
+    const unit = character.charCodeAt(0);
+    return unit >= 32 && unit !== 127;
+  })
+);
+
+export const characterAvatarRoleSchema = z.object({
+  characterId: avatarCharacterId,
+  imageId: imageIdSchema,
+  altText: avatarAltText
+});
+export type CharacterAvatarRole = z.infer<typeof characterAvatarRoleSchema>;
+
+/** A role is unique per character; gallery associations remain independent, including legacy ones. */
+export const avatarManifestSchema = imageManifestSchema.extend({
+  schemaVersion: z.literal(AVATAR_MANIFEST_SCHEMA_VERSION),
+  avatarContract: z.literal(AVATAR_MANIFEST_CONTRACT),
+  avatars: z.array(characterAvatarRoleSchema).max(256).refine((roles) =>
+    new Set(roles.map((role) => role.characterId)).size === roles.length
+  )
+});
+
+export const characterAvatarEditSchema = z.strictObject({
+  bookId: avatarBookId,
+  characterId: avatarCharacterId,
+  expected: z.strictObject({ bookHash: avatarHash, manifestHash: avatarHash.nullable() }),
+  avatar: z.strictObject({ imageId: imageIdSchema, altText: avatarAltText }).nullable()
+});
+export type CharacterAvatarEdit = z.infer<typeof characterAvatarEditSchema>;
 
 export interface ImageInspection {
   format: ImageFormat;
