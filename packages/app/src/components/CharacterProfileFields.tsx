@@ -56,9 +56,12 @@ export function CharacterProfileFields({
           <div className="min-w-0">
             <label className="block min-w-0 space-y-1">
               <span className="block text-(length:--text-caption-size) font-medium">Name{suffix}</span>
-              <input ref={nameRef} value={character.name} aria-invalid={nameError || undefined}
-                aria-describedby={nameError ? nameErrorId : undefined} placeholder="Name"
-                onChange={(event) => onChange({ name: event.target.value })} className={fieldClass} />
+              <span className="flex min-w-0 items-center gap-2">
+                <CharacterInitials name={character.name} />
+                <input ref={nameRef} value={character.name} aria-invalid={nameError || undefined}
+                  aria-describedby={nameError ? nameErrorId : undefined} placeholder="Name"
+                  onChange={(event) => onChange({ name: event.target.value })} className={fieldClass} />
+              </span>
             </label>
             {nameError ? <p id={nameErrorId} role="alert" className="mt-1 text-sm text-destructive-text">
               Enter a name for this character or use Remove in the character list to leave them out.
@@ -75,6 +78,10 @@ export function CharacterProfileFields({
             onChange={(event) => onChange({ description: event.target.value })} className={`${fieldClass} resize-none leading-[var(--text-subheadline-leading)]`} />
         </label>
       </div> : <div className="space-y-3">
+        <div data-testid="character-profile-notes-identity" className="flex min-w-0 items-center gap-2">
+          <CharacterInitials name={character.name} />
+          <p className="min-w-0 break-words font-medium">{character.name || "Unnamed character"}</p>
+        </div>
         <label className="block space-y-1">
           <span className="block text-(length:--text-caption-size) font-medium">Motivations{suffix}</span>
           <textarea ref={motivationRef} value={character.motivations} rows={3} onChange={(event) => onChange({ motivations: event.target.value })}

@@ -120,6 +120,42 @@ describe("StoryBibleDialog", () => {
     expect(edit).not.toHaveBeenCalled();
   });
 
+  test("profile keeps compact header and actions separate from the scrollable identity fields", async () => {
+    const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
+    renderDialog(bibleBook());
+    const page = testing.within(document.body);
+    testing.fireEvent.click(page.getByRole("button", { name: "Edit character Mara" }));
+    const dialog = page.getByRole("dialog", { name: "Character profile" });
+    expect(dialog.className).toContain("h-[75dvh]");
+    expect(dialog.className).toContain("[@media(max-width:360px)]:h-full");
+    expect(dialog.className).toContain("[@media(max-height:480px)]:h-full");
+    const description = dialog.querySelector('[data-slot="dialog-description"]');
+    expect(description?.textContent).toBe("Draft only until Save changes.");
+    const scoped = testing.within(dialog);
+    const name = scoped.getByRole("textbox", { name: "Name of character 1" });
+    expect(name.closest("label")?.querySelector('[aria-hidden="true"]')?.textContent).toBe("M");
+    expect(scoped.queryByTestId("character-profile-notes-identity")).toBeNull();
+    const body = name.closest(".thin-scroll");
+    const footer = scoped.getByRole("button", { name: "Done editing" }).closest('[data-slot="dialog-footer"]');
+    expect(body?.classList.contains("min-h-0")).toBe(true);
+    expect(body?.classList.contains("overflow-y-auto")).toBe(true);
+    expect(body?.contains(scoped.getByRole("button", { name: "Motivation & notes" }))).toBe(true);
+    expect(body?.contains(footer)).toBe(false);
+    expect(footer?.className).toContain("[&_button]:min-h-11");
+    expect(footer?.className).toContain("[&_button]:h-auto");
+    expect(footer?.className).toContain("[@media(max-width:360px)]:grid-cols-2");
+    testing.fireEvent.click(scoped.getByRole("button", { name: "Motivation & notes" }));
+    const notesIdentity = scoped.getByTestId("character-profile-notes-identity");
+    expect(notesIdentity.textContent).toContain("Mara");
+    expect(scoped.queryByRole("textbox", { name: "Name of character 1" })).toBeNull();
+    testing.fireEvent.click(scoped.getByRole("button", { name: "Identity" }));
+    expect(scoped.queryByTestId("character-profile-notes-identity")).toBeNull();
+    expect((scoped.getByRole("textbox", { name: "Name of character 1" }) as HTMLInputElement).value).toBe("Mara");
+    testing.fireEvent.click(scoped.getByRole("button", { name: "Done editing" }));
+    await testing.waitFor(() => expect(document.activeElement === page.getByRole("button", { name: "Edit character Mara" })).toBe(true));
+    expect(edit).not.toHaveBeenCalled();
+  });
+
   test("meaningful unnamed cards refuse every edit and focus the first invalid Name", () => {
     const edit = mockEdit({ ok: true, data: { status: "saved", book: bibleBook() } });
     const { onSaved, onClose } = renderDialog(bibleBook());
@@ -384,7 +420,7 @@ describe("StoryBibleDialog", () => {
     ];
     renderDialog(book);
 
-    const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Story Bible" }));
+    const dialog = testing.within(testing.within(document.body).getByRole("dialog", { name: "Notebook" }));
     function expectMemory(number: number, text: string, value: string) {
       const textbox = dialog.getByRole("textbox", { name: `Note ${number}` }) as HTMLTextAreaElement;
       const importance = dialog.getByRole("combobox", { name: `Importance of note ${number}` }) as HTMLSelectElement;

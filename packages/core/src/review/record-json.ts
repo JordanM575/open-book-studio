@@ -389,6 +389,27 @@ export function canonicalJsonText(value: unknown, options: { maxDepth?: number }
   return visit(value, 0);
 }
 
+/** Byte length only, matching TextEncoder's treatment of UTF-16 including replacement scalars. */
+function utf8ByteLength(text: string): number {
+  let bytes = text.length;
+  for (let index = 0; index < text.length; index++) {
+    const unit = text.charCodeAt(index);
+    if (unit <= 0x7f) continue;
+    if (unit <= 0x7ff) {
+      bytes++;
+    } else {
+      // A supplementary scalar occupies two UTF-16 units and four UTF-8 bytes. A lone
+      // surrogate would encode as a three-byte replacement scalar (quote rejects it first).
+      if (unit >= 0xd800 && unit <= 0xdbff) {
+        const low = text.charCodeAt(index + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) index++;
+      }
+      bytes += 2;
+    }
+  }
+  return bytes;
+}
+
 /**
  * Visit the canonical UTF-8 spelling without first constructing the complete JSON text or byte
  * array. The supplied limit is an operation budget, not a change to the saved-record limit. The
@@ -416,13 +437,14 @@ export function visitCanonicalJsonBytes(
   let total = 0;
   const emit = (text: string): void => {
     if (!text) return;
-    const bytes = encoder.encode(text);
+    const bytes = visit === undefined || visit === null ? undefined : encoder.encode(text);
+    const length = bytes?.byteLength ?? utf8ByteLength(text);
     // Subtraction avoids a potentially overflowing addition and refuses before delivering the chunk.
-    if (bytes.byteLength > maxBytes - total) {
+    if (length > maxBytes - total) {
       throw new ReviewRecordError("too-large", "The canonical JSON value exceeds its operation byte limit.");
     }
-    total += bytes.byteLength;
-    visit?.(bytes);
+    total += length;
+    if (bytes) visit?.(bytes);
   };
   const quote = (text: string): void => {
     emit('"');

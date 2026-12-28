@@ -422,9 +422,9 @@ if (!focusRing.reached) {
 // The Story Bible.
 await click('[data-testid="open-story-bible"]');
 if (!(await waitFor('[data-testid="save-story-bible"]'))) {
-  problem("story bible", "the Story Bible did not open");
+  problem("notebook", "the Notebook did not open");
 } else {
-  notes.push("the Story Bible opened");
+  notes.push("the Notebook opened");
 }
 await closeDialogs();
 

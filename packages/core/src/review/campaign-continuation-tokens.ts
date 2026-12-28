@@ -214,10 +214,10 @@ interface HoleSlot extends InspectedContinuationHole {
   key: string | number;
 }
 
-function ownKeysExactly(value: Record<string, unknown>, expected: readonly string[]): boolean {
+/** Callers supply the fixed expected keys in lexicographic order. */
+function ownKeysExactly(value: Record<string, unknown>, expectedSorted: readonly string[]): boolean {
   const actual = Object.keys(value).sort();
-  const sorted = [...expected].sort();
-  return actual.length === sorted.length && actual.every((key, index) => key === sorted[index]);
+  return actual.length === expectedSorted.length && actual.every((key, index) => key === expectedSorted[index]);
 }
 
 function readToken(input: unknown): ContinuationToken {
@@ -241,7 +241,7 @@ function readToken(input: unknown): ContinuationToken {
     return { t: "V", value: token.value };
   }
   if (tag === "H") {
-    requireToken(ownKeysExactly(token, ["t", "kind", "bytes", "digest"]), "unsupported");
+    requireToken(ownKeysExactly(token, ["bytes", "digest", "kind", "t"]), "unsupported");
     const { kind, bytes, digest } = token;
     requireToken(kind === "source-text" || kind === "stage-prompt" || kind === "prior-feedback", "unsupported");
     requireToken(typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0, "corrupt");
