@@ -3,6 +3,8 @@ import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, mock, tes
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
+import type { AmbientIdleMoreAccess, AmbientIdleMoreOffer, AmbientIdleMoreReceipt } from "@ai-book-studio/app/lib/ambient-idle-more";
+import { measureAmbientIdleAvatar } from "@ai-book-studio/app/lib/ambient-idle-avatar";
 import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 
 /**
@@ -727,6 +729,714 @@ describe("confirmed initial Ambient launcher", () => {
     await testing.act(async () => { testing.fireEvent.click(view.getByTestId("ambient-where")); });
     await testing.waitFor(() => expect(spoken).toEqual([status.say]));
     expect(onNotice).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("measured legacy idle avatar portal (synthetic DOM geometry only)", () => {
+  test("only a painted safe titlebar avatar suppresses the row; the same local owner returns on open and no-fit", async () => {
+    const doc = document;
+    const root = doc.createElement("div");
+    root.id = "root";
+    root.style.padding = "0px";
+    root.style.setProperty("--touch-target", "44px");
+    root.style.setProperty("--space-1", "4px");
+    const workspace = doc.createElement("div");
+    workspace.setAttribute("data-testid", "workspace-view");
+    const header = doc.createElement("header");
+    header.setAttribute("data-testid", "workspace-header");
+    header.tabIndex = -1;
+    const back = doc.createElement("button");
+    back.textContent = "Back";
+    const save = doc.createElement("button");
+    save.textContent = "Save";
+    const more = doc.createElement("button");
+    more.textContent = "Book tools";
+    more.setAttribute("data-testid", "open-book-tools");
+    header.append(back, save, more);
+    const dialog = doc.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("data-more-menu-epoch", "1");
+    const menuItem = doc.createElement("button");
+    menuItem.setAttribute("data-testid", "more-reading-actions");
+    menuItem.textContent = "Reading & quick actions";
+    const scrollport = doc.createElement("div");
+    scrollport.style.overflowY = "auto";
+    scrollport.append(menuItem);
+    dialog.append(scrollport);
+    const container = doc.createElement("div");
+    workspace.append(header, container);
+    root.append(workspace);
+    doc.body.append(root);
+
+    let blockedHeader = false;
+    let headerWidth = 640;
+    let saveOffset = 0;
+    let coveredAvatarEdge = false;
+    let clippedAvatarParent = false;
+    let badPaint = false;
+    let badPaintAfterHide = false;
+    let attemptedInvalidAvatarFocus = 0;
+    let badPaintChecks = 0;
+    let clippedLauncher = false;
+    let coveredLauncherEdge = false;
+    let clippedMenu = false;
+    const workspaceOwner = {};
+    const registration = { current: null as AmbientIdleMoreOffer | null };
+    let published: AmbientIdleMoreReceipt | null = null;
+    const subscriptions = new Set<() => void>();
+    const notify = () => { for (const listener of [...subscriptions]) listener(); };
+    const access: AmbientIdleMoreAccess = {
+      workspaceOwner, bookId: BOOK, chapterId: null,
+      register(offer) {
+        registration.current = offer;
+        notify();
+        return () => { if (registration.current === offer) { registration.current = null; published = null; notify(); } };
+      },
+      subscribe(listener) { subscriptions.add(listener); return () => { subscriptions.delete(listener); }; },
+      read() { return published; }
+    };
+    const restore: Array<() => void> = [];
+    function override(target: object, key: string, value: unknown) {
+      const previous = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { value, configurable: true, writable: true });
+      restore.push(() => { if (previous) Object.defineProperty(target, key, previous); else Reflect.deleteProperty(target, key); });
+    }
+    const fixtureRect = (element: HTMLElement): DOMRect => {
+      if (element === header) return new DOMRect(0, 0, headerWidth, 64);
+      if (element === back) return blockedHeader ? new DOMRect(0, 0, headerWidth, 64) : new DOMRect(8, 10, 44, 44);
+      if (element === save) return new DOMRect(580 + saveOffset, 10, 44, 44);
+      if (element === more) return new DOMRect(460, clippedLauncher ? -8 : 10, 44, 44);
+      if (element === dialog) return new DOMRect(160, 80, 320, 250);
+      if (element === scrollport) return new DOMRect(180, 100, 280, 80);
+      if (element === menuItem) return new DOMRect(200, clippedMenu ? 156 : 100, 240, 44);
+      if (clippedAvatarParent && element.getAttribute("data-testid") === "ambient-idle-avatar-portal") {
+        const avatar = element.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
+        if (avatar) {
+          const box = fixtureRect(avatar);
+          return new DOMRect(box.x + 2, box.y, box.width - 2, box.height);
+        }
+      }
+      if (element.getAttribute("data-testid") === "floating-voice-avatar-open") {
+        const parent = element.closest<HTMLElement>('[data-testid="floating-voice-avatar"]');
+        if (parent) {
+          const invalid = badPaint || (badPaintAfterHide && !!doc.querySelector('[data-testid="ambient-panel"][hidden]'));
+          if (invalid) badPaintChecks++;
+          return new DOMRect(Number.parseFloat(parent.style.left), Number.parseFloat(parent.style.top),
+            invalid ? 40 : Number.parseFloat(parent.style.width), Number.parseFloat(parent.style.height));
+        }
+      }
+      return new DOMRect(0, 0, 0, 0);
+    };
+    const within = (box: DOMRect, x: number, y: number) =>
+      x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
+
+    const originalFocus = HTMLElement.prototype.focus;
+    override(HTMLElement.prototype, "focus", function(this: HTMLElement, options?: FocusOptions) {
+      if (badPaintAfterHide && this.getAttribute("data-testid") === "floating-voice-avatar-open" &&
+          doc.querySelector('[data-testid="ambient-panel"][hidden]')) attemptedInvalidAvatarFocus++;
+      originalFocus.call(this, options);
+    });
+    override(HTMLElement.prototype, "getBoundingClientRect", function(this: HTMLElement) { return fixtureRect(this); });
+    override(HTMLElement.prototype, "getClientRects", function(this: HTMLElement) {
+      const box = fixtureRect(this);
+      return box.width > 0 && box.height > 0 ? [box] : [];
+    });
+    override(doc, "elementFromPoint", (x: number, y: number) => {
+      const avatar = doc.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
+      if (avatar && within(fixtureRect(avatar), x, y)) {
+        return coveredAvatarEdge && x <= fixtureRect(avatar).x + 2.5 ? header : avatar;
+      }
+      if (dialog.isConnected && within(fixtureRect(menuItem), x, y)) return menuItem;
+      if (within(fixtureRect(more), x, y)) {
+        return coveredLauncherEdge && x <= fixtureRect(more).x + 2.5 ? header : more;
+      }
+      if (within(fixtureRect(back), x, y)) return back;
+      if (within(fixtureRect(save), x, y)) return save;
+      return within(fixtureRect(header), x, y) ? header : null;
+    });
+    override(scrollport, "clientWidth", 280);
+    override(scrollport, "clientHeight", 80);
+    override(scrollport, "clientLeft", 0);
+    override(scrollport, "clientTop", 0);
+    override(window.studio, "platform", "darwin");
+    override(window, "visualViewport", { width: 640, height: 568, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} });
+    override(window, "ResizeObserver", class {
+      observe() {}
+      disconnect() {}
+    });
+    let view: ReturnType<typeof testing.render> | undefined;
+    try {
+      expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+      window.studio.platform = "web";
+      expect(measureAmbientIdleAvatar(container, null)).not.toBeNull();
+      view = testing.render(React.createElement(AmbientPanel, {
+        bookId: BOOK, chapterId: null, chapterTitle: "The Light", chapterContent: "The storm came in low.",
+        moreAccess: access, onNextChapter: () => {}, onNotice: mock(() => {})
+      }), { container });
+      const body = testing.within(doc.body);
+      const panel = body.getByTestId("ambient-panel");
+      const localToggle = body.getByTestId("ambient-toggle");
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      const portal = body.getByTestId("ambient-idle-avatar-portal");
+      const placed = body.getByTestId("floating-voice-avatar");
+      const open = body.getByRole("button", { name: "Open Reading & quick actions" });
+      expect(portal.parentElement === doc.body).toBe(true);
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(placed.style.position).toBe("fixed");
+      expect(placed.style.width).toBe("44px");
+      expect(placed.style.left).toBe("532px");
+      expect(placed.style.top).toBe("4px");
+      expect(started).toEqual([]);
+      expect(spoken).toEqual([]);
+      expect(FakeRecorder.instances).toEqual([]);
+      open.focus();
+      testing.fireEvent.click(open);
+      // This fixture supplies only header/44px avatar geometry; no real card box is measured.
+      // The same owner must retain explicit controls, not claim a qualified floating card.
+      await testing.waitFor(() => expect(body.getByTestId("ambient-floating-conversation-fallback").isConnected).toBe(true));
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-conversation-fallback");
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(body.getByTestId("ambient-panel") === panel).toBe(true);
+      expect(body.getByTestId("ambient-toggle") === localToggle).toBe(true);
+      expect(body.getByTestId("ambient-input").isConnected).toBe(true);
+      expect(body.getByTestId("ambient-floating-conversation-refusal").textContent).toContain("No checked floating slot");
+      testing.fireEvent.click(body.getByTestId("ambient-floating-conversation-collapse"));
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      const reopened = body.getByRole("button", { name: "Open Reading & quick actions" });
+      expect(document.activeElement === reopened).toBe(true);
+
+      // A header that now has no safe unused slot must keep the exact ordinary launcher.
+      blockedHeader = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+      expect(panel.hasAttribute("hidden")).toBe(false);
+      expect(body.queryByTestId("ambient-idle-avatar-portal")).toBeNull();
+      expect(body.getByTestId("ambient-toggle") === localToggle).toBe(true);
+      expect(document.activeElement === localToggle).toBe(true);
+
+      // A pointer-hit DOMRect is not proof that the entire avatar is exposed/reachable.
+      // Rotate actual available geometry for each genuinely new paint probe.
+      const failures: Array<(button: HTMLButtonElement, host: HTMLElement) => void> = [
+        (button) => { button.disabled = true; },
+        (button) => { button.tabIndex = -1; },
+        (button) => { button.setAttribute("aria-disabled", "true"); },
+        (_button, host) => { host.setAttribute("inert", ""); },
+        (_button, host) => { host.setAttribute("aria-hidden", "true"); },
+        (button) => { button.style.opacity = "0"; },
+        (_button, host) => { host.style.opacity = "0"; },
+        (_button, host) => {
+          clippedAvatarParent = true;
+          host.style.overflow = "hidden";
+          override(host, "clientWidth", 42);
+          override(host, "clientHeight", 44);
+          override(host, "clientLeft", 0);
+          override(host, "clientTop", 0);
+        },
+        () => {
+          coveredAvatarEdge = true;
+          doc.body.dispatchEvent(new Event("transitioncancel", { bubbles: true }));
+        },
+        () => {
+          coveredAvatarEdge = true;
+          doc.body.dispatchEvent(new Event("animationcancel", { bubbles: true }));
+        },
+        () => { doc.documentElement.setAttribute("inert", ""); },
+        () => { doc.documentElement.setAttribute("aria-hidden", "true"); }
+      ];
+      blockedHeader = false;
+      for (const fail of failures) {
+        headerWidth--;
+        await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+        await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+        const button = body.getByRole("button", { name: "Open Reading & quick actions" }) as HTMLButtonElement;
+        const host = body.getByTestId("ambient-idle-avatar-portal");
+        // Observe the changed accessibility/style attributes and cancel events themselves.
+        // Do not make a synthetic resize conceal a missing semantic observer.
+        await testing.act(async () => { fail(button, host); });
+        await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+        expect(panel.hasAttribute("hidden")).toBe(false);
+        expect(body.queryByTestId("ambient-idle-avatar-portal")).toBeNull();
+        expect(body.getByTestId("ambient-toggle") === localToggle).toBe(true);
+        clippedAvatarParent = false;
+        coveredAvatarEdge = false;
+        doc.documentElement.removeAttribute("inert");
+        doc.documentElement.removeAttribute("aria-hidden");
+      }
+
+      // A competing element becomes a modal by role mutation alone, without new geometry or resize.
+      dialog.removeAttribute("role");
+      doc.body.append(dialog);
+      headerWidth--;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      await testing.act(async () => { dialog.setAttribute("role", "dialog"); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+      expect(body.queryByTestId("ambient-idle-avatar-portal")).toBeNull();
+      dialog.remove();
+
+      // The second, post-suppression check revokes a probe that first looked reachable.
+      // In that same commit, a pending local focus transfer must never focus the invalid avatar.
+      const beforeRevocation = badPaintChecks;
+      headerWidth--;
+      badPaintAfterHide = true;
+      localToggle.focus();
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(badPaintChecks).toBeGreaterThan(beforeRevocation));
+      await testing.waitFor(() => expect(body.queryByTestId("ambient-idle-avatar-portal")).toBeNull());
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      expect(attemptedInvalidAvatarFocus).toBe(0);
+      expect(document.activeElement === localToggle).toBe(true);
+      badPaintAfterHide = false;
+
+      // A replacement measured avatar in the same visit cannot carry an obsolete focus request
+      // into a later no-fit after the author deliberately focused elsewhere and released focus.
+      headerWidth--;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      const beforeReplacement = body.getByTestId("floating-voice-avatar").style.left;
+      body.getByRole("button", { name: "Open Reading & quick actions" }).focus();
+      headerWidth -= 2;
+      // Shift the real save control too, so the preferred measured corner is genuinely different.
+      saveOffset = -4;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(body.getByTestId("floating-voice-avatar").style.left).not.toBe(beforeReplacement));
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar");
+      back.focus();
+      back.blur();
+      blockedHeader = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+      expect(document.activeElement === localToggle).toBe(false);
+      blockedHeader = false;
+
+      // An old focused avatar must not transfer focus to a new chapter's local launcher.
+      headerWidth--;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      body.getByRole("button", { name: "Open Reading & quick actions" }).focus();
+      blockedHeader = true;
+      view.rerender(React.createElement(AmbientPanel, {
+        bookId: BOOK, chapterId: "ch_amb00000002", chapterTitle: "Second harbor", chapterContent: "A new boat reached shore.",
+        moreAccess: access, onNextChapter: () => {}, onNotice: mock(() => {})
+      }));
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).not.toBe("floating-avatar"));
+      expect(body.queryByTestId("ambient-idle-avatar-portal")).toBeNull();
+      expect(document.activeElement === localToggle).toBe(false);
+      expect(body.queryByTestId("ambient-input")).toBeNull();
+      view.rerender(React.createElement(AmbientPanel, {
+        bookId: BOOK, chapterId: null, chapterTitle: "The Light", chapterContent: "The storm came in low.",
+        moreAccess: access, onNextChapter: () => {}, onNotice: mock(() => {})
+      }));
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+      expect(document.activeElement === localToggle).toBe(false);
+
+      // Free space alone is insufficient if the actual portal control paints undersized.
+      blockedHeader = false;
+      badPaint = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(badPaintChecks).toBeGreaterThan(0));
+      await testing.waitFor(() => expect(body.queryByTestId("ambient-idle-avatar-portal")).toBeNull());
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      expect(panel.hasAttribute("hidden")).toBe(false);
+      // Native Electron chrome is not qualified by DOM hit evidence alone.
+      badPaint = false;
+      window.studio.platform = "darwin";
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+      expect(body.queryByTestId("ambient-idle-avatar-portal")).toBeNull();
+
+      // On a measured no-fit web layout only the actual current More owner may replace the row.
+      window.studio.platform = "web";
+      blockedHeader = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(registration.current).not.toBeNull());
+      const offer = registration.current;
+      if (!offer) throw new Error("missing synthetic More offer");
+      const fresh: AmbientIdleMoreReceipt = { offer, workspaceOwner, mode: "launcher", launcher: more, control: more };
+      await testing.act(async () => { published = { ...fresh, workspaceOwner: {} }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      // A 44px DOMRect and center hit alone are insufficient for a partly offscreen target.
+      clippedLauncher = true;
+      await testing.act(async () => { published = { ...fresh }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      clippedLauncher = false;
+      coveredLauncherEdge = true;
+      await testing.act(async () => { published = { ...fresh }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      coveredLauncherEdge = false;
+      // A pointer-hit control is not necessarily a perceived or keyboard-reachable one.
+      more.tabIndex = -1;
+      await testing.act(async () => { published = { ...fresh }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      more.tabIndex = 0;
+      more.setAttribute("aria-disabled", "true");
+      await testing.act(async () => { published = { ...fresh }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      more.removeAttribute("aria-disabled");
+      header.setAttribute("inert", "");
+      await testing.act(async () => { published = { ...fresh }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      header.removeAttribute("inert");
+      header.setAttribute("aria-hidden", "true");
+      await testing.act(async () => { published = { ...fresh }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      header.removeAttribute("aria-hidden");
+      more.style.opacity = "0";
+      await testing.act(async () => { published = { ...fresh }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      more.style.opacity = "1";
+      header.style.opacity = "0";
+      await testing.act(async () => { published = { ...fresh }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      header.style.opacity = "1";
+      localToggle.focus();
+      await testing.act(async () => { published = fresh; notify(); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(document.activeElement === more).toBe(true);
+      expect(body.queryByTestId("ambient-idle-avatar-portal")).toBeNull();
+
+      const menuReceipt: AmbientIdleMoreReceipt = { ...fresh, mode: "menu", control: menuItem, menuEpoch: "1" };
+      // Its center is in the viewport/scrollport, but the bottom of this item is clipped.
+      clippedMenu = true;
+      await testing.act(async () => { doc.body.append(dialog); published = { ...menuReceipt }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      clippedMenu = false;
+      menuItem.tabIndex = -1;
+      await testing.act(async () => { published = { ...menuReceipt }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      menuItem.tabIndex = 0;
+      dialog.style.opacity = "0";
+      await testing.act(async () => { published = { ...menuReceipt }; notify(); });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      dialog.style.opacity = "1";
+      // The menu item is the current actionable control. Its return launcher may be temporarily
+      // hidden/inert behind this exact modal, but cannot authorize open until it is fresh again.
+      more.tabIndex = -1;
+      more.setAttribute("aria-hidden", "true");
+      more.setAttribute("inert", "");
+      more.style.opacity = "0";
+      more.disabled = true;
+      await testing.act(async () => { published = menuReceipt; notify(); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      expect(offer.open(menuReceipt)).toBe(false);
+      // Synthetic equivalent of the actual guarded More post-close callback, not an auto-open.
+      const afterClose: AmbientIdleMoreReceipt = { ...fresh };
+      await testing.act(async () => {
+        dialog.remove();
+        published = afterClose;
+        notify();
+        expect(offer.open(afterClose)).toBe(false);
+      });
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      more.tabIndex = 0;
+      more.removeAttribute("aria-hidden");
+      more.removeAttribute("inert");
+      more.style.opacity = "1";
+      more.disabled = false;
+      const restored: AmbientIdleMoreReceipt = { ...afterClose };
+      await testing.act(async () => {
+        more.focus();
+        published = restored;
+        notify();
+        expect(offer.open(restored)).toBe(true);
+        expect(offer.open(restored)).toBe(false);
+      });
+      await testing.waitFor(() => expect(body.getByTestId("ambient-floating-conversation-fallback").isConnected).toBe(true));
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-conversation-fallback");
+      expect(body.getByTestId("ambient-panel") === panel).toBe(true);
+      expect(body.getByTestId("ambient-toggle") === localToggle).toBe(true);
+      expect(body.getByTestId("ambient-input").isConnected).toBe(true);
+      expect(body.getByTestId("ambient-floating-conversation-refusal").textContent).toContain("No checked floating slot");
+      // Reuse the same physical More launcher but change the actual chapter before a later
+      // offer is consumed. The old owner visit cannot open or steal focus in the new chapter.
+      testing.fireEvent.click(body.getByTestId("ambient-floating-conversation-collapse"));
+      await testing.waitFor(() => expect(registration.current !== null && registration.current !== offer).toBe(true));
+      const later = registration.current;
+      if (!later) throw new Error("missing later synthetic More offer");
+      const oldScopeReceipt: AmbientIdleMoreReceipt = { ...fresh, offer: later };
+      await testing.act(async () => { published = oldScopeReceipt; notify(); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      more.focus();
+      view.rerender(React.createElement(AmbientPanel, {
+        bookId: BOOK, chapterId: "ch_amb00000002", chapterTitle: "Second harbor", chapterContent: "A new boat reached shore.",
+        moreAccess: access, onNextChapter: () => {}, onNotice: mock(() => {})
+      }));
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).not.toBe("more-fallback"));
+      expect(later.open(oldScopeReceipt)).toBe(false);
+      expect(document.activeElement === more).toBe(true);
+      expect(body.queryByTestId("ambient-input")).toBeNull();
+      expect(started).toEqual([]);
+      expect(spoken).toEqual([]);
+      expect(voiceSpoken).toEqual([]);
+      expect(FakeRecorder.instances).toEqual([]);
+    } finally {
+      view?.unmount();
+      dialog.remove();
+      doc.documentElement.removeAttribute("inert");
+      doc.documentElement.removeAttribute("aria-hidden");
+      root.remove();
+      for (const reset of restore.reverse()) reset();
+    }
+  });
+});
+
+describe("same-owner floating legacy conversation (synthetic DOM and in-process fixture only)", () => {
+  test("distinct body portals retain a local draft/caret and real bubbles, with explicit Send and no flow row", async () => {
+    const doc = document;
+    const root = doc.createElement("div");
+    root.id = "root";
+    root.style.padding = "0px";
+    root.style.setProperty("--touch-target", "44px");
+    root.style.setProperty("--space-1", "4px");
+    const workspace = doc.createElement("div");
+    workspace.setAttribute("data-testid", "workspace-view");
+    const header = doc.createElement("header");
+    header.setAttribute("data-testid", "workspace-header");
+    const back = doc.createElement("button");
+    back.textContent = "Back";
+    const save = doc.createElement("button");
+    save.textContent = "Save";
+    header.append(back, save);
+    const main = doc.createElement("main");
+    main.className = "workspace-main";
+    const outer = doc.createElement("section");
+    outer.className = "thin-scroll";
+    const inner = doc.createElement("div");
+    inner.className = "cm-scroller";
+    const editor = doc.createElement("div");
+    editor.setAttribute("data-testid", "manuscript-text");
+    editor.tabIndex = 0;
+    editor.textContent = "Synthetic manuscript words.";
+    inner.append(editor); outer.append(inner); main.append(outer);
+    const container = doc.createElement("div");
+    workspace.append(header, main, container);
+    root.append(workspace);
+    doc.body.append(root);
+    const restore: Array<() => void> = [];
+    const override = (target: object, key: string, value: unknown) => {
+      const prior = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { value, configurable: true, writable: true });
+      restore.push(() => { if (prior) Object.defineProperty(target, key, prior); else Reflect.deleteProperty(target, key); });
+    };
+    const size = (value: string, fallback: number) => {
+      const parsed = Number.parseFloat(value);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+    };
+    const cardBox = (card: HTMLElement) => new DOMRect(Number.parseFloat(card.style.left) || 0,
+      Number.parseFloat(card.style.top) || 0, size(card.style.width, 300), size(card.style.height, 220));
+    const fixtureRect = (element: HTMLElement): DOMRect => {
+      if (element === root || element === workspace) return new DOMRect(0, 0, 640, 568);
+      if (element === header) return new DOMRect(0, 0, 640, 64);
+      if (element === main || element === outer || element === inner || element === editor) return new DOMRect(12, 76, 300, 470);
+      if (element === back) return new DOMRect(8, 10, 44, 44);
+      if (element === save) return new DOMRect(580, 10, 44, 44);
+      if (element.getAttribute("data-testid") === "floating-voice-avatar-open") {
+        const avatar = element.closest<HTMLElement>('[data-testid="floating-voice-avatar"]');
+        if (avatar) return new DOMRect(Number.parseFloat(avatar.style.left), Number.parseFloat(avatar.style.top), 44, 44);
+      }
+      const card = element.closest<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
+      if (card) {
+        const box = cardBox(card);
+        if (element === card) return box;
+        const role = element.getAttribute("data-voice-layer-target");
+        const relative: Record<string, [number, number, number, number]> = {
+          status: [8, 8, 126, 44], move: [140, 8, 44, 44], close: [192, 8, 44, 44],
+          "collapse-blocked": [192, 8, 100, 44], composer: [8, 166, 190, 44], send: [206, 166, 86, 44],
+          "listening-stop": [8, 108, 44, 44], "pending-listening-stop": [8, 108, 88, 44],
+          "turn-stop": [100, 108, 80, 44], "retry-turn-stop": [100, 108, 80, 44], "pending-turn-stop": [100, 108, 80, 44],
+          "reading-stop": [188, 108, 44, 44]
+        };
+        const part = role ? relative[role] : undefined;
+        if (part) return new DOMRect(box.x + part[0], box.y + part[1], part[2], part[3]);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    };
+    const containsPoint = (r: DOMRect, x: number, y: number) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+    override(HTMLElement.prototype, "getBoundingClientRect", function(this: HTMLElement) { return fixtureRect(this); });
+    override(HTMLElement.prototype, "getClientRects", function(this: HTMLElement) {
+      const r = fixtureRect(this); return r.width > 0 && r.height > 0 ? [r] : [];
+    });
+    override(Object.getPrototypeOf(doc.createRange()), "getClientRects", function() {
+      return [new DOMRect(16, 80, 280, 22)] as unknown as DOMRectList;
+    });
+    override(doc, "getSelection", () => null);
+    override(doc, "elementFromPoint", (x: number, y: number) => {
+      const card = doc.querySelector<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
+      if (card && card.style.visibility !== "hidden" && containsPoint(cardBox(card), x, y)) {
+        for (const element of card.querySelectorAll<HTMLElement>("[data-voice-layer-target]"))
+          if (containsPoint(fixtureRect(element), x, y)) return element;
+        return card;
+      }
+      const avatar = doc.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
+      if (avatar && containsPoint(fixtureRect(avatar), x, y)) return avatar;
+      for (const button of [back, save]) if (containsPoint(fixtureRect(button), x, y)) return button;
+      return containsPoint(fixtureRect(header), x, y) ? header : containsPoint(fixtureRect(workspace), x, y) ? workspace : null;
+    });
+    const stops: string[] = [];
+    override(window.studio.agent, "stop", async (id: string) => { stops.push(id); return { ok: true, data: null }; });
+    override(window.studio, "platform", "web");
+    override(window, "visualViewport", { width: 640, height: 568, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} });
+    override(window, "ResizeObserver", class { observe() {} disconnect() {} });
+    let view: ReturnType<typeof testing.render> | undefined;
+    try {
+      view = testing.render(React.createElement(AmbientPanel, {
+        bookId: BOOK, chapterId: null, chapterTitle: "The Light", chapterContent: "The storm came in low.",
+        readEditorComposing: () => false, onNextChapter: () => {}, onNotice: mock(() => {})
+      }), { container });
+      const body = testing.within(doc.body);
+      const panel = body.getByTestId("ambient-panel");
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      const avatar = body.getByTestId("floating-voice-avatar-open");
+      const avatarPortal = body.getByTestId("ambient-idle-avatar-portal");
+      expect(avatarPortal.parentElement === doc.body).toBe(true);
+      avatar.focus();
+      testing.fireEvent.click(avatar);
+      const waitCard = async () => {
+        await testing.waitFor(() => expect(body.getByTestId("floating-voice-conversation-card").getAttribute("data-paint-qualified")).toBe("true"));
+        return body.getByTestId("floating-voice-conversation-card");
+      };
+      let card = await waitCard();
+      expect(body.getByTestId("floating-voice-conversation-portal").parentElement === doc.body).toBe(true);
+      expect(card.style.position).toBe("fixed");
+      expect(card.style.zIndex).toBe("35");
+      expect(body.getByTestId("floating-voice-avatar").style.zIndex).toBe("30");
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(body.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
+      expect(started).toEqual([]);
+      expect(body.queryByTestId("floating-voice-human-message")).toBeNull();
+      // The first draft can collapse without sending or losing its exact selection.
+      let field = body.getByTestId("ambient-input") as HTMLInputElement;
+      testing.fireEvent.change(field, { target: { value: "Keep this exact draft" } });
+      field.focus();
+      field.setSelectionRange(5, 9);
+      await waitCard();
+      testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
+      await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(body.getByTestId("floating-voice-avatar-draft").isConnected).toBe(true);
+      expect(started).toEqual([]);
+      const draftAvatar = body.getByRole("button", { name: "Open conversation, draft retained" });
+      draftAvatar.focus();
+      testing.fireEvent.click(draftAvatar);
+      card = await waitCard();
+      field = body.getByTestId("ambient-input") as HTMLInputElement;
+      expect(field.value).toBe("Keep this exact draft");
+      await testing.waitFor(() => expect(field.selectionStart).toBe(5));
+      expect(field.selectionEnd).toBe(9);
+      // Real synthetic recognition populates only a draft; nothing dispatches until explicit Send.
+      testing.fireEvent.change(field, { target: { value: "" } });
+      await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-mic")));
+      await testing.waitFor(() => expect(FakeRecorder.instances.length).toBe(1));
+      await waitCard();
+      expect(body.getByTestId("ambient-mic").getAttribute("aria-label")).toBe("Stop and keep draft");
+      await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-mic")));
+      await testing.waitFor(() => expect((body.getByTestId("ambient-input") as HTMLInputElement).value).toBe(transcript));
+      expect(started).toEqual([]);
+      expect(body.queryByTestId("floating-voice-human-message")).toBeNull();
+      await waitCard();
+      await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-send")));
+      await testing.waitFor(() => expect(started).toHaveLength(1));
+      expect(started[0]?.prompt).toBe(transcript);
+      await waitCard();
+      expect(body.getByTestId("floating-voice-human-message").textContent).toContain(transcript);
+      expect(body.getByTestId("floating-voice-human-message").getAttribute("data-voice-receipt")).toBe("acknowledged-request");
+      expect(body.getByTestId("ambient-action-stop").isConnected).toBe(true);
+      expect(body.queryByTestId("floating-voice-conversation-close")).toBeNull();
+      await testing.act(async () => { for (const receive of [...listeners]) receive({ type: "text", turnId, delta: "Actual synthetic reply." }); });
+      expect(body.getByTestId("floating-voice-assistant-message").textContent).toContain("Actual synthetic reply.");
+      await testing.act(async () => { for (const receive of [...listeners]) receive({ type: "done", turnId, text: "Actual synthetic reply.", changed: 0 }); });
+      await waitCard();
+      expect(body.getByTestId("floating-voice-assistant-message").getAttribute("data-voice-receipt")).toBe("received-answer");
+      await testing.waitFor(() => expect(body.getByTestId("floating-voice-conversation-close").isConnected).toBe(true));
+      testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
+      await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(body.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
+      const reopen = body.getByTestId("floating-voice-avatar-open");
+      reopen.focus();
+      testing.fireEvent.click(reopen);
+      await waitCard();
+      expect(body.getByTestId("floating-voice-human-message").textContent).toContain(transcript);
+      expect(body.getByTestId("floating-voice-assistant-message").textContent).toContain("Actual synthetic reply.");
+      expect(started).toHaveLength(1);
+      expect(body.getByTestId("ambient-panel") === panel).toBe(true);
+      // A later typed request must use its own actual prompt, not the previous Heard string.
+      // The prior local utterance remains only in its own already submitted bubble.
+      const firstTurnId = turnId;
+      turnId = "turn_amb000002";
+      const nextPrompt = "A distinct typed request.";
+      field = body.getByTestId("ambient-input") as HTMLInputElement;
+      testing.fireEvent.change(field, { target: { value: nextPrompt } });
+      expect(started).toHaveLength(1);
+      await waitCard();
+      await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-send")));
+      await testing.waitFor(() => expect(started).toHaveLength(2));
+      expect(started.map((request) => request.prompt)).toEqual([transcript, nextPrompt]);
+      await waitCard();
+      const humans = body.getAllByTestId("floating-voice-human-message");
+      expect(humans).toHaveLength(2);
+      expect(humans[0]?.textContent).toContain(transcript);
+      expect(humans[1]?.textContent).toContain(nextPrompt);
+      expect(humans[1]?.textContent).not.toContain(transcript);
+      await testing.act(async () => {
+        for (const receive of [...listeners]) receive({ type: "text", turnId: firstTurnId, delta: "Stale foreign reply." });
+        for (const receive of [...listeners]) receive({ type: "text", turnId, delta: "Actual second reply." });
+      });
+      expect(body.queryByText("Stale foreign reply.")).toBeNull();
+      expect(body.getAllByTestId("floating-voice-assistant-message").map((row) => row.textContent?.includes("Actual second reply.")))
+        .toEqual([false, true]);
+      await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-action-stop")));
+      await testing.waitFor(() => expect(stops).toEqual([turnId]));
+      await waitCard();
+      expect(body.queryByTestId("floating-voice-conversation-close")).toBeNull();
+      expect(body.getByTestId("ambient-note").textContent).toContain("Stopping");
+      await testing.act(async () => { for (const receive of [...listeners]) receive({ type: "stopped", turnId, changed: 0 }); });
+      await waitCard();
+      expect(body.getAllByTestId("floating-voice-assistant-message").map((row) => row.getAttribute("data-voice-receipt")))
+        .toEqual(["received-answer", "received-answer"]);
+      expect(started).toHaveLength(2);
+      expect(body.getByText(/Stopped · 0 chapters changed/).isConnected).toBe(true);
+      expect(body.getByTestId("floating-voice-conversation-close").isConnected).toBe(true);
+      field = body.getByTestId("ambient-input") as HTMLInputElement;
+      testing.fireEvent.change(field, { target: { value: "Retain this earlier visit draft." } });
+      await waitCard();
+      testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
+      await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
+      const visit = (chapterId: string | null) => React.createElement(AmbientPanel, {
+        bookId: BOOK, chapterId, chapterTitle: "The Light", chapterContent: "The storm came in low.",
+        readEditorComposing: () => false, onNextChapter: () => {}, onNotice: mock(() => {})
+      });
+      view.rerender(visit("ch_amb00000002"));
+      await testing.waitFor(() => expect(body.getByTestId("ambient-prior-draft").isConnected).toBe(true));
+      view.rerender(visit(null));
+      await testing.waitFor(() => expect(body.getByTestId("ambient-prior-draft").isConnected).toBe(true));
+      field = body.getByTestId("ambient-input") as HTMLInputElement;
+      expect(field.value).toBe("Retain this earlier visit draft.");
+      expect(field.readOnly).toBe(true);
+      expect((body.getByTestId("ambient-send") as HTMLButtonElement).disabled).toBe(true);
+      expect((body.getByTestId("ambient-mic") as HTMLButtonElement).disabled).toBe(true);
+      const carryOn = body.getByTestId("ambient-action-keep_going") as HTMLButtonElement;
+      expect(carryOn.disabled).toBe(true);
+      testing.fireEvent.click(carryOn);
+      testing.fireEvent.keyDown(field, { key: "Enter" });
+      testing.fireEvent.click(body.getByTestId("ambient-send"));
+      expect(started).toHaveLength(2);
+      testing.fireEvent.click(body.getByTestId("ambient-clear-prior-draft"));
+      await testing.waitFor(() => expect(body.queryByTestId("ambient-prior-draft")).toBeNull());
+      expect(field.value).toBe("");
+      testing.fireEvent.change(field, { target: { value: "A new explicit request." } });
+      turnId = "turn_amb000003";
+      await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-send")));
+      await testing.waitFor(() => expect(started.map((request) => request.prompt)).toEqual([transcript, nextPrompt, "A new explicit request."]));
+    } finally {
+      view?.unmount();
+      root.remove();
+      for (const reset of restore.reverse()) reset();
+    }
   });
 });
 

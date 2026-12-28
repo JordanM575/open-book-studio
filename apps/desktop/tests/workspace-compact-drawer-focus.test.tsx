@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import React from "react";
 import { NoticePresentationProvider } from "@ai-book-studio/ui/notice";
+import { createWorkspaceAmbientMoreOwner } from "@ai-book-studio/app/lib/workspace-ambient-more";
 import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
 import { bookSchema, chapterMetaSchema } from "@ai-book-studio/core/schema";
@@ -341,6 +342,306 @@ describe("tablet writing toolbar", () => {
     expect(noProviderModels).not.toHaveBeenCalled();
     expect(actions.create).not.toHaveBeenCalled();
     expect(actions.move).not.toHaveBeenCalled();
+  });
+});
+
+describe("mounted Workspace floating Hands-free More route (synthetic geometry)", () => {
+  test("qualified avatar has no duplicate More item; actual no-fit More opens only the same current owner", async () => {
+    studio();
+    const start = mock(async () => { throw new Error("Unexpected synthetic Agent start"); });
+    const speak = mock(async () => { throw new Error("Unexpected synthetic speech"); });
+    const transcribe = mock(async () => { throw new Error("Unexpected synthetic transcription"); });
+    const notice = mock(() => {});
+    Object.assign(window.studio, { platform: "web" });
+    Object.assign(window.studio.agent, {
+      start,
+      ambient: mock(async (bookId: string, chapterId?: string | null) => {
+        const current = CHAPTERS.find(chapter => chapter.id === chapterId) ?? CHAPTERS[0]!;
+        return { ok: true as const, data: {
+          book: { id: bookId, title: "The Salt Road", stage: "drafting" },
+          chapter: { id: current.id, title: current.title, order: current.order, wordCount: current.wordCount },
+          progress: { chapters: CHAPTERS.length, words: 6, lastOrder: 3 },
+          lastChange: null, lastSaid: null, working: false, say: "Synthetic current chapter.",
+          actions: [
+            { id: "read_aloud", label: "Read it aloud", spoken: "read it aloud", available: true },
+            { id: "where_am_i", label: "Where am I", spoken: "where am I", available: true },
+            { id: "keep_going", label: "Keep going", spoken: "keep going", available: false }
+          ]
+        } };
+      })
+    });
+    Object.assign(window.studio.voice, { speak, transcribe });
+    const restore: Array<() => void> = [];
+    function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
+      const previous = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { ...descriptor, configurable: true });
+      restore.push(() => { if (previous) Object.defineProperty(target, key, previous); else Reflect.deleteProperty(target, key); });
+    }
+    // Happy DOM cannot paint. Model exact actual mounted DOM elements, not invented owner
+    // receipts: initially a safe titlebar gap, then no fit while the same More is reachable.
+    // The expanded card intentionally has no qualified paint here. Actual browser geometry is
+    // separately required; this test only proves ordinary route ownership and refusal.
+    let blockedHeader = false;
+    const fixtureRect = (element: HTMLElement): DOMRect => {
+      if (!element.isConnected) return new DOMRect(0, 0, 0, 0);
+      const id = element.getAttribute("data-testid");
+      if (element.id === "root" || id === "workspace-view") return new DOMRect(0, 0, 393, 852);
+      if (id === "workspace-header") return new DOMRect(0, 0, 393, 56);
+      if (element.getAttribute("aria-label") === "Back to library")
+        return blockedHeader ? new DOMRect(0, 0, 393, 56) : new DOMRect(8, 6, 44, 44);
+      if (id === "save-status") return new DOMRect(326, 6, 58, 44);
+      if (element.closest('[data-testid="workspace-header"]') && element.tagName === "H1")
+        return new DOMRect(60, 8, 134, 24);
+      if (element.closest('[data-testid="workspace-header"]') && element.tagName === "P")
+        return new DOMRect(60, 32, 134, 16);
+      if (element.classList.contains("workspace-mobile-actions")) return new DOMRect(12, 786, 369, 54);
+      if (id === "mobile-more") return new DOMRect(292, 791, 88, 44);
+      if (id === "mobile-chapters") return new DOMRect(16, 791, 88, 44);
+      if (id === "mobile-search") return new DOMRect(108, 791, 88, 44);
+      if (id === "mobile-agent") return new DOMRect(200, 791, 88, 44);
+      if (element.matches('[data-slot="dialog-content"][data-state="open"]')) return new DOMRect(24, 80, 345, 672);
+      if (element.closest('[data-slot="dialog-content"][data-state="open"]') && element.classList.contains("thin-scroll"))
+        return new DOMRect(32, 120, 329, 560);
+      if (id === "more-reading-actions") return new DOMRect(40, 184, 313, 44);
+      if (element.closest('[data-slot="dialog-content"][data-state="open"]') && element.getAttribute("aria-label") === "Close")
+        return new DOMRect(312, 88, 44, 44);
+      if (id === "floating-voice-avatar-open") {
+        const host = element.closest<HTMLElement>('[data-testid="floating-voice-avatar"]');
+        if (host) return new DOMRect(Number.parseFloat(host.style.left), Number.parseFloat(host.style.top),
+          Number.parseFloat(host.style.width), Number.parseFloat(host.style.height));
+      }
+      return new DOMRect(0, 0, 0, 0);
+    };
+    const inside = (node: HTMLElement, x: number, y: number) => {
+      const box = fixtureRect(node);
+      return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+    };
+    override(HTMLElement.prototype, "getBoundingClientRect", { value: function(this: HTMLElement) { return fixtureRect(this); } });
+    override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
+      const box = fixtureRect(this);
+      return box.width > 0 && box.height > 0 ? [box] : [];
+    } });
+    override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) { return fixtureRect(this).width; } });
+    override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return fixtureRect(this).height; } });
+    override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
+    override(HTMLElement.prototype, "clientTop", { get: () => 0 });
+    override(document, "elementFromPoint", { value: (x: number, y: number) => {
+      const modal = document.querySelector<HTMLElement>('[data-slot="dialog-content"][data-state="open"]');
+      if (modal) {
+        const control = Array.from(modal.querySelectorAll<HTMLElement>("button")).find(node => inside(node, x, y));
+        return control ?? (inside(modal, x, y) ? modal : null);
+      }
+      const avatar = document.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
+      if (avatar && inside(avatar, x, y)) return avatar;
+      const header = document.querySelector<HTMLElement>('[data-testid="workspace-header"]');
+      const root = document.getElementById("root");
+      if (!root) return null;
+      const controls = Array.from(root.querySelectorAll<HTMLElement>("button,[role=status],h1,p"));
+      return controls.find(node => inside(node, x, y)) ?? (header && inside(header, x, y) ? header : root);
+    } });
+    override(window, "visualViewport", { value: { width: 393, height: 852, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} } });
+    override(window, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} } });
+    try {
+      const view = renderWorkspace({ onNotice: notice }, child => React.createElement("div", {
+        id: "root", style: { padding: "0px", "--touch-target": "44px", "--space-1": "4px" } as React.CSSProperties
+      }, child));
+      await openBook(view);
+      const panel = view.getByTestId("ambient-panel");
+      const editor = view.getByTestId("manuscript-text");
+      const more = view.getByTestId("mobile-more");
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(view.queryByTestId("floating-voice-avatar-open")).toBeTruthy();
+      more.focus();
+      testing.fireEvent.click(more);
+      let menu = await view.findByRole("dialog", { name: "More" });
+      // A temporary competing More modal may suppress avatar paint, but is not proof a
+      // qualified previous placement cannot fit. Do not add a duplicate route on that basis.
+      await testing.act(async () => {
+        window.dispatchEvent(new Event("resize"));
+        // Give the actual coalesced DOM observers a paint opportunity before testing absence.
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+      });
+      expect(testing.within(menu).queryByTestId("more-reading-actions")).toBeNull();
+      testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Close" }));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+
+      blockedHeader = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+      more.focus();
+      testing.fireEvent.click(more);
+      menu = await view.findByRole("dialog", { name: "More" });
+      const item = await testing.within(menu).findByTestId("more-reading-actions");
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      // Refuse a stale/semantically disabled route even with an unchanged rectangle/hit.
+      await testing.act(async () => { item.setAttribute("aria-disabled", "true"); });
+      testing.fireEvent.click(item);
+      expect(testing.within(menu).getByText(/Reading controls are not available through More/)).toBeTruthy();
+      expect(view.getByRole("dialog", { name: "More" }) === menu).toBe(true);
+      expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
+      await testing.act(async () => { item.removeAttribute("aria-disabled"); window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      item.focus();
+      testing.fireEvent.click(item);
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+      // The current owner is allowed to open explicitly; without qualified card paint it
+      // reports the actual fallback rather than pretending to be a floating conversation.
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-conversation-fallback"));
+      expect(view.getByTestId("ambient-floating-conversation-fallback").textContent).toContain("No checked floating slot is available.");
+      expect(document.querySelector('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]')).toBeNull();
+      expect(view.getByTestId("ambient-panel") === panel).toBe(true);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      const collapse = view.getByTestId("ambient-floating-conversation-collapse");
+      collapse.focus();
+      expect(document.activeElement === collapse).toBe(true);
+      testing.fireEvent.click(collapse);
+      await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+      await testing.waitFor(() => expect(document.activeElement === more).toBe(true));
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
+      expect(start).not.toHaveBeenCalled();
+      expect(speak).not.toHaveBeenCalled();
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(window.studio.chapters.save).not.toHaveBeenCalled();
+    } finally {
+      testing.cleanup();
+      for (const reset of restore.reverse()) reset();
+    }
+  });
+});
+
+describe("Workspace Ambient More navigation receipt (synthetic DOM geometry)", () => {
+  test("only the committed exact current physical owner gets a stable positive launcher or menu receipt", () => {
+    const workspace = document.createElement("div");
+    workspace.dataset.testid = "workspace-view";
+    const launcher = document.createElement("button");
+    launcher.dataset.testid = "mobile-more";
+    const anchor = document.createElement("span");
+    workspace.append(launcher, anchor);
+    const frame = document.createElement("div");
+    frame.id = "root";
+    frame.style.padding = "0px";
+    frame.style.overflow = "visible";
+    frame.append(workspace);
+    document.body.append(frame);
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "dialog");
+    menu.setAttribute("aria-modal", "true");
+    menu.dataset.slot = "dialog-content";
+    menu.dataset.state = "open";
+    menu.dataset.moreMenuEpoch = "8";
+    const control = document.createElement("button");
+    control.dataset.testid = "more-reading-actions";
+    menu.append(control);
+    // Happy DOM has no real layout. Model finite geometry/hit identity only; never claim native pixels.
+    let launcherRect = new DOMRect(4, 4, 44, 44);
+    for (const node of [launcher, control, menu]) {
+      node.style.overflow = "visible";
+      node.getBoundingClientRect = () => node === launcher ? launcherRect : new DOMRect(4, 4, 44, 44);
+      node.getClientRects = () => [node.getBoundingClientRect()] as unknown as DOMRectList;
+      Object.defineProperty(node, "checkVisibility", { configurable: true, value: () => true });
+    }
+    let hit: HTMLElement = launcher;
+    let clipNearEdge = false;
+    const oldHit = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+    const oldViewport = Object.getOwnPropertyDescriptor(window, "visualViewport");
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: {
+      width: 800, height: 600, scale: 1, offsetLeft: 0, offsetTop: 0
+    } });
+    Object.defineProperty(document, "elementFromPoint", { configurable: true,
+      value: (x: number) => clipNearEdge && x < 8 ? workspace : hit });
+    let current = true, platformQualified = true, menuEpoch = "8", menuNode: HTMLDivElement | null = null;
+    const changed = mock(() => {});
+    const registration = mock(() => {});
+    const access = createWorkspaceAmbientMoreOwner(BOOK, CHAPTERS[0]!.id, () => ({
+      workspace, launcher, menu: menuNode, menuEpoch, current, platformQualified
+    }), registration);
+    const offer = { owner: {}, bookId: BOOK, chapterId: CHAPTERS[0]!.id, anchor, open: mock(() => true) };
+    const unsubscribe = access.subscribe(changed);
+    const cleanup = access.register(offer);
+    try {
+      expect(access.read(offer)).toBeNull();
+      access.commit(offer);
+      const initial = access.read(offer);
+      if (!initial) throw new Error("Missing positive committed launcher receipt");
+      expect(initial.mode).toBe("launcher");
+      expect(initial.control === launcher && initial.launcher === launcher).toBe(true);
+      expect(initial.workspaceOwner === access.workspaceOwner && access.read(offer) === initial).toBe(true);
+      const impostor = { ...offer, owner: {} };
+      const otherCleanup = access.register(impostor);
+      expect(access.read(impostor)).toBeNull();
+      otherCleanup();
+      expect(access.read(offer) === initial).toBe(true);
+      for (const [attribute, value] of [["aria-disabled", "true"], ["tabindex", "-1"], ["hidden", ""], ["inert", ""]] as const) {
+        launcher.setAttribute(attribute, value);
+        expect(access.read(offer)).toBeNull(); // Semantic changes invalidate an existing positive receipt.
+        const before = changed.mock.calls.length;
+        access.refresh();
+        expect(changed.mock.calls.length).toBe(before + 1);
+        launcher.removeAttribute(attribute);
+        access.refresh();
+        expect(access.read(offer)?.mode).toBe("launcher");
+      }
+      hit = workspace;
+      expect(access.read(offer)).toBeNull(); // stale positive is refused before a refresh/poll.
+      access.refresh();
+      hit = launcher;
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("launcher");
+      clipNearEdge = true; // center still hits, but one required near-edge sample is obstructed.
+      expect(access.read(offer)).toBeNull();
+      clipNearEdge = false;
+      access.refresh();
+      launcherRect = new DOMRect(780, 4, 44, 44);
+      expect(access.read(offer)).toBeNull(); // full target exceeds the real visual viewport.
+      launcherRect = new DOMRect(4, 4, 44, 44);
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("launcher");
+      document.body.append(menu);
+      menuNode = menu;
+      hit = control;
+      access.refresh();
+      const inMenu = access.read(offer);
+      if (!inMenu) throw new Error("Missing exact current More item receipt");
+      expect(inMenu.mode).toBe("menu");
+      expect(inMenu.control === control && inMenu.launcher === launcher && inMenu.menuEpoch === "8").toBe(true);
+      menuEpoch = "9";
+      expect(access.read(offer)).toBeNull();
+      menu.dataset.moreMenuEpoch = "9";
+      access.refresh();
+      expect(access.read(offer)?.menuEpoch).toBe("9");
+      current = false;
+      expect(access.read(offer)).toBeNull();
+      current = true;
+      platformQualified = false;
+      access.refresh();
+      expect(access.read(offer)).toBeNull(); // Native geometry is not inferred from a DOM mock.
+      platformQualified = true;
+      menu.remove();
+      menuNode = null;
+      hit = launcher;
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("launcher");
+      cleanup();
+      expect(access.read(offer)).toBeNull();
+      expect(changed).toHaveBeenCalled();
+      expect(offer.open).not.toHaveBeenCalled(); // Registration/receipt never starts or opens a session.
+    } finally {
+      cleanup();
+      access.dispose();
+      unsubscribe();
+      menu.remove();
+      frame.remove();
+      if (oldViewport) Object.defineProperty(window, "visualViewport", oldViewport);
+      else Reflect.deleteProperty(window, "visualViewport");
+      if (oldHit) Object.defineProperty(document, "elementFromPoint", oldHit);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+    }
   });
 });
 
