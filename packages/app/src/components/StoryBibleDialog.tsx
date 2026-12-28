@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogFooter } from "@ai-book-studio/ui/dialog";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@ai-book-studio/ui/components/collapsible";
 import { NativeSelect, NativeSelectOption } from "@ai-book-studio/ui/components/native-select";
 import { conflictFieldsText, editBook, keptCopyText, must } from "../lib/utils";
+import { CharacterProfileFields, CharacterInitials, type CharacterProfileSection } from "./CharacterProfileFields";
 
 interface Props {
   open: boolean;
@@ -37,11 +38,27 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
   const [memories, setMemories] = useState<Memory[]>(book.memories);
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState<{ id: string } | null>(null);
+  const [profile, setProfile] = useState<{ id: string; original: Character | null } | null>(null);
+  const [profileSection, setProfileSection] = useState<CharacterProfileSection>("identity");
+  const [discardProfile, setDiscardProfile] = useState(false);
+  const profileReturn = useRef<string | null>(null);
+  const rosterRef = useRef<HTMLElement>(null);
+  const profileCharacter = characters.find((character) => character.id === profile?.id);
+  const profileOrdinal = characters.findIndex((character) => character.id === profile?.id) + 1;
   const nameErrorId = useId();
   const invalidNameRef = useRef<HTMLInputElement>(null);
   useLayoutEffect(() => {
-    if (nameError) invalidNameRef.current?.focus();
-  }, [nameError]);
+    if (profile && nameError?.id === profile.id) invalidNameRef.current?.focus();
+  }, [nameError, profile]);
+  useLayoutEffect(() => {
+    if (profile || !profileReturn.current) return;
+    const id = profileReturn.current;
+    profileReturn.current = null;
+    const launchers = rosterRef.current?.querySelectorAll<HTMLButtonElement>("[data-testid=character-profile-open]");
+    const target = Array.from(launchers ?? []).find((button) => button.dataset.characterId === id)
+      ?? rosterRef.current?.querySelector<HTMLButtonElement>("[data-testid=add-character]");
+    target?.focus();
+  }, [profile]);
   /** Where the author's version went when another writer had changed the same fields. */
   const [copy, setCopy] = useState<{ savedAs: string; fields: string[] } | null>(null);
 
@@ -59,6 +76,10 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
     setCharacters(book.characters);
     setMemories(book.memories);
     setNameError(null);
+    setProfile(null);
+    setProfileSection("identity");
+    setDiscardProfile(false);
+    profileReturn.current = null;
     setSaving(false);
   }, [book, open]);
 
@@ -69,6 +90,9 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
     const cast = characters.filter((character) => !unusedCharacter(character, book.characters));
     const invalid = cast.find((character) => !book.characters.includes(character) && !character.name.trim());
     if (invalid) {
+      setProfile({ id: invalid.id, original: invalid });
+      setProfileSection("identity");
+      setDiscardProfile(false);
       setNameError({ id: invalid.id });
       return;
     }
@@ -108,15 +132,67 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
     setArc((current) => ({ ...current, [key]: { ...current[key], [field]: value } }));
   };
 
+  const openProfile = (character: Character, original: Character | null = character) => {
+    setProfile({ id: character.id, original });
+    setProfileSection("identity");
+    setDiscardProfile(false);
+  };
+  const addProfile = () => {
+    const character = blankCharacter();
+    setCharacters((current) => [...current, character]);
+    openProfile(character, null);
+  };
+  const closeProfile = () => {
+    if (!profile) return;
+    profileReturn.current = profile.id;
+    setProfile(null);
+    setDiscardProfile(false);
+  };
+  const discardProfileChanges = () => {
+    if (!profile) return;
+    const { id, original } = profile;
+    setCharacters((current) => original
+      ? current.map((character) => character.id === id ? original : character)
+      : current.filter((character) => character.id !== id));
+    if (nameError?.id === id) setNameError(null);
+    closeProfile();
+  };
+  const requestProfileCancel = () => {
+    if (!profile || !profileCharacter) return;
+    const dirty = profile.original ? JSON.stringify(profile.original) !== JSON.stringify(profileCharacter)
+      : !unusedCharacter(profileCharacter, book.characters);
+    if (dirty) setDiscardProfile(true);
+    else discardProfileChanges();
+  };
+
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
+    <Dialog open={open} onOpenChange={(next) => { if (!next) { if (profile) requestProfileCancel(); else onClose(); } }}>
       <DialogContent
-        title="Story Bible"
+        title={profile ? "Character profile" : "Story Bible"}
         onCloseAutoFocus={onCloseAutoFocus}
         data-more-dialog-epoch={moreFocusEpoch}
-        description="The facts the studio and the writing agent should keep straight. Nothing here is shown to a reader."
-        className="w-[calc(100vw-48px)] max-w-[680px]"
-        footer={
+        description={profile && profileCharacter ? (
+          <span className="flex min-w-0 items-center gap-3 pt-1">
+            <CharacterInitials name={profileCharacter.name} />
+            <span className="min-w-0">
+              <span className="block break-words font-medium text-foreground">{profileCharacter.name || "Unnamed character"}</span>
+              <span className="block break-words">{profileCharacter.role || "No role yet"}</span>
+              <span className="block">Done keeps your draft here; Save changes in the Notebook writes it to your book.</span>
+            </span>
+          </span>
+        ) : "The facts the studio and the writing agent should keep straight. Nothing here is shown to a reader."}
+        className={profile ? "w-[calc(100vw-48px)] max-w-[680px] h-[75dvh] max-h-full [@media(max-height:480px)]:h-full" : "w-[calc(100vw-48px)] max-w-[680px]"}
+        footer={profile ? (
+          <DialogFooter className="mt-0 flex-wrap [&_button]:min-h-11">
+            {discardProfile ? <>
+              <Button autoFocus variant="ghost" onClick={() => setDiscardProfile(false)}>Keep editing</Button>
+              <Button variant="danger" onClick={discardProfileChanges}>Discard profile changes</Button>
+            </> : <>
+              <Button variant="ghost" onClick={requestProfileCancel}>Cancel profile</Button>
+              <Button variant="primary" onClick={closeProfile}>Done editing</Button>
+            </>}
+          </DialogFooter>
+        ) : (
           <>
             {copy ? (
               <div role="status" data-testid="story-bible-conflict" className="mb-3 flex items-start gap-3">
@@ -141,8 +217,17 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
               </Button>
             </DialogFooter>
           </>
-        }
+        )}
       >
+        {profile && profileCharacter ? (
+          <CharacterProfileFields character={profileCharacter} ordinal={profileOrdinal} section={profileSection}
+            onSection={setProfileSection} nameError={nameError?.id === profile.id} nameErrorId={nameErrorId}
+            nameRef={invalidNameRef} discardPending={discardProfile}
+            onChange={(patch) => {
+              setCharacters((current) => current.map((character) => character.id === profile.id ? { ...character, ...patch } : character));
+              if (patch.name?.trim() && nameError?.id === profile.id) setNameError(null);
+            }} />
+        ) : (
         <div className="space-y-6">
           <section className="space-y-3">
             <label className="block space-y-1.5">
@@ -231,10 +316,10 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
             </div>
           </section>
 
-          <section className="space-y-2">
+          <section ref={rosterRef} className="space-y-2" aria-label="Characters">
             <div className="flex items-center justify-between">
               <h3 className="text-(length:--text-callout-size) font-semibold">Characters</h3>
-              <Button variant="ghost" size="sm" onClick={() => setCharacters((current) => [...current, blankCharacter()])}>
+              <Button variant="ghost" size="sm" className="min-h-11" data-testid="add-character" disabled={saving} onClick={addProfile}>
                 <Plus size={14} />
                 Add character
               </Button>
@@ -242,68 +327,31 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
             {characters.length === 0 ? (
               <p className="text-(length:--text-subheadline-size) text-muted-foreground">No one yet. Add the people the agent should remember.</p>
             ) : (
-              <div className="space-y-2">
+              <ul className="space-y-2">
                 {characters.map((character, index) => (
-                  <div key={character.id} className="rounded-[var(--corner-md)] bg-card p-3 shadow-[inset_0_0_0_1px_var(--border)]">
-                    <div className="flex items-start gap-2">
-                      <div className="grid min-w-0 flex-1 gap-2 min-[600px]:grid-cols-2">
-                        <div className="min-w-0">
-                          <label className="block min-w-0 space-y-1">
-                            <span className="block text-(length:--text-caption-size) font-medium">Name<span className="sr-only"> of character {index + 1}</span></span>
-                            <input
-                              ref={nameError?.id === character.id ? invalidNameRef : undefined}
-                              aria-invalid={nameError?.id === character.id ? true : undefined}
-                              aria-describedby={nameError?.id === character.id ? nameErrorId : undefined}
-                              value={character.name}
-                              onChange={(event) => {
-                                updateCharacter(index, { name: event.target.value }, setCharacters);
-                                if (nameError?.id === character.id && event.target.value.trim()) setNameError(null);
-                              }}
-                              placeholder="Name"
-                              className="h-8 w-full min-w-0 rounded-[var(--corner-sm)] bg-background px-2 text-(length:--text-subheadline-size) font-medium shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
-                            />
-                          </label>
-                          {nameError?.id === character.id && (
-                            <p id={nameErrorId} role="alert" className="mt-1 text-sm text-destructive-text">
-                              Enter a name for this character or use Remove to leave them out.
-                            </p>
-                          )}
-                        </div>
-                        <label className="block min-w-0 space-y-1">
-                          <span className="block text-(length:--text-caption-size) font-medium">Role<span className="sr-only"> of character {index + 1}</span></span>
-                          <input
-                            value={character.role}
-                            onChange={(event) => updateCharacter(index, { role: event.target.value }, setCharacters)}
-                            placeholder="Role"
-                            className="h-8 w-full min-w-0 rounded-[var(--corner-sm)] bg-background px-2 text-(length:--text-subheadline-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
-                          />
-                        </label>
-                      </div>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Remove ${character.name || "character"}`}
-                        onClick={() => {
-                          setCharacters((current) => current.filter((_, at) => at !== index));
-                          if (nameError?.id === character.id) setNameError(null);
-                        }}
-                      >
-                        <Trash2 size={14} />
-                      </Button>
-                    </div>
-                    <label className="mt-2 block space-y-1">
-                      <span className="block text-(length:--text-caption-size) font-medium">Description<span className="sr-only"> of character {index + 1}</span></span>
-                      <textarea
-                        value={character.description}
-                        onChange={(event) => updateCharacter(index, { description: event.target.value }, setCharacters)}
-                        placeholder="Who they are, what they want, what they hide"
-                        rows={2}
-                        className="w-full resize-none rounded-[var(--corner-sm)] bg-background px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
-                      />
-                    </label>
-                  </div>
+                  <li key={character.id} className="flex min-w-0 items-center gap-2 rounded-[var(--corner-md)] bg-card p-2">
+                    <button type="button" data-testid="character-profile-open" data-character-id={character.id}
+                      aria-label={`Edit character ${character.name || index + 1}`}
+                      disabled={saving}
+                      onClick={() => openProfile(character)}
+                      className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-[var(--corner-sm)] p-1 text-left focus-visible:outline-2">
+                      <CharacterInitials name={character.name} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block break-words font-medium">{character.name || "Unnamed character"}</span>
+                        <span className="block break-words text-(length:--text-caption-size) text-muted-foreground">{character.role || "No role yet"}</span>
+                      </span>
+                      <ChevronRight size={16} className="shrink-0" aria-hidden="true" />
+                    </button>
+                    <Button variant="ghost" size="icon-sm" className="min-h-11 min-w-11" disabled={saving} aria-label={`Remove ${character.name || "character"}`}
+                      onClick={() => {
+                        setCharacters((current) => current.filter((item) => item.id !== character.id));
+                        if (nameError?.id === character.id) setNameError(null);
+                      }}>
+                      <Trash2 size={14} />
+                    </Button>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
           </section>
 
@@ -356,6 +404,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
             )}
           </section>
         </div>
+        )}
 
       </DialogContent>
     </Dialog>
@@ -389,10 +438,6 @@ function splitList(value: string): string[] {
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
-}
-
-function updateCharacter(index: number, patch: Partial<Character>, set: Dispatch<SetStateAction<Character[]>>): void {
-  set((current) => current.map((item, at) => (at === index ? { ...item, ...patch } : item)));
 }
 
 function updateMemory(index: number, patch: Partial<Memory>, set: Dispatch<SetStateAction<Memory[]>>): void {
