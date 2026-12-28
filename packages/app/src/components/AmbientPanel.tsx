@@ -193,7 +193,11 @@ export function AmbientPanel({
       const checked = checkedAmbientStatus(next, bookId, chapterId);
       setStatus(checked);
       lastStatus.current = checked ? { bookId, chapterId, value: checked } : null;
-      if (checked?.working === false && checked.lastChange === null && checked.lastSaid === null) {
+      // These two history fields come from the book's saved checkpoint/thread, not this
+      // mounted owner's captured words, Stop receipt or pending work. Keep the history in
+      // checked status for explicit details; local never-used/retained/active guards still
+      // decide whether the idle launcher can replace the static strip.
+      if (checked?.working === false) {
         setIdleReceipt({ bookId, chapterId });
       }
       return { kind: "current" as const, read, value: checked };
