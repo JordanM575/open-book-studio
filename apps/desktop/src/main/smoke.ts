@@ -981,15 +981,22 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         () => evaluate<boolean>(win, inPage(`document.querySelector('[data-testid="chat-panel"]')`)),
         "the writing agent panel"
       );
-      const copy = await evaluate<string>(
-        win,
-        `document.querySelector('[data-testid="chat-panel"]')?.innerText ?? ""`
-      );
-      if (!copy.includes("Discuss reads your book without changing it.") ||
-          !copy.includes("choose Edit for a new turn") ||
-          !copy.includes("destructive changes still ask for approval.")) {
-        throw new Error(`panel did not explain Discuss/Edit permissions: ${JSON.stringify(copy.slice(0, 300))}`);
-      }
+      const checkMode = async (mode: "discuss" | "edit", permission: string) => {
+        await waitUntil(
+          () => evaluate<boolean>(win, `(() => {
+            const panel = document.querySelector('[data-testid="chat-panel"]');
+            const select = panel?.querySelector('[data-testid="agent-mode"]');
+            const status = panel?.querySelector('.chat-sheet-composer [role="status"]');
+            return select instanceof HTMLSelectElement && select.checkVisibility() && !select.disabled &&
+              select.value === ${JSON.stringify(mode)} &&
+              Array.from(select.labels ?? []).some(label => label.textContent?.includes("Mode for next turn")) &&
+              Array.from(select.options).map(option => option.value).join(",") === "discuss,edit" &&
+              status?.textContent?.includes(${JSON.stringify(permission)}) === true;
+          })()`),
+          `the accessible ${mode} mode and permission status`
+        );
+      };
+      await checkMode("discuss", "Read-only. Send a new turn in Edit mode to request changes.");
       const openedOptions = await evaluate<boolean>(
         win,
         `(() => {
@@ -1005,6 +1012,10 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         () => evaluate<boolean>(win, inPage(`document.querySelector('[role="dialog"] [data-testid="agent-turn-model"]')`)),
         "the one-off model control in Turn options"
       );
+      const discussOptions = await evaluate<string>(win, `document.querySelector('[role="dialog"]')?.innerText ?? ""`);
+      if (!discussOptions.includes("Discuss reads your book without changing it. Choose Edit to request changes.")) {
+        throw new Error("Turn options did not explain the Discuss boundary");
+      }
       const openedTurnPicker = await evaluate<boolean>(
         win,
         `(() => {
@@ -1033,6 +1044,44 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         () => evaluate<boolean>(win, inPage(`document.activeElement?.getAttribute("data-testid") === "agent-turn-options"`)),
         "focus to return to Turn options after the picker closes"
       );
+      const selectMode = async (from: "discuss" | "edit", to: "discuss" | "edit") => {
+        const selected = await evaluate<boolean>(win, `(() => {
+          const mode = document.querySelector('[data-testid="agent-mode"]');
+          if (!(mode instanceof HTMLSelectElement) || !mode.checkVisibility() || mode.disabled || mode.value !== ${JSON.stringify(from)}) return false;
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(mode, ${JSON.stringify(to)});
+          mode.dispatchEvent(new Event("change", { bubbles: true }));
+          return true;
+        })()`);
+        if (!selected) throw new Error(`could not select ${to}`);
+      };
+      const editPermission = "Changes use checked saves and turn undo. Destructive actions still ask for approval.";
+      await selectMode("discuss", "edit");
+      await checkMode("edit", editPermission);
+      const openedEditOptions = await evaluate<boolean>(win, `(() => {
+        const button = document.querySelector('[data-testid="agent-turn-options"]');
+        if (!(button instanceof HTMLElement) || !button.checkVisibility()) return false;
+        button.focus();
+        button.click();
+        return true;
+      })()`);
+      if (!openedEditOptions) throw new Error("the Edit Turn options launcher was not available");
+      await waitUntil(
+        () => evaluate<boolean>(win, `document.querySelector('[role="dialog"]')?.innerText.includes(${JSON.stringify(editPermission)}) === true`),
+        "Turn options to explain checked changes and destructive approval"
+      );
+      const closedEditOptions = await evaluate<boolean>(win, `(() => {
+        const done = document.querySelector('[role="dialog"] [data-testid="agent-options-done"]');
+        if (!(done instanceof HTMLElement) || !done.checkVisibility()) return false;
+        done.click();
+        return true;
+      })()`);
+      if (!closedEditOptions) throw new Error("the Edit Turn options window had no Done button");
+      await waitUntil(
+        () => evaluate<boolean>(win, inPage(`document.activeElement?.getAttribute("data-testid") === "agent-turn-options"`)),
+        "focus to return from Edit Turn options"
+      );
+      await selectMode("edit", "discuss");
+      await checkMode("discuss", "Read-only. Send a new turn in Edit mode to request changes.");
       const closed = await evaluate<boolean>(
         win,
         `(() => {
@@ -1043,7 +1092,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         })()`
       );
       if (!closed) throw new Error("the agent panel had no close button");
-      return "empty state explained Discuss, explicit Edit and destructive approval";
+      return "mode status and Turn options explained Discuss, explicit Edit and destructive approval";
     }));
 
     await check("planning uses the checked preload journey", async () => {
@@ -1079,7 +1128,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       return result;
     });
 
-    await check("the Story Bible opens", async () => {
+    await check("the Notebook opens", async () => {
       const clicked = await evaluate<boolean>(
         win,
         `(() => {
@@ -1089,10 +1138,10 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           return true;
         })()`
       );
-      if (!clicked) throw new Error("the Story Bible button was not found");
+      if (!clicked) throw new Error("the Notebook button was not found");
       await waitUntil(
-        () => evaluate<boolean>(win, inPage(`(document.body.innerText || "").includes("Story Bible")`)),
-        "the Story Bible dialog"
+        () => evaluate<boolean>(win, inPage(`Array.from(document.querySelectorAll('[role="dialog"] [data-slot="dialog-title"]')).some((title) => title.textContent?.trim() === "Notebook")`)),
+        "the Notebook dialog"
       );
       const closed = await evaluate<boolean>(
         win,
@@ -1103,7 +1152,7 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           return true;
         })()`
       );
-      if (!closed) throw new Error("the Story Bible had no Cancel button");
+      if (!closed) throw new Error("the Notebook had no Cancel button");
       return "book fields, cast and memories in one place";
     });
 

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode 
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { X } from "lucide-react";
 import { cn } from "#lib/utils";
+import { NoticeDialogSlot } from "./notice";
 
 /*
  * shadcn/ui's Dialog parts on Liquid Glass (D-185). DialogContent keeps the studio's shape: a
@@ -125,6 +126,7 @@ export function DialogContent({
           </div>
           <div className="thin-scroll mt-5 min-h-0 flex-1 overflow-y-auto">{children}</div>
           {footer ? <div className="mt-4 shrink-0 border-t border-border pt-4">{footer}</div> : null}
+          <NoticeDialogSlot />
         </DialogPrimitive.Content>
       </div>
     </DialogPortal>

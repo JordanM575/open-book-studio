@@ -110,9 +110,10 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title="New book"
+        className="[&_[aria-label=Close]]:min-h-11 [&_[aria-label=Close]]:min-w-11"
         description="A title and one line are enough to begin. The rest can come as you write."
         footer={(
-          <DialogFooter className="mt-0 flex-wrap">
+          <DialogFooter className="mt-0 flex-wrap [&_button]:min-h-11 [&_button]:min-w-11">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
@@ -131,7 +132,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
               onChange={(event) => setTitle(event.target.value)}
               placeholder="The Lighthouse Keeper's Daughter"
               maxLength={300}
-              className="h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+              className="min-h-11 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
             />
           </label>
 
@@ -145,7 +146,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
               placeholder="A keeper's daughter inherits a lighthouse, and the letters her mother never sent."
               rows={3}
               maxLength={20000}
-              className="w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+              className="min-h-11 w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
             />
           </label>
 
@@ -162,13 +163,13 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
                   disabled={busy}
                   rows={3}
                   placeholder={"Journal\nTravel notes"}
-                  className="w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                  className="min-h-11 w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
                 />
                 <span className="block text-(length:--text-caption-size) text-muted-foreground">One tag per line. Blank lines are ignored.</span>
               </label>
               <label className="block space-y-1.5">
                 <span className="text-(length:--text-subheadline-size) font-medium">Narrator voice</span>
-                <NativeSelect className="w-full" value={narratorKind} disabled={busy} onChange={(event) => {
+                <NativeSelect className="w-full [&>select]:min-h-11" value={narratorKind} disabled={busy} onChange={(event) => {
                   const next = event.target.value;
                   if (next === "none" || next === "device" || next === "provider") setNarratorKind(next);
                 }}>
@@ -180,7 +181,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
               {narratorKind === "device" ? (
                 <label className="block space-y-1.5">
                   <span className="text-(length:--text-subheadline-size) font-medium">Local voice</span>
-                  <NativeSelect className="w-full" value={deviceVoice} disabled={busy} onChange={(event) => setDeviceVoice(event.target.value)}>
+                  <NativeSelect className="w-full [&>select]:min-h-11" value={deviceVoice} disabled={busy} onChange={(event) => setDeviceVoice(event.target.value)}>
                     <NativeSelectOption value="">Choose a voice</NativeSelectOption>
                     {deviceVoices.map((choice) => <NativeSelectOption key={choice.uri} value={choice.uri}>{choice.name} · {choice.lang}</NativeSelectOption>)}
                   </NativeSelect>
@@ -190,7 +191,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
                 <>
                   <label className="block space-y-1.5">
                     <span className="text-(length:--text-subheadline-size) font-medium">Voice provider</span>
-                    <NativeSelect className="w-full" value={provider} disabled={busy} onChange={(event) => {
+                    <NativeSelect className="w-full [&>select]:min-h-11" value={provider} disabled={busy} onChange={(event) => {
                       const next = event.target.value;
                       if (next === "" || next === "openai" || next === "openrouter") {
                         setProvider(next);
@@ -205,7 +206,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
                   </label>
                   <label className="block space-y-1.5">
                     <span className="text-(length:--text-subheadline-size) font-medium">Voice model</span>
-                    <NativeSelect className="w-full" value={model} disabled={busy || !provider} onChange={(event) => {
+                    <NativeSelect className="w-full [&>select]:min-h-11" value={model} disabled={busy || !provider} onChange={(event) => {
                       setModel(event.target.value);
                       setVoice("");
                     }}>
@@ -215,7 +216,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
                   </label>
                   <label className="block space-y-1.5">
                     <span className="text-(length:--text-subheadline-size) font-medium">Voice</span>
-                    <NativeSelect className="w-full" value={voice} disabled={busy || !model} onChange={(event) => setVoice(event.target.value)}>
+                    <NativeSelect className="w-full [&>select]:min-h-11" value={voice} disabled={busy || !model} onChange={(event) => setVoice(event.target.value)}>
                       <NativeSelectOption value="">Choose a voice</NativeSelectOption>
                       {voices.map((choice) => <NativeSelectOption key={choice} value={choice}>{choice}</NativeSelectOption>)}
                     </NativeSelect>

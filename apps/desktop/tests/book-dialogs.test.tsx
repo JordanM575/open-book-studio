@@ -313,6 +313,14 @@ describe("new book", () => {
     const footer = button.closest('[data-slot="dialog-footer"]');
     expect(footer?.classList.contains("flex-wrap")).toBe(true);
     expect(footer?.contains(page.getByRole("button", { name: "Cancel" }))).toBe(true);
+    expect(footer?.className).toContain("[&_button]:min-h-11");
+    expect(footer?.className).toContain("[&_button]:min-w-11");
+    expect(input.classList.contains("min-h-11")).toBe(true);
+    expect(page.getByRole("textbox", { name: /What is it about/ }).classList.contains("min-h-11")).toBe(true);
+    const dialog = page.getByRole("dialog", { name: "New book" });
+    expect(dialog.className).toContain("[&_[aria-label=Close]]:min-h-11");
+    expect(dialog.className).toContain("[&_[aria-label=Close]]:min-w-11");
+    expect(dialog.textContent).toContain("This saves a book in your library. Nothing is sent to a provider.");
 
     testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "  The Lighthouse  " } });
     testing.fireEvent.change(page.getByRole("textbox", { name: /What is it about/ }), {
@@ -346,6 +354,8 @@ describe("new book", () => {
     expect(create).not.toHaveBeenCalled();
     testing.fireEvent.change(tagsField, { target: { value: " Journal \nField notes\n" } });
     expect(button.disabled).toBe(false);
+    expect(tagsField.classList.contains("min-h-11")).toBe(true);
+    expect(page.getByRole("combobox", { name: "Narrator voice" }).parentElement?.className).toContain("[&>select]:min-h-11");
     testing.fireEvent.change(page.getByRole("combobox", { name: "Narrator voice" }), { target: { value: "provider" } });
     expect(button.disabled).toBe(true);
     testing.fireEvent.change(page.getByRole("combobox", { name: "Voice provider" }), { target: { value: "openai" } });

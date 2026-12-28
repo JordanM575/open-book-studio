@@ -220,6 +220,7 @@ describe("chat view", () => {
     expect(detail.length).toBeLessThan(4_100);
     expect(detail.endsWith("…")).toBe(true);
     expect(toolLabel("remove_memory")).toBe("Asked to remove a memory");
+    expect(toolLabel("read_story_bible")).toBe("Read the Notebook");
     expect(approvalLabel("remove_memory")).toBe("Remove a saved memory?");
   });
 
