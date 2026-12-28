@@ -290,6 +290,7 @@ export function ChatPanel({
   const [waiting, setWaiting] = useState(false);
   const [background, setBackground] = useState(false);
   const [turnOptionsOpen, setTurnOptionsOpen] = useState(false);
+  const optionsWindowOpen = useRef(false);
   const [handsFreeOpen, setHandsFreeOpen] = useState(false);
   const turnOptionsLauncher = useRef<HTMLButtonElement>(null);
   const optionsEpoch = useRef(0);
@@ -320,11 +321,15 @@ export function ChatPanel({
       turnOptionsHandoff.current = null;
       setOptionsWindowEpoch(epoch);
     }
+    optionsWindowOpen.current = open;
     setTurnOptionsOpen(open);
   };
   useEffect(() => {
     // A turn that starts while this window is open must surface its conversation controls.
-    if (running) setTurnOptionsOpen(false);
+    if (running) {
+      optionsWindowOpen.current = false;
+      setTurnOptionsOpen(false);
+    }
   }, [running]);
   const openFromTurnOptions = (action: (origin: AgentTurnOptionsOrigin) => void) => {
     const launcher = turnOptionsLauncher.current;
@@ -332,7 +337,7 @@ export function ChatPanel({
     if (!launcher || !visit || turnOptionsVisit.current !== visit) return;
     const origin = makeOptionsOrigin(visit, launcher);
     turnOptionsHandoff.current = { epoch: optionsEpoch.current, origin, action };
-    setTurnOptionsOpen(false);
+    changeOptionsOpen(false);
   };
   /**
    * The conversation's turns that left a checkpoint, newest last, as the thread file lists them.
@@ -602,6 +607,7 @@ export function ChatPanel({
   // this read so it cannot overwrite a turn the author already started.
   useEffect(() => {
     const token = ++loadToken.current;
+    const initialOwner = ownershipRef.current.owner;
     planReadToken.current += 1;
     setThreadId(null);
     setMessages([]);
@@ -621,7 +627,18 @@ export function ChatPanel({
         const thread = result.thread;
         if (!thread || thread.bookId !== bookId || thread.id !== id || token !== loadToken.current) return;
         const checkpointTurn = thread.checkpointTurns.at(-1);
+        // A still-open options window may have opened while the initial saved thread was loading.
+        // Bind only that exact current window to the newly checked thread; never revive a closed
+        // or already queued handoff, or a window retired by an explicit conversation/route change.
+        const priorOptionsVisit = turnOptionsVisit.current;
+        const mayBindOpenOptions = ownershipRef.current.owner === initialOwner &&
+          ownershipRef.current.selectedThreadId === null && !ownershipRef.current.running &&
+          optionsWindowOpen.current && optionsWindowVisit.current === priorOptionsVisit && turnOptionsHandoff.current === null;
         setThreadId(thread.id);
+        if (mayBindOpenOptions && ownershipRef.current.owner === initialOwner && token === loadToken.current && optionsWindowOpen.current &&
+            optionsWindowVisit.current === priorOptionsVisit && turnOptionsHandoff.current === null) {
+          optionsWindowVisit.current = turnOptionsVisit.current;
+        }
         threadIdRef.current = thread.id;
         setCheckpointTurns(thread.checkpointTurns);
         setMessages(thread.messages.map((message) => toChatMessage(message, checkpointTurn)));
@@ -2266,7 +2283,7 @@ export function ChatPanel({
 
       {mode === "edit" ? (
         <PlanFirstControl
-          key={planFirstVisit}
+          key={`plan-first:${planFirstVisit}`}
           formVisible={planFirstOpen}
           renderForm={(form) => (
             <Dialog open={planFirstOpen} onOpenChange={changePlanFirstOpen}>
@@ -2350,7 +2367,7 @@ export function ChatPanel({
         />
       ) : null}
 
-      <Dialog key={optionsWindowEpoch} open={turnOptionsOpen} onOpenChange={changeOptionsOpen}>
+      <Dialog key={`turn-options:${optionsWindowEpoch}`} open={turnOptionsOpen} onOpenChange={changeOptionsOpen}>
         <DialogContent
           data-agent-options-epoch={optionsWindowEpoch}
           title="Turn options"
@@ -2375,10 +2392,10 @@ export function ChatPanel({
           footer={
             <DialogFooter className="flex-wrap">
               {running ? <Button variant="danger" data-testid="agent-options-stop" onClick={() => {
-                setTurnOptionsOpen(false);
+                changeOptionsOpen(false);
                 void stop();
               }}>Stop this turn</Button> : null}
-              <Button variant="secondary" data-testid="agent-options-done" onClick={() => setTurnOptionsOpen(false)}>Done</Button>
+              <Button variant="secondary" data-testid="agent-options-done" onClick={() => changeOptionsOpen(false)}>Done</Button>
             </DialogFooter>
           }
         >
