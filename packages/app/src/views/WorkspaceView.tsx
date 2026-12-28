@@ -144,6 +144,8 @@ interface Props {
   onSchemaRefusal: (refusal: { detectedSchema: number | null }) => void;
 }
 
+type MoreDialogDestination = "settings" | "bible";
+
 const EMPTY_STATUS: SaveStatus = { kind: "saved", at: Date.now() };
 
 const FOCUSABLE_SELECTOR = [
@@ -372,7 +374,12 @@ export function WorkspaceView({
   const [toolWindow, setToolWindow] = useState<"reader" | "saved" | "planning" | "continuation" | null>(null);
   const currentTool = useRef(toolWindow);
   currentTool.current = toolWindow;
-  const pendingTool = useRef<typeof toolWindow>(null);
+  const pendingTool = useRef<{ destination: NonNullable<typeof toolWindow> | MoreDialogDestination; identity: string; menuEpoch: number } | null>(null);
+  const moreMenuEpoch = useRef(0);
+  const moreFocusEpoch = useRef(0);
+  const moreDialogFocus = useRef<{ destination: MoreDialogDestination; identity: string; epoch: number } | null>(null);
+  const [settingsMoreEpoch, setSettingsMoreEpoch] = useState<number | undefined>(undefined);
+  const [bibleMoreEpoch, setBibleMoreEpoch] = useState<number | undefined>(undefined);
   const toolEpoch = useRef(0);
   const toolCloseEpoch = useRef<number | null>(null);
   const toolCloseKind = useRef<"ordinary" | "evidence" | "receipt" | null>(null);
@@ -480,6 +487,15 @@ export function WorkspaceView({
     suggestionEditorFocus.current = null;
     setToolWindow(null);
     setReaderReviewOpen(false);
+    moreMenuEpoch.current++;
+    moreFocusEpoch.current++;
+    moreDialogFocus.current = null;
+    return () => {
+      pendingTool.current = null;
+      moreMenuEpoch.current++;
+      moreFocusEpoch.current++;
+      moreDialogFocus.current = null;
+    };
   }, [identity]);
   const renderedIdentity = useRef(identity);
   // Invalidate even before effect cleanup, including an A → B → A prop transition.
@@ -569,6 +585,10 @@ export function WorkspaceView({
   const isMac = window.studio.platform === "darwin";
 
   const openSettings = useCallback((next?: SettingsSection) => {
+    // Direct and provider-origin openings keep their existing dialog focus owner.
+    moreFocusEpoch.current++;
+    moreDialogFocus.current = null;
+    setSettingsMoreEpoch(undefined);
     setSettingsSection(next);
     setSettingsOpen(true);
   }, []);
@@ -1215,20 +1235,86 @@ export function WorkspaceView({
     header.scrollIntoView({ block: "start", inline: "start", behavior: "instant" });
   };
 
-  const chooseWorkspaceTool = (tool: NonNullable<typeof toolWindow>) => {
-    pendingTool.current = tool;
+  const currentMoreLauncher = (): HTMLElement | null => {
+    const desktop = bookToolsLauncher.current;
+    const compact = workspaceHeader.current?.closest('[data-testid="workspace-view"]')?.querySelector<HTMLButtonElement>('[data-testid="mobile-more"]');
+    const wide = window.matchMedia?.("(min-width: 700px)").matches ?? true;
+    return (wide ? [desktop, compact] : [compact, desktop]).find(
+      (control) => control?.isConnected && isRendered(control)
+    ) ?? workspaceHeader.current;
+  };
+
+  const openMore = () => {
+    pendingTool.current = null;
+    moreMenuEpoch.current++;
+    moreFocusEpoch.current++;
+    moreDialogFocus.current = null;
+    setMoreOpen(true);
+  };
+  const chooseWorkspaceTool = (tool: NonNullable<typeof toolWindow> | MoreDialogDestination) => {
+    moreFocusEpoch.current++;
+    moreDialogFocus.current = null;
+    pendingTool.current = { destination: tool, identity, menuEpoch: moreMenuEpoch.current };
     setMoreOpen(false);
   };
   const openChosenWorkspaceTool = (event: Event) => {
-    const tool = pendingTool.current;
-    if (!tool) return;
+    const scopeEpoch = event.currentTarget instanceof HTMLElement ? event.currentTarget.getAttribute("data-more-menu-epoch") : null;
+    if (scopeEpoch !== String(moreMenuEpoch.current)) {
+      if (scopeEpoch !== null) event.preventDefault();
+      return;
+    }
+    const pending = pendingTool.current;
+    if (!pending || pending.menuEpoch !== moreMenuEpoch.current || pending.identity !== renderedIdentity.current) return;
     pendingTool.current = null;
+    const tool = pending.destination;
+    if (renderedIdentity.current !== identity || !workspaceHeader.current?.isConnected) return;
     event.preventDefault();
+    if (tool === "settings" || tool === "bible") {
+      // The menu item is about to disappear. Establish a surviving opener before rendering the destination.
+      moreDialogFocus.current = { destination: tool, identity, epoch: moreFocusEpoch.current };
+      currentMoreLauncher()?.focus({ preventScroll: true });
+      if (tool === "settings") {
+        setSettingsMoreEpoch(moreFocusEpoch.current);
+        setSettingsSection(undefined);
+        setSettingsOpen(true);
+      } else {
+        setBibleMoreEpoch(moreFocusEpoch.current);
+        setBibleOpen(true);
+      }
+      return;
+    }
     toolEpoch.current++;
     toolCloseEpoch.current = null;
     toolCloseKind.current = null;
     toolEditorFocus.current = null;
     setToolWindow(tool);
+  };
+  const restoreMoreDialogFocus = (destination: MoreDialogDestination, event: Event) => {
+    if (event.defaultPrevented) return;
+    const scopeEpoch = event.currentTarget instanceof HTMLElement ? event.currentTarget.getAttribute("data-more-dialog-epoch") : null;
+    // Untagged direct/provider dialogs retain the shared opener behavior.
+    if (scopeEpoch === null) return;
+    const receipt = moreDialogFocus.current;
+    if (!receipt || receipt.destination !== destination || receipt.identity !== renderedIdentity.current ||
+        receipt.epoch !== moreFocusEpoch.current || scopeEpoch !== String(receipt.epoch)) {
+      event.preventDefault();
+      return;
+    }
+    moreDialogFocus.current = null;
+    event.preventDefault();
+    const closing = event.currentTarget;
+    // Wait for the dialog focus scope to detach, but do not overrule a later focus choice or another modal.
+    window.setTimeout(() => {
+      if (receipt.identity !== renderedIdentity.current || receipt.epoch !== moreFocusEpoch.current) return;
+      if (document.querySelector('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])')) return;
+      const landed = document.activeElement;
+      const insideClosing = closing instanceof Node && landed !== null && closing.contains(landed);
+      const landedOnLauncher = landed === bookToolsLauncher.current || landed?.getAttribute("data-testid") === "mobile-more";
+      if (landed instanceof HTMLElement && landed !== document.body && landed.isConnected &&
+          isRendered(landed) && !landed.closest('[aria-hidden="true"]') && !insideClosing && !landedOnLauncher) return;
+      const target = currentMoreLauncher();
+      if (target?.isConnected && isRendered(target)) target.focus({ preventScroll: true });
+    }, 0);
   };
   const closeWorkspaceTool = (tool: NonNullable<typeof toolWindow>) => {
     if (currentTool.current !== tool) return;
@@ -1248,13 +1334,7 @@ export function WorkspaceView({
     const selected = toolEditorFocus.current;
     toolEditorFocus.current = null;
     if (selected && editorRef.current === selected.editor && selected.editor.focusEvidence(selected.snapshot)) return;
-    const desktop = bookToolsLauncher.current;
-    const compact = workspaceHeader.current?.closest('[data-testid="workspace-view"]')?.querySelector<HTMLButtonElement>('[data-testid="mobile-more"]');
-    const wide = window.matchMedia?.("(min-width: 700px)").matches ?? true;
-    const target = (wide ? [desktop, compact] : [compact, desktop]).find(
-      (control) => control?.isConnected && isRendered(control)
-    );
-    (target ?? workspaceHeader.current)?.focus({ preventScroll: true });
+    currentMoreLauncher()?.focus({ preventScroll: true });
   };
 
   /** Saves the open chapter, runs one export and shows the confirmed receipt. */
@@ -2422,7 +2502,12 @@ export function WorkspaceView({
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => setBibleOpen(true)}
+              onClick={() => {
+                moreFocusEpoch.current++;
+                moreDialogFocus.current = null;
+                setBibleMoreEpoch(undefined);
+                setBibleOpen(true);
+              }}
               aria-label="Story Bible"
               title="Story Bible"
               data-testid="open-story-bible"
@@ -2530,7 +2615,7 @@ export function WorkspaceView({
               ref={bookToolsLauncher}
               variant="ghost"
               size="icon"
-              onClick={() => setMoreOpen(true)}
+              onClick={openMore}
               aria-label="Book tools"
               title="Book tools"
               data-testid="open-book-tools"
@@ -2840,7 +2925,7 @@ export function WorkspaceView({
         <MobileTab icon={List} label="Chapters" testid="mobile-chapters" onClick={openRail} />
         <MobileTab icon={Search} label="Search" testid="mobile-search" onClick={() => setSearchOpen(true)} />
         <MobileTab icon={MessageSquare} label="Agent" testid="mobile-agent" active={chatOpen} onClick={() => setChatOpen((open) => !open)} />
-        <MobileTab icon={MoreHorizontal} label="More" testid="mobile-more" onClick={() => setMoreOpen(true)} />
+        <MobileTab icon={MoreHorizontal} label="More" testid="mobile-more" onClick={openMore} />
       </nav>
 
       <WorkspaceToolWindow key={`${identity}:reader`} open={toolWindow === "reader"} title="Reader review"
@@ -2946,6 +3031,8 @@ export function WorkspaceView({
             open={bibleOpen}
             book={detail.book}
             onClose={() => setBibleOpen(false)}
+            moreFocusEpoch={bibleMoreEpoch}
+            onCloseAutoFocus={(event) => restoreMoreDialogFocus("bible", event)}
             onSaved={(book) => setDetail((current) => (current ? { ...current, book } : current))}
             onConflictCopy={refreshConflicts}
             onNotice={onNotice}
@@ -3000,6 +3087,7 @@ export function WorkspaceView({
           ].join(" ")}
           ref={observeMoreActionList}
           onFocus={(event) => revealMoreAction(event.currentTarget)}
+          data-more-menu-epoch={moreMenuEpoch.current}
           onCloseAutoFocus={openChosenWorkspaceTool}
         >
           {/* These buttons fill the scroll viewport, so keep their focus outlines inside the buttons. */}
@@ -3008,10 +3096,7 @@ export function WorkspaceView({
               variant="ghost"
               className="justify-start"
               data-testid="more-settings"
-              onClick={() => {
-                setMoreOpen(false);
-                openSettings();
-              }}
+              onClick={() => chooseWorkspaceTool("settings")}
             >
               <Settings2 size={16} />
               Settings
@@ -3058,10 +3143,7 @@ export function WorkspaceView({
               variant="ghost"
               className="justify-start"
               data-testid="more-story-bible"
-              onClick={() => {
-                setMoreOpen(false);
-                setBibleOpen(true);
-              }}
+              onClick={() => chooseWorkspaceTool("bible")}
             >
               <BookOpen size={16} />
               Story Bible
@@ -3197,6 +3279,8 @@ export function WorkspaceView({
         deviceName={deviceName}
         onCheckForChanges={onCheckForChanges}
         section={settingsSection}
+        moreFocusEpoch={settingsMoreEpoch}
+        onCloseAutoFocus={(event) => restoreMoreDialogFocus("settings", event)}
         onVoiceConfigurationChanged={() => setVoiceStatusRevision((revision) => revision + 1)}
       />
 

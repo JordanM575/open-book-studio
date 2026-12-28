@@ -24,6 +24,8 @@ export type SettingsSection = "appearance" | "providers" | "library";
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: ((event: Event) => void) | undefined;
+  moreFocusEpoch?: number | undefined;
   onNotice: (error: unknown) => void;
   theme: { choice: ThemeChoice; set: (choice: ThemeChoice) => void };
   libraryRoot?: string;
@@ -133,7 +135,7 @@ const THEMES: Array<{ id: ThemeChoice; label: string; icon: typeof Sun }> = [
   { id: "dark", label: "Dark", icon: Moon }
 ];
 
-export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoot, storage, deviceName, onCheckForChanges, section, onVoiceConfigurationChanged }: Props) {
+export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocusEpoch, onNotice, theme, libraryRoot, storage, deviceName, onCheckForChanges, section, onVoiceConfigurationChanged }: Props) {
   const [syncSettings, setSyncSettings] = useState<SyncSettings | null>(null);
   const [syncUnsupported, setSyncUnsupported] = useState(false);
   const [syncBusy, setSyncBusy] = useState(false);
@@ -488,6 +490,8 @@ export function SettingsDialog({ open, onOpenChange, onNotice, theme, libraryRoo
     >
       <DialogContent
         title="Settings"
+        onCloseAutoFocus={onCloseAutoFocus}
+        data-more-dialog-epoch={moreFocusEpoch}
         description="Appearance, provider connections, and where this library lives."
         className="w-[calc(100vw-48px)] max-w-[640px]"
         footer={

@@ -51,7 +51,8 @@ const VARIANTS = [
 const CAPTURE_SIZES = [{ width: 320, height: 568 }, SIZES[0], SIZES[1], SIZES[3]];
 const CAPTURE_VARIANTS = VARIANTS.slice(0, 2);
 const CAPTURE_VIEWS = ["welcome", "library", "new-book-form", "new-book-action", "chapters",
-  "workspace", "chat", "settings", "story-bible", "story-bible-characters", "conflict"];
+  "workspace", "chat", "turn-options", "book-tools", "reader-review", "saved-reviews", "planning", "continuation",
+  "settings", "story-bible", "story-bible-characters", "conflict"];
 const CAPTURE_DIR = resolve(root, "visual-capture-output");
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
@@ -225,9 +226,11 @@ async function openChapter(page) {
 }
 
 async function openChat(page) {
-  if ((await page.locator('[data-testid="chat-panel"]').count()) > 0) return;
-  if (!(await clickFirstVisible(page, ["toggle-chat", "mobile-agent"]))) throw new Error("no chat control");
+  if ((await page.locator('[data-testid="chat-panel"]').count()) > 0) return null;
+  const launcher = await clickFirstVisible(page, ["toggle-chat", "mobile-agent"]);
+  if (!launcher) throw new Error("no chat control");
   await page.waitForSelector('[data-testid="chat-panel"]');
+  return launcher;
 }
 
 async function closeChat(page) {
@@ -288,9 +291,203 @@ async function masks(page) {
   return masked;
 }
 
-async function capture(page, name) {
+// Check actual seeded text in the visible writing surface, without moving the viewport.
+async function assertFirstManuscriptLine(page, size, variant) {
+  const result = await page.evaluate(() => {
+    const manuscript = document.querySelector('[data-testid="manuscript-text"]');
+    const line = manuscript?.querySelector(".cm-line");
+    const scrollport = manuscript?.closest("main > section.thin-scroll");
+    const scrollTop = scrollport?.scrollTop ?? null;
+    const windowY = window.scrollY;
+    const evidence = (ok, reason, fragments = 0) => ({ ok, reason, fragments, scrollTop, windowY });
+    if (!line || !scrollport || line.textContent !== "Visual check prose.") return evidence(false, "seeded first line or scrollport missing");
+    if (scrollTop !== 0 || windowY !== 0) return evidence(false, "initial writing surface already scrolled");
+    const box = scrollport.getBoundingClientRect();
+    const left = Math.max(0, box.left + scrollport.clientLeft);
+    const top = Math.max(0, box.top + scrollport.clientTop);
+    const right = Math.min(window.innerWidth, box.left + scrollport.clientLeft + scrollport.clientWidth);
+    const bottom = Math.min(window.innerHeight, box.top + scrollport.clientTop + scrollport.clientHeight);
+    if (right <= left || bottom <= top) return evidence(false, "scrollport is not visible");
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    const rects = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.length) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const fragments = [...range.getClientRects()];
+      if (!fragments.length) return evidence(false, "first line text has no layout fragments");
+      rects.push(...fragments);
+    }
+    if (!rects.length) return evidence(false, "first line text has no layout fragments");
+    for (const rect of rects) {
+      if (!(rect.width > 0 && rect.height > 0 && rect.left >= left && rect.top >= top &&
+          rect.right <= right && rect.bottom <= bottom)) {
+        return evidence(false, "first line text is clipped", rects.length);
+      }
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (!hit || !line.contains(hit) || !manuscript.contains(hit)) {
+        return evidence(false, "first line text is obstructed", rects.length);
+      }
+    }
+    return evidence(true, "first line text visible", rects.length);
+  });
+  const location = `${variant.name} ${size.width}x${size.height}, scrollTop=${result.scrollTop}, windowY=${result.windowY}`;
+  console.log(`[visual] initial workspace ${location}, fragments=${result.fragments}: ${result.reason}`);
+  if (!result.ok) throw new Error(`initial workspace first-line gate failed at ${location}: ${result.reason}`);
+}
+
+async function assertCaptureChat(page, size, variant, requireEnabled = false) {
+  const result = await page.evaluate(({ wide, requireEnabled }) => {
+    const panel = document.querySelector('[data-testid="chat-panel"]');
+    const input = panel?.querySelector('[data-testid="chat-input"]');
+    const send = panel?.querySelector('[data-testid="chat-send"]');
+    const close = panel?.querySelector('[aria-label="Close the writing agent"]');
+    if (!panel || !input || !send || !close) return "required writing agent controls missing";
+    const p = panel.getBoundingClientRect();
+    const style = getComputedStyle(panel);
+    const padding = (name) => Number.parseFloat(style[name]) || 0;
+    const vv = window.visualViewport;
+    const viewport = { left: Math.max(0, vv?.offsetLeft ?? 0), top: Math.max(0, vv?.offsetTop ?? 0),
+      right: Math.min(innerWidth, (vv?.offsetLeft ?? 0) + (vv?.width ?? innerWidth)),
+      bottom: Math.min(innerHeight, (vv?.offsetTop ?? 0) + (vv?.height ?? innerHeight)) };
+    const client = { left: p.left + panel.clientLeft + padding("paddingLeft"), top: p.top + panel.clientTop + padding("paddingTop"),
+      right: p.left + panel.clientLeft + panel.clientWidth - padding("paddingRight"),
+      bottom: p.top + panel.clientTop + panel.clientHeight - padding("paddingBottom") };
+    const containsRect = (outer, inner) => inner.width > 0 && inner.height > 0 &&
+      inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom;
+    if (requireEnabled && send.matches(":disabled")) return "unsent draft does not enable Send";
+    for (const [name, node] of [["input", input], ["send", send], ["close", close]]) {
+      const rect = node.getBoundingClientRect();
+      if (!containsRect(client, rect) || !containsRect(viewport, rect)) return name + " clipped";
+      if (!wide && (rect.width < 44 || rect.height < 44)) return name + " below compact touch minimum";
+      if (!node.matches(":disabled")) {
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        if (!hit || !node.contains(hit)) return name + " obstructed";
+      }
+    }
+    if (panel.scrollWidth > panel.clientWidth + 1 || document.documentElement.scrollWidth > innerWidth) return "horizontal overflow";
+    if (!wide) return containsRect(viewport, p) ? null : "compact panel clipped";
+    const rail = document.querySelector('main > div [data-testid="chapter-rail"]');
+    const editor = document.querySelector("main > section.thin-scroll");
+    if (!rail || !editor) return "wide core panels missing";
+    const r = rail.getBoundingClientRect();
+    const e = editor.getBoundingClientRect();
+    return containsRect(viewport, r) && containsRect(viewport, e) && containsRect(viewport, p) &&
+      r.right <= e.left && e.right <= p.left ? null : "wide core panels overlap or clip";
+  }, { wide: size.width >= 1000, requireEnabled });
+  if (result) throw new Error(`writing agent gate failed at ${variant.name} ${size.width}x${size.height}: ${result}`);
+  if (size.width >= 1000) await assertFirstManuscriptLine(page, size, variant);
+}
+
+// One fixed synthetic context exercises an unsent draft through portrait, landscape, and desktop.
+async function assertCaptureChatResize(page, size, variant) {
+  const panel = page.getByTestId("chat-panel");
+  const input = panel.getByTestId("chat-input");
+  const panelNode = await panel.elementHandle();
+  const inputNode = await input.elementHandle();
+  if (!panelNode || !inputNode) throw new Error("writing agent resize identity missing");
+  const draft = "Synthetic unsent resize draft.";
+  try {
+    await assertCaptureChat(page, size, variant);
+    await input.fill(draft);
+    await assertCaptureChat(page, size, variant, true);
+    for (const next of [{ width: 568, height: 320 }, { width: 844, height: 390 }, { width: 1024, height: 768 }, size]) {
+      await page.setViewportSize(next);
+      await page.waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height, next);
+      if (!(await panelNode.evaluate((node) => node === document.querySelector('[data-testid="chat-panel"]'))) ||
+          !(await inputNode.evaluate((node) => node === document.querySelector('[data-testid="chat-input"]'))) ||
+          await input.inputValue() !== draft) throw new Error("writing agent draft or DOM identity changed during resize");
+      await assertCaptureChat(page, next, variant, true);
+    }
+    await input.fill("");
+    if (await input.inputValue() !== "") throw new Error("synthetic draft did not clear");
+    console.log("[visual] unsent Agent draft and panel identity retained through 320 portrait, 568/844 landscape, 1024 desktop and restore");
+  } finally {
+    await page.setViewportSize(size);
+    await panelNode.dispose();
+    await inputNode.dispose();
+  }
+}
+
+// A capture-only window is opened and closed through visible controls, not DOM click simulation.
+async function openCaptureBookTools(page) {
+  const launcher = await clickFirstVisible(page, ["open-book-tools", "mobile-more"]);
+  if (!launcher) throw new Error("no visible Book tools launcher");
+  const dialog = page.getByRole("dialog", { name: "More", exact: true });
+  await dialog.waitFor({ state: "visible" });
+  await assertCaptureWindowFocus(page, "More");
+  return { dialog, launcher };
+}
+
+async function assertCaptureWindowFocus(page, title) {
+  await page.waitForFunction((name) => {
+    const heading = [...document.querySelectorAll('[data-slot="dialog-title"]')].find((node) => node.textContent?.trim() === name);
+    const dialog = heading?.closest('[role="dialog"]');
+    return !!dialog && dialog.contains(document.activeElement);
+  }, title, { timeout: 10_000 });
+}
+
+async function closeCaptureWindow(page, dialog, launcher, name = "Close") {
+  await dialog.getByRole("button", { name, exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction((id) => document.activeElement?.getAttribute("data-testid") === id, launcher, { timeout: 10_000 });
+}
+
+async function openCaptureWindow(page, title, entry, windowTestid, direct) {
+  let launcher = direct ? await clickFirstVisible(page, [direct]) : null;
+  if (!launcher) {
+    const menu = await openCaptureBookTools(page);
+    launcher = menu.launcher;
+    await menu.dialog.getByTestId(entry).click();
+    await menu.dialog.waitFor({ state: "hidden" });
+  }
+  const dialog = page.getByRole("dialog", { name: title, exact: true });
+  await dialog.waitFor({ state: "visible" });
+  if (windowTestid && await dialog.getAttribute("data-testid") !== windowTestid) throw new Error("dedicated tool window marker missing");
+  await assertCaptureWindowFocus(page, title);
+  return { dialog, launcher };
+}
+
+// Exercise nested planning focus and responsive dismissal after the initial manuscript image.
+async function assertCapturePlanningResize(page, size, variant) {
+  const planning = await openCaptureWindow(page, "Planning", "more-planning", "planning-window");
+  const goal = planning.dialog.getByRole("button", { name: "Set saved-word goal", exact: true });
+  await goal.click();
+  const leaf = page.getByRole("dialog", { name: "Saved-word goal", exact: true });
+  await leaf.waitFor({ state: "visible" });
+  const target = leaf.getByLabel("Total saved-word target", { exact: true });
+  await target.waitFor({ state: "visible" });
+  if (await target.inputValue() !== "") throw new Error("synthetic goal unexpectedly set");
+  await leaf.getByRole("button", { name: "Close editor", exact: true }).click();
+  await leaf.waitFor({ state: "detached" });
+  await page.waitForFunction(() => {
+    const active = document.activeElement;
+    return !!active && active.textContent?.trim() === "Set saved-word goal" &&
+      !!active.closest('[data-testid="planning-window"]');
+  }, null, { timeout: 10_000 });
+  if (!(await planning.dialog.isVisible())) throw new Error("Planning parent closed with goal");
+  try {
+    await page.setViewportSize({ width: 393, height: 852 });
+    await page.waitForFunction(() => innerWidth === 393 && innerHeight === 852);
+    await closeCaptureWindow(page, planning.dialog, "mobile-more");
+    if (!(await page.getByTestId("mobile-more").isVisible()) ||
+        await page.locator('[role="dialog"]').count() !== 0 ||
+        await page.evaluate(() => document.body.style.pointerEvents === "none")) throw new Error("closing Planning left a hidden focus or modal trap");
+    await assertFirstManuscriptLine(page, { width: 393, height: 852 }, variant);
+    const line = page.locator('[data-testid="manuscript-text"] .cm-line').first();
+    await line.click();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("data-testid") === "manuscript-text", null, { timeout: 10_000 });
+    console.log(`[visual] nested Planning goal focus and 1440→393 compact close manuscript reachability ${variant.name}`);
+  } finally {
+    await page.setViewportSize(size);
+  }
+}
+
+async function capture(page, name, beforeCapture) {
   await page.waitForTimeout(500);
-  return page.screenshot({ animations: "disabled", caret: "hide", mask: await masks(page) });
+  const mask = await masks(page);
+  if (beforeCapture) await beforeCapture();
+  return page.screenshot({ animations: "disabled", caret: "hide", mask });
 }
 
 async function walkSize(browser, port, size, variant, shots, runDir, captureOnly = false) {
@@ -317,7 +514,8 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     const page = await context.newPage();
     captureState = captureOnly ? null : await capturePage(page);
     const shot = async (view) => {
-      const png = await capture(page, view);
+      const beforeCapture = !captureOnly ? undefined : view === "workspace" ? () => assertFirstManuscriptLine(page, size, variant) : view === "chat" ? () => assertCaptureChat(page, size, variant) : undefined;
+      const png = await capture(page, view, beforeCapture);
       shots.push({ view, png, ...(captureOnly ? { geometry: await captureGeometry(page) } : {}) });
     };
     if (variant.transparency) {
@@ -369,19 +567,31 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       const toggle = page.locator('[data-testid="mobile-chapters"]');
       if (await toggle.count() && await toggle.first().isVisible()) await toggle.first().click();
       await page.locator('[data-testid="chapter-rail"]:visible').first().waitFor({ state: "visible" });
-      await shot("chapters");
       const row = page.locator('[data-testid="chapter-row"]:visible').first();
-      await row.scrollIntoViewIfNeeded();
       const hitAreas = await row.evaluate((button) => {
         const actions = button.parentElement?.querySelector(".chapter-actions");
-        if (!actions) return false;
+        const rail = button.closest('[data-testid="chapter-rail"]');
+        const title = [...button.querySelectorAll("span")].find((node) => node.textContent === "One");
+        if (!actions || !rail || !title) return false;
         const selection = button.getBoundingClientRect();
         const controls = actions.getBoundingClientRect();
+        const railRect = rail.getBoundingClientRect();
+        const titleRect = title.getBoundingClientRect();
         const center = document.elementFromPoint(selection.x + selection.width / 2, selection.y + selection.height / 2);
+        const range = document.createRange();
+        range.selectNodeContents(title);
+        const fragments = [...range.getClientRects()];
         return selection.width > 0 && selection.height > 0 && controls.width > 0 &&
-          controls.height > 0 && selection.right <= controls.left && !!center && button.contains(center);
+          controls.height > 0 && selection.right <= controls.left && !!center && button.contains(center) &&
+          titleRect.width > 0 && titleRect.height > 0 && title.scrollWidth <= title.clientWidth && fragments.length > 0 &&
+          fragments.every((rect) => rect.width > 0 && rect.height > 0 &&
+            rect.left >= Math.max(selection.left, railRect.left, 0) && rect.top >= Math.max(selection.top, railRect.top, 0) &&
+            rect.right <= Math.min(selection.right, railRect.right, innerWidth) &&
+            rect.bottom <= Math.min(selection.bottom, railRect.bottom, innerHeight) &&
+            title.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)));
       });
-      if (!hitAreas) throw new Error(`chapter selection hit area is blocked at ${variant.name} ${size.width}x${size.height}`);
+      if (!hitAreas) throw new Error(`chapter selection or title blocked at ${variant.name} ${size.width}x${size.height}`);
+      await shot("chapters");
       await row.click();
       const closer = page.getByRole("button", { name: "Close chapters", exact: true });
       if (await closer.count() && await closer.first().isVisible()) await closer.first().click();
@@ -389,17 +599,86 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
     await page.waitForSelector('[data-testid="manuscript-text"]');
     await shot("workspace");
 
-    await openChat(page);
+    const chatLauncher = await openChat(page);
     await shot("chat");
-    await closeChat(page);
-
-    await openSettings(page);
-    await shot("settings");
-    await closeDialog(page);
-
-    await openStoryBible(page);
     if (captureOnly) {
-      const bible = page.getByRole("dialog", { name: "Story Bible" });
+      // Every captured width/theme verifies enabled Send on an unsent synthetic draft.
+      const composer = page.getByTestId("chat-panel").getByTestId("chat-input");
+      await composer.fill("Synthetic unsent capture draft.");
+      await assertCaptureChat(page, size, variant, true);
+      await composer.fill("");
+      if (await composer.inputValue() !== "") throw new Error("synthetic capture draft did not clear");
+      const options = page.getByTestId("agent-turn-options");
+      await options.click();
+      const dialog = page.getByRole("dialog", { name: "Turn options", exact: true });
+      await dialog.waitFor({ state: "visible" });
+      await assertCaptureWindowFocus(page, "Turn options");
+      await dialog.getByTestId("agent-turn-model").waitFor({ state: "visible" });
+      await dialog.getByTestId("agent-guidance").waitFor({ state: "visible" });
+      await dialog.getByTestId("agent-background").waitFor({ state: "attached" });
+      await shot("turn-options");
+      await dialog.getByTestId("agent-options-done").click();
+      await dialog.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("data-testid") === "agent-turn-options", null, { timeout: 10_000 });
+
+      // Observe the dedicated Plan first window without proposing, starting or sending anything.
+      const mode = page.getByTestId("agent-mode");
+      if (await mode.inputValue() !== "discuss") throw new Error("synthetic Agent should start in Discuss");
+      await mode.selectOption("edit");
+      const planLauncher = page.getByTestId("open-plan-first");
+      if (await page.getByTestId("plan-first").count()) throw new Error("Plan first occupies the idle composer");
+      await planLauncher.click();
+      const planDialog = page.getByRole("dialog", { name: "Plan first", exact: true });
+      await planDialog.waitFor({ state: "visible" });
+      await assertCaptureWindowFocus(page, "Plan first");
+      await planDialog.getByTestId("plan-purpose").waitFor({ state: "visible" });
+      await planDialog.getByTestId("plan-propose").waitFor({ state: "visible" });
+      await planDialog.getByTestId("plan-window-done").click();
+      await planDialog.waitFor({ state: "detached" });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("data-testid") === "open-plan-first", null, { timeout: 10_000 });
+      if (await page.getByTestId("plan-first").count()) throw new Error("closing Plan first left the form in the composer");
+      await mode.selectOption("discuss");
+      await planLauncher.waitFor({ state: "detached" });
+      if (await mode.inputValue() !== "discuss") throw new Error("Discuss did not restore the idle Agent surface");
+      if (size.width === 320 && variant.name === "light") await assertCaptureChatResize(page, size, variant);
+    }
+    await closeChat(page);
+    if (captureOnly && chatLauncher) {
+      await page.waitForFunction((id) => document.activeElement?.getAttribute("data-testid") === id, chatLauncher, { timeout: 10_000 });
+    }
+
+    if (captureOnly) {
+      const menu = await openCaptureBookTools(page);
+      await shot("book-tools");
+      await closeCaptureWindow(page, menu.dialog, menu.launcher);
+      for (const [title, entry, testid, view] of [
+        ["Reader review", "more-reader-review", "reader-review-window", "reader-review"],
+        ["Saved reviews", "more-saved-reviews", "saved-reviews-window", "saved-reviews"],
+        ["Planning", "more-planning", "planning-window", "planning"],
+        ["Continuation check-in", "more-continuation", "continuation-window", "continuation"]
+      ]) {
+        const toolWindow = await openCaptureWindow(page, title, entry, testid);
+        if (view === "reader-review") await toolWindow.dialog.getByRole("button", { name: "Open reader review", exact: true }).waitFor({ state: "visible" });
+        if (view === "saved-reviews") await toolWindow.dialog.getByRole("button", { name: "Saved reviews", exact: true }).waitFor({ state: "visible" });
+        if (view === "planning") await toolWindow.dialog.getByRole("button", { name: "Set saved-word goal", exact: true }).waitFor({ state: "visible" });
+        if (view === "continuation") await toolWindow.dialog.getByRole("textbox", { name: "Campaign identity", exact: true }).waitFor({ state: "visible" });
+        await shot(view);
+        await closeCaptureWindow(page, toolWindow.dialog, toolWindow.launcher);
+      }
+      if (size.width === 1440) await assertCapturePlanningResize(page, size, variant);
+      const settings = await openCaptureWindow(page, "Settings", "more-settings", null, "open-settings");
+      await page.waitForSelector('[data-testid="theme-dark"]');
+      await shot("settings");
+      await closeCaptureWindow(page, settings.dialog, settings.launcher, "Done");
+    } else {
+      await openSettings(page);
+      await shot("settings");
+      await closeDialog(page);
+      await openStoryBible(page);
+    }
+    if (captureOnly) {
+      const bibleWindow = await openCaptureWindow(page, "Story Bible", "more-story-bible", null, "open-story-bible");
+      const bible = bibleWindow.dialog;
       await bible.getByLabel("What it is about", { exact: true }).fill("A fictional river crossing and a missing letter.");
       await bible.getByLabel("Genres", { exact: true }).fill("Literary fiction");
       await bible.getByPlaceholder("A crossing at low tide. Two sisters, one letter, and the town that remembers.").fill("Beginning: the ferry departs. Middle: a letter is found. End: the sisters reunite.");
@@ -411,8 +690,7 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       await bible.getByPlaceholder("Who they are, what they want, what they hide").fill("Wants to finish the crossing and find the letter.");
       await bible.getByPlaceholder("Name", { exact: true }).scrollIntoViewIfNeeded();
       await shot("story-bible-characters");
-      await bible.getByRole("button", { name: "Cancel", exact: true }).click();
-      await bible.waitFor({ state: "hidden" });
+      await closeCaptureWindow(page, bible, bibleWindow.launcher, "Cancel");
     } else {
       await shot("story-bible");
       await closeDialog(page);
