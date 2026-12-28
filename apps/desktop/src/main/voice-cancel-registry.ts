@@ -41,6 +41,7 @@ export interface VoiceSettlement {
 /** Safe metadata recorded at bind time, so the view never reaches back into settings. */
 export interface VoiceRequestBinding {
   readonly ownerWindowId: number;
+  readonly rendererRequestId?: string;
   readonly kind: TransportKind;
   /** Safe display labels only; never an endpoint, secret, session id or draft text. */
   readonly connectionLabel: string;
@@ -98,6 +99,14 @@ export class VoiceCancelRegistry {
   /** The owner recorded at bind time, or null when the id is unknown here. */
   ownerOf(requestId: number): number | null {
     return this.bindings.get(requestId)?.ownerWindowId ?? null;
+  }
+
+  /** A renderer id is only correlation metadata, checked within the existing bounded bindings. */
+  hasRendererRequestId(ownerWindowId: number, rendererRequestId: string): boolean {
+    for (const binding of this.bindings.values()) {
+      if (binding.ownerWindowId === ownerWindowId && binding.rendererRequestId === rendererRequestId) return true;
+    }
+    return false;
   }
 
   /** Queue the next chunk. Null when the ledger refuses another outstanding chunk. */
@@ -207,6 +216,7 @@ export class VoiceCancelRegistry {
       const settled = chunks.filter((chunk) => chunk.state === "settled").length;
       return {
         operationId: requestId,
+        ...(binding.rendererRequestId === undefined ? {} : { rendererRequestId: binding.rendererRequestId }),
         viewRevision: this.mintViewRevision(),
         kind: live.kind,
         phase: live.cancelled ? "cancelling" : dispatched > 0 ? "in-flight" : "starting",
@@ -229,6 +239,7 @@ export class VoiceCancelRegistry {
     const settled = receipt.operation.chunks.filter((chunk) => chunk.state === "settled").length;
     return {
       operationId: requestId,
+      ...(binding.rendererRequestId === undefined ? {} : { rendererRequestId: binding.rendererRequestId }),
       viewRevision: this.mintViewRevision(),
       kind: receipt.operation.kind,
       phase: "settled",

@@ -192,11 +192,15 @@ describe("voice cancel registry", () => {
   test("a bound public id maps to the internal id and projects a safe view", () => {
     const host = registry();
     const internalId = begin(host, "stt");
-    host.bind(4242, internalId, { ownerWindowId: 7, kind: "stt", connectionLabel: "Meta", model: "muse-voice-transcribe-1.0", voice: null });
+    const rendererRequestId = "dddddddd-dddd-4ddd-bddd-dddddddddddd";
+    host.bind(4242, internalId, { ownerWindowId: 7, rendererRequestId, kind: "stt", connectionLabel: "Meta", model: "muse-voice-transcribe-1.0", voice: null });
+    expect(host.hasRendererRequestId(7, rendererRequestId)).toBe(true);
+    expect(host.hasRendererRequestId(8, rendererRequestId)).toBe(false);
 
     const starting = host.view(4242);
     expect(starting).toMatchObject({
       operationId: 4242,
+      rendererRequestId,
       kind: "stt",
       phase: "starting",
       status: null,
@@ -214,6 +218,7 @@ describe("voice cancel registry", () => {
     host.dispatch(internalId, chunkId, facts);
     const inFlight = host.view(4242);
     expect(inFlight?.phase).toBe("in-flight");
+    expect(inFlight?.rendererRequestId).toBe(rendererRequestId);
     expect(inFlight?.dispatchedChunks).toBe(1);
     expect(inFlight?.charge).toEqual({ state: "pending" });
 
@@ -221,6 +226,7 @@ describe("voice cancel registry", () => {
     const settled = host.view(4242);
     expect(settled).toMatchObject({
       operationId: 4242,
+      rendererRequestId,
       phase: "settled",
       status: "success",
       charge: { state: "reported", usd: 0 }
