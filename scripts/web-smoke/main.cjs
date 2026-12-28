@@ -379,12 +379,24 @@ app.whenReady().then(async () => {
       ui.reloaded = true;
       ui.kept = true;
 
-      const before = await window.webContents.executeJavaScript(`(async () => {
+      const readConflictState = () => window.webContents.executeJavaScript(`(async () => {
         const opened = await window.studio.books.open(${JSON.stringify(result.book)});
         const chapter = opened.ok ? opened.data.chapters.find((entry) => entry.id === ${JSON.stringify(result.chapter)}) : null;
-        return chapter ? { version: chapter.version, hash: chapter.hash } : null;
+        const conflicts = await window.studio.conflicts.list(${JSON.stringify(result.book)});
+        // The historical list deliberately does not read named conflict files; their chapterId
+        // is empty. Scope by the synthetic book and the actual conflict-directory path instead.
+        const prefix = "books/" + ${JSON.stringify(result.book)} + "/conflicts/";
+        if (!chapter || !conflicts.ok || !conflicts.data.every((copy) =>
+          copy.bookId === ${JSON.stringify(result.book)} && typeof copy.savedAs === "string" &&
+          copy.savedAs.startsWith(prefix) && copy.savedAs.endsWith(".md"))) return null;
+        const copies = conflicts.data.map((copy) => copy.savedAs).sort();
+        if (new Set(copies).size !== copies.length) return null;
+        return { version: chapter.version, hash: chapter.hash, content: chapter.content, copies };
       })()`);
-      if (!before) throw new Error("the chapter is unreadable before the conflict");
+      const before = await readConflictState();
+      if (!before || before.copies.length !== result.conflictCount) {
+        throw new Error("the chapter or earlier saved conflict copies are unreadable before the UI conflict");
+      }
       const other = await window.webContents.executeJavaScript(`(async () => {
         const saved = await window.studio.chapters.save({
           bookId: ${JSON.stringify(result.book)},
@@ -393,9 +405,14 @@ app.whenReady().then(async () => {
           baseVersion: ${JSON.stringify(before.version)},
           baseHash: ${JSON.stringify(before.hash)}
         });
-        return saved.ok ? saved.data.status : null;
+        if (!saved.ok || saved.data.status !== "saved") return null;
+        const chapter = saved.data.chapter;
+        return { version: chapter.version, hash: chapter.hash, content: chapter.content };
       })()`);
-      if (other !== "saved") throw new Error("the other writer could not save");
+      if (!other || other.version !== before.version + 1 || other.hash === before.hash ||
+          other.content !== "Browser smoke prose.\nOther writer line.\n") {
+        throw new Error("the other writer could not save the expected chapter");
+      }
       await window.webContents.executeJavaScript(
         `document.querySelector('[data-testid="manuscript-text"]').focus()`
       );
@@ -408,6 +425,15 @@ app.whenReady().then(async () => {
         `(document.querySelector('[data-testid="save-status"]')?.textContent ?? "") === "Not saved"`,
         "conflict status after the stale save"
       );
+      const activeCopy = await window.webContents.executeJavaScript(`(() => {
+        const prefix = "books/" + ${JSON.stringify(result.book)} + "/conflicts/";
+        const names = [...document.querySelectorAll("main p[title]")].filter((entry) =>
+          entry.title.startsWith(prefix) && entry.title.endsWith(".md") && entry.textContent?.trim() === entry.title);
+        return names.length === 1 ? names[0].title : null;
+      })()`);
+      if (!activeCopy || before.copies.includes(activeCopy)) {
+        throw new Error("the UI conflict did not name a newly kept copy");
+      }
       ui.conflict = true;
       await reloadPage();
       await waitPage(`document.querySelector('[data-testid="library-view"]')`, "library after the conflict");
@@ -419,11 +445,73 @@ app.whenReady().then(async () => {
         return true;
       })()`);
       if (!reopenConflicted) throw new Error("the book is gone after the conflict");
+      await waitPage(
+        `document.querySelector('[data-testid="retained-conflict-details"]')`,
+        "retained conflict copy details"
+      );
+      const backed = await readConflictState();
+      if (!backed || backed.version !== other.version || backed.hash !== other.hash || backed.content !== other.content ||
+          backed.copies.length !== before.copies.length + 1 ||
+          !before.copies.every((savedAs) => backed.copies.includes(savedAs)) || !backed.copies.includes(activeCopy)) {
+        throw new Error("the stale UI save did not preserve the winner and exactly one additional conflict copy");
+      }
+      const copies = backed.copies.length;
+      const compactSummary = copies + " saved sync " + (copies === 1 ? "copy" : "copies");
+      const fullSummary = copies + " saved " + (copies === 1 ? "copy" : "copies") + " from earlier sync conflicts.";
+      const openedDetails = await window.webContents.executeJavaScript(`(() => {
+        const button = document.querySelector('[data-testid="retained-conflict-details"]');
+        if (!(button instanceof HTMLButtonElement) || button.disabled ||
+            button.querySelector("span")?.textContent?.trim() !== ${JSON.stringify(compactSummary)}) return false;
+        const r = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (r.width <= 0 || r.height < 44 || !hit || !button.contains(hit)) return false;
+        button.focus();
+        button.click();
+        return true;
+      })()`);
+      if (!openedDetails) throw new Error("the visible retained conflict Details control is absent");
       const listed = await waitPage(
-        `/saved cop(y|ies) from earlier sync conflicts/.test(document.body.innerText ?? "")`,
-        "named conflict copy"
+        `(() => {
+          const dialog = document.querySelector('[data-slot="dialog-content"][data-state="open"]');
+          if (dialog?.querySelector('[data-slot="dialog-title"]')?.textContent !== "Saved sync copies" ||
+              !/saved cop(y|ies) from earlier sync conflicts/.test(dialog.innerText ?? "")) return false;
+          const summary = [...dialog.querySelectorAll("p")].find((entry) => entry.textContent?.trim() === ${JSON.stringify(fullSummary)});
+          const reveal = [...dialog.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Show in folder");
+          const visible = (node) => {
+            const r = node?.getBoundingClientRect();
+            if (!r || r.width <= 0 || r.height <= 0) return false;
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            return !!hit && node.contains(hit);
+          };
+          return visible(summary) && visible(reveal) && !reveal.disabled;
+        })()`,
+        "named conflict copy in Details"
       );
       if (!listed) throw new Error("the conflict copy is not named in the workspace");
+      const closedDetails = await window.webContents.executeJavaScript(`(() => {
+        const dialog = document.querySelector('[data-slot="dialog-content"][data-state="open"]');
+        const done = [...(dialog?.querySelectorAll("button") ?? [])].find((button) => button.textContent?.trim() === "Done");
+        if (!(done instanceof HTMLButtonElement) || done.disabled) return false;
+        const r = done.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (r.width <= 0 || r.height < 44 || !hit || !done.contains(hit)) return false;
+        done.focus();
+        done.click();
+        return true;
+      })()`);
+      if (!closedDetails) throw new Error("the retained conflict Details window lacks a visible Done control");
+      await waitPage(
+        `(() => {
+          const launcher = document.querySelector('[data-testid="retained-conflict-details"]');
+          return !document.querySelector('[data-slot="dialog-content"][data-state="open"]') &&
+            launcher?.getAttribute("aria-expanded") === "false" && document.activeElement === launcher;
+        })()`,
+        "closed Details and focus back on its launcher"
+      );
+      const afterDetails = await readConflictState();
+      if (JSON.stringify(afterDetails) !== JSON.stringify(backed)) {
+        throw new Error("inspecting and closing retained conflict Details changed the saved chapter or copies");
+      }
       ui.conflictListed = true;
 
       await reloadPage();
