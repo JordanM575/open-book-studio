@@ -45,18 +45,16 @@ const CHAPTERS = [
 interface RailMocks {
   onSelect: ReturnType<typeof mock>;
   onAdd: ReturnType<typeof mock>;
-  onMove: ReturnType<typeof mock>;
   onMoveTo: ReturnType<typeof mock>;
-  onDelete: ReturnType<typeof mock>;
+  onActions: ReturnType<typeof mock>;
 }
 
 function renderRail(chapters: Chapter[] = CHAPTERS, selectedId: string | null = "ch_rail000001", busy = false): RailMocks {
   const mocks: RailMocks = {
     onSelect: mock((_id: string) => {}),
     onAdd: mock(() => {}),
-    onMove: mock((_chapter: Chapter, _direction: "up" | "down") => {}),
     onMoveTo: mock((_chapter: Chapter, _index: number) => {}),
-    onDelete: mock((_chapter: Chapter) => {})
+    onActions: mock((_chapterId: string, _launcher: HTMLButtonElement) => {})
   };
   testing.render(
     React.createElement(ChapterRail, {
@@ -65,9 +63,8 @@ function renderRail(chapters: Chapter[] = CHAPTERS, selectedId: string | null = 
       busy,
       onSelect: mocks.onSelect,
       onAdd: mocks.onAdd,
-      onMove: mocks.onMove,
       onMoveTo: mocks.onMoveTo,
-      onDelete: mocks.onDelete
+      onActions: mocks.onActions
     })
   );
   return mocks;
@@ -100,15 +97,65 @@ describe("chapter rail", () => {
       expect(text.classList.contains("wrap-anywhere")).toBe(true);
       expect(text.classList.contains("truncate")).toBe(false);
       expect(row.textContent).toContain(title);
-      const actions = row.parentElement?.querySelector(".chapter-actions");
+      const actions = row.parentElement?.querySelector('[data-testid="chapter-actions-launcher"]');
       expect(actions).toBeTruthy();
       expect(row.contains(actions ?? null)).toBe(false);
     }
     testing.fireEvent.click(rows[1]!);
     expect(mocks.onSelect).toHaveBeenCalledTimes(1);
     expect(mocks.onSelect.mock.calls[0]?.[0]).toBe(CHAPTERS[1]?.id);
-    expect(mocks.onMove).not.toHaveBeenCalled();
-    expect(mocks.onDelete).not.toHaveBeenCalled();
+    expect(mocks.onMoveTo).not.toHaveBeenCalled();
+    expect(mocks.onActions).not.toHaveBeenCalled();
+  });
+
+  test("a dense rail keeps the full long titles and distinct touch-sized controls for a long manuscript", () => {
+    const chapters = Array.from({ length: 22 }, (_, index) => chapter(
+      `ch_density${String(index + 1).padStart(6, "0")}`,
+      index % 2 === 0 ? `Chapter ${index + 1}: The lantern beside the harbor that nobody could see` : `Chapter ${index + 1}`,
+      index + 1,
+      (index + 1) * 120
+    ));
+    const target = chapters[20];
+    if (!target) throw new Error("Missing target chapter");
+    const mocks = renderRail(chapters, target.id);
+    const view = testing.within(document.body);
+    const scroll = view.getByTestId("chapter-list-scroll");
+    expect(scroll.classList.contains("min-h-0")).toBe(true);
+    expect(scroll.classList.contains("overflow-y-auto")).toBe(true);
+    const rows = testing.within(scroll).getAllByTestId("chapter-row");
+    const launchers = testing.within(scroll).getAllByTestId("chapter-actions-launcher");
+    expect(rows).toHaveLength(chapters.length);
+    expect(launchers).toHaveLength(chapters.length);
+    for (const [index, expected] of chapters.entries()) {
+      const row = rows[index];
+      const launcher = launchers[index];
+      if (!row || !launcher) throw new Error("The rail lost a chapter/control");
+      expect(row.classList.contains("min-h-11")).toBe(true);
+      expect(row.classList.contains("py-1")).toBe(true);
+      expect(row.getAttribute("data-chapter-id")).toBe(expected.id);
+      const title = testing.within(row).getByTestId("chapter-title");
+      expect(title.textContent).toBe(expected.title);
+      expect(title.getAttribute("title")).toBe(expected.title);
+      expect(title.classList.contains("line-clamp-2")).toBe(true);
+      expect(title.classList.contains("wrap-anywhere")).toBe(true);
+      expect(launcher.getAttribute("aria-label")).toBe(`Actions for ${expected.title}`);
+      expect(launcher.classList.contains("self-center")).toBe(true);
+      expect(launcher.classList.contains("min-h-11")).toBe(true);
+      expect(launcher.classList.contains("min-w-11")).toBe(true);
+      expect(row.contains(launcher)).toBe(false);
+    }
+    const row = rows[20];
+    const launcher = launchers[20];
+    if (!row || !launcher) throw new Error("The selected chapter lost its controls");
+    expect(row.getAttribute("aria-current")).toBe("page");
+    const add = view.getByRole("button", { name: "Add chapter" });
+    expect(add.classList.contains("min-h-11")).toBe(true);
+    expect(add.classList.contains("min-w-11")).toBe(true);
+    testing.fireEvent.click(launcher);
+    expect(mocks.onActions.mock.calls[0]?.[0]).toBe(target.id);
+    expect(mocks.onActions.mock.calls[0]?.[1] === launcher).toBe(true);
+    expect(mocks.onSelect).not.toHaveBeenCalled();
+    expect(mocks.onMoveTo).not.toHaveBeenCalled();
   });
 
   test("an empty book invites the first chapter", () => {
@@ -135,39 +182,95 @@ describe("chapter rail", () => {
     expect(mocks.onAdd).toHaveBeenCalledTimes(1);
   });
 
-  test("move buttons reorder with the edge buttons disabled", () => {
+  test("one named 44px actions launcher per chapter passes only the exact row owner", () => {
     const mocks = renderRail();
     const view = testing.within(document.body);
-    const ups = view.getAllByTestId("move-chapter-up");
-    const downs = view.getAllByTestId("move-chapter-down");
-    expect(ups[0]).toHaveProperty("disabled", true);
-    expect(downs[2]).toHaveProperty("disabled", true);
-    expect(ups[1]).toHaveProperty("disabled", false);
-
-    testing.fireEvent.click(downs[0]!);
-    expect(mocks.onMove).toHaveBeenCalledTimes(1);
-    expect(mocks.onMove.mock.calls[0]?.[0]).toMatchObject({ id: "ch_rail000001" });
-    expect(mocks.onMove.mock.calls[0]?.[1]).toBe("down");
-
-    testing.fireEvent.click(ups[2]!);
-    expect(mocks.onMove).toHaveBeenCalledTimes(2);
-    expect(mocks.onMove.mock.calls[1]?.[1]).toBe("up");
+    const launchers = view.getAllByTestId("chapter-actions-launcher");
+    expect(launchers).toHaveLength(CHAPTERS.length);
+    for (const [index, launcher] of launchers.entries()) {
+      const chapter = CHAPTERS[index];
+      if (!chapter) throw new Error("Missing expected chapter");
+      expect(launcher.classList.contains("min-h-11")).toBe(true);
+      expect(launcher.classList.contains("min-w-11")).toBe(true);
+      expect(launcher.getAttribute("aria-haspopup")).toBe("dialog");
+      expect(launcher.getAttribute("aria-label")).toBe(`Actions for ${chapter.title}`);
+      expect(launcher.getAttribute("data-chapter-id")).toBe(chapter.id);
+      expect(launcher.parentElement?.querySelector('[data-testid="chapter-row"]')?.contains(launcher)).toBe(false);
+    }
+    const target = launchers[1];
+    if (!target) throw new Error("Missing second chapter actions launcher");
+    target.focus();
+    expect(document.activeElement).toBe(target);
+    testing.fireEvent.click(target);
+    expect(mocks.onActions).toHaveBeenCalledTimes(1);
+    expect(mocks.onActions.mock.calls[0]).toEqual([CHAPTERS[1]?.id, target]);
+    expect(mocks.onSelect).not.toHaveBeenCalled();
+    expect(mocks.onMoveTo).not.toHaveBeenCalled();
+    expect(view.queryByTestId("move-chapter-up")).toBeNull();
+    expect(view.queryByTestId("delete-chapter")).toBeNull();
   });
 
-  test("a busy rail disables every move", () => {
+  test("repeated chapter names remain uniquely actionable by visible row order after reorder", () => {
+    const chapters = [
+      { ...CHAPTERS[0]!, title: "Shared" },
+      { ...CHAPTERS[1]!, title: "Shared", isPrologue: true },
+      { ...CHAPTERS[2]!, title: " shared " },
+      chapter("ch_duplicate0004", "", 4, 0),
+      chapter("ch_duplicate0005", "Untitled chapter", 5, 0),
+      chapter("ch_duplicate0006", "Chapter 1: actions for Shared", 6, 0)
+    ];
+    const onActions = mock((_chapterId: string, _launcher: HTMLButtonElement) => {});
+    const onSelect = mock((_id: string) => {});
+    const onMoveTo = mock((_chapter: Chapter, _index: number) => {});
+    const onAdd = mock(() => {});
+    const props = { selectedId: chapters[0]!.id, onActions, onSelect, onMoveTo, onAdd };
+    const mounted = testing.render(React.createElement(ChapterRail, { ...props, chapters }));
+    const view = testing.within(document.body);
+    const names = [
+      "Chapter 1: actions for Shared", "Prologue (position 2): actions for Shared",
+      "Chapter 3: actions for shared", "Chapter 4: actions for Untitled chapter",
+      "Chapter 5: actions for Untitled chapter", "Actions for Chapter 1: actions for Shared"
+    ];
+    const launchers = view.getAllByTestId("chapter-actions-launcher");
+    expect(launchers.map((node) => node.getAttribute("aria-label"))).toEqual(names);
+    expect(new Set(names).size).toBe(names.length);
+    for (const [index, name] of names.entries()) {
+      expect(view.getByRole("button", { name }) === launchers[index]).toBe(true);
+      expect(launchers[index]?.getAttribute("data-chapter-id")).toBe(chapters[index]?.id);
+    }
+    const target = launchers[0];
+    if (!target) throw new Error("Missing chapter actions launcher");
+    target.focus();
+    expect(document.activeElement === target).toBe(true);
+    const reordered = [...chapters.slice(1), chapters[0]!];
+    mounted.rerender(React.createElement(ChapterRail, { ...props, chapters: reordered }));
+    const moved = view.getAllByTestId("chapter-actions-launcher");
+    const reorderedNames = [
+      "Prologue (position 1): actions for Shared", "Chapter 2: actions for shared",
+      "Chapter 3: actions for Untitled chapter", "Chapter 4: actions for Untitled chapter",
+      "Actions for Chapter 1: actions for Shared", "Chapter 6: actions for Shared"
+    ];
+    expect(moved.map((node) => node.getAttribute("aria-label"))).toEqual(reorderedNames);
+    expect(new Set(reorderedNames).size).toBe(reorderedNames.length);
+    const movedTarget = view.getByRole("button", { name: "Chapter 6: actions for Shared" });
+    expect(movedTarget === target).toBe(true);
+    expect(movedTarget.getAttribute("data-chapter-id")).toBe(chapters[0]!.id);
+    expect(movedTarget.parentElement?.querySelector('[data-testid="chapter-row"]')?.textContent?.startsWith("6")).toBe(true);
+    testing.fireEvent.click(movedTarget);
+    expect(onActions).toHaveBeenCalledTimes(1);
+    expect(onActions.mock.calls[0]?.[0]).toBe(chapters[0]!.id);
+    expect(onActions.mock.calls[0]?.[1] === movedTarget).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onMoveTo).not.toHaveBeenCalled();
+  });
+
+  test("a busy rail disables every actions launcher without disabling its ordinary selection", () => {
     renderRail(CHAPTERS, "ch_rail000001", true);
     const view = testing.within(document.body);
-    for (const button of [...view.getAllByTestId("move-chapter-up"), ...view.getAllByTestId("move-chapter-down")]) {
+    for (const button of view.getAllByTestId("chapter-actions-launcher")) {
       expect(button).toHaveProperty("disabled", true);
     }
-  });
-
-  test("delete asks for the chapter", () => {
-    const mocks = renderRail();
-    const view = testing.within(document.body);
-    testing.fireEvent.click(view.getAllByTestId("delete-chapter")[1]!);
-    expect(mocks.onDelete).toHaveBeenCalledTimes(1);
-    expect(mocks.onDelete.mock.calls[0]?.[0]).toMatchObject({ id: "ch_rail000002" });
+    for (const row of view.getAllByTestId("chapter-row")) expect(row).toHaveProperty("disabled", false);
   });
 
   test("rows are natively keyboard-focusable", () => {
