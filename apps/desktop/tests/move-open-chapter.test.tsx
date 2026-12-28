@@ -577,7 +577,7 @@ describe("structural chapter actions require a checked current saved source", ()
     const before = await savedStructure(workspace);
     const second = workspace.chapters[1];
     if (!second) throw new Error("Missing second synthetic chapter");
-    const duplicate = view().getByRole("button", { name: "Chapter 2: actions for Shared", exact: true });
+    const duplicate = view().getByRole("button", { name: "Chapter 2: actions for Shared" });
     expect(duplicate.getAttribute("data-chapter-id")).toBe(second.id);
     duplicate.focus();
     testing.fireEvent.click(duplicate);
@@ -598,7 +598,7 @@ describe("structural chapter actions require a checked current saved source", ()
     expectNoStructuralWrites(workspace);
     expect(await savedStructure(workspace)).toEqual(before);
 
-    const unique = view().getByRole("button", { name: "Actions for Distinct", exact: true });
+    const unique = view().getByRole("button", { name: "Actions for Distinct" });
     unique.focus();
     testing.fireEvent.click(unique);
     dialog = await view().findByRole("dialog", { name: "Chapter actions" });

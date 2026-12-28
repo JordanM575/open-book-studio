@@ -235,7 +235,7 @@ describe("chapter rail", () => {
     expect(launchers.map((node) => node.getAttribute("aria-label"))).toEqual(names);
     expect(new Set(names).size).toBe(names.length);
     for (const [index, name] of names.entries()) {
-      expect(view.getByRole("button", { name, exact: true }) === launchers[index]).toBe(true);
+      expect(view.getByRole("button", { name }) === launchers[index]).toBe(true);
       expect(launchers[index]?.getAttribute("data-chapter-id")).toBe(chapters[index]?.id);
     }
     const target = launchers[0];
@@ -252,7 +252,7 @@ describe("chapter rail", () => {
     ];
     expect(moved.map((node) => node.getAttribute("aria-label"))).toEqual(reorderedNames);
     expect(new Set(reorderedNames).size).toBe(reorderedNames.length);
-    const movedTarget = view.getByRole("button", { name: "Chapter 6: actions for Shared", exact: true });
+    const movedTarget = view.getByRole("button", { name: "Chapter 6: actions for Shared" });
     expect(movedTarget === target).toBe(true);
     expect(movedTarget.getAttribute("data-chapter-id")).toBe(chapters[0]!.id);
     expect(movedTarget.parentElement?.querySelector('[data-testid="chapter-row"]')?.textContent?.startsWith("6")).toBe(true);
