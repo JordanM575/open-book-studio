@@ -44,12 +44,13 @@ export function CharacterProfileFields({
   return <section data-testid="character-profile" data-character-id={character.id} className="min-w-0 space-y-4">
     {discardPending ? <p role="alert" className="text-(length:--text-subheadline-size) text-destructive-text">Discard the changes made in this profile? Other Notebook drafts stay intact.</p> : null}
     <fieldset disabled={discardPending} className="min-w-0 space-y-4">
-      <div role="group" aria-label="Character profile sections" className="grid grid-cols-2 gap-2">
+      <fieldset className="grid min-w-0 grid-cols-2 gap-2 border-0 p-0">
+        <legend className="sr-only">Character profile sections</legend>
         <Button variant={section === "identity" ? "secondary" : "ghost"} className="min-h-11 whitespace-normal"
           aria-pressed={section === "identity"} onClick={() => onSection("identity")}>Identity</Button>
         <Button variant={section === "notes" ? "secondary" : "ghost"} className="min-h-11 whitespace-normal"
           aria-pressed={section === "notes"} onClick={() => onSection("notes")}>Motivation &amp; notes</Button>
-      </div>
+      </fieldset>
       {section === "identity" ? <div className="space-y-3">
         <div className="grid min-w-0 gap-3 min-[600px]:grid-cols-2">
           <div className="min-w-0">
