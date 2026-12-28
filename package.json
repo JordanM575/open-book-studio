@@ -20,7 +20,7 @@
     "dev": "bun --filter @ai-book-studio/desktop dev",
     "build": "bun --filter @ai-book-studio/desktop build",
     "build:info": "node scripts/build-info.mjs",
-    "lint": "biome lint .",
+    "lint": "biome lint . --max-diagnostics=1000",
     "typecheck": "bun --filter @ai-book-studio/desktop typecheck && bun --filter @ai-book-studio/web typecheck && bun --filter @ai-book-studio/toolkit typecheck",
     "test": "bun test",
     "test:watch": "bun test --watch",

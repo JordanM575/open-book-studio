@@ -154,6 +154,18 @@ async function openBook(view: ReturnType<typeof renderWorkspace>) {
   await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy(), { timeout: 5000 });
 }
 
+async function openPreviewFromTurnOptions(view: ReturnType<typeof testing.within>): Promise<void> {
+  const launcher = view.getByTestId("agent-turn-options");
+  launcher.focus();
+  await testing.act(async () => { testing.fireEvent.click(launcher); });
+  const options = testing.within(await view.findByRole("dialog", { name: "Turn options" }));
+  await testing.act(async () => { testing.fireEvent.click(options.getByTestId("open-task-preview")); });
+  await testing.waitFor(() => {
+    expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true);
+    expect(view.queryByTestId("task-preview") !== null).toBe(true);
+  }, { timeout: 5000 });
+}
+
 describe("task preview mount", () => {
   test("requested conversation mounts before its saved reply and ignores a superseded read", async () => {
     const oldId = "thread_mountold01";
@@ -222,9 +234,7 @@ describe("task preview mount", () => {
     await testing.act(async () => {
       testing.fireEvent.change(view.getByTestId("chat-input"), { target: { value: "Keep this synthetic draft." } });
     });
-    await testing.act(async () => {
-      await testing.fireEvent.click(view.getByTestId("open-task-preview"));
-    });
+    await openPreviewFromTurnOptions(view);
     expect(view.getByTestId("task-preview")).toBeTruthy();
     expect(view.getByTestId("task-preview-no-catalogues")).toBeTruthy();
     expect(view.getByText("No model list is loaded yet.")).toBeTruthy();
@@ -269,9 +279,7 @@ describe("task preview mount", () => {
     await testing.act(async () => {
       await testing.fireEvent.click(view.getByTestId("toggle-chat"));
     });
-    await testing.act(async () => {
-      await testing.fireEvent.click(view.getByTestId("open-task-preview"));
-    });
+    await openPreviewFromTurnOptions(view);
     await testing.act(async () => {
       await testing.fireEvent.click(view.getByTestId("task-preview-open-picker"));
     });
@@ -296,7 +304,7 @@ describe("task preview mount", () => {
       await testing.fireEvent.click(view.getByRole("button", { name: "Cancel" }));
     });
     expect(view.getByTestId("task-preview-status").textContent).toBe("No model was chosen. Nothing changed.");
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("Model: book default");
+    expect(view.getByTestId("agent-turn-model-summary").textContent).toContain("Model: book default");
     expect(view.getByTestId("task-preview")).toBeTruthy();
 
     // M4: hand off and confirm — only the one-turn choice is set.
@@ -312,7 +320,7 @@ describe("task preview mount", () => {
       await testing.fireEvent.click(view.getByRole("button", { name: "Use for this turn" }));
     });
     expect(view.getByTestId("task-preview-status").textContent).toBe("Model set for the next message.");
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("This turn: openrouter-large");
+    expect(view.getByTestId("agent-turn-model-summary").textContent).toContain("This turn: openrouter-large");
     expect(view.getByTestId("task-preview")).toBeTruthy();
 
     // M6: nothing was written, dispatched or persisted.
@@ -325,7 +333,7 @@ describe("task preview mount", () => {
       await testing.fireEvent.click(view.getByText("Close"));
     });
     expect(view.queryByTestId("task-preview")).toBeNull();
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("This turn: openrouter-large");
+    expect(view.getByTestId("agent-turn-model-summary").textContent).toContain("This turn: openrouter-large");
   }, 20000);
 
   test("switching books clears the one-turn choice and closes the picker", async () => {
@@ -336,9 +344,7 @@ describe("task preview mount", () => {
       await testing.fireEvent.click(view.getByTestId("toggle-chat"));
     });
     // Confirm a handoff so there is a one-turn choice to clear.
-    await testing.act(async () => {
-      await testing.fireEvent.click(view.getByTestId("open-task-preview"));
-    });
+    await openPreviewFromTurnOptions(view);
     await testing.act(async () => {
       await testing.fireEvent.click(view.getByTestId("task-preview-open-picker"));
     });
@@ -360,7 +366,7 @@ describe("task preview mount", () => {
     await testing.act(async () => {
       await testing.fireEvent.click(view.getByRole("button", { name: "Use for this turn" }));
     });
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("This turn: openrouter-large");
+    expect(view.getByTestId("agent-turn-model-summary").textContent).toContain("This turn: openrouter-large");
 
     // M5: switching books clears the override and closes the picker with no stale write.
     view.rerender(
@@ -375,7 +381,7 @@ describe("task preview mount", () => {
       })
     );
     await testing.waitFor(() => expect(view.getByTestId("manuscript-text")).toBeTruthy(), { timeout: 5000 });
-    expect(view.getByTestId("agent-turn-model").textContent).toContain("Model: book default");
+    expect(view.getByTestId("agent-turn-model-summary").textContent).toContain("Model: book default");
     expect(view.queryByText("Model for this turn")).toBeNull();
     expect(counts.booksEdit).toBe(0);
   }, 20000);

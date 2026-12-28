@@ -89,6 +89,7 @@
     "tests/task-preview-access.test.tsx",
     "tests/chapter-read-issues.test.tsx",
     "tests/chapter-rail.test.tsx",
+    "tests/workspace-compact-drawer-focus.test.tsx",
     "tests/chapter-history-ui.test.tsx",
     "tests/chapter-history-entry.test.tsx",
     "tests/chapter-reorder-conflict.test.tsx",
