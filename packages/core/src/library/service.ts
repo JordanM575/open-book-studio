@@ -19,6 +19,7 @@ import {
   type SearchHit,
   type SaveChapterResult
 } from "../schema";
+import { bookStudioMetadataSchema, type BookStudioMetadata } from "../portable-metadata";
 import {
   FormatError,
   chapterFileName,
@@ -449,7 +450,12 @@ export class LibraryService {
     title: string;
     description?: string | undefined;
     outline?: string | undefined;
+    studioMetadata?: BookStudioMetadata | undefined;
   }): Promise<BookMeta> {
+    // New metadata is validated before allocating an identity or touching the library layout.
+    const metadata = input.studioMetadata === undefined ? undefined : bookStudioMetadataSchema.safeParse(input.studioMetadata);
+    if (metadata && !metadata.success) throw new LibraryError("invalid", "The book details are not valid.");
+    const studioMetadata = metadata?.success ? metadata.data : undefined;
     const now = this.env.runtime.now();
     const id = this.env.runtime.newId("book");
     const book = bookSchema.parse({
@@ -458,6 +464,7 @@ export class LibraryService {
       title: input.title.trim() || "Untitled book",
       description: input.description ?? "",
       outline: input.outline ?? "",
+      ...(studioMetadata && (studioMetadata.tags?.length || studioMetadata.narrator) ? { studioMetadata } : {}),
       createdAt: now,
       updatedAt: now
     });
