@@ -767,11 +767,22 @@ async function walkSize(browser, port, size, variant, shots, runDir, captureOnly
       const beforeBible = await readSavedBook();
       const bibleWindow = await openCaptureWindow(page, "Notebook", "more-story-bible", null, "open-story-bible");
       const bible = bibleWindow.dialog;
-      await bible.getByLabel("What it is about", { exact: true }).fill("A fictional river crossing and a missing letter.");
+      // Use the accessible textbox name, not the wrapping label's raw text (which can include the saved textarea value).
+      const notebookDescription = bible.getByRole("textbox", { name: "What it is about", exact: true });
+      if (await notebookDescription.inputValue() !== JSON.parse(beforeBible).book.description) {
+        throw new Error("Notebook description did not match the saved book");
+      }
+      await notebookDescription.fill("A fictional river crossing and a missing letter.");
       await bible.getByLabel("Genres", { exact: true }).fill("Literary fiction");
+      await bible.getByRole("button", { name: "Structure", exact: true }).click();
       await bible.getByPlaceholder("A crossing at low tide. Two sisters, one letter, and the town that remembers.").fill("Beginning: the ferry departs. Middle: a letter is found. End: the sisters reunite.");
+      await bible.getByRole("button", { name: "Overview", exact: true }).click();
+      if (await notebookDescription.inputValue() !== "A fictional river crossing and a missing letter.") {
+        throw new Error("Notebook description draft was lost");
+      }
       await bible.getByLabel("Title", { exact: true }).scrollIntoViewIfNeeded();
       await shot("story-bible");
+      await bible.getByRole("button", { name: "People", exact: true }).click();
       await bible.getByRole("button", { name: "Add character", exact: true }).click();
       // The same modal changes title and content; the Notebook locator no longer names it.
       const profile = page.getByRole("dialog", { name: "Character profile", exact: true });
