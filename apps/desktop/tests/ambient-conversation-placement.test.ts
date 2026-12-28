@@ -176,7 +176,9 @@ describe("independent floating Ambient conversation card geometry", () => {
     try {
       f.setViewport(1000, 852);
       expect(measure({ ...f.input, allowInactiveProseOverlap: false })).toMatchObject({ kind: "no-fit", reason: "protected-space" });
-      expect(measure({ ...f.input, readEditorComposing: undefined })).toMatchObject({ kind: "no-fit", reason: "protected-space" });
+      const { readEditorComposing, ...withoutComposition } = f.input;
+      expect(typeof readEditorComposing).toBe("function");
+      expect(measure(withoutComposition)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
       f.setComposing(null);
       expect(measure(f.input)).toMatchObject({ kind: "no-fit", reason: "protected-space" });
       f.setComposing(true);
