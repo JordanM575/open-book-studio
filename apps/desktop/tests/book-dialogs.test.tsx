@@ -328,6 +328,96 @@ describe("new book", () => {
     await testing.waitFor(() => expect(onCreated).toHaveBeenCalledWith("book_created01"));
   });
 
+  test("optional book details persist exact tags and a chosen narrator without a provider call", async () => {
+    const create = mock(async () => ({ ok: true, data: { id: "book_created01" } }));
+    const { page, onCreated } = newBook({ create });
+    const dialog = page.getByRole("dialog", { name: "New book" });
+    const summary = dialog.querySelector("details > summary");
+    if (!summary) throw new Error("Missing book details disclosure");
+    testing.fireEvent.click(summary);
+    testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "  Field notes  " } });
+    testing.fireEvent.change(page.getByRole("textbox", { name: /Tags/ }), { target: { value: " Journal \nField notes\n" } });
+    const button = page.getByRole("button", { name: "Create book" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    const tagsField = page.getByRole("textbox", { name: /Tags/ });
+    testing.fireEvent.change(tagsField, { target: { value: "x".repeat(81) } });
+    expect(button.disabled).toBe(true);
+    expect(page.getByRole("alert").textContent).toContain("up to 80 characters");
+    expect(create).not.toHaveBeenCalled();
+    testing.fireEvent.change(tagsField, { target: { value: " Journal \nField notes\n" } });
+    expect(button.disabled).toBe(false);
+    testing.fireEvent.change(page.getByRole("combobox", { name: "Narrator voice" }), { target: { value: "provider" } });
+    expect(button.disabled).toBe(true);
+    testing.fireEvent.change(page.getByRole("combobox", { name: "Voice provider" }), { target: { value: "openai" } });
+    testing.fireEvent.change(page.getByRole("combobox", { name: "Voice model" }), { target: { value: "gpt-4o-mini-tts" } });
+    testing.fireEvent.change(page.getByRole("combobox", { name: "Voice" }), { target: { value: "nova" } });
+    expect(button.disabled).toBe(false);
+    testing.fireEvent.click(button);
+    await testing.waitFor(() => expect(onCreated).toHaveBeenCalledWith("book_created01"));
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith({
+      title: "Field notes", description: "",
+      studioMetadata: {
+        version: 1,
+        tags: [" Journal ", "Field notes"],
+        narrator: { kind: "provider", provider: "openai", model: "gpt-4o-mini-tts", voice: "nova" }
+      }
+    });
+  });
+
+  test("only explicitly local installed voices are offered, and an optional narrator can be skipped", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    const speak = mock(() => {});
+    const getVoices = mock(() => [
+      { voiceURI: "local:fixture", name: "Local fixture", lang: "en-US", localService: true },
+      { voiceURI: "remote:fixture", name: "Remote fixture", lang: "en-US", localService: false },
+      { voiceURI: "ambiguous:fixture", name: "Ambiguous local fixture", lang: "en-US", localService: true },
+      { voiceURI: "ambiguous:fixture", name: "Ambiguous remote fixture", lang: "en-US", localService: false },
+      { voiceURI: "duplicate:fixture", name: "Duplicate fixture", lang: "en-US", localService: true },
+      { voiceURI: "duplicate:fixture", name: "Duplicate fixture", lang: "en-US", localService: true }
+    ]);
+    Object.defineProperty(window, "speechSynthesis", {
+      configurable: true,
+      value: { getVoices, speak, addEventListener: () => {}, removeEventListener: () => {} }
+    });
+    try {
+      const create = mock(async () => ({ ok: true, data: { id: "book_created01" } }));
+      const { page, onCreated } = newBook({ create });
+      const dialog = page.getByRole("dialog", { name: "New book" });
+      const summary = dialog.querySelector("details > summary");
+      if (!summary) throw new Error("Missing book details disclosure");
+      testing.fireEvent.click(summary);
+      testing.fireEvent.change(page.getByRole("textbox", { name: "Title" }), { target: { value: "Journal" } });
+      const kind = page.getByRole("combobox", { name: "Narrator voice" });
+      testing.fireEvent.change(kind, { target: { value: "device" } });
+      expect(page.getByRole("option", { name: /Local fixture/ })).toBeTruthy();
+      expect(page.queryByRole("option", { name: /Remote fixture/ })).toBeNull();
+      expect(page.queryByRole("option", { name: /Ambiguous/ })).toBeNull();
+      expect(page.queryByRole("option", { name: /Duplicate/ })).toBeNull();
+      const button = page.getByRole("button", { name: "Create book" }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      testing.fireEvent.change(page.getByRole("combobox", { name: "Local voice" }), { target: { value: "local:fixture" } });
+      expect(button.disabled).toBe(false);
+      // Capability disappears before a voiceschanged notification. Create must recheck, not send.
+      getVoices.mockReturnValue([
+        { voiceURI: "local:fixture", name: "Local fixture", lang: "en-US", localService: false }
+      ]);
+      testing.fireEvent.click(button);
+      expect(create).not.toHaveBeenCalled();
+      expect(button.disabled).toBe(true);
+      expect(page.getByRole("alert").textContent).toContain("Choose an installed local voice");
+      testing.fireEvent.change(kind, { target: { value: "none" } });
+      testing.fireEvent.click(button);
+      await testing.waitFor(() => expect(onCreated).toHaveBeenCalledWith("book_created01"));
+      expect(create).toHaveBeenCalledWith({ title: "Journal", description: "" });
+      expect(getVoices).toHaveBeenCalled();
+      expect(speak).not.toHaveBeenCalled();
+    } finally {
+      if (descriptor) Object.defineProperty(window, "speechSynthesis", descriptor);
+      else Reflect.deleteProperty(window, "speechSynthesis");
+    }
+  });
+
   test("the native form still submits by its own form event", async () => {
     const create = mock(async () => ({ ok: true, data: { id: "book_created01" } }));
     const { page, onCreated } = newBook({ create });
