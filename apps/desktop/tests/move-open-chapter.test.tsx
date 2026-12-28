@@ -544,8 +544,9 @@ describe("structural chapter actions require a checked current saved source", ()
   test("a stale saved target refuses reorder without issuing a mutation", async () => {
     const workspace = await mountWorkspace();
     const editor = textarea();
+    const source = workspace.chapters[0];
     const target = workspace.chapters[1];
-    if (!target) throw new Error("missing move target");
+    if (!source || !target) throw new Error("missing move source or target");
     const changed = await workspace.library.saveChapter(workspace.bookId, target.id, "External saved target.\n", {
       baseVersion: target.version, baseHash: target.hash
     });
@@ -555,7 +556,7 @@ describe("structural chapter actions require a checked current saved source", ()
     await testing.waitFor(() => expect(workspace.notices.some((notice) => String(notice).includes("The chapter change was not made"))).toBe(true));
     expectNoStructuralWrites(workspace);
     expect(textarea() === editor).toBe(true);
-    expect(editorText()).toBe(workspace.chapters[0]?.content);
+    expect(editorText()).toBe(source.content);
     expect(await savedStructure(workspace)).toEqual(before);
   }, 15_000);
 
