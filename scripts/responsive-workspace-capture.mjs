@@ -214,7 +214,7 @@ async function measure(page, view, size, theme) {
       record("workspace-header", header);
       const controls = [...(header?.querySelectorAll("button") ?? [])].filter(visible);
       if (!controls.length || controls.length > 32) reasons.push("workspace:toolbar-count");
-      controls.slice(0, 32).forEach((node, index) => record("toolbar-" + index, node, { control: true }));
+      controls.slice(0, 32).forEach((node, index) => { record("toolbar-" + index, node, { control: true }); });
       const wide = size.width >= 700;
       record("back", header?.querySelector('[aria-label="Back to library"]'), { control: true });
       record("more-launcher", workspace?.querySelector(wide ? '[data-testid="open-book-tools"]' : '[data-testid="mobile-more"]'), { control: true });

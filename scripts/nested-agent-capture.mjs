@@ -273,7 +273,7 @@ async function inspectDialog(page, title, view, size, theme) {
       if (footer) {
         const buttons = [...footer.querySelectorAll("button")].filter(visible);
         if (!buttons.length || buttons.length > 5) reasons.push("footer:count");
-        buttons.slice(0, 5).forEach((node, index) => record("footer-" + index, node, true));
+        buttons.slice(0, 5).forEach((node, index) => { record("footer-" + index, node, true); });
       }
       const focus = document.activeElement;
       if (view === "turn-model-settings" && !focus?.matches('section[aria-label="Provider connections"]')) {
