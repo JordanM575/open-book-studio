@@ -1049,7 +1049,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                 </div>
                 <div className="flex flex-wrap justify-between gap-2">
                   <dt className="text-muted-foreground">Commit</dt>
-                  <dd className="font-mono">{build.commit}</dd>
+                  <dd className="min-w-0 max-w-full wrap-anywhere font-mono">{build.commit}</dd>
                 </div>
                 <div className="flex flex-wrap justify-between gap-2">
                   <dt className="text-muted-foreground">Format</dt>

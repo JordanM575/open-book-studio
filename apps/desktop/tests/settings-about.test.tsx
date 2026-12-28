@@ -182,6 +182,20 @@ describe("About signing status", () => {
     expect(about.textContent).toContain("arm64");
   });
 
+  test("About keeps a full forty-character build commit in a wrapping value", async () => {
+    const commit = "0123456789abcdef".repeat(2) + "01234567";
+    mockStudio({ ok: true, data: { ...buildMetadata("web", { platform: "web", arch: "unknown" }), commit } });
+    renderSettings();
+    const view = testing.within(document.body);
+    const about = testing.within(view.getByTestId("about"));
+    const value = await about.findByText(commit, { exact: true });
+    expect(value.tagName).toBe("DD");
+    expect(value.textContent).toBe(commit);
+    for (const token of ["font-mono", "min-w-0", "max-w-full", "wrap-anywhere"]) {
+      expect(value.classList.contains(token)).toBe(true);
+    }
+  });
+
   test("with a library open but no storage summary yet, About does not say no library is open", async () => {
     mockStudio({ ok: true, data: buildMetadata("desktop", { platform: "darwin", arch: "arm64" }) });
     renderSettings("/tmp/studio-library");

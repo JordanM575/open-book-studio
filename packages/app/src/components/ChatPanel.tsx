@@ -93,6 +93,12 @@ export interface AgentTurnOptionsOrigin {
   readonly restore: (closing: EventTarget | null) => boolean;
 }
 
+const BROWSER_AGENT_UNAVAILABLE = "The writing agent is not available in the browser build yet. Use the desktop app.";
+
+function isKnownBrowserAgentUnavailable(error: { code: string; message: string }): boolean {
+  return window.studio.platform === "web" && error.code === "invalid" && error.message === BROWSER_AGENT_UNAVAILABLE;
+}
+
 interface Props {
   bookId: string;
   chapterId: string | null;
@@ -229,6 +235,7 @@ export function ChatPanel({
   className
 }: Props) {
   const [messages, setMessages] = useState<PanelMessage[]>([]);
+  const [browserUnavailableBookId, setBrowserUnavailableBookId] = useState<string | null>(null);
   const [ownership, setOwnership] = useState(() => createConversationOwnership({}, bookId, null, { input: "", guidance: "" }));
   const ownershipRef = useRef(ownership);
   const turnOptionsVisit = useRef<object>({});
@@ -611,6 +618,7 @@ export function ChatPanel({
     planReadToken.current += 1;
     setThreadId(null);
     setMessages([]);
+    setBrowserUnavailableBookId(null);
     setCheckpointTurns([]);
     applyPlans([]);
     clearPlanTurnView();
@@ -621,9 +629,28 @@ export function ChatPanel({
     setGuidance("");
     void (async () => {
       try {
-        const id = openThreadId ?? (await must(window.studio.agent.threads.list(bookId)))[0]?.id;
-        if (!id || token !== loadToken.current) return;
-        const result = await must(window.studio.agent.threads.read(bookId, id));
+        const listing = openThreadId === null || openThreadId === undefined
+          ? await window.studio.agent.threads.list(bookId) : null;
+        if (token !== loadToken.current) return;
+        if (listing && !listing.ok) {
+          if (isKnownBrowserAgentUnavailable(listing.error)) {
+            setBrowserUnavailableBookId(bookId);
+            return;
+          }
+          throw new Error(listing.error.message);
+        }
+        const id = openThreadId ?? listing?.data[0]?.id;
+        if (!id) return;
+        const reading = await window.studio.agent.threads.read(bookId, id);
+        if (token !== loadToken.current) return;
+        if (!reading.ok) {
+          if (isKnownBrowserAgentUnavailable(reading.error)) {
+            setBrowserUnavailableBookId(bookId);
+            return;
+          }
+          throw new Error(reading.error.message);
+        }
+        const result = reading.data;
         const thread = result.thread;
         if (!thread || thread.bookId !== bookId || thread.id !== id || token !== loadToken.current) return;
         const checkpointTurn = thread.checkpointTurns.at(-1);
@@ -691,8 +718,7 @@ export function ChatPanel({
   };
 
   const unavailable = (error: { code: string; message: string }): boolean =>
-    error.code === "unsupported" || (window.studio.platform === "web" && error.code === "invalid" &&
-      error.message === "The writing agent is not available in the browser build yet. Use the desktop app.");
+    error.code === "unsupported" || isKnownBrowserAgentUnavailable(error);
 
   const openHistory = async (opener: HTMLButtonElement): Promise<void> => {
     const opened = openConversationHistory(ownershipRef.current);
@@ -1890,6 +1916,11 @@ export function ChatPanel({
       </header>
 
       {notice}
+      {browserUnavailableBookId === bookId ? (
+        <p role="status" data-testid="agent-browser-unavailable" className="shrink-0 border-b border-[var(--glass-outline)] px-3 py-1 text-xs text-muted-foreground wrap-anywhere">
+          {BROWSER_AGENT_UNAVAILABLE}
+        </p>
+      ) : null}
 
       <Conversation className="chat-sheet-conversation min-h-0 flex-1">
         <ConversationContent>

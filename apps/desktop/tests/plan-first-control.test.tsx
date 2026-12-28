@@ -633,6 +633,51 @@ describe("plan first control", () => {
     expect(document.body.textContent).not.toContain(PLAN_ID);
   });
 
+  test("dedicated Plan first puts the purpose and its refusal before optional context without dropping safety or actions", async () => {
+    const chat = renderChat();
+    const view = chat.view;
+    await view.findByTestId("chat-input");
+    testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
+    const dialog = await openPlanFirstWindow(view);
+    const plan = testing.within(dialog);
+    const section = plan.getByTestId("plan-first");
+    const purpose = plan.getByTestId("plan-purpose") as HTMLTextAreaElement;
+    const heading = section.querySelector("h2");
+    expect(heading?.classList.contains("sr-only")).toBe(true);
+    expect(section.classList.contains("border")).toBe(false);
+    expect(section.classList.contains("p-2")).toBe(false);
+    const label = purpose.closest("label");
+    expect(label?.previousElementSibling).toBe(heading);
+    expect(purpose.rows).toBe(2);
+    expect(purpose.classList.contains("min-h-11")).toBe(true);
+    expect(plan.getByText(/Ask the agent for an ordered plan before any change/)).toBeDefined();
+    expect(plan.getByTestId("plan-turn-model").textContent).toBe("Model: book default");
+    const tooLong = "x".repeat(AGENT_PLAN_LIMITS.purpose + 1);
+    testing.fireEvent.change(purpose, { target: { value: tooLong } });
+    expect(purpose.value).toBe(tooLong);
+    expect(purpose.getAttribute("aria-invalid")).toBe("true");
+    const refusal = plan.getByTestId("plan-refusal");
+    expect(label?.nextElementSibling?.nextElementSibling).toBe(refusal);
+    expect(purpose.getAttribute("aria-describedby")?.split(" ")).toContain(refusal.id);
+    expect(refusal.textContent).toContain("Your text is kept.");
+    expect(plan.getByTestId("plan-propose")).toHaveProperty("disabled", true);
+    testing.fireEvent.click(plan.getByRole("button", { name: "Add step" }));
+    expect(plan.getAllByTestId("plan-step")).toHaveLength(2);
+    expect(document.activeElement).toBe(plan.getAllByTestId("plan-step")[1]);
+    testing.fireEvent.change(plan.getByTestId("plan-guidance"), { target: { value: "Only this proposal" } });
+    expect(chat.start).not.toHaveBeenCalled();
+    await closePlanFirstWindow(view, dialog);
+    const reopened = testing.within(await openPlanFirstWindow(view));
+    expect(reopened.getByTestId("plan-purpose")).toHaveProperty("value", tooLong);
+    expect(reopened.getByTestId("plan-guidance")).toHaveProperty("value", "Only this proposal");
+    expect(reopened.getAllByTestId("plan-step")).toHaveLength(2);
+    expect(reopened.getByTestId("plan-propose")).toHaveProperty("disabled", true);
+    testing.fireEvent.change(reopened.getByTestId("plan-purpose"), { target: { value: "Review the opening" } });
+    expect(reopened.queryByTestId("plan-refusal")).toBeNull();
+    expect(reopened.getByTestId("plan-propose")).toHaveProperty("disabled", false);
+    expect(chat.start).not.toHaveBeenCalled();
+  });
+
   test("closing the Plan first window keeps its draft only in the same conversation visit", async () => {
     const chat = renderChat();
     const view = chat.view;
