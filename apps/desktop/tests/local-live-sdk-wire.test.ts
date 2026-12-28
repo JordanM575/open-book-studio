@@ -62,21 +62,24 @@ function fakeStream(): Response {
 
 describe("offline actual modelFor OpenRouter wire characterization", () => {
   test("pinned SDK emits a system text-part array and implicit redirect; strict local shape refuses both", async () => {
-    const wire: Array<{ url: string; method: string; redirect: RequestRedirect; bodyText: string }> = [];
+    const wire: Array<{ url: string; method: string; redirect: Request["redirect"]; bodyText: string }> = [];
     let dummyHeaderMatches = false;
     let fallbackAttempts = 0;
     const originalFetch = globalThis.fetch;
-    const denied = (async () => {
+    const denyNetwork = (): never => {
       fallbackAttempts += 1;
       throw new Error("Network forbidden during offline wire characterization");
-    }) as typeof fetch;
-    const fake = (async (input: string | URL | Request, init?: RequestInit) => {
-      const request = new Request(input, init);
+    };
+    const denied: typeof fetch = Object.assign(async () => denyNetwork(), { preconnect: denyNetwork });
+    const fake: typeof fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+      const request = input instanceof Request
+        ? new Request(input, init)
+        : new Request(typeof input === "string" ? input : input.href, init);
       dummyHeaderMatches = request.headers.get("authorization") === `Bearer ${DUMMY}`;
       wire.push({ url: request.url, method: request.method, redirect: request.redirect, bodyText: await request.text() });
       // This is an in-memory response. No global/original fetch, sockets or provider call.
       return fakeStream();
-    }) as typeof fetch;
+    }, { preconnect: denyNetwork });
     const credential: StoredCredential = {
       id: LOCAL_LIVE_FIXTURE.connectionId, provider: "openrouter", label: "Synthetic SDK wire check",
       kind: "api-key", createdAt: "2026-11-03T00:00:00.000Z", secret: DUMMY
