@@ -150,7 +150,7 @@ const MAX_FAILURES = 5;
 const MAX_TEST_NAME = 120;
 const MAX_TEST_PATH = 160;
 const TEST_PATH = /^(?:apps|packages)\/[\w-]+\/tests\/(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
-const BUN_FOOTER = /\r?\n[ ]*([1-9]\d*) fail\r?\n(?:[ ]*\d+ (?:errors?|expect\(\) calls?)\r?\n)*Ran \d+ tests? across \d+ files?\. \[\d+(?:\.\d+)?(?:ms|s)\]\r?\n$/;
+const BUN_FOOTER = /\r?\n[ ]*([1-9]\d*) fail\r?\n(?:[ ]*\d+ (?:errors?|expect\(\) calls?|snapshots?, \d+ expect\(\) calls?)\r?\n)*Ran \d+ tests? across \d+ files?\. \[\d+(?:\.\d+)?(?:ms|s)\]\r?\n$/;
 
 function failedTests(stderr, root) {
   const footer = BUN_FOOTER.exec(stderr);
@@ -216,6 +216,19 @@ function failedTests(stderr, root) {
   return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null };
 }
 
+// The child result is process metadata, not its output. Only fixed known values may be printed.
+function childExecutionMetadata(run) {
+  const status = run.status === null ? "null" :
+    Number.isInteger(run.status) && run.status >= 0 && run.status <= 255 ? String(run.status) : "other";
+  const signal = !run.signal ? "none" :
+    ["SIGTERM", "SIGKILL", "SIGINT", "SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGFPE"].includes(run.signal) ? run.signal : "other";
+  const code = run.error?.code;
+  const error = !run.error ? "none" :
+    ["ENOBUFS", "ENOENT", "EACCES", "EPERM", "ETIMEDOUT", "ENOMEM", "EAGAIN", "EMFILE", "ENFILE"].includes(code) ? code : "other";
+  const bytes = (value) => typeof value === "string" ? Buffer.byteLength(value, "utf8") : 0;
+  return `[coverage] child: status=${status} signal=${signal} error=${error} stdoutBytes=${bytes(run.stdout)} stderrBytes=${bytes(run.stderr)}`;
+}
+
 /**
  * The verdict on one run: what to print, on which stream, and the exit code.
  *
@@ -238,7 +251,10 @@ export function judge(run, root, { raise = false, floor = FLOOR, diagnostics = f
     }
     // A fixed reason is useful when a trustworthy committed identity cannot be recovered.
     // Never print raw child output, error messages, unverified test names or paths.
-    if (diagnostics && reason) messages.push(["error", `[coverage] failure diagnostic: ${reason}`]);
+    if (diagnostics && reason) {
+      messages.push(["error", `[coverage] failure diagnostic: ${reason}`]);
+      messages.push(["error", childExecutionMetadata(run)]);
+    }
     return { code: 1, messages };
   }
 

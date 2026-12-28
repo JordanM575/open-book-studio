@@ -1,8 +1,9 @@
 import { LibraryError } from "../library/errors";
 import { libraryPathToArchivePath, toLibraryPath } from "../library/path";
 import type { LibraryEnvironment } from "../library/port";
-import { imageFilePath, imagesPath, imageManifestPath, trashPath } from "../library/paths";
-import { assertBookWritable } from "../library/schema-guard";
+import { bookFilePath, imageFilePath, imagesPath, imageManifestPath, trashPath } from "../library/paths";
+import { assertBookWritable, assertSchemaVersion } from "../library/schema-guard";
+import { bookSchema } from "../schema";
 import { noteMovedPrefix, noteRemovedFiles, noteWrittenFiles } from "../sync/journal";
 import {
   IMAGE_SCHEMA_VERSION,
@@ -11,11 +12,15 @@ import {
   imageExtension,
   imageManifestSchema,
   inspectImage,
+  inspectPngContainer,
   type ImageKind,
   type ImageManifest,
   type ImageRecord,
   type ImageSource
 } from "./schema";
+
+export const MAX_LOCAL_PORTRAIT_BYTES = 2 * 1024 * 1024;
+export const MAX_LOCAL_PORTRAIT_DIMENSION = 2048;
 
 export interface ImageList {
   manifest: ImageManifest;
@@ -94,7 +99,38 @@ export class ImageStore {
   }
 
   async add(bookId: string, input: AddImageInput): Promise<ImageRecord> {
+    return this.addImage(bookId, input, false);
+  }
+
+  /** Import a bounded, author-selected local PNG into the character gallery, without attaching it.
+   * This checks container integrity, not decoded pixels. No filename, URL or provider is accepted.
+   */
+  async addLocalPortrait(bookId: string, bytes: Uint8Array): Promise<ImageRecord> {
+    if (!bytes.byteLength || bytes.byteLength > MAX_LOCAL_PORTRAIT_BYTES) {
+      throw new LibraryError("invalid", "A local portrait PNG must be between 1 byte and 2 MiB.");
+    }
+    // Own the validated bytes before any await, including a shared or later-mutated input view.
+    const owned = new Uint8Array(bytes);
+    const inspection = inspectPngContainer(owned);
+    if (!inspection) throw new LibraryError("format", "That portrait is not a complete PNG container.");
+    if (inspection.width > MAX_LOCAL_PORTRAIT_DIMENSION || inspection.height > MAX_LOCAL_PORTRAIT_DIMENSION) {
+      throw new LibraryError("invalid", "A local portrait PNG must be at most 2048 by 2048 pixels.");
+    }
+    return this.addImage(bookId, {
+      bytes: owned,
+      kind: "character",
+      source: "imported",
+      prompt: "",
+      provider: "local",
+      model: "local-file",
+      characterId: null,
+      costUsd: null
+    }, true);
+  }
+
+  private async addImage(bookId: string, input: AddImageInput, requireExistingBook: boolean): Promise<ImageRecord> {
     return this.serialize(bookId, async () => {
+      if (requireExistingBook) await this.assertExistingBook(bookId);
       if (input.bytes.byteLength === 0 || input.bytes.byteLength > MAX_IMAGE_BYTES) {
         throw new LibraryError("invalid", "The image must be between 1 byte and 20 MB.");
       }
@@ -122,6 +158,9 @@ export class ImageStore {
         { kind: "absent" }
       );
       if (written.status !== "written") {
+        if (requireExistingBook && written.publication === "uncertain") {
+          throw new LibraryError("io", "The portrait file could not be confirmed. Possible bytes were retained; inspect the library before another import.");
+        }
         throw new LibraryError("io", "The image file could not be written. Nothing was added.");
       }
       await this.noteFiles({
@@ -158,6 +197,11 @@ export class ImageStore {
       try {
         await this.commitManifest(bookId, next, state.hash);
       } catch (error) {
+        if (requireExistingBook) {
+          // A changed or thrown manifest result can follow publication. Even a known CAS loser
+          // may have been observed by another writer. Never delete this local portrait on failure.
+          throw new LibraryError("io", "The portrait manifest could not be confirmed. Image bytes were retained; inspect the library before another import.");
+        }
         await this.env.storage.removeFile(imageFilePath(bookId, fileName)).catch(() => {});
         throw error;
       }
@@ -234,6 +278,23 @@ export class ImageStore {
         throw error;
       }
     });
+  }
+
+  private async assertExistingBook(bookId: string): Promise<void> {
+    const path = bookFilePath(bookId);
+    const snapshot = await this.env.storage.readFile(path);
+    if (!snapshot) throw new LibraryError("not-found", "The portrait's book is not in this library.");
+    let raw: unknown;
+    try {
+      raw = JSON.parse(new TextDecoder().decode(snapshot.bytes));
+    } catch {
+      throw new LibraryError("format", "The portrait's book metadata is not readable.");
+    }
+    assertSchemaVersion((raw as { schemaVersion?: unknown } | null)?.schemaVersion, libraryPathToArchivePath(path));
+    const parsed = bookSchema.safeParse(raw);
+    if (!parsed.success || parsed.data.id !== bookId) {
+      throw new LibraryError("format", "The portrait's book metadata does not match this book.");
+    }
   }
 
   private async readManifest(bookId: string): Promise<ManifestState> {

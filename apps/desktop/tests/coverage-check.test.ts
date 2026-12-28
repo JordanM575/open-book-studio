@@ -283,6 +283,16 @@ describe("coverage failure diagnostics", () => {
     });
   });
 
+  test("recognizes the Bun snapshot and expect-count footer without accepting extra records", () => {
+    const stderr = failedOutput([failed(name)]).replace(" 2 expect() calls", " 1 snapshots, 66022 expect() calls");
+    expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
+    });
+    expect(check.judge({ status: 1, stderr: stderr.replace(" 1 fail", " 2 fail") }, root)).toEqual(generic);
+    expect(check.judge({ status: 1, stderr: stderr.replace("66022 expect() calls", "66022 expect() calls synthetic") }, root)).toEqual(generic);
+  });
+
   test("does not let an inherited Git object directory redirect the test lookup", () => {
     const run = { status: 1, stderr: failedOutput([failed(name)]) };
     const scriptUrl = pathToFileURL(resolve(import.meta.dir, SCRIPT)).href;
@@ -356,14 +366,34 @@ describe("coverage failure diagnostics", () => {
       { stderr: complete, status: 2, reason: "child-exit" }
     ];
     for (const { reason, ...run } of cases) {
+      const metadata = `[coverage] child: status=${run.status ?? 1} signal=${run.signal ?? "none"} error=${run.error ? "other" : "none"} stdoutBytes=${Buffer.byteLength(run.stdout ?? "", "utf8")} stderrBytes=${Buffer.byteLength(run.stderr ?? "", "utf8")}`;
       expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({
         code: 1,
-        messages: [...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`]]
+        messages: [...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`], ["error", metadata]]
       });
     }
     expect(check.judge({ status: 1, stderr: complete }, root, { diagnostics: true })).toEqual({
       code: 1,
       messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
+    });
+  });
+
+  test("reports bounded child exit metadata without exposing messages, arbitrary codes or output", () => {
+    const stdout = "Synthetic output α";
+    const stderr = failedOutput([failed(secretName)]);
+    const error = Object.assign(new Error(secretName), { code: "ENOBUFS" });
+    const reason: ["error", string] = ["error", "[coverage] failure diagnostic: child-capture-error"];
+    const metadata = (signal: string, code: string) =>
+      `[coverage] child: status=null signal=${signal} error=${code} stdoutBytes=${Buffer.byteLength(stdout, "utf8")} stderrBytes=${Buffer.byteLength(stderr, "utf8")}`;
+    expect(check.judge({ status: null, stdout, stderr, error, signal: "SIGTERM" }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, reason, ["error", metadata("SIGTERM", "ENOBUFS")]]
+    });
+    expect(check.judge({
+      status: null, stdout, stderr, error: Object.assign(new Error(secretName), { code: secretName }), signal: secretName
+    }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, reason, ["error", metadata("other", "other")]]
     });
   });
 
