@@ -217,3 +217,136 @@ describe("OpenRouter speech response", () => {
     expect(() => parseOpenRouterSpeechResponse({ usage: { seconds: 1 } })).toThrow(/without a transcript/i);
   });
 });
+
+
+/**
+ * Test-only compatibility trial based on OpenRouter's public model page and STT API docs:
+ * https://openrouter.ai/fish-audio/transcribe-2-pro:free/
+ * https://openrouter.ai/docs/guides/overview/multimodal/stt
+ *
+ * The production allowlist stays closed. These values are fabricated test bytes and a simulated
+ * response, not a provider authority receipt; there is deliberately no send or credential path.
+ */
+const FISH_STT_FREE = "fish-audio/transcribe-2-pro:free";
+const FISH_STT_URL = "https://openrouter.ai/api/v1/audio/transcriptions";
+
+function offlineFishRequest(audio: Uint8Array, model: string): Request | null {
+  if (model !== FISH_STT_FREE || audio.byteLength < 46 || audio.byteLength > 32_044) return null;
+  const inspected = inspectWav(audio);
+  if (!inspected.ok || inspected.info.sampleRate !== 16_000 || inspected.info.durationMs <= 0 || inspected.info.durationMs > 1_000 ||
+      inspected.info.dataBytes % 2 !== 0 || inspected.info.dataBytes !== audio.byteLength - 44) return null;
+  // This trial permits only our short, canonical, one-channel WAV, not arbitrary embedded chunks
+  // or trailing payloads. The existing production WAV inspector is also exercised above.
+  const view = new DataView(audio.buffer, audio.byteOffset, audio.byteLength);
+  const ascii = (start: number, length: number) => String.fromCharCode(...audio.subarray(start, start + length));
+  if (view.getUint32(4, true) !== audio.byteLength - 8 || ascii(12, 4) !== "fmt " ||
+      view.getUint32(16, true) !== 16 || view.getUint32(28, true) !== 32_000 ||
+      view.getUint16(32, true) !== 2 || ascii(36, 4) !== "data" ||
+      view.getUint32(40, true) !== inspected.info.dataBytes) return null;
+
+  return new Request(FISH_STT_URL, {
+    method: "POST",
+    redirect: "error",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: FISH_STT_FREE, input_audio: { data: bytesToBase64(audio), format: "wav" } })
+  });
+}
+
+type FishOfflineReceipt =
+  | { shapeMatched: true; dispatchAllowed: false; generationId: string; text: string; durationMs: number; reportedCostUsd: 0 }
+  | { shapeMatched: false; dispatchAllowed: false };
+
+function offlineFishResponse(status: number, contentType: string | null, generationId: string | null, json: string): FishOfflineReceipt {
+  const refused: FishOfflineReceipt = { shapeMatched: false, dispatchAllowed: false };
+  if (status !== 200 || contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json" ||
+      !generationId || !/^[A-Za-z0-9_-]{1,200}$/.test(generationId) || json.length > 16_384 ||
+      new TextEncoder().encode(json).byteLength > 16_384) return refused;
+  try {
+    // Parse bounded JSON bytes, never an arbitrary object with accessors. Missing cost is not zero,
+    // and provider-reported cost is not proof of all-charge settlement.
+    const decoded: unknown = JSON.parse(json);
+    if (!decoded || typeof decoded !== "object" || Array.isArray(decoded) || "error" in decoded ||
+        !("usage" in decoded) || !decoded.usage || typeof decoded.usage !== "object" || Array.isArray(decoded.usage) ||
+        !("seconds" in decoded.usage) || typeof decoded.usage.seconds !== "number" ||
+        !Number.isFinite(decoded.usage.seconds) || decoded.usage.seconds <= 0 || decoded.usage.seconds > 1) return refused;
+    const parsed = parseOpenRouterSpeechResponse(decoded);
+    if (!parsed.text || parsed.text.length > 4_096 ||
+        parsed.durationMs === null || parsed.durationMs <= 0 || parsed.durationMs > 1_000 ||
+        parsed.costUsd !== 0) return refused;
+    return { shapeMatched: true, dispatchAllowed: false, generationId, text: parsed.text, durationMs: parsed.durationMs, reportedCostUsd: 0 };
+  } catch {
+    return refused;
+  }
+}
+
+describe("offline Fish Audio free transcription compatibility", () => {
+  test("builds only the exact short WAV JSON request without credentials or a network dispatch", async () => {
+    const synthetic = wav({ seconds: 0.125 });
+    const request = offlineFishRequest(synthetic, FISH_STT_FREE);
+    if (!request) throw new Error("The synthetic WAV request was refused");
+    expect(request.url).toBe(FISH_STT_URL);
+    expect(request.method).toBe("POST");
+    expect(request.redirect).toBe("error");
+    expect([...request.headers.entries()]).toEqual([["content-type", "application/json"]]);
+    const expectedData = Buffer.from(synthetic).toString("base64");
+    expect(await request.text()).toBe(JSON.stringify({
+      model: FISH_STT_FREE, input_audio: { data: expectedData, format: "wav" }
+    }));
+    expect(Buffer.from(expectedData, "base64")).toEqual(Buffer.from(synthetic));
+
+    // This compatibility check has not installed a live model choice or weakened ordinary voice.
+    expect(speechModels("openrouter").map((choice) => choice.id)).toEqual([...OPENROUTER_STT_MODELS]);
+    expect(speechCapability("openrouter", undefined, FISH_STT_FREE)).toBeNull();
+    expect(() => openRouterSpeechRequest(synthetic, FISH_STT_FREE)).toThrow(/supported OpenRouter/i);
+  });
+
+  test("refuses alternate model ids, malformed WAVs, extra bytes and long recordings in the trial", () => {
+    expect(offlineFishRequest(wav(), "fish-audio/transcribe-2-pro")).toBeNull();
+    expect(offlineFishRequest(wav(), "openrouter/free")).toBeNull();
+    expect(offlineFishRequest(wav(), "openai/whisper-1")).toBeNull();
+    expect(offlineFishRequest(wav({ seconds: 1.1 }), FISH_STT_FREE)).toBeNull();
+    expect(offlineFishRequest(wav({ channels: 2 }), FISH_STT_FREE)).toBeNull();
+    expect(offlineFishRequest(wav({ sampleRate: 24_000 }), FISH_STT_FREE)).toBeNull();
+    expect(offlineFishRequest(wav({ truncate: 100 }), FISH_STT_FREE)).toBeNull();
+    const trailing = new Uint8Array(3 + wav({ seconds: 0.125 }).length);
+    trailing.set(wav({ seconds: 0.125 }));
+    expect(offlineFishRequest(trailing, FISH_STT_FREE)).toBeNull();
+    const badRiff = wav({ seconds: 0.125 });
+    new DataView(badRiff.buffer).setUint32(4, 1, true);
+    expect(offlineFishRequest(badRiff, FISH_STT_FREE)).toBeNull();
+  });
+
+  test("normalizes documented text, seconds, reported zero cost and generation header without granting authority", () => {
+    const json = JSON.stringify({ text: "  Synthetic harbor.  ", usage: { seconds: 0.125, total_tokens: 5, input_tokens: 3, output_tokens: 2, cost: 0 } });
+    expect(offlineFishResponse(200, "application/json; charset=utf-8", "gen-synthetic", json)).toEqual({
+      shapeMatched: true, dispatchAllowed: false, generationId: "gen-synthetic",
+      text: "Synthetic harbor.", durationMs: 125, reportedCostUsd: 0
+    });
+  });
+
+  test("refuses missing or nonzero cost, missing generation id, invalid duration and ambiguous responses", () => {
+    const valid = { text: "Synthetic harbor.", usage: { seconds: 0.125, cost: 0 } };
+    const refused = { shapeMatched: false, dispatchAllowed: false } as const;
+    const check = (body: unknown) => offlineFishResponse(200, "application/json", "gen-synthetic", JSON.stringify(body));
+    for (const body of [
+      { text: valid.text }, { ...valid, usage: { seconds: 0.125 } },
+      { ...valid, usage: { seconds: 0.125, cost: 0.0001 } },
+      { ...valid, usage: { seconds: 0.125, cost: "0" } },
+      { ...valid, usage: { seconds: 0.125, cost: -1 } },
+      { ...valid, usage: { seconds: 2, cost: 0 } },
+      { ...valid, usage: { seconds: 1.0001, cost: 0 } },
+      { ...valid, usage: { cost: 0 } },
+      { ...valid, text: "" }, { ...valid, error: { message: "Synthetic refusal" } }, null
+    ]) expect(check(body)).toEqual(refused);
+    const json = JSON.stringify(valid);
+    expect(offlineFishResponse(200, "application/json", null, json)).toEqual(refused);
+    expect(offlineFishResponse(200, "audio/wav", "gen-synthetic", json)).toEqual(refused);
+    expect(offlineFishResponse(429, "application/json", "gen-synthetic", json)).toEqual(refused);
+    expect(offlineFishResponse(200, "application/json", "gen-synthetic", "{")).toEqual(refused);
+    expect(offlineFishResponse(200, "application/json", "gen-synthetic", " ".repeat(16_385))).toEqual(refused);
+    const multiByte = JSON.stringify({ ...valid, padding: "航".repeat(6_000) });
+    expect(multiByte.length).toBeLessThan(16_384);
+    expect(new TextEncoder().encode(multiByte).byteLength).toBeGreaterThan(16_384);
+    expect(offlineFishResponse(200, "application/json", "gen-synthetic", multiByte)).toEqual(refused);
+  });
+});

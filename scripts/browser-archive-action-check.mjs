@@ -419,6 +419,21 @@ async function main(){
       lateSaveStatus="dirty";
       await back(source.page);chapters[chapters.length-1]=changed;
     }finally{await physical.dispose();}
+    // Back commits the ordinary navigation immediately; editor unmount schedules the checked
+    // save asynchronously. Library visibility alone is not a persisted-revision receipt.
+    const prior=initial.detail.chapters[21],expected=chapters[21];
+    await source.page.waitForFunction(async ({bookId,prior,expected,words})=>{
+      const listing=await window.studio.books.listWithIssues();
+      if(!listing.ok||listing.data.bookReadIssues.length||listing.data.books.length!==1||
+        listing.data.books[0].id!==bookId||listing.data.books[0].wordCount!==words)return false;
+      const opened=await window.studio.books.open(bookId);
+      if(!opened.ok||opened.data.book.id!==bookId||opened.data.chapterReadIssues.length||
+        opened.data.chapters.length!==22)return false;
+      const c=opened.data.chapters[21];
+      return c.id===prior.id&&c.id===expected.id&&c.content===expected.content&&
+        c.wordCount===expected.wordCount&&c.version===prior.version+1&&c.hash!==prior.hash;
+    },{bookId,prior:{id:prior.id,version:prior.version,hash:prior.hash},expected,words:NEW_WORDS},
+      {polling:100,timeout:10000});
     const edited=verifyProjection(await libraryProjection(source.page,bookId),bookId,chapters,NEW_WORDS);
     assertLate(initial,edited,21);
     stage="source-cold";const before=await cold(source.page,commit,bookId,chapters,NEW_WORDS);
