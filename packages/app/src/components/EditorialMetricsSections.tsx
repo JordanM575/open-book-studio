@@ -2,13 +2,18 @@ import { useId } from "react";
 import type { EditorialMetricsBundle } from "@ai-book-studio/core/review/editorial-metrics";
 import type { ParagraphLengthDistribution } from "@ai-book-studio/core/review/paragraph-length";
 import type { ReviewEvidenceSpan, ReviewSourceReference } from "@ai-book-studio/core/review";
-import type { ReviewDisplayFreshness } from "./ReviewReportDialog";
+import type { EditorialMetricsFreshness } from "../lib/review-editorial-run";
+
+/** Independent metric source check, never the ordinary report badge. */
+export type EditorialMetricsDisplayFreshness = EditorialMetricsFreshness
+  | { readonly status: "checking" }
+  | { readonly status: "unavailable"; readonly reason: "read" | "evidence" };
 
 interface Props {
   /** Only the report's current run-bound, validated local worker bundle belongs here.
    * Structural/source identity validation does not prove arithmetic or completeness. */
-  bundle: EditorialMetricsBundle;
-  freshness: ReviewDisplayFreshness;
+  bundle: Readonly<EditorialMetricsBundle>;
+  freshness: EditorialMetricsDisplayFreshness;
 }
 
 const copyClass = "min-w-0 break-words [overflow-wrap:anywhere] text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)]";
@@ -21,7 +26,7 @@ type MetricCoverage = {
 };
 type ResultStatus = "complete" | "partial" | "insufficient-evidence";
 
-function freshnessCopy(freshness: ReviewDisplayFreshness): string {
+function freshnessCopy(freshness: EditorialMetricsDisplayFreshness): string {
   if (freshness.status === "current") return "Saved source identities match the current saved chapters. Metric counts and completeness are not independently verified.";
   if (freshness.status === "checking") return "Historical saved snapshot · Checking current source identities. Metric counts are not independently verified.";
   if (freshness.status === "stale") return "Historical saved snapshot · The saved chapters changed after this run. These are not current counts.";
