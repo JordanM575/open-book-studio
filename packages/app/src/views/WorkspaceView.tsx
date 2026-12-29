@@ -4063,23 +4063,23 @@ export function WorkspaceView({
         data-testid="workspace-header"
         className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 ${shortLandscape ? "" : "min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-2 min-[700px]:pr-4"} ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
       >
-        <div className={shortLandscape ? "flex min-w-0 flex-1 items-center gap-1.5" : "flex min-w-0 items-center gap-1.5 min-[700px]:min-w-44 min-[700px]:flex-1 min-[700px]:gap-2"}>
-          <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="shrink-0">
-            <ChevronLeft size={18} />
+        <div className={shortLandscape ? "flex min-w-0 flex-1 items-center gap-2" : "flex min-w-0 items-center gap-2 min-[700px]:min-w-44 min-[700px]:flex-1"}>
+          <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="titlebar-no-drag size-11 shrink-0">
+            <ChevronLeft size={18} aria-hidden="true" />
           </Button>
-          {shortLandscape ? <Button ref={landscapeMenuLauncher} type="button" variant="ghost" size="icon"
-            className="titlebar-no-drag min-h-11 min-w-11 shrink-0" aria-label="Open workspace menu"
-            aria-haspopup="dialog" aria-expanded={landscapeMenuOpen} data-testid="mobile-workspace-menu"
-            onClick={openLandscapeMenu}><MenuIcon size={20} aria-hidden="true" /></Button> : null}
           <div className="min-w-0">
             <h1 className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
-            <p className="tabular text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)">
+            <p className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)">
               {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
             </p>
           </div>
         </div>
 
         <div className={shortLandscape ? "titlebar-no-drag flex shrink-0 items-center gap-2" : "titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[1000px]:contents"}>
+          {shortLandscape ? <Button ref={landscapeMenuLauncher} type="button" variant="ghost" size="icon"
+            className="titlebar-no-drag min-h-11 min-w-11 shrink-0" aria-label="Open workspace menu"
+            aria-haspopup="dialog" aria-expanded={landscapeMenuOpen} data-testid="mobile-workspace-menu"
+            onClick={openLandscapeMenu}><MenuIcon size={20} aria-hidden="true" /></Button> : null}
           <span
             className="titlebar-no-drag flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"

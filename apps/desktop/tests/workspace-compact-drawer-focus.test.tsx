@@ -308,6 +308,64 @@ async function dismissInFlightDeleteThenCancel(dismiss: "keep" | "escape"): Prom
   expect(document.activeElement).toBe(view.getByTestId("mobile-chapters"));
 }
 
+/** Check the actual semantic grouping, not CSS paint in Happy DOM. */
+function expectUnifiedWorkspaceHeader(view: ReturnType<typeof renderWorkspace>, short: boolean): void {
+  const header = view.getByTestId("workspace-header");
+  const within = testing.within(header);
+  const back = within.getByRole("button", { name: "Back to library" });
+  const heading = within.getByRole("heading", { level: 1, name: "The Salt Road" });
+  const identity = heading.parentElement;
+  const meta = heading.nextElementSibling;
+  const status = within.getByTestId("save-status");
+  expect(header.querySelectorAll("h1").length).toBe(1);
+  expect(back.tagName).toBe("BUTTON");
+  expect(back.classList.contains("size-11")).toBe(true);
+  expect(back.classList.contains("shrink-0")).toBe(true);
+  expect(identity !== null && back.nextElementSibling === identity).toBe(true);
+  expect(identity?.classList.contains("min-w-0")).toBe(true);
+  expect(heading.classList.contains("truncate")).toBe(true);
+  expect(meta?.classList.contains("truncate")).toBe(true);
+  expect(meta?.textContent).toContain("3 chapters");
+  expect(status.parentElement !== back.parentElement).toBe(true);
+  if (short) {
+    const menu = within.getByRole("button", { name: "Open workspace menu" });
+    expect(menu.tagName).toBe("BUTTON");
+    expect(menu !== back && menu.nextElementSibling === status).toBe(true);
+    expect(menu.classList.contains("min-h-11") && menu.classList.contains("min-w-11")).toBe(true);
+    expect(menu.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(menu.getAttribute("aria-expanded")).toBe("false");
+  } else {
+    expect(within.queryByRole("button", { name: "Open workspace menu" }) === null).toBe(true);
+  }
+}
+
+for (const [viewWidth, viewHeight] of [[320, 568], [1440, 900]] as const) {
+  test(`ordinary ${viewWidth} workspace keeps a single book identity by Back and its existing routes`, async () => {
+    studio();
+    mediaMatches = viewWidth >= 700;
+    const onBack = mock(() => {});
+    const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: viewWidth });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: viewHeight });
+    try {
+      const view = renderWorkspace({ onBack });
+      await openBook(view);
+      expectUnifiedWorkspaceHeader(view, false);
+      if (mediaMatches) expect(view.getByTestId("workspace-tool-strip").hasAttribute("hidden")).toBe(false);
+      else expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
+      expect(view.getByRole("button", { name: "Start dictation" })).toBeTruthy();
+      testing.fireEvent.click(view.getByRole("button", { name: "Back to library" }));
+      expect(onBack).toHaveBeenCalledTimes(1);
+    } finally {
+      if (width) Object.defineProperty(window, "innerWidth", width);
+      else Reflect.deleteProperty(window, "innerWidth");
+      if (height) Object.defineProperty(window, "innerHeight", height);
+      else Reflect.deleteProperty(window, "innerHeight");
+    }
+  });
+}
+
 describe("tablet writing toolbar", () => {
   test("retains all fourteen named controls, touch targets and the model action while allowing wrap", async () => {
     mediaMatches = true;
@@ -321,6 +379,7 @@ describe("tablet writing toolbar", () => {
     });
     const view = renderWorkspace();
     await openBook(view);
+    expectUnifiedWorkspaceHeader(view, false);
     const strip = view.getByTestId("workspace-tool-strip");
     const controls = testing.within(strip).getAllByRole("button");
     expect(controls).toHaveLength(14);
@@ -443,7 +502,8 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           id === "workspace-view" || node.getAttribute("data-slot") === "dialog-safe-frame") return new DOMRect(0, 0, width, height);
       if (node.classList.contains("workspace-main")) return new DOMRect(12, 56, width - 24, height - 76 - mainInset);
       if (id === "workspace-header") return new DOMRect(0, 0, width, 56);
-      if (id === "mobile-workspace-menu") return new DOMRect(60, 6, 44, 44);
+      // Model the trailing hamburger alongside the separate save status, not a leading button.
+      if (id === "mobile-workspace-menu") return new DOMRect(width - 132, 6, 44, 44);
       if (id === "save-status") return new DOMRect(width - 80, 6, 70, 44);
       if (node.getAttribute("aria-label") === "Start dictation") return new DOMRect(width - 70, 72, 44, 44);
       if (id === "landscape-test-critical" || node.id === "landscape-test-retained-card" || node.id === "landscape-test-modal")
@@ -589,6 +649,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       });
       const hamburger = await view.findByTestId("mobile-workspace-menu");
       expect(hamburger === tallHamburger).toBe(false);
+      expectUnifiedWorkspaceHeader(view, true);
       expect(hamburger.classList.contains("min-h-11")).toBe(true);
       expect(hamburger.classList.contains("min-w-11")).toBe(true);
       expect(view.queryByRole("navigation", { name: "Workspace actions" })).toBeNull();
@@ -1198,6 +1259,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       expect(view.queryByTestId("mobile-workspace-menu")).toBeNull();
       expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
       await testing.waitFor(() => expect(document.activeElement === view.getByTestId("mobile-more")).toBe(true));
+      expectUnifiedWorkspaceHeader(view, false);
       expect(view.getByTestId("manuscript-text") === editor).toBe(true);
       expect(editor.value).toBe(dirty);
       expect(editor.selectionStart).toBe(3);
