@@ -60,7 +60,9 @@ const ABORT_REASONS = [
   "invalid-png","invalid-png-decode","incomplete-png-chunks","unexpected-png-chunk",
   "tracked-source-bytes","tracked-source-path","avatar-open-target","avatar-open-ambiguous",
   "reading-actions-open-target","reading-actions-open-ambiguous","reading-actions-close-target","reading-actions-close-ambiguous",
-  "explicit-send-target","explicit-send-ambiguous","actual-stop-target","actual-stop-ambiguous",
+  "explicit-send-target","explicit-send-ambiguous",
+  "explicit-send-owner-replaced","explicit-send-paint-unqualified","explicit-send-semantic","explicit-send-hidden","explicit-send-size",
+  "explicit-send-viewport","explicit-send-center-hit","explicit-send-edge-hit","explicit-send-action-failed","explicit-send-proof-unknown","actual-stop-target","actual-stop-ambiguous",
   "explicit-move-target","explicit-move-ambiguous","explicit-final-close-target","explicit-final-close-ambiguous"
 ];
 let producerCell = "none", producerStage = "admission", rejectedScenario = null;
@@ -325,6 +327,56 @@ async function click44(locator, reason) {
   });
   refuse(checked, reason + "-target");
   await locator.click();
+}
+
+// Browser-only observation of the exact physical Send captured with the qualified card.
+// Unlike a broad locator, a replacement fallback or remount can never inherit this action.
+function exactSendProof({ card, button, cardSelector, sendSelector, report }) {
+  const result = reason => report ? reason : false;
+  const cards = document.querySelectorAll(cardSelector);
+  if (!card?.isConnected || !button?.isConnected || cards.length !== 1 || cards[0] !== card ||
+      card.querySelectorAll('[data-testid="ambient-send"]').length !== 1 ||
+      card.querySelector('[data-testid="ambient-send"]') !== button) return "explicit-send-owner-replaced";
+  if (card.getAttribute("data-paint-qualified") !== "true") return result("explicit-send-paint-unqualified");
+  if (card.querySelectorAll(sendSelector).length !== 1 || card.querySelector(sendSelector) !== button ||
+      button.tagName !== "BUTTON" || button.matches(":disabled,[aria-disabled=true]") ||
+      button.closest("[inert],[aria-hidden=true]") || !Number.isFinite(button.tabIndex) || button.tabIndex < 0)
+    return result("explicit-send-semantic");
+  for (let node=button; node; node=node.parentElement) {
+    const style=getComputedStyle(node);
+    if (node.hidden || style.display==="none" || style.visibility!=="visible" || Number(style.opacity)===0)
+      return result("explicit-send-hidden");
+  }
+  const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+  if (![r.x,r.y,r.width,r.height].every(Number.isFinite) || r.width < 44 || r.height < 44)
+    return result("explicit-send-size");
+  if (r.x < 0 || r.y < 0 || r.right > innerWidth || r.bottom > innerHeight)
+    return result("explicit-send-viewport");
+  const hit = (px,py) => {
+    const node=document.elementFromPoint(px,py);
+    return !!node && button.contains(node);
+  };
+  if (!hit(x,y)) return result("explicit-send-center-hit");
+  if (![[r.x+2,y],[r.right-2,y],[x,r.y+2],[x,r.bottom-2]].every(([px,py])=>hit(px,py)))
+    return result("explicit-send-edge-hit");
+  return "ready";
+}
+async function waitExactSend(page, card, button, cardSelector, sendSelector) {
+  const facts={card,button,cardSelector,sendSelector};
+  try {
+    const receipt=await page.waitForFunction(exactSendProof,{...facts,report:false},{timeout:10000});
+    try {
+      const state=await receipt.jsonValue();
+      refuse(state==="ready",state==="explicit-send-owner-replaced"?state:"explicit-send-proof-unknown");
+    } finally { await receipt.dispose(); }
+  } catch (error) {
+    if (error instanceof CaptureRefusal) throw error;
+    const current=await page.evaluate(exactSendProof,{...facts,report:true}).catch(()=>null);
+    throw new CaptureRefusal(ABORT_REASONS.includes(current)?current:"explicit-send-proof-unknown");
+  }
+  const current=await page.evaluate(exactSendProof,{...facts,report:true}).catch(()=>null);
+  refuse(current==="ready",ABORT_REASONS.includes(current)?current:"explicit-send-proof-unknown");
+  return facts;
 }
 
 async function editorOccurrence(page) {
@@ -683,13 +735,30 @@ async function walk(browser, port, size, theme, commit) {
       } finally { await cardNode.dispose(); await menuNode.dispose(); }
       // Type through the actual input; no setState, DOM mutation, draft injection or provider.
       await composer.fill(SEED.prompt);
-      await page.locator(CONTRACT.send).waitFor({ state: "visible" });
-      await page.waitForFunction(selector => !document.querySelector(selector)?.disabled, CONTRACT.send);
-      refuse((await fixtureSnapshot(page)).calls.start === 0, "draft-dispatched-without-send");
-      await shot("open-draft", "bubble-open", { send: true });
+      const sendSelector='button[data-testid="ambient-send"][data-voice-layer-target="send"]';
+      const cardSelector=CONTRACT.bubbleSurface;
+      const qualifiedCard=page.locator(cardSelector+'[data-paint-qualified="true"]');
+      const qualifiedSend=qualifiedCard.locator(sendSelector);
+      await qualifiedSend.waitFor({ state: "visible" });
+      refuse(await qualifiedCard.count()===1&&await qualifiedSend.count()===1,"explicit-send-owner-replaced");
+      let sendCardNode=null, sendNode=null;
+      try {
+        sendCardNode=await qualifiedCard.elementHandle();
+        sendNode=await qualifiedSend.elementHandle();
+        refuse(sendCardNode&&sendNode,"explicit-send-owner-replaced");
+        await waitExactSend(page,sendCardNode,sendNode,cardSelector,sendSelector);
+        refuse((await fixtureSnapshot(page)).calls.start === 0, "draft-dispatched-without-send");
+        await shot("open-draft", "bubble-open", { send: true });
 
-      stage = "streaming"; producerStage = stage;
-      await click44(page.locator(CONTRACT.send), "explicit-send");
+        stage = "streaming"; producerStage = stage;
+        const facts=await waitExactSend(page,sendCardNode,sendNode,cardSelector,sendSelector);
+        refuse((await fixtureSnapshot(page)).calls.start===0,"draft-dispatched-without-send");
+        const current=await page.evaluate(exactSendProof,{...facts,report:true}).catch(()=>null);
+        refuse(current==="ready",ABORT_REASONS.includes(current)?current:"explicit-send-proof-unknown");
+        // Ordinary actionability on the retained physical node; no force or locator retarget.
+        try { await sendNode.click({timeout:10000}); }
+        catch { throw new CaptureRefusal("explicit-send-action-failed"); }
+      } finally { await sendNode?.dispose(); await sendCardNode?.dispose(); }
       await page.waitForFunction(() => window.floatingOverlayFixture?.snapshot().phase === "acknowledged");
       await page.evaluate(() => window.floatingOverlayFixture.advance("stream"));
       if (await cardOutcome(page) !== "card") {
