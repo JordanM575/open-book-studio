@@ -141,6 +141,7 @@ test("synthetic SDK boundary refuses the enlarged tool-result request before a s
                 part.toolName !== "read_chapter" || part.output.type !== "json") return false;
             const value = part.output.value;
             return typeof value === "object" && value !== null && !Array.isArray(value) &&
+              "ok" in value && "id" in value && "text" in value &&
               value.ok === true && value.id === chapter.id && value.text === before.content;
           });
           if (toolParts.length !== 0 && !exactResult) throw new Error("Unexpected synthetic tool result.");
