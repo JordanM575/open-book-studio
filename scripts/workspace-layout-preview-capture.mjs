@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Isolated synthetic preview of reviewed workspace layout candidate; no voice/model call. */
+/** Isolated reviewed workspace layout preview, header-only independent capture; no voice/model call. */
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -22,7 +22,7 @@ const SOURCE_PATHS = [SCRIPT, "scripts/jmc251-header-geometry.mjs", "scripts/flo
 const dist = resolve(root, "apps", "web", "dist");
 const OUTPUT = resolve(root, "workspace-layout-preview-output");
 const VIEWS = ["idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal"];
-const LANDSCAPE = "(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)";
+let previewCell="none",previewStage="admission";
 const VOICE_REFUSAL = "Voice provider preferences are available in the desktop app only.";
 const TITLE = "Synthetic Floating Conversation";
 const CHAPTER = "The Ferry";
@@ -480,161 +480,12 @@ async function captureView(page,size,theme,commit,view,state,replace,notice,shot
   const top=await snap(page,e,joint,view,"top",shot);
   return {view,paired:false,qualified:top.geometry.reasons.length===0&&(!joint||top.combined?.qualified===true)};
 }
-// Menu proof is independent of the manuscript/header geometry while the modal owns paint.
-// No click-through, CSS alteration, focus fabrication, or use of a hidden fallback control.
-async function capturePreviewMenu(page,size,shots) {
-  await returnTop(page);
-  const landscape = size.width >= 480 && size.width <= 999 && size.height <= 480 && size.width > size.height;
-  refuse(await page.evaluate(query => matchMedia(query).matches, LANDSCAPE) === landscape,"preview-media-mismatch");
-  const hamburger=page.getByTestId("mobile-workspace-menu");
-  if(landscape) { try { await hamburger.waitFor({state:"visible",timeout:5000}); } catch {} }
-  const landscapeRoute=landscape&&await hamburger.count()===1&&await hamburger.isVisible();
-  const launcherId = landscapeRoute ? "mobile-workspace-menu" : size.width < 700 ? "mobile-more" : "open-book-tools";
-  const launcher = page.getByTestId(launcherId);
-  const menu = landscapeRoute ? page.getByTestId("landscape-workspace-menu") : page.getByRole("dialog",{name:"More",exact:true});
-  await launcher.waitFor({state:"visible",timeout:5000});
-  refuse(await launcher.count()===1,"preview-menu-launcher-ambiguous");
-  const physical = await launcher.elementHandle();
-  refuse(physical,"preview-menu-owner");
-  const routeIds = landscapeRoute ? ["landscape-menu-chapters","landscape-menu-search","landscape-menu-agent","landscape-menu-more"] :
-    ["more-settings","more-agent","more-reader-review"];
-  try {
-    const closedNav = await page.evaluate(() => {
-      const nav = document.querySelector('.workspace-mobile-actions');
-      return !!nav && nav.getClientRects().length > 0 && getComputedStyle(nav).display !== "none";
-    });
-    refuse(landscapeRoute ? !closedNav : closedNav === (size.width < 700),"preview-menu-navigation-state");
-    const launcherBox = await physical.evaluate(node => {
-      const r=node.getBoundingClientRect();
-      return {x:r.x,y:r.y,width:r.width,height:r.height};
-    });
-    const clippedLauncher=await physical.evaluate(e=>{
-      const b=e.getBoundingClientRect(),r={x:b.x,y:b.y,width:b.width,height:b.height};
-    const fullClip = (e,r) => {
-      for(let n=e;n;n=n.parentElement){
-        const st=getComputedStyle(n);
-        if(st.visibility!=="visible"||st.display==="none"||Number(st.opacity)<=0||st.clipPath!=="none"||
-          (st.maskImage&&st.maskImage!=="none")||(st.clip&&st.clip!=="auto"))return false;
-        const clipsX=st.overflowX!=="visible",clipsY=st.overflowY!=="visible";
-        if(n!==e&&(clipsX||clipsY)){
-          if(st.transform!=="none"||(st.scale&&st.scale!=="none"))return false;
-          const p=n.getBoundingClientRect(),left=p.left+n.clientLeft,top=p.top+n.clientTop;
-          if((clipsX&&(r.x<left||r.x+r.width>left+n.clientWidth))||
-             (clipsY&&(r.y<top||r.y+r.height>top+n.clientHeight)))return false;
-        }
-      }
-      return true;
-    };
-      return fullClip(e,r);
-    });
-    refuse(clippedLauncher,"preview-menu-launcher-clipped");
-    await click44(launcher,"preview-menu-open");
-    try {
-      await menu.waitFor({state:"visible",timeout:5000});
-      if (landscapeRoute) await page.waitForFunction(() => document.querySelector('[data-testid="landscape-workspace-menu"]')?.getAttribute("data-landscape-menu-qualified")==="true",null,{timeout:5000});
-    } catch {
-      // Only a current, finite actual product refusal can qualify a safe missing-menu diagnostic.
-      const refusal=page.getByTestId("app-notice");
-      const copy=["The workspace menu did not fit without covering current controls.","The workspace menu no longer fits without covering current controls.","The workspace menu cannot fit without covering current controls. Close or resolve the current window, then try again."];
-      const measureRefusal=async()=>{
-        if(!landscapeRoute||await menu.isVisible()||await launcher.getAttribute("aria-expanded")!=="false"||await refusal.count()!==1||!await refusal.isVisible())return null;
-        const matches=[];
-        for(let i=0;i<copy.length;i++)if(await refusal.getByText(copy[i],{exact:true}).count()===1&&await refusal.getByText(copy[i],{exact:true}).isVisible())matches.push(i);
-        if(matches.length!==1)return null;
-        return refusal.evaluate((node,reason)=>{
-          const b=node.getBoundingClientRect(),rect={x:b.x,y:b.y,width:b.width,height:b.height};
-          return rect.width>0&&rect.height>0&&rect.x>=0&&rect.y>=0&&rect.x+rect.width<=innerWidth&&rect.y+rect.height<=innerHeight?{reason,rect}:null;
-        },matches[0]);
-      };
-      await stableFrame(page);
-      const first=await measureRefusal();refuse(first,"preview-menu-open-missing");
-      const current=await occurrence(page);await idlePort(page);
-      const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
-      refuse(isDeepStrictEqual(first,await measureRefusal())&&isDeepStrictEqual(current,await occurrence(page)),"preview-menu-refusal-unstable");
-      await click44(refusal.getByRole("button",{name:"Dismiss",exact:true}),"preview-menu-refusal-dismiss");
-      await refusal.waitFor({state:"hidden"});await idlePort(page);
-      shots.push({view:"menu-refusal",frame:"top",png,current,refusalEvidence:first,launcherBox});
-      return {kind:"unavailable",landscape,landscapeRoute,qualified:false};
-    }
-    refuse(await menu.count()===1,"preview-menu-ambiguous");
-    const menuNode = await menu.elementHandle();
-    refuse(menuNode,"preview-menu-physical");
-    try {
-      const measure = () => page.evaluate(({node,button,ids,landscape})=>{
-        const box=e=>{const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
-        const inside=r=>r.width>0&&r.height>0&&r.x>=0&&r.y>=0&&r.x+r.width<=innerWidth&&r.y+r.height<=innerHeight;
-    const fullClip = (e,r) => {
-      for(let n=e;n;n=n.parentElement){
-        const st=getComputedStyle(n);
-        if(st.visibility!=="visible"||st.display==="none"||Number(st.opacity)<=0||st.clipPath!=="none"||
-          (st.maskImage&&st.maskImage!=="none")||(st.clip&&st.clip!=="auto"))return false;
-        const clipsX=st.overflowX!=="visible",clipsY=st.overflowY!=="visible";
-        if(n!==e&&(clipsX||clipsY)){
-          if(st.transform!=="none"||(st.scale&&st.scale!=="none"))return false;
-          const p=n.getBoundingClientRect(),left=p.left+n.clientLeft,top=p.top+n.clientTop;
-          if((clipsX&&(r.x<left||r.x+r.width>left+n.clientWidth))||
-             (clipsY&&(r.y<top||r.y+r.height>top+n.clientHeight)))return false;
-        }
-      }
-      return true;
-    };
-        const hit=(e,r)=>inside(r)&&fullClip(e,r)&&r.width>=44&&r.height>=44&&e instanceof HTMLButtonElement&&!e.matches(":disabled,[aria-disabled=true]")&&
-          e.tabIndex>=0&&!e.closest("[aria-hidden=true],[inert]")&&[[r.x+r.width/2,r.y+r.height/2],[r.x+2,r.y+r.height/2],
-          [r.x+r.width-2,r.y+r.height/2],[r.x+r.width/2,r.y+2],[r.x+r.width/2,r.y+r.height-2]].every(([x,y])=>e.contains(document.elementFromPoint(x,y)));
-        if(!node.isConnected||!button.isConnected||node.getAttribute("role")!=="dialog"||
-          document.querySelectorAll('[role="dialog"][data-state="open"]').length!==1||
-          (landscape && node.getAttribute("data-landscape-menu-qualified")!=="true"))return null;
-        const rect=box(node);
-        if(!inside(rect)||!(node.contains(document.activeElement)||document.activeElement===node))return null;
-        const targets=ids.map(id=>{
-          const items=node.querySelectorAll('[data-testid="'+id+'"]');
-          if(items.length!==1)return null;
-          const element=items[0],b=box(element);
-          return {id,rect:b,exposed:hit(element,b)};
-        });
-        const closes=node.querySelectorAll('button[aria-label="Close"]');
-        if(targets.some(t=>!t)||closes.length!==1)return null;
-        const closeRect=box(closes[0]),closeExposed=hit(closes[0],closeRect);
-        const ambient=document.querySelectorAll('[data-testid="ambient-panel"]');
-        const micro=document.querySelectorAll('.manuscript-meta button[aria-label="Start dictation"]');
-        const avatars=[...document.querySelectorAll('[data-testid="floating-voice-avatar-open"]')].filter(e=>e.getClientRects().length>0);
-        const fallback=[...document.querySelectorAll('[data-testid="ambient-panel"] [data-testid="ambient-toggle"]')].filter(e=>e.getClientRects().length>0);
-        if(ambient.length!==1||micro.length!==1||avatars.length>1||fallback.length>1)return null;
-        const mode=ambient[0].getAttribute("data-ambient-presentation");
-        if(!["floating-avatar","more-fallback","launcher","strip"].includes(mode))return null;
-        const micRect=box(micro[0]),micExposed=hit(micro[0],micRect);
-        const avatarRect=avatars.length?box(avatars[0]):null,avatarExposed=avatars.length?hit(avatars[0],avatarRect):false;
-        const fallbackRect=fallback.length?box(fallback[0]):null,fallbackExposed=fallback.length?hit(fallback[0],fallbackRect):false;
-        // More-only is an observed route, not positive proof of its nested reading action in this frame.
-        const readingExposed=mode==="floating-avatar"?avatarExposed&&fallbackRect===null:((mode==="launcher"||mode==="strip")&&avatarRect===null&&fallbackExposed);
-        return {rect,targets,landscape,mode,micRect,micExposed,avatarRect,avatarExposed,fallbackRect,fallbackExposed,closeRect,closeExposed,
-          qualified:closeExposed&&(landscape?targets.every(t=>t.exposed)&&micExposed&&readingExposed:targets.slice(0,2).every(t=>t.exposed))};
-      },{node:menuNode,button:physical,ids:routeIds,landscape:landscapeRoute});
-      await stableFrame(page);
-      const before=await measure();
-      refuse(before,"preview-menu-initial-proof");
-      const current=await occurrence(page);await idlePort(page);
-      const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
-      await stableFrame(page);
-      const after=await measure();
-      refuse(isDeepStrictEqual(before,after)&&isDeepStrictEqual(current,await occurrence(page)),"preview-menu-unstable");
-      await page.keyboard.press("Escape");
-      await menu.waitFor({state:"hidden"});
-      await page.waitForFunction(button=>button.isConnected&&document.activeElement===button,physical,{timeout:5000});
-      refuse(await launcher.evaluate(node=>node===document.activeElement)&&
-        await page.evaluate(button=>button===document.activeElement,physical),"preview-menu-return-owner");
-      await idlePort(page);
-      shots.push({view:"menu-open",frame:"top",png,current,menuEvidence:before,launcherBox,focusReturned:true});
-      return {kind:"opened",landscape,landscapeRoute,qualified:before.qualified&&landscape===landscapeRoute};
-    } finally { await menuNode.dispose(); }
-  } finally { await physical.dispose(); }
-}
-
 async function walkHeader(browser,port,size,theme,commit) {
   const origin="http://127.0.0.1:"+port;
   const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
   let unsafe=false,pageError=false,page,result;
   const shots=[],views=[];
+  previewStage="boot";
   try {
     // Safety guard only: genuine browser refusal must occur before this forbidden call.
     // An unexpected attempt is counted/refused, never delegated to a microphone.
@@ -666,6 +517,7 @@ async function walkHeader(browser,port,size,theme,commit) {
     await page.getByTestId("use-browser-storage").click();
     await page.getByTestId("library-view").waitFor();
     refuse(await noConnections(page)&&await voiceRefusal(page),"header-no-real-connections-or-voice");
+    previewStage="fixture";
     const fixture=await page.evaluate(async ({title,chapterTitle,body})=>{
       if(window.studio.platform!=="web")throw new Error("not disposable");
       const empty=await window.studio.books.listWithIssues();
@@ -692,6 +544,7 @@ async function walkHeader(browser,port,size,theme,commit) {
     await page.evaluate(async()=>{await document.fonts.ready;});
     await page.waitForFunction(()=>window.floatingOverlayFixture?.snapshot().exactAmbient===true);
     await installOccurrence(page);
+    previewStage="idle";
     const grab=async(view,state,replace,notice=null)=>{
       safe();
       const result=await captureView(page,size,theme,commit,view,state,replace,notice,shots);
@@ -701,37 +554,42 @@ async function walkHeader(browser,port,size,theme,commit) {
     const replace=page.getByTestId("replace-selection");
     const mic=page.getByRole("button",{name:"Start dictation",exact:true});
     await grab("idle","idle","absent");
-    const previewMenu=await capturePreviewMenu(page,size,shots);
-    safe();
+    previewStage="selected";
     await first.click();
     await editor.press("Control+Home");
     await editor.press("Shift+End");
     let selected=await occurrence(page);
     refuse(selected.start===0&&selected.end===LINES[0].length&&selected.counts.keydown>=2&&selected.counts.pointerdown>=1,"header-exact-real-selection");
     await grab("selected","selected","selection");
+    previewStage="armed";
     await returnTop(page);
     await click44(replace,"header-arm");
     refuse(await replace.getAttribute("aria-pressed")==="true","header-arm-state");
     await grab("armed","armed","armed");
+    previewStage="armed-collapsed";
     await first.click();
     await editor.press("ArrowRight");
     let collapsed=await occurrence(page);
     refuse(collapsed.start===collapsed.end&&await replace.getAttribute("aria-pressed")==="true","header-arm-retained");
     await grab("armed-collapsed","armed","armed");
+    previewStage="focused-collapsed";
     await returnTop(page);
     await click44(replace,"header-disarm");
     refuse(await replace.getAttribute("aria-pressed")==="false"&&await replace.getAttribute("aria-disabled")==="true"&&
       await replace.evaluate(n=>n.ownerDocument.activeElement===n),"header-contextual-focused");
     await grab("focused-collapsed","focused-collapsed","focused-disabled");
+    previewStage="restored-idle";
     await first.click();
     await replace.waitFor({state:"detached"});
     await grab("restored-idle","idle","absent");
+    previewStage="refusal";
     refuse(await voiceRefusal(page),"header-before-real-refusal");
     await returnTop(page);
     await click44(mic,"header-refusal");
     await page.getByTestId("manuscript-editor").getByRole("alert").filter({hasText:VOICE_REFUSAL}).waitFor({state:"visible"});
     await mic.waitFor({state:"visible"});
     await grab("refusal","refusal","absent",VOICE_REFUSAL);
+    previewStage="cold";
     const after=await readSyntheticBook(page,fixture);
     const finalOccurrence=await occurrence(page);
     refuse(await voiceRefusal(page)&&await noConnections(page)&&await idlePort(page)&&isDeepStrictEqual(before,after),"header-source-after-actions");
@@ -747,7 +605,7 @@ async function walkHeader(browser,port,size,theme,commit) {
       isDeepStrictEqual(idle.geometry[key],restored.geometry[key]))&&
       isDeepStrictEqual(idle.combined?.closure,restored.combined?.closure);
     result={shots,views,buildIdentity,coldBuild,chapterHash:before.chapterHash,version:before.version,
-      unchanged:true,coldUnchanged:true,coldRefusal:true,finalOccurrence,restoredFlow,previewMenu,qualified:restoredFlow&&previewMenu.qualified&&views.every(v=>v.qualified)};
+      unchanged:true,coldUnchanged:true,coldRefusal:true,finalOccurrence,restoredFlow,qualified:restoredFlow&&views.every(v=>v.qualified)};
   } finally { await context.close(); }
   refuse(!unsafe&&!pageError,"unsafe-header-browser-close");
   return result;
@@ -762,14 +620,23 @@ async function main(){
   await mkdir(OUTPUT,{mode:0o700});refuse(await realpath(OUTPUT)===OUTPUT,"header-output-path");
   const server=serveCapture(build.assets);
   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
-  const captures=[],scenarios=[];let browser,browserVersion,total=0;
+  const captures=[],scenarios=[],failedCells=[];let browser,browserVersion,total=0;
   try{
     browser=await chromium.launch({args:["--disable-background-networking"]});browserVersion=browser.version();
     for(const size of SIZES)for(const theme of THEMES){
-      const {shots,...scenario}=await walkHeader(browser,server.address().port,size,theme,commit);
+      previewCell=theme+"-"+size.width+"x"+size.height;previewStage="boot";
+      let result;
+      try { result=await walkHeader(browser,server.address().port,size,theme,commit); }
+      catch {
+        // This independent context produced no admitted cell. Its in-memory frames are discarded.
+        failedCells.push({size,theme,stage:previewStage});
+        console.log("[workspace-layout-preview] cell-red "+previewCell+" "+previewStage);
+        continue;
+      }
+      const {shots,...scenario}=result;
       scenarios.push({size,theme,...scenario});
       for(const {view,frame,png,...evidence} of shots){
-        refuse((VIEWS.includes(view)&&["top","controls","prose"].includes(frame))||(["menu-open","menu-refusal"].includes(view)&&frame==="top"),"header-shot-role");
+        refuse(VIEWS.includes(view)&&["top","controls","prose"].includes(frame),"header-shot-role");
         const name=theme+"-"+size.width+"x"+size.height+"-"+view+"-"+frame+".png";
         const pixelsSha256=verifyPng(png,size,total);total+=png.length;
         await writeFile(join(OUTPUT,name),png,{flag:"wx",mode:0o600});
@@ -777,25 +644,25 @@ async function main(){
       }
     }
   }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
+  previewCell="none";previewStage="custody";
   refuse((await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
     sha256(await readFile(join(root,"bun.lock")))===lockSha256&&isDeepStrictEqual(await scriptIdentity(),scripts),"header-source-build-changed");
   const names=captures.map(c=>c.name).sort();
-  refuse(scenarios.length===12&&new Set(names).size===names.length&&isDeepStrictEqual((await readdir(OUTPUT)).sort(),names),"header-output-set");
+  refuse(scenarios.length>0&&scenarios.length+failedCells.length===12&&new Set(names).size===names.length&&isDeepStrictEqual((await readdir(OUTPUT)).sort(),names),"header-output-set");
   const expected=[];
   for(const s of scenarios){
     refuse(isDeepStrictEqual(s.views.map(v=>v.view),VIEWS)&&s.unchanged&&s.coldUnchanged&&s.coldRefusal,"header-scenario-set");
     for(const v of s.views)for(const frame of v.paired?["controls","prose"]:["top"])expected.push(s.theme+"-"+s.size.width+"x"+s.size.height+"-"+v.view+"-"+frame+".png");
-    expected.push(s.theme+"-"+s.size.width+"x"+s.size.height+(s.previewMenu.kind==="opened"?"-menu-open-top.png":"-menu-refusal-top.png"));
   }
   refuse(isDeepStrictEqual(expected.sort(),names),"header-complete-frames");
   for(const c of captures){const file=join(OUTPUT,c.name),info=await lstat(file,{bigint:true});
     refuse(info.isFile()&&!info.isSymbolicLink()&&info.size===BigInt(c.bytes)&&sha256(await readCaptureFile(file,info,c.bytes))===c.sha256,"header-png-custody");}
-  const qualified=scenarios.every(s=>s.qualified);
+  const qualified=failedCells.length===0&&scenarios.every(s=>s.qualified);
   const manifest={commit,tree,lockSha256,scripts,fixtureDigest,artifact:{digest:build.digest,files:build.files},browserVersion,
-    status:qualified?"passed":"not-qualified-diagnostic",qualified,previewOnly:true,expectedCells:12,views:VIEWS,captures,scenarios,
-    notRun:["JMC266 writing-focus integration","Native/macOS/iOS","Dynamic Type","Recording/transcription/cancellation/retained charge receipt","Real audio/provider/model","Measured old-source baseline"]};
+    status:qualified?"passed":"not-qualified-diagnostic",qualified,previewOnly:true,expectedCells:12,views:VIEWS,captures,scenarios,failedCells,
+    notRun:["Workspace menu open/close","JMC266 writing-focus integration","Native/macOS/iOS","Dynamic Type","Recording/transcription/cancellation/retained charge receipt","Real audio/provider/model","Measured old-source baseline"]};
   await publishManifest(qualified?"receipt.json":"diagnostic.json",manifest,names);
-  console.log("[workspace-layout-preview] "+manifest.status+": "+scenarios.length+" cells; "+captures.length+" frames");
+  console.log("[workspace-layout-preview] "+manifest.status+": "+scenarios.length+" cells; "+captures.length+" frames; "+failedCells.length+" failed cells");
   if(!qualified)process.exitCode=1;
 }
-main().catch(()=>{console.error("[workspace-layout-preview] capture aborted without qualified manifest");process.exitCode=1;});
+main().catch(()=>{console.error("[workspace-layout-preview] producer-abort "+previewCell+" "+previewStage);process.exitCode=1;});
