@@ -701,8 +701,10 @@ describe("StoryBibleDialog over a book another writer changes", () => {
       expect(saved.onClose).toHaveBeenCalledTimes(1);
       testing.cleanup();
       const reopened = (await (await Library.open(root)).readBook(book.id)).book;
+      const first = opened.characters[0];
+      if (!first || first.id !== MARA.id) throw new Error("Expected the original character in the checked fixture");
       expect(reopened.characters).toEqual([
-        { ...opened.characters[0], studioMetadata: { ...metadata, voice: device } },
+        { ...first, studioMetadata: { ...metadata, voice: device } },
         ...opened.characters.slice(1)
       ]);
       expect(reopened.outline).toBe(opened.outline);
