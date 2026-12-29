@@ -3226,6 +3226,14 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   // re-read rather than allowing the existing avatar to conceal an unqualified obstruction.
   const foreign = doc.createElement("button");
   foreign.textContent = "Foreign control";
+  const checkedDialog = doc.createElement("div");
+  checkedDialog.setAttribute("role", "dialog");
+  checkedDialog.setAttribute("data-testid", "landscape-workspace-menu");
+  checkedDialog.setAttribute("data-state", "open");
+  const otherDialog = doc.createElement("div");
+  otherDialog.setAttribute("role", "alertdialog");
+  let dialogRect = new DOMRect(12, 200, 280, 400);
+  let currentDialog: HTMLElement | null = null;
   let occupied = false, shortClip = false, foreignUnderlay = false, shortLandscape = false, overlappingHeader = false;
   let foreignRect: DOMRect | null = null;
   const restore: Array<() => void> = [];
@@ -3260,6 +3268,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     if (node === title) return new DOMRect(33, 132, 326, 44);
     if (node === body || node === inner || node === text) return new DOMRect(33, 188, 326, 572);
     if (node === foreign && foreignRect) return foreignRect;
+    if (node === checkedDialog || node === otherDialog) return dialogRect;
     if (node.getAttribute("data-testid") === "floating-voice-avatar-open") {
       const host = node.closest<HTMLElement>('[data-testid="floating-voice-avatar"]');
       if (host) {
@@ -3359,6 +3368,66 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     override(window, "visualViewport", { value: { width: 393, height: 852, scale: 1, offsetLeft: 0, offsetTop: 0,
       addEventListener: () => {}, removeEventListener: () => {} } });
 
+    // Use the actual hook and indicator to insert the real DOM obstacle on the first
+    // portal ref commit, before the candidate's first hidden-launcher acknowledgement.
+    // A connected, hittable candidate is not the previous committed hidden receipt.
+    const { useAmbientIdleAvatar } = await import("@ai-book-studio/app/hooks/use-ambient-idle-avatar");
+    const { FloatingVoiceAvatarIndicator } = await import("@ai-book-studio/app/components/FloatingVoiceAvatarIndicator");
+    const { createPortal } = await import("react-dom");
+    let pendingPortalMounted = false;
+    let pendingWasHidden = false;
+    const pendingTransitions: MutationRecord[] = [];
+    const pendingMonitor = new window.MutationObserver(records => { pendingTransitions.push(...records); });
+    const readCurrentDialog = () => currentDialog;
+    function PendingAvatarHarness() {
+      const anchor = React.useRef<HTMLElement | null>(null);
+      const localToggle = React.useRef<HTMLButtonElement | null>(null);
+      const avatar = useAmbientIdleAvatar({ eligible: true, bookId: BOOK, chapterId: "ch_amb00000001",
+        anchor, localToggle, readCheckedLandscapeMenu: readCurrentDialog });
+      const ownAnchor = React.useCallback((element: HTMLElement | null) => {
+        anchor.current = element;
+        if (element) pendingMonitor.observe(element, { attributes: true, attributeOldValue: true, attributeFilter: ["hidden"] });
+      }, []);
+      const attachPortal = React.useCallback((node: HTMLDivElement | null) => {
+        if (node && !pendingPortalMounted) {
+          pendingPortalMounted = true;
+          pendingWasHidden = anchor.current?.hidden ?? true;
+          currentDialog = checkedDialog;
+          doc.body.append(checkedDialog);
+        }
+        return avatar.portalRef(node);
+      }, [avatar.portalRef]);
+      const candidate = avatar.candidate;
+      return React.createElement(React.Fragment, null,
+        React.createElement("section", { ref: ownAnchor, hidden: avatar.hideLauncher, "data-testid": "pending-avatar-anchor" },
+          React.createElement("button", { ref: localToggle, type: "button" }, "Reading actions")),
+        candidate ? createPortal(React.createElement("div", { ref: attachPortal, className: "contents" },
+          React.createElement(FloatingVoiceAvatarIndicator, { mode: "legacy-reading-actions",
+            state: { kind: "idle", owner: candidate.measurement.owner, layoutRevision: candidate.measurement.layoutRevision },
+            measurement: candidate.measurement, detailsOpen: false, onOpenDetails: () => {},
+            checkedDetails: React.createElement(React.Fragment), checkedFallback: React.createElement(React.Fragment) })),
+          candidate.geometry.portalTarget) : null);
+    }
+    const pendingContainer = doc.createElement("div");
+    workspace.append(pendingContainer);
+    const pendingView = testing.render(React.createElement(PendingAvatarHarness), { container: pendingContainer });
+    try {
+      await testing.waitFor(() => {
+        expect(pendingPortalMounted).toBe(true);
+        expect(pendingWasHidden).toBe(false);
+        expect(testing.within(doc.body).queryByTestId("floating-voice-avatar-open") === null).toBe(true);
+        expect(pendingView.getByTestId("pending-avatar-anchor").hasAttribute("hidden")).toBe(false);
+      });
+      pendingTransitions.push(...pendingMonitor.takeRecords());
+      expect(pendingTransitions).toHaveLength(0);
+    } finally {
+      pendingMonitor.disconnect();
+      pendingView.unmount();
+      pendingContainer.remove();
+      currentDialog = null;
+      checkedDialog.remove();
+    }
+
     const measured = measureAmbientIdleAvatar(container, null);
     if (!measured) throw new Error("Expected checked compact metadata whitespace");
     expect(measured.header === header && measured.region === meta).toBe(true);
@@ -3373,6 +3442,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
 
     const view = testing.render(React.createElement(AmbientPanel, {
       bookId: BOOK, chapterId: "ch_amb00000001", chapterTitle: "The Light", chapterContent: "The ferry crossed.",
+      readCheckedLandscapeMenu: () => currentDialog,
       onNextChapter: () => {}, onNotice: mock(() => {})
     }), { container });
     unmount = () => view.unmount();
@@ -3384,6 +3454,51 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     expect(verifyAmbientIdleAvatarPaint(portal, measured) === button).toBe(true);
     expect(portal.parentElement === doc.body).toBe(true);
     expect(started).toEqual([]); expect(spoken).toEqual([]); expect(FakeRecorder.instances).toEqual([]);
+
+    // The actual mounted Ambient owner retains only the same exposed avatar when its
+    // parent supplies the exact current nonmodal navigation node. This is a synthetic
+    // geometry/owner fixture, not a browser drawer or host admission receipt.
+    const dialogTransitions: MutationRecord[] = [];
+    const dialogMonitor = new window.MutationObserver(records => { dialogTransitions.push(...records); });
+    dialogMonitor.observe(panel, { attributes: true, attributeOldValue: true,
+      attributeFilter: ["hidden", "data-ambient-presentation"] });
+    try {
+      currentDialog = checkedDialog;
+      doc.body.append(checkedDialog);
+      const retained = measureAmbientIdleAvatar(container, portal, () => currentDialog);
+      if (!retained) throw new Error("Expected current checked drawer disjoint from painted avatar");
+      expect(retained.checkedMenu === checkedDialog).toBe(true);
+      expect(verifyAmbientIdleAvatarPaint(portal, retained) === button).toBe(true);
+      expect(measureAmbientIdleAvatar(container, portal)).toBeNull();
+      expect(measureAmbientIdleAvatar(container, null, () => currentDialog)).toBeNull();
+      expect(measureAmbientIdleAvatar(container, portal, () => otherDialog)).toBeNull();
+      checkedDialog.setAttribute("aria-modal", "true");
+      expect(measureAmbientIdleAvatar(container, portal, () => currentDialog)).toBeNull();
+      checkedDialog.removeAttribute("aria-modal");
+      doc.body.append(otherDialog);
+      expect(measureAmbientIdleAvatar(container, portal, () => currentDialog)).toBeNull();
+      otherDialog.remove();
+      const actual = fixtureRect(button);
+      const priorDialogRect = dialogRect;
+      // Real rectangle-only edge overlap is a refusal even though the modeled cardinal hits still see the avatar.
+      dialogRect = new DOMRect(actual.x + actual.width - 2, actual.y + actual.height - 2, 24, 24);
+      expect(measureAmbientIdleAvatar(container, portal, () => currentDialog)).toBeNull();
+      dialogRect = priorDialogRect;
+      await testing.act(async () => {
+        window.dispatchEvent(new Event("resize"));
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+      });
+      expect(all.getByTestId("floating-voice-avatar-open") === button).toBe(true);
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar");
+      dialogTransitions.push(...dialogMonitor.takeRecords());
+      expect(dialogTransitions).toHaveLength(0);
+    } finally {
+      dialogMonitor.disconnect();
+      currentDialog = null;
+      checkedDialog.remove();
+      otherDialog.remove();
+    }
 
     // A newly visible control wholly inside already-protected metadata changes the
     // complete obstacle signature, but not the exact checked 44px slot. The actual
@@ -3488,6 +3603,18 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
     await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
 
+    // Losing the exact current nonmodal receipt does not keep an avatar hidden under
+    // an unknown presentation. The mounted local launcher must become reachable again.
+    currentDialog = null;
+    doc.body.append(checkedDialog);
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    expect(all.queryByTestId("floating-voice-avatar-open") === null).toBe(true);
+    expect(panel.hasAttribute("hidden")).toBe(false);
+    checkedDialog.remove();
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+
     // Actual new full underlay cannot be masked by the old fixed portal on remeasurement.
     // Freeze its physical bounds; the obstacle does not follow a repositioned avatar.
     foreignRect = fixtureRect(all.getByTestId("floating-voice-avatar-open"));
@@ -3502,6 +3629,8 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   } finally {
     unmount?.();
     foreign.remove();
+    checkedDialog.remove();
+    otherDialog.remove();
     root.remove();
     for (const reset of restore.reverse()) reset();
   }

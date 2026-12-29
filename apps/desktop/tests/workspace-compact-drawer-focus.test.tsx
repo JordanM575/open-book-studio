@@ -384,7 +384,7 @@ function holdLandscapeEditorChange(change: () => void, held: Array<ReturnType<ty
 }
 
 describe("short landscape workspace menu (synthetic physical geometry)", () => {
-  test.each([[568, 320], [844, 390]] as const)("portrait → %ix%i short landscape → portrait keeps one editor and existing routes", async (landscapeWidth, landscapeHeight) => {
+  async function runLandscapeFixture(landscapeWidth: number, landscapeHeight: number, preferredOnly = false) {
     const writes = studio();
     const notice = mock((_error: unknown) => {});
     const starts = mock(async () => { throw new Error("Unexpected Agent start"); });
@@ -429,6 +429,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     const held: Array<ReturnType<typeof setTimeout>> = [];
     let width = 393, height = 852, visualHeight = 852, viewportScale = 1, paintedMenuOffset = 0;
     let clippedMenuMore = false, coveredMenuMore = false;
+    let preferredObstacle: "left" | "clear" = "clear", preferredObstacleReads = 0;
     function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
       const original = Object.getOwnPropertyDescriptor(target, key);
       Object.defineProperty(target, key, { ...descriptor, configurable: true });
@@ -448,6 +449,10 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         return new DOMRect(12, 56, width - 24, height - 76);
       if (id === "landscape-test-segment")
         return new DOMRect(12, 56 + Math.floor((height - 76) / 2) - 10, width - 24, 20);
+      if (id === "landscape-test-preferred") {
+        preferredObstacleReads++;
+        return preferredObstacle === "left" ? new DOMRect(20, 56, 24, height - 76) : new DOMRect(20, 0, 24, 44);
+      }
       const menu = node.closest<HTMLElement>('[data-testid="landscape-workspace-menu"]');
       if (menu) {
         const x = Number.parseFloat(menu.style.left) + paintedMenuOffset, y = Number.parseFloat(menu.style.top);
@@ -600,6 +605,103 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         }
         return menu;
       };
+      const checkPreferredFrame = async (main: Element) => {
+        // An initial protected obstacle excludes the left slot. When it leaves the
+        // manuscript area, the newly ranked best slot is left, but the current right
+        // frame remains safe. The physical menu and all its native targets must stay.
+        const preferenceObstacle = document.createElement("p");
+        preferenceObstacle.setAttribute("role", "alert");
+        preferenceObstacle.dataset.testid = "landscape-test-preferred";
+        preferenceObstacle.textContent = "Synthetic protected layout marker";
+        preferredObstacle = "left";
+        main.append(preferenceObstacle);
+        const measurePreferredChange = async (mode: "left" | "clear") => {
+          const previousReads = preferredObstacleReads;
+          await testing.act(async () => {
+            preferredObstacle = mode;
+            preferenceObstacle.style.setProperty("--synthetic-obstacle-mode", mode);
+            window.dispatchEvent(new Event("resize"));
+            await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+          });
+          expect(preferredObstacleReads > previousReads).toBe(true);
+        };
+        try {
+          const before = notice.mock.calls.length;
+          const retainedMenu = await openMenu();
+          const retainedEpoch = retainedMenu.getAttribute("data-landscape-menu-epoch");
+          const retainedBox = retainedMenu.getBoundingClientRect();
+          const retainedActions = ["chapters", "search", "agent", "more"].map(action =>
+            testing.within(retainedMenu).getByTestId("landscape-menu-" + action));
+          const retainedMore = testing.within(retainedMenu).getByTestId("landscape-menu-more");
+          expect(retainedBox.x).toBe(width - 12 - 280);
+          await measurePreferredChange("clear");
+          expect(view.queryByRole("dialog", { name: "Workspace menu" }) === retainedMenu).toBe(true);
+          expect(retainedMenu.isConnected && retainedMore.isConnected).toBe(true);
+          expect(retainedMenu.getAttribute("data-landscape-menu-qualified")).toBe("true");
+          expect(retainedMenu.getAttribute("data-landscape-menu-epoch")).toBe(retainedEpoch);
+          expect(retainedMenu.getBoundingClientRect().x).toBe(retainedBox.x);
+          expect(retainedMenu.getBoundingClientRect().y).toBe(retainedBox.y);
+          expect(retainedMenu.getBoundingClientRect().width).toBe(retainedBox.width);
+          expect(retainedMenu.getBoundingClientRect().height).toBe(retainedBox.height);
+          for (const [index, action] of ["chapters", "search", "agent", "more"].entries()) {
+            const button = testing.within(retainedMenu).getByTestId("landscape-menu-" + action);
+            expect(button === retainedActions[index]).toBe(true);
+            const rect = button.getBoundingClientRect();
+            expect(rect.width >= 44 && rect.height >= 44 && rect.bottom <= height).toBe(true);
+            expect(button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))).toBe(true);
+          }
+          expect(notice.mock.calls.length).toBe(before);
+          testing.fireEvent.click(retainedMore);
+          const retainedDestination = await view.findByRole("dialog", { name: "More" });
+          testing.fireEvent.click(testing.within(retainedDestination).getByRole("button", { name: "Close" }));
+          await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+
+          // A newly opened left frame actually intersects the same moved obstacle;
+          // even though a right slot exists, it is not authority to retain this frame.
+          const unsafeMenu = await openMenu();
+          const unsafeEpoch = unsafeMenu.getAttribute("data-landscape-menu-epoch");
+          expect(unsafeMenu.getBoundingClientRect().x).toBe(12);
+          const noticesBeforeLoss = notice.mock.calls.length;
+          await measurePreferredChange("left");
+          await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null ? "preferred-nosafe-absent" : "preferred-nosafe-present").toBe("preferred-nosafe-absent"));
+          expect(unsafeMenu.isConnected).toBe(false);
+          expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt")).toBe(unsafeEpoch + ":refresh-frame");
+          expect(notice.mock.calls.slice(noticesBeforeLoss).some(([error]) =>
+            error instanceof Error && error.message.includes("no longer fits"))).toBe(true);
+          expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
+          await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+          expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+          expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+        } finally {
+          preferredObstacle = "clear";
+          preferenceObstacle.remove();
+        }
+      };
+      if (preferredOnly) {
+        // Establish the same actual editor blur and checked save without entering
+        // the original menu-dismissal journey. Its original full cases remain below.
+        hamburger.focus();
+        await testing.waitFor(() => expect(checkedBlurSave).toHaveBeenCalledTimes(1));
+        await testing.waitFor(() => expect(window.studio.drafts.clear).toHaveBeenCalledTimes(1));
+        expect(checkedBlurSave.mock.calls[0]?.[0]?.content).toBe(dirty);
+        const main = view.getByTestId("workspace-view").querySelector("main.workspace-main");
+        if (!main) throw new Error("Missing actual manuscript area");
+        await checkPreferredFrame(main);
+        expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+        expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+        expect(editor.value).toBe(dirty);
+        expect(editor.selectionStart).toBe(3);
+        expect(editor.selectionEnd).toBe(3);
+        expect(starts).not.toHaveBeenCalled();
+        expect(titleUpdate).toHaveBeenCalledTimes(1);
+        expect(checkedBlurSave).toHaveBeenCalledTimes(1);
+        expect(window.studio.drafts.set).not.toHaveBeenCalled();
+        expect(window.studio.drafts.clear).toHaveBeenCalledTimes(1);
+        expect(writes.create).not.toHaveBeenCalled();
+        expect(writes.move).not.toHaveBeenCalled();
+        expect(writes.delete).not.toHaveBeenCalled();
+        return;
+      }
       let menu = await openMenu();
       // The real focused editor blurs when the ordinary hamburger receives focus.
       // Admit exactly that normal checked save and its real base/title receipt; no menu action may add writes.
@@ -682,8 +784,73 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       // not be treated as an accepted destination or reopen a previous one.
       menu = await openMenu();
       await testing.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-      testing.fireEvent.pointerDown(editor!, { pointerType: "mouse", button: 0 });
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null ? "outside-pointer-menu-absent" : "outside-pointer-menu-present").toBe("outside-pointer-menu-absent"));
+      // Passive finite observation only. Keep the one existing pointerDown and
+      // its absence assertion; report the actual synthetic event and exact ticket's
+      // disposition if it did not close. No raw DOM or event object is retained.
+      const outsideMenu = menu;
+      const outsideEpoch = outsideMenu.getAttribute("data-landscape-menu-epoch");
+      const outsideRoot = view.getByTestId("workspace-view");
+      const pointerRecords: string[] = [];
+      let pointerOverflow = false;
+      const boolDigit = (value: unknown) => value === true ? "1" : value === false ? "0" : "x";
+      const observePointer = (event: Event, phase: "c" | "b") => {
+        if (pointerRecords.length >= 2) { pointerOverflow = true; return; }
+        const pointer = typeof window.PointerEvent === "function" && event instanceof window.PointerEvent ? event : null;
+        const mouse = typeof window.MouseEvent === "function" && event instanceof window.MouseEvent ? event : null;
+        const kind = pointer ? event.constructor === window.PointerEvent ? "p" : "s"
+          : mouse ? "m" : event.constructor === window.Event ? "e" : "x";
+        const pointerType = !pointer ? "x" : pointer.pointerType === "mouse" ? "m"
+          : pointer.pointerType === "touch" ? "t" : pointer.pointerType === "pen" ? "p"
+          : pointer.pointerType === "" ? "e" : "o";
+        const target = event.target instanceof Node ? event.target : null;
+        const button = mouse ? mouse.button === 0 ? "0" : "o" : "x";
+        const buttons = mouse ? mouse.buttons === 0 ? "0" : mouse.buttons === 1 ? "1" : "o" : "x";
+        pointerRecords.push(phase + kind + pointerType + boolDigit(pointer?.isPrimary) + button + buttons +
+          boolDigit(target === editor) + boolDigit(target?.isConnected) +
+          boolDigit(target ? !outsideMenu.contains(target) : undefined) + boolDigit(event.bubbles) +
+          boolDigit(event.composed) + boolDigit(event.defaultPrevented) + boolDigit(event.isTrusted));
+      };
+      const captureOutsidePointer = (event: Event) => observePointer(event, "c");
+      const bubbleOutsidePointer = (event: Event) => observePointer(event, "b");
+      const readOutsideDisposition = () => {
+        if (!outsideEpoch || !/^[1-9][0-9]{0,15}$/.test(outsideEpoch) || !Number.isSafeInteger(Number(outsideEpoch))) return "unavailable";
+        const roots = document.querySelectorAll('[data-testid="workspace-view"]');
+        if (!outsideRoot.isConnected || roots.length !== 1 || roots[0] !== outsideRoot) return "unavailable";
+        const marker = outsideRoot.getAttribute("data-landscape-close-receipt");
+        const prefix = outsideEpoch + ":";
+        if (!marker || marker.length > 80 || !marker.startsWith(prefix)) return "unavailable";
+        const receipt = marker.slice(prefix.length);
+        if (receipt === "open") return receipt;
+        const overflow = receipt.endsWith("!");
+        const ordered = (overflow ? receipt.slice(0, -1) : receipt).split(",");
+        return ordered.length >= 1 && ordered.length <= 3 && (!overflow || ordered.length === 3) &&
+          new Set(ordered).size === ordered.length && ordered.every(reason =>
+            /^(?:scope|initial-frame|initial-target|refresh-frame|refresh-target|base-orientation|base-bounds|base-safety|action-safety|action-paint|accepted|generic|explicit-close|escape|outside-pointer|outside-focus|unknown)$/.test(reason))
+          ? receipt : "unavailable";
+      };
+      const outsideState = () => {
+        const dialogs = document.querySelectorAll('[data-testid="landscape-workspace-menu"]');
+        if (dialogs.length > 1) return "ambiguous";
+        if (!outsideMenu.isConnected) return dialogs.length === 0 ? "detached" : "replaced";
+        if (dialogs.length !== 1 || dialogs[0] !== outsideMenu) return "ambiguous";
+        if (outsideMenu.getAttribute("data-landscape-menu-epoch") !== outsideEpoch) return "replaced";
+        return outsideMenu.getAttribute("data-state") === "open"
+          ? outsideMenu.getAttribute("data-landscape-menu-qualified") === "true" ? "qualified" : "unqualified"
+          : outsideMenu.getAttribute("data-state") === "closed" ? "closed" : "unknown";
+      };
+      try {
+        document.addEventListener("pointerdown", captureOutsidePointer, { capture: true, passive: true });
+        document.addEventListener("pointerdown", bubbleOutsidePointer, { passive: true });
+        testing.fireEvent.pointerDown(editor!, { pointerType: "mouse", button: 0 });
+        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null
+          ? "outside-pointer-menu-absent"
+          : "outside-pointer-menu-present-" + (pointerRecords.join("") || "none") +
+            (pointerOverflow ? "-overflow-" : "-complete-") + outsideState() + "-" + readOutsideDisposition())
+          .toBe("outside-pointer-menu-absent"));
+      } finally {
+        document.removeEventListener("pointerdown", captureOutsidePointer, true);
+        document.removeEventListener("pointerdown", bubbleOutsidePointer, false);
+      }
       await testing.act(async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         await new Promise(resolve => setTimeout(resolve, 0));
@@ -749,6 +916,9 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
 
       const main = view.getByTestId("workspace-view").querySelector("main.workspace-main");
       if (!main) throw new Error("Missing actual manuscript area");
+
+      await checkPreferredFrame(main);
+
       const critical = document.createElement("p");
       critical.setAttribute("role", "alert");
       critical.dataset.testid = "landscape-test-critical";
@@ -877,6 +1047,13 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         for (const reset of restore.reverse()) reset();
       }
     }
+  }
+
+  test.each([[568, 320], [844, 390]] as const)("portrait → %ix%i short landscape → portrait keeps one editor and existing routes", async (landscapeWidth, landscapeHeight) => {
+    await runLandscapeFixture(landscapeWidth, landscapeHeight);
+  });
+  test.each([[568, 320], [844, 390]] as const)("short landscape %ix%i retains only a still-safe preferred physical menu frame", async (landscapeWidth, landscapeHeight) => {
+    await runLandscapeFixture(landscapeWidth, landscapeHeight, true);
   });
 });
 

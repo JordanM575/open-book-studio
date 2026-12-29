@@ -338,7 +338,9 @@ function landscapeWorkspaceBounds(workspace: HTMLElement): LandscapeMenuFrame | 
 
 /** The explicit nonmodal drawer lives only in actual manuscript space. Keep independently
  * actionable Stop, mic, approval and critical notices outside its painted box. */
-function measureLandscapeMenuFrame(workspace: HTMLElement, ownMenu: HTMLElement | null = null): LandscapeMenuFrame | null {
+function measureLandscapeMenuFrame(
+  workspace: HTMLElement, ownMenu: HTMLElement | null = null, preferred: LandscapeMenuFrame | null = null
+): LandscapeMenuFrame | null {
   const doc = workspace.ownerDocument, view = doc.defaultView;
   const bounds = landscapeWorkspaceBounds(workspace);
   if (!view || !bounds) return null;
@@ -362,6 +364,16 @@ function measureLandscapeMenuFrame(workspace: HTMLElement, ownMenu: HTMLElement 
     if (![box.left, box.top, box.right, box.bottom].every(Number.isFinite)) return null;
     if (box.width > 0 && box.height > 0 && box.right > left && box.left < right && box.bottom > top && box.top < bottom) protectedBoxes.push(box);
   }
+  // Ranking a new slot is not a reason to retire the current physical menu.
+  // Retain only its whole original frame when freshly inside the same actual safe
+  // bounds and disjoint from every protected box using the existing 4px clearance.
+  // The caller still independently checks actual paint and every required hit.
+  if (ownMenu && preferred && [preferred.x, preferred.y, preferred.width, preferred.height].every(Number.isFinite) &&
+      preferred.width >= 196 && preferred.width <= 280 && preferred.height >= LANDSCAPE_MENU_MIN_HEIGHT &&
+      preferred.x >= left && preferred.y >= top && preferred.x + preferred.width <= right &&
+      preferred.y + preferred.height <= bottom &&
+      protectedBoxes.every(box => box.right + 4 <= preferred.x || box.left - 4 >= preferred.x + preferred.width ||
+        box.bottom + 4 <= preferred.y || box.top - 4 >= preferred.y + preferred.height)) return preferred;
   let best: LandscapeMenuFrame | null = null;
   for (const x of [left, right - width]) {
     let segments = [{ top, bottom }];
@@ -831,7 +843,7 @@ export function WorkspaceView({
     // This synchronous post-mount check runs before browser paint or user interaction.
     // The actual Radix content, not its desired style, must be contained by the fresh
     // unobstructed frame with an independently reachable Close and every real menu action.
-    const actualFrame = measureLandscapeMenuFrame(workspace, menu);
+    const actualFrame = measureLandscapeMenuFrame(workspace, menu, landscapeMenuFrame);
     const frameMatches = sameLandscapeFrame(actualFrame, landscapeMenuFrame);
     if (!frameMatches || !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
       recordLandscapeClose(ticket, frameMatches ? "initial-target" : "initial-frame");
@@ -856,7 +868,7 @@ export function WorkspaceView({
       if (controls.length <= 256) for (const control of controls) {
         if (!observed.has(control)) { resize.observe(control); observed.add(control); }
       }
-      const next = measureLandscapeMenuFrame(workspace, menu);
+      const next = measureLandscapeMenuFrame(workspace, menu, landscapeMenuFrame);
       const frameMatches = sameLandscapeFrame(next, landscapeMenuFrame);
       if (!frameMatches || !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
         recordLandscapeClose(ticket, frameMatches ? "refresh-target" : "refresh-frame");
@@ -995,6 +1007,23 @@ export function WorkspaceView({
       view.visualViewport?.removeEventListener("resize", schedule);
     };
   }, [landscapeSafetyEpoch, readLandscapeModalSafety, ordinaryEditorReadyEpoch, identity, ambientMoreChapterId, busy, chatOpen]);
+  // This observation licenses only continued paint of the already exposed idle avatar
+  // alongside this exact nonmodal navigation owner. It is not a modal admission or action receipt.
+  const readCheckedLandscapeMenu = useCallback((): HTMLElement | null => {
+    const proof = landscapeMenuPaint.current, ticket = landscapeMenuTicket.current;
+    const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const menu = landscapeMenuContent.current;
+    if (!proof || !ticket || proof.ticket !== ticket || proof.menu !== menu || !menu?.isConnected ||
+        ticket.disposition.kind !== "open" || ticket.epoch !== landscapeMenuEpoch.current ||
+        ticket.identity !== renderedIdentity.current || ticket.chapterId !== landscapeSafetyScope.current.chapterId ||
+        !ticket.safetyOwner || ticket.safetyOwner !== landscapeSafetyReader.current ||
+        !workspace || ticket.diagnosticRoot !== workspace || ticket.launcher !== landscapeMenuLauncher.current ||
+        !ticket.launcher.isConnected || !isShortLandscapeActive() || !readLandscapeModalSafety() ||
+        menu.getAttribute("role") !== "dialog" ||
+        (menu.hasAttribute("aria-modal") && menu.getAttribute("aria-modal") !== "false")) return null;
+    const frame = measureLandscapeMenuFrame(workspace, menu, proof.frame);
+    return sameLandscapeFrame(frame, proof.frame) && checkedLandscapeMenuPaint(menu, proof.frame, ticket) ? menu : null;
+  }, [isShortLandscapeActive, readLandscapeModalSafety]);
   const ambientMoreAccess = useMemo(() => {
     const owner: WorkspaceAmbientMoreOwner = createWorkspaceAmbientMoreOwner(bookId, ambientMoreChapterId, () => {
       const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]') ?? null;
@@ -2402,7 +2431,7 @@ export function WorkspaceView({
     }
     const workspace = ticket.launcher.closest<HTMLElement>('[data-testid="workspace-view"]');
     const menu = landscapeMenuContent.current;
-    const frame = workspace && menu ? measureLandscapeMenuFrame(workspace, menu) : null;
+    const frame = workspace && menu ? measureLandscapeMenuFrame(workspace, menu, landscapeMenuFrame) : null;
     const proof = landscapeMenuPaint.current;
     if (!frame || !sameLandscapeFrame(frame, landscapeMenuFrame) || !menu || !proof ||
         proof.ticket !== ticket || proof.menu !== menu || !sameLandscapeFrame(proof.frame, frame) ||
@@ -4360,6 +4389,7 @@ export function WorkspaceView({
         registerLandscapeModalSafety={registerLandscapeModalSafety}
         onLandscapeModalSafetyChange={notifyLandscapeSafety}
         moreAccess={ambientMoreAccess}
+        readCheckedLandscapeMenu={readCheckedLandscapeMenu}
         readEditorComposing={ambientReadEditorComposing}
         bookId={bookId}
         chapterId={selected?.id ?? null}
