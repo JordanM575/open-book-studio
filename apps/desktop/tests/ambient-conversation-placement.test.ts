@@ -4,9 +4,10 @@ import type { AmbientConversationGeometryStage, AmbientConversationLayerInput, A
 
 let measure!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").measureAmbientConversationLayer;
 let verify!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").verifyAmbientConversationLayerPaint;
+let sameSlot!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").sameMeasuredAmbientConversationSlot;
 beforeAll(async () => {
   await mountDom();
-  ({ measureAmbientConversationLayer: measure, verifyAmbientConversationLayerPaint: verify } =
+  ({ measureAmbientConversationLayer: measure, verifyAmbientConversationLayerPaint: verify, sameMeasuredAmbientConversationSlot: sameSlot } =
     await import("@ai-book-studio/app/lib/ambient-conversation-placement"));
 });
 afterAll(async () => { await unmountDom(); });
@@ -125,6 +126,18 @@ function fixture(withMenu = false) {
       const button = doc.createElement("button"); button.textContent = "Actual editor control";
       inner.append(button); fixed.set(button, new DOMRect(16, 60, 361, 720));
     },
+    addHeaderControl: () => {
+      const button = doc.createElement("button"); button.textContent = "Another actual header control";
+      header.append(button); fixed.set(button, new DOMRect(8, 8, 44, 44));
+    },
+    replaceMenu: () => {
+      const replacement = doc.createElement("button"); replacement.textContent = "Replacement menu";
+      menu.replaceWith(replacement);
+      const bounds = rel.get(menu);
+      if (!bounds) throw new Error("Missing synthetic menu bounds");
+      rel.set(replacement, bounds);
+      return replacement;
+    },
     scrollProseOut: () => { prose.splice(0, prose.length, new DOMRect(16, 800, 361, 22)); },
     overflowProse: () => {
       prose.splice(0, prose.length, ...Array.from({ length: 129 }, (_, i) => new DOMRect(16, 80 + i, 361, 22)));
@@ -165,6 +178,56 @@ describe("independent floating Ambient conversation card geometry", () => {
       f.stop.disabled = true;
       expect(verify(f.input, placed)).toBe(false); // never hide a real independent Stop.
     } finally { f.dispose(); }
+  });
+
+  test("same physical measured slot permits fresh full paint verification after unrelated protection changes only", () => {
+    const f = fixture(true);
+    try {
+      const previous = measure(f.input);
+      expect(previous.kind).toBe("placed");
+      f.paint(previous);
+      expect(verify(f.input, previous)).toBe(true);
+      f.addHeaderControl();
+      const current = measure(f.input);
+      if (previous.kind !== "placed" || current.kind !== "placed") throw new Error("Expected measured same slot");
+      expect(previous.signature === current.signature).toBe(false);
+      expect(sameSlot(previous, current)).toBe(true);
+      // Old paint evidence is NOT accepted. The actual fresh full proof is mandatory.
+      expect(verify(f.input, previous)).toBe(false);
+      expect(verify(f.input, current)).toBe(true);
+      expect(sameSlot(previous, { ...current })).toBe(false);
+      let readForged = false;
+      const forged = { get kind() { readForged = true; return "placed"; } } as unknown as AmbientConversationLayerPlacement;
+      expect(sameSlot(current, forged)).toBe(false);
+      expect(readForged).toBe(false);
+      expect(sameSlot(current, measure({ ...f.input, owner: {} }))).toBe(false);
+      expect(sameSlot(current, measure({ ...f.input, layoutRevision: {} }))).toBe(false);
+      expect(sameSlot(current, measure({ ...f.input, expandedIntent: {} }))).toBe(false);
+      f.resizeTarget(f.menu, new DOMRect(148, 58, 120, 44));
+      const changedTarget = measure(f.input);
+      expect(changedTarget.kind).toBe("placed");
+      expect(sameSlot(current, changedTarget)).toBe(false);
+      f.resizeTarget(f.menu, new DOMRect(148, 60, 120, 44));
+      f.scrollProseOut();
+      const strict = measure(f.input);
+      expect(strict).toMatchObject({ kind: "placed", overlapsInactiveProse: false });
+      expect(sameSlot(current, strict)).toBe(false);
+      f.addRealControl();
+      const blocked = measure(f.input);
+      expect(blocked.kind).toBe("no-fit");
+      expect(sameSlot(current, blocked)).toBe(false);
+    } finally { f.dispose(); }
+    const replaced = fixture(true);
+    try {
+      const before = measure(replaced.input);
+      if (before.kind !== "placed") throw new Error("Expected checked synthetic menu slot");
+      const node = replaced.replaceMenu();
+      const after = measure({ ...replaced.input, targets: replaced.input.targets.map(target =>
+        target.role === "menu-toggle" ? { role: target.role, element: node } : target) });
+      if (after.kind !== "placed") throw new Error("Expected replacement measurement");
+      expect(before.slotSignature).toBe(after.slotSignature);
+      expect(sameSlot(before, after)).toBe(false);
+    } finally { replaced.dispose(); }
   });
 
   test("finite geometry stages diagnose the actual refusal without weakening any paint gate", () => {
