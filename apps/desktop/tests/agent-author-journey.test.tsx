@@ -1832,10 +1832,13 @@ test.each(["read-before-click", "read-after-close"] as const)("real saved-thread
     const heldGate = gate;
     let restoreScheduled = 0, restoreDelivered = false;
     await testing.act(async () => {
-      const originalTimeout = window.setTimeout.bind(window);
+      // The actual browser method has a numeric handle; do not ask Bun to mock the
+      // global Node overload merged onto typeof window by the test type environment.
+      const timerTarget: Pick<Window, "setTimeout"> = window;
+      const originalTimeout = timerTarget.setTimeout.bind(window);
       // Observe only zero-delay calls synchronously scheduled by this one retained
       // autofocus listener; keep their actual timing and original callback intact.
-      const timer = spyOn(window, "setTimeout").mockImplementation((handler, delay, ...args) => {
+      const timer = spyOn(timerTarget, "setTimeout").mockImplementation((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
         if (delay === 0 && typeof handler === "function" && args.length === 0) {
           restoreScheduled++;
           return originalTimeout(() => { handler(); restoreDelivered = true; }, delay);
