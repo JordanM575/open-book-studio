@@ -250,6 +250,66 @@ async function checkedBackStep(code,action){
   try{return await action();}
   catch(error){if(error instanceof Assertion)throw error;throw new Assertion(code);}
 }
+// Read-only diagnostic; do not use these observations to admit an action or override paint proof.
+// Each character is finite: count=0/1/2 (2 means many), bool=0/1, exposure=0/1/2
+// (none/partial/full), x=unavailable. Order: open menu, qualified menu, target count,
+// native button, connected, disabled, inert, positive rect, viewport exposure,
+// scroll-body exposure, center hit, remaining downward scroll, app notice present.
+async function landscapeMoreObservation(page){
+  try{
+    const value=await page.evaluate(()=>{
+      const count=n=>String(Math.min(2,n));
+      const bit=v=>v?"1":"0";
+      const menus=[...document.querySelectorAll('[data-testid="landscape-workspace-menu"][data-state="open"]')];
+      const qualified=menus.filter(n=>n.getAttribute("data-landscape-menu-qualified")==="true");
+      const fields=[count(menus.length),count(qualified.length),...Array(10).fill("x"),
+        bit(!!document.querySelector('[data-testid="app-notice"]'))];
+      if(menus.length!==1)return fields.join("");
+      const menu=menus[0],targets=menu.querySelectorAll('[data-testid="landscape-menu-more"]');
+      fields[2]=count(targets.length);
+      const bodies=menu.querySelectorAll('[data-slot="dialog-scroll-body"]');
+      const body=bodies.length===1&&bodies[0] instanceof HTMLElement?bodies[0]:null;
+      if(body)fields[11]=bit(body.scrollHeight-body.clientHeight-body.scrollTop>0.5);
+      if(targets.length!==1)return fields.join("");
+      const n=targets[0];
+      fields[3]=bit(n instanceof HTMLButtonElement);
+      fields[4]=bit(n.isConnected);
+      fields[5]=bit((n instanceof HTMLButtonElement&&n.disabled)||n.getAttribute("aria-disabled")==="true");
+      fields[6]=bit(!!n.closest("[inert]"));
+      const r=n.getBoundingClientRect();
+      if(![r.left,r.top,r.right,r.bottom,r.width,r.height].every(Number.isFinite))return fields.join("");
+      fields[7]=bit(r.width>0&&r.height>0&&n.getClientRects().length>0);
+      if(fields[7]!=="1")return fields.join("");
+      const exposure=(left,top,right,bottom)=>{
+        if(![left,top,right,bottom].every(Number.isFinite))return "x";
+        if(right<=left||bottom<=top||Math.min(r.right,right)<=Math.max(r.left,left)||
+          Math.min(r.bottom,bottom)<=Math.max(r.top,top))return "0";
+        return r.left>=left&&r.top>=top&&r.right<=right&&r.bottom<=bottom?"2":"1";
+      };
+      const v=window.visualViewport;
+      fields[8]=exposure(Math.max(0,v?.offsetLeft??0),Math.max(0,v?.offsetTop??0),
+        Math.min(window.innerWidth,(v?.offsetLeft??0)+(v?.width??window.innerWidth)),
+        Math.min(window.innerHeight,(v?.offsetTop??0)+(v?.height??window.innerHeight)));
+      if(body&&body.contains(n)){
+        const box=body.getBoundingClientRect(),left=box.left+body.clientLeft,top=box.top+body.clientTop;
+        fields[9]=exposure(left,top,left+body.clientWidth,top+body.clientHeight);
+      }
+      const hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);
+      fields[10]=bit(!!hit&&n.contains(hit));
+      return fields.join("");
+    });
+    return typeof value==="string"&&/^[012x]{13}$/.test(value)?value:"xxxxxxxxxxxxx";
+  }catch{return "xxxxxxxxxxxxx";}
+}
+async function checkedLandscapeMore(page,more){
+  const before=await landscapeMoreObservation(page);
+  try{await checkedBackStep("back-menu-more-action",()=>activate(more));}
+  catch(error){
+    const after=await landscapeMoreObservation(page);
+    const code=error instanceof Assertion&&error.message==="control"?"control":"action";
+    throw new Assertion("back-menu-more-"+code+"-b"+before+"-a"+after);
+  }
+}
 async function checkedMoreBack(page){
   try{
     await activate(page.getByRole("dialog",{name:"More",exact:true}).getByTestId("more-back"));
@@ -299,7 +359,7 @@ async function goBack(page,name){
       if(attempt<39)await new Promise(resolve=>setTimeout(resolve,25));
     }
     need(ready===true,"landscape-menu-not-qualified");
-    await checkedBackStep("back-menu-more-action",()=>activate(more));
+    await checkedLandscapeMore(page,more);
     await checkedMoreBack(page);
   }
   await checkedBackStep("back-library-visibility",()=>page.getByTestId("library-view").waitFor({state:"visible"}));
