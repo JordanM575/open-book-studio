@@ -15,6 +15,7 @@ import {
 } from "@ai-book-studio/core/ipc";
 import { idSchema, type BookChanges } from "@ai-book-studio/core/schema";
 import { bookStudioMetadataSchema } from "@ai-book-studio/core/portable-metadata";
+import { createPortableMetadataHost, portableMetadataChannels } from "@ai-book-studio/core/library/portable-metadata-api";
 import { MATTER_LIMITS, matterSchema } from "@ai-book-studio/core/matter";
 import { planningChannels, planningHandler, type PlanningOperation } from "@ai-book-studio/core/library/planning-api";
 import { reviewRecordChannel, reviewRecordHandler } from "@ai-book-studio/core/library/review-record-api";
@@ -372,6 +373,17 @@ export function registerIpc(
       getCoordinatorIdentity()
     );
   });
+
+  const portableMetadata = createPortableMetadataHost({
+    current: () => studio.library,
+    newToken: () => globalThis.crypto.randomUUID(),
+    chapterHeld: (bookId, chapterId) => studio.drafts.holds(bookId, chapterId),
+    recoveryHeld: (bookId, chapterId) => studio.recovery.holds(bookId, chapterId)
+  });
+  ipcMain.handle(portableMetadataChannels.readBook, (_event, payload: unknown) => portableMetadata.readBook(payload));
+  ipcMain.handle(portableMetadataChannels.readChapter, (_event, payload: unknown) => portableMetadata.readChapter(payload));
+  ipcMain.handle(portableMetadataChannels.saveBookTags, (_event, payload: unknown) => portableMetadata.saveBookTags(payload));
+  ipcMain.handle(portableMetadataChannels.saveChapter, (_event, payload: unknown) => portableMetadata.saveChapter(payload));
 
   /* -------------------------------------------------------------------- history */
 

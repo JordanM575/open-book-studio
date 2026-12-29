@@ -12,7 +12,10 @@ import type {
   SearchHit,
   SaveChapterResult
 } from "@ai-book-studio/core/schema";
-import type { BookStudioMetadata } from "@ai-book-studio/core/portable-metadata";
+import type {
+  BookStudioMetadata, BookPortableMetadataSnapshot, BookTagsEdit, ChapterPortableEdit,
+  ChapterPortableMetadataSnapshot, PortableMetadataWriteResult
+} from "@ai-book-studio/core/portable-metadata";
 import {
   LibraryService,
   type BookPatch,
@@ -153,6 +156,22 @@ export class Library {
 
   readChapter(bookId: string, chapterId: string): Promise<Chapter> {
     return this.service.readChapter(bookId, chapterId);
+  }
+
+  readBookPortableMetadata(bookId: string): Promise<BookPortableMetadataSnapshot> {
+    return this.service.readBookPortableMetadata(bookId);
+  }
+
+  readChapterPortableMetadata(bookId: string, chapterId: string): Promise<ChapterPortableMetadataSnapshot> {
+    return this.service.readChapterPortableMetadata(bookId, chapterId);
+  }
+
+  saveBookTags(input: BookTagsEdit, beforePort: () => boolean): Promise<PortableMetadataWriteResult<BookPortableMetadataSnapshot>> {
+    return this.service.saveBookTags(input, beforePort);
+  }
+
+  saveChapterPortableMetadata(input: ChapterPortableEdit, beforePort: () => boolean): Promise<PortableMetadataWriteResult<ChapterPortableMetadataSnapshot>> {
+    return this.service.saveChapterPortableMetadata(input, beforePort);
   }
 
   captureChapterHistory(input: HistoryCaptureInput): Promise<StoredHistoryRecord> {

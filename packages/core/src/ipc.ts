@@ -13,6 +13,7 @@ import type {
   SaveChapterResult
 } from "./schema";
 import type { BookStudioMetadata } from "./portable-metadata";
+import type { PortableMetadataApi } from "./library/portable-metadata-api";
 import type { Catalogue } from "./providers/models";
 import type { ImageSize } from "./providers/images";
 import type { ImageRecord } from "./images/schema";
@@ -813,6 +814,8 @@ export interface StudioApi {
      */
     checkin(input: ReadContinuationCheckinInput): Promise<Result<ContinuationCheckinInput>>;
   };
+  /** Dedicated checked author metadata. Hosts without the physical writer omit this API. */
+  portableMetadata?: PortableMetadataApi;
   /**
    * Saved chapter history. Absent where the host does not expose it.
    * Restore, undo and reconcile are optional: only a host that rechecks the real draft/save
