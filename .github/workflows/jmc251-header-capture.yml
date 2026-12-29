@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = 406292fc47849787bac6ff961921efe65073fbce
+          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = 190410fa2b7280ee999bf6dfd7c3b6e9fc25b8a7
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = daa65cab3e229ec7094bdec8559e57de799b745c
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
@@ -77,7 +77,7 @@ jobs:
           const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
-            ["scripts/jmc251-header-capture.mjs",43324,"406292fc47849787bac6ff961921efe65073fbce"],
+            ["scripts/jmc251-header-capture.mjs",46049,"190410fa2b7280ee999bf6dfd7c3b6e9fc25b8a7"],
             ["scripts/jmc251-header-geometry.mjs",17694,"daa65cab3e229ec7094bdec8559e57de799b745c"],
             ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
@@ -154,11 +154,23 @@ jobs:
             g.chapterRects.length>0&&g.wordRects.length>0&&same(g.firstTwoReadable,[true,true])&&
             g.lineCountVisuallyHidden===compact&&(!compact||g.lineRects.length===0)&&
             (compact||g.lineRects.length>0)&&(!(compact&&(view==="idle"||view==="restored-idle"))||g.oneRow===true);
+          const abortCells=["none","light-320x568","dark-320x568","light-393x852","dark-393x852","light-568x320","dark-568x320","light-844x390","dark-844x390","light-744x1133","dark-744x1133","light-1440x900","dark-1440x900"];
+          const abortStages=["admission","build","launch","setup","idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal","cold-readback","capture-custody","source-custody","publication"];
+          const abortReasons=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
+          let validationStage="source-admission",validationCell="none",producerAbort=null;
           try {
             need(git("rev-parse","HEAD")===process.env.EXPECTED_COMMIT&&process.env.EXPECTED_COMMIT===process.env.GITHUB_SHA&&
               git("rev-parse","HEAD^{tree}")===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
-            need(lstatSync(output).isDirectory()&&realpathSync(output)===output);
+            validationStage="producer-admission";
             const passed=process.env.CAPTURE_EXIT==="0";need(passed||process.env.CAPTURE_EXIT==="1");
+            const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
+            const aborted=/^\[jmc251-header-abort\] ([a-z0-9-]+) ([a-z0-9-]+) ([a-z0-9-]+)\n$/.exec(log);
+            if(!passed&&aborted&&aborted[0]===log&&abortCells.includes(aborted[1])&&abortStages.includes(aborted[2])&&abortReasons.includes(aborted[3])){
+              producerAbort={cell:aborted[1],stage:aborted[2],reason:aborted[3]};
+              need(false);
+            }
+            validationStage="manifest-admission";
+            need(lstatSync(output).isDirectory()&&realpathSync(output)===output);
             const manifest=passed?"receipt.json":"diagnostic.json";
             const r=JSON.parse(read(join(output,manifest),32*1024*1024));
             need(r.commit===process.env.EXPECTED_COMMIT&&r.tree===process.env.EXPECTED_TREE&&
@@ -166,6 +178,7 @@ jobs:
               r.expectedCells===12&&same(r.views,views)&&r.qualified===passed&&r.status===(passed?"passed":"not-qualified-diagnostic")&&
               typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){1,4}$/.test(r.browserVersion)&&
               same(r.notRun,["Native/macOS/iOS","Dynamic Type","Recording/transcription/cancellation/retained charge receipt","Real audio/provider/model","Measured old-source baseline"]));
+            validationStage="script-custody";
             need(Array.isArray(r.scripts)&&r.scripts.length===scripts.length);
             for(let i=0;i<scripts.length;i++){
               const [path,bytes,gitBlob]=scripts[i],actual=read(join(root,path),256*1024);
@@ -174,6 +187,7 @@ jobs:
                 same(r.scripts[i],{path,bytes,sha256:hash(actual),gitBlob}));
             }
             // Independently hash every bounded exact artifact file, not only its manifest.
+            validationStage="build-custody";
             const dist=join(root,"apps/web/dist"), files=[];
             let totalBuild=0, visited=0;
             function walk(dir) {
@@ -193,10 +207,12 @@ jobs:
             files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
             need(files.some(x=>x.path==="index.html") && same(r.artifact?.files,files) &&
               r.artifact.digest===hash(JSON.stringify(files)));
+            validationStage="capture-custody";
             need(Array.isArray(r.captures)&&r.captures.length>=84&&r.captures.length<=144&&Array.isArray(r.scenarios)&&r.scenarios.length===12);
             const names=[],byName=new Map(),seen=new Set();let total=0;
             for(const c of r.captures){
               const key=keyOf(c.theme,c.viewport),idle=c.view==="idle"||c.view==="restored-idle";
+              validationCell=abortCells.includes(key)?key:"none";
               need(key&&views.includes(c.view)&&["top","controls","prose"].includes(c.frame)&&(!idle||c.frame==="top")&&
                 c.name===key+"-"+c.view+"-"+c.frame+".png"&&!byName.has(c.name)&&integer(c.bytes,57,8*1024*1024)&&
                 hex(c.sha256)&&hex(c.pixelsSha256)&&occurrence(c.current)&&geometry(c.geometry,c,r)&&
@@ -216,9 +232,12 @@ jobs:
               need(decoded.width===c.viewport.width&&decoded.height===c.viewport.height&&decoded.data.length===decoded.width*decoded.height*4&&hash(decoded.data)===c.pixelsSha256);
               names.push(c.name);byName.set(c.name,c);
             }
+            validationStage="scenario-custody";
+            validationCell="none";
             const expected=[];
             for(const s of r.scenarios){
               const key=keyOf(s.theme,s.size),identity={target:"web",platform:"web",commit:r.commit};
+              validationCell=abortCells.includes(key)?key:"none";
               need(key&&!seen.has(key)&&same(s.buildIdentity,identity)&&same(s.coldBuild,identity)&&hex(s.chapterHash)&&integer(s.version,1,Number.MAX_SAFE_INTEGER)&&
                 s.unchanged===true&&s.coldUnchanged===true&&s.coldRefusal===true&&occurrence(s.finalOccurrence)&&
                 Array.isArray(s.views)&&same(s.views.map(v=>v.view),views)&&boolean(s.restoredFlow)&&boolean(s.qualified));
@@ -243,14 +262,21 @@ jobs:
               const restored=!!a&&!!b&&["meta","title","mic","firstProse","outerScroll"].every(k=>same(a.geometry[k],b.geometry[k]))&&same(a.combined.closure,b.combined.closure);
               need(s.restoredFlow===restored&&s.qualified===(restored&&s.views.every(v=>v.qualified)));
             }
+            validationStage="final-output-custody";
+            validationCell="none";
             need(seen.size===12&&same(expected.sort(),names.sort())&&r.scenarios.every(s=>s.qualified)===passed&&
               same(readdirSync(output).sort(),[...names,manifest].sort()));
-            const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
+            validationStage="completion-summary";
             need(log==="[jmc251-header] "+r.status+": "+r.scenarios.length+" cells; "+r.captures.length+" frames\n");
+            validationStage="publication";
             const {appendFileSync}=await import("node:fs");
             appendFileSync(process.env.GITHUB_OUTPUT,"kind="+(passed?"qualified":"diagnostic")+"\n");
             console.log(passed?"Qualified independent header capture custody.":"Complete unqualified header diagnostic custody.");
-          }catch{console.error("Header capture not admitted: incomplete or unsafe custody.");process.exitCode=1;}
+          }catch{
+            if(producerAbort)console.error("Header capture producer aborted:",producerAbort.cell,producerAbort.stage,producerAbort.reason);
+            else console.error("Header capture independent validator refused:",validationStage,validationCell);
+            process.exitCode=1;
+          }
           NODE
       - name: Retain complete qualified synthetic header capture
         if: success() && steps.capture.outputs.kind == 'qualified'
