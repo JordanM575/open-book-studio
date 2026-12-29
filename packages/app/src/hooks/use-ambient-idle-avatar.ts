@@ -22,7 +22,7 @@ function hasCompetingDialog(anchor: HTMLElement): boolean {
 }
 
 function samePhysicalSlot(a: AmbientAvatarGeometry, b: AmbientAvatarGeometry): boolean {
-  return a.header === b.header && a.region === b.region && a.portalTarget === b.portalTarget &&
+  return a.header === b.header && a.region === b.region && a.regionKind === b.regionKind && a.portalTarget === b.portalTarget &&
     a.sourceNodes.length === b.sourceNodes.length && a.sourceNodes.every((node, index) => node === b.sourceNodes[index]) &&
     JSON.stringify(a.placement) === JSON.stringify(b.placement);
 }
@@ -136,9 +136,11 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       // New descendants must be watched even when a freshly checked slot stays identical:
       // an intrinsic size change may not mutate the DOM or resize its flex parent.
       for (const source of geometry.sourceNodes) observeNode(source);
-      if (geometry.region !== geometry.header) {
-        for (const child of geometry.region.querySelectorAll("*")) observeNode(child);
-      }
+      // A detached gutter is backed by its exact scrollport/page/body nodes, not by
+      // observing every paragraph of a long manuscript. Also watch the inspected metadata
+      // children when the fallback is a header slot so a later real fit can be found.
+      const meta = geometry.sourceNodes.find(node => node.classList.contains("manuscript-meta"));
+      if (meta) for (const child of meta.querySelectorAll("*")) observeNode(child);
     };
     const measure = () => {
       if (!live || anchor.current !== element) return;
