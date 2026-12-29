@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { APICallError, ToolLoopAgent, isStepCount, simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
+import { measureSdkContextEnvelope } from "@ai-book-studio/core/agent/context";
 import { AGENT_ERROR_LIMITS, agentErrorPartSchema, agentMessageSchema, messageText, type AgentApprovalPart } from "@ai-book-studio/core/agent/messages";
 import type { StoredCredential } from "@ai-book-studio/core/providers/types";
 import type { BookMeta } from "@ai-book-studio/core/schema";
@@ -823,6 +824,23 @@ describe("agent runtime contract", () => {
 
     // Both provider steps ran: a read, then the reply.
     expect(model.doStreamCalls).toHaveLength(2);
+    // Inspect the real SDK call options at the injected model edge, not an invented request.
+    const firstCall = model.doStreamCalls[0]!;
+    const secondCall = model.doStreamCalls[1]!;
+    const firstEnvelope = measureSdkContextEnvelope(firstCall, finished.contextLength);
+    const secondEnvelope = measureSdkContextEnvelope(secondCall, finished.contextLength);
+    expect(firstEnvelope.contextWindowTokens).toBe(1_000);
+    expect(firstEnvelope.requestedOutputTokens).toBeNull();
+    expect(firstEnvelope.inputTokens).toBeNull();
+    expect(firstEnvelope.admission).toBe("unqualified");
+    expect(secondEnvelope.admission).toBe("unqualified");
+    expect(firstEnvelope.bytes?.systemMessages).toBeGreaterThan(2);
+    expect(firstEnvelope.bytes?.toolDefinitions).toBeGreaterThan(2);
+    expect(firstEnvelope.bytes?.toolMessages).toBe(2);
+    expect(secondEnvelope.bytes?.toolMessages).toBeGreaterThan(2);
+    expect(secondEnvelope.bytes?.promptAndTools).toBeGreaterThan(firstEnvelope.bytes!.promptAndTools);
+    expect(secondCall.prompt.filter((message) => message.role === "tool").some((message) =>
+      JSON.stringify(message).includes("The old opening."))).toBe(true);
     expect(finished.text).toBe("I read it first.");
     // Tokens accumulate across both steps, not just the last one.
     expect(finished.inputTokens).toBe(120);
