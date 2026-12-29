@@ -443,7 +443,7 @@ test("author host returns only known intent, binds a physical library and never 
   await f.seed(f.bookPath, JSON.stringify(raw));
   let owner = f.library;
   let starts = 0;
-  const tokens = ["123e4567-e89b-42d3-a456-426614174000", "123e4567-e89b-42d3-a456-426614174001"];
+  const tokens = [globalThis.crypto.randomUUID(), globalThis.crypto.randomUUID()];
   const host = createPortableMetadataHost({ current: () => owner, newToken: () => tokens[starts++] ?? "",
     chapterHeld: () => false });
   const book = await host.readBook({ bookId: f.book.id });
