@@ -631,6 +631,104 @@ describe("StoryBibleDialog over a book another writer changes", () => {
     });
   }
 
+  test("only a fresh unique local voice is staged, explicitly cleared and cold-reopened through checked Notebook save", async () => {
+    const { root, library, book, path } = await realStudio();
+    const device = { kind: "device", voiceURI: "fixture:local", localService: true } as const;
+    const provider = { kind: "provider", provider: "fixture-provider", model: "fixture-model", voice: "fixture-voice" } as const;
+    const metadata = { version: 1, tags: ["Exact Tag"], future: { retained: true } };
+    await writtenElsewhere(path, (raw) => {
+      raw.characters[0].studioMetadata = metadata;
+      raw.characters[0].futureTrait = { retained: true };
+      raw.characters.push({ ...JONAH, studioMetadata: { version: 1, voice: provider } });
+      raw.characters.push({ ...JONAH, id: "char_future000001", name: "Future", studioMetadata: { version: 9, voice: provider } });
+    });
+    const { book: opened } = await library.readBook(book.id);
+    const original = await readFile(path);
+    const local = { ...device, name: "Local fixture", lang: "en-US" };
+    const remote = { voiceURI: "fixture:remote", localService: false, name: "Remote fixture", lang: "en-US" };
+    let voices = [local, remote];
+    const synthesis = new EventTarget();
+    const speak = mock(() => {});
+    Object.assign(synthesis, { getVoices: () => voices, speak });
+    const originalSynthesis = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: synthesis });
+    try {
+      const page = testing.within(document.body);
+      const click = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
+      const choose = () => page.getByRole("combobox", { name: "Computer voice" }) as HTMLSelectElement;
+      const open = (name: string) => { click("People"); click(`Edit character ${name}`); click("Voice"); };
+      const saved = renderDialog(opened);
+      open("Mara");
+      const nav = page.getByRole("button", { name: "Voice" });
+      expect(nav.classList.contains("min-h-11")).toBe(true);
+      expect(choose().classList.contains("min-h-11")).toBe(true);
+      expect(Array.from(choose().options).map((option) => option.value)).toEqual(["", device.voiceURI]);
+      const stale = choose();
+      // The browser has not emitted voiceschanged yet; the fresh read must still reject ambiguity.
+      voices = [local, { ...local, localService: false }, remote];
+      testing.fireEvent.change(stale, { target: { value: device.voiceURI } });
+      expect(page.getByRole("alert").textContent).toContain("Your draft is unchanged");
+      expect(page.queryByRole("button", { name: "Clear voice preference" })).toBeNull();
+      expect(await readFile(path)).toEqual(original);
+      voices = [local, remote];
+      testing.act(() => { synthesis.dispatchEvent(new Event("voiceschanged")); });
+      testing.fireEvent.change(choose(), { target: { value: device.voiceURI } });
+      expect(page.getByRole("button", { name: "Clear voice preference" })).toBeTruthy();
+      click("Cancel profile");
+      click("Discard profile changes");
+      expect(stale.isConnected).toBe(false);
+      click("Edit character Mara");
+      click("Voice");
+      expect(choose().value).toBe("");
+      expect(page.queryByRole("button", { name: "Clear voice preference" })).toBeNull();
+      testing.fireEvent.change(choose(), { target: { value: device.voiceURI } });
+      click("Done editing");
+      click("Edit character Jonah");
+      click("Voice");
+      expect(page.queryByRole("combobox", { name: "Computer voice" })).toBeNull();
+      expect(page.queryByRole("button", { name: "Clear voice preference" })).toBeNull();
+      expect(page.getByText("These existing details are read-only here and will be kept unchanged.")).toBeTruthy();
+      click("Done editing");
+      click("Edit character Future");
+      click("Voice");
+      expect(page.queryByRole("combobox", { name: "Computer voice" })).toBeNull();
+      expect(page.queryByRole("button", { name: "Clear voice preference" })).toBeNull();
+      click("Done editing");
+      expect(saved.onSaved).not.toHaveBeenCalled();
+      expect(await readFile(path)).toEqual(original);
+      testing.fireEvent.click(page.getByTestId("save-story-bible"));
+      await testing.waitFor(() => expect(saved.onSaved).toHaveBeenCalledTimes(1), { timeout: 4000 });
+      expect(saved.onClose).toHaveBeenCalledTimes(1);
+      testing.cleanup();
+      const reopened = (await (await Library.open(root)).readBook(book.id)).book;
+      expect(reopened.characters).toEqual([
+        { ...opened.characters[0], studioMetadata: { ...metadata, voice: device } },
+        ...opened.characters.slice(1)
+      ]);
+      expect(reopened.outline).toBe(opened.outline);
+      expect(reopened.memories).toEqual(opened.memories);
+      voices = [remote];
+      const clear = renderDialog(reopened);
+      open("Mara");
+      expect(page.getByText("This saved voice is not uniquely listed as local on this device. It is kept unchanged.")).toBeTruthy();
+      expect(choose().disabled).toBe(true);
+      click("Clear voice preference");
+      click("Done editing");
+      expect(clear.onSaved).not.toHaveBeenCalled();
+      testing.fireEvent.click(page.getByTestId("save-story-bible"));
+      await testing.waitFor(() => expect(clear.onSaved).toHaveBeenCalledTimes(1), { timeout: 4000 });
+      const final = (await (await Library.open(root)).readBook(book.id)).book;
+      expect(final.characters).toEqual(opened.characters);
+      expect(final.outline).toBe(opened.outline);
+      expect(final.memories).toEqual(opened.memories);
+      expect(speak).not.toHaveBeenCalled();
+    } finally {
+      testing.cleanup();
+      if (originalSynthesis) Object.defineProperty(window, "speechSynthesis", originalSynthesis);
+      else Reflect.deleteProperty(window, "speechSynthesis");
+    }
+  });
+
   test("refused cast save leaves exact disk bytes, then corrected names reopen with stable IDs and unknown fields", async () => {
     const { root, library, book, path } = await realStudio();
     await writtenElsewhere(path, (raw) => {
