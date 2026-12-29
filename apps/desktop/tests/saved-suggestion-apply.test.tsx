@@ -327,6 +327,7 @@ describe("mounted suggestion preview and apply", () => {
     let committed: typeof f.chapter | undefined;
     let metaCalls = 0;
     let metaReadbacks = 0;
+    let metaOperation: ReturnType<typeof updateMeta> | undefined;
     f.studio.chapters.save = (...args) => {
       const call = ++writes;
       const operation = (async () => {
@@ -348,6 +349,7 @@ describe("mounted suggestion preview and apply", () => {
       // The real metadata writer is still checked against the exact current token.
       const token = required(committed);
       const operation = updateMeta(bookId, chapterId, patch, { baseVersion: token.version, baseHash: token.hash });
+      metaOperation = operation;
       operations.push(operation);
       return operation;
     };
@@ -364,10 +366,17 @@ describe("mounted suggestion preview and apply", () => {
       const title = page().getByLabelText("Chapter title");
       testing.fireEvent.change(title, { target: { value: "Synthetic renamed chapter" } });
       testing.fireEvent.blur(title);
-      await testing.waitFor(() => {
-        expect(metaCalls).toBe(1);
-        expect(page().getByTestId("save-status").textContent).toMatch(/Saved/);
+      await testing.waitFor(() => expect(metaCalls).toBe(1));
+      await testing.act(async () => {
+        const ack = await required(metaOperation);
+        if (!ack.ok || ack.data.status !== "saved") throw new Error("synthetic metadata save did not commit");
+        expect(ack.data.chapter.title).toBe("Synthetic renamed chapter");
+        expect(ack.data.chapter.content).toBe(expected);
       });
+      // A checked title acknowledgement is not the missing ordinary body receipt.
+      const status = page().getByTestId("save-status").textContent;
+      expect(status).toContain("Not saved");
+      expect(status).toContain("synthetic lost acknowledgement.");
       expect(metaReadbacks).toBe(0);
       expect(testing.within(dialog).queryByText(/Replacement saved · Chapter/)).toBeNull();
       expect(testing.within(dialog).queryByText(/Checking the ordinary save/)).toBeNull();
