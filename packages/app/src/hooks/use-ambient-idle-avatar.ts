@@ -8,6 +8,7 @@ interface Props {
   chapterId: string | null;
   anchor: RefObject<HTMLElement | null>;
   localToggle: RefObject<HTMLButtonElement | null>;
+  readCheckedLandscapeMenu?: (() => HTMLElement | null) | undefined;
 }
 function hasCompetingDialog(anchor: HTMLElement): boolean {
   const doc = anchor.ownerDocument;
@@ -40,10 +41,11 @@ interface Candidate {
 /** Only the already mounted legacy Ambient owner calls this hook. No capture or turn action.
  * A candidate is not enough to suppress the in-flow launcher: the real avatar node must paint
  * and hit in the measured slot, including after the old launcher no longer consumes space. */
-export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, localToggle }: Props) {
+export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, localToggle, readCheckedLandscapeMenu }: Props) {
   const [owner] = useState<object>(() => Object.freeze({}));
   const host = useRef<HTMLDivElement | null>(null);
   const current = useRef<Candidate | null>(null);
+  const committedHidden = useRef<{ measurement: VoiceAvatarMeasurement; anchor: HTMLElement; portal: HTMLDivElement } | null>(null);
   const blocked = useRef<AmbientAvatarGeometry | null>(null);
   const scopeVisit = useRef<object>(Object.freeze({}));
   const focusTransfer = useRef<{
@@ -56,6 +58,18 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
   const [verified, setVerified] = useState<object | null>(null);
   const [fallbackRequired, setFallbackRequired] = useState(false);
 
+  // A candidate may already have a connected, hittable portal before its local launcher
+  // was positively suppressed. A checked menu may only continue the exact prior committed
+  // hidden receipt, never create one. Read current refs, without restarting the observer
+  // when verification changes.
+  const readContinuingLandscapeMenu = useCallback((): HTMLElement | null => {
+    const prior = committedHidden.current;
+    const element = anchor.current, portal = host.current;
+    if (!prior || prior.measurement !== current.current?.measurement || prior.anchor !== element ||
+        prior.portal !== portal || !element?.isConnected || !element.hidden || !portal?.isConnected) return null;
+    return readCheckedLandscapeMenu?.() ?? null;
+  }, [anchor, readCheckedLandscapeMenu]);
+
   const portalRef = useCallback((node: HTMLDivElement | null) => {
     if (!node) return;
     host.current = node;
@@ -66,7 +80,10 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       if (host.current === node && origin && originAnchor && node.contains(node.ownerDocument.activeElement)) {
         focusTransfer.current = { kind: "from-avatar", visit, anchor: originAnchor, measurement: origin.measurement };
       }
-      if (host.current === node) host.current = null;
+      if (host.current === node) {
+        committedHidden.current = null;
+        host.current = null;
+      }
     };
   }, [anchor]);
 
@@ -79,6 +96,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
   useLayoutEffect(() => {
     // Scope and visibility changes revoke any old measured receipt before it can suppress a
     // new owner's launcher. A stale observer is never permitted to publish again.
+    committedHidden.current = null;
     current.current = null;
     blocked.current = null;
     setCandidate(null);
@@ -95,6 +113,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
     let live = true;
     let frame = 0;
     const clear = () => {
+      committedHidden.current = null;
       current.current = null;
       setCandidate(null);
       setVerified(null);
@@ -112,6 +131,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
     };
     const observeGeometry = (geometry: AmbientAvatarGeometry) => {
       observeNode(geometry.header);
+      if (geometry.checkedMenu) observeNode(geometry.checkedMenu);
       for (const child of geometry.header.querySelectorAll("*")) observeNode(child);
       // New descendants must be watched even when a freshly checked slot stays identical:
       // an intrinsic size change may not mutate the DOM or resize its flex parent.
@@ -123,9 +143,16 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
     const measure = () => {
       if (!live || anchor.current !== element) return;
       let geometry: AmbientAvatarGeometry | null;
-      try { geometry = measureAmbientIdleAvatar(element, host.current); }
+      try { geometry = measureAmbientIdleAvatar(element, host.current, readContinuingLandscapeMenu); }
       catch { geometry = null; }
       if (!geometry || (blocked.current && sameGeometry(geometry, blocked.current))) { clear(); return; }
+      // A checked nonmodal drawer can retain only this already mounted physical slot.
+      // It can never create a new avatar or relocate one while the drawer owns presentation.
+      if (geometry.checkedMenu && (!current.current || committedHidden.current?.measurement !== current.current.measurement ||
+          !samePhysicalSlot(current.current.geometry, geometry))) {
+        clear();
+        return;
+      }
       observeGeometry(geometry);
       if (current.current && sameGeometry(current.current.geometry, geometry)) {
         if (host.current && !verifyAmbientIdleAvatarPaint(host.current, geometry)) {
@@ -159,6 +186,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
         bookId, chapterId, geometry,
         measurement: { owner, layoutRevision: Object.freeze({}), placement: geometry.placement }
       };
+      committedHidden.current = null;
       current.current = next;
       setVerified(null);
       setCandidate(next);
@@ -192,6 +220,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
     measure();
     return () => {
       live = false;
+      committedHidden.current = null;
       if (frame) view.cancelAnimationFrame(frame);
       observe.disconnect();
       mutation.disconnect();
@@ -208,7 +237,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       viewport?.removeEventListener("scroll", schedule);
       doc.fonts?.removeEventListener("loadingdone", schedule);
     };
-  }, [eligible, bookId, chapterId, anchor, owner]);
+  }, [eligible, bookId, chapterId, anchor, owner, readContinuingLandscapeMenu]);
 
   const liveCandidate = eligible && candidate?.bookId === bookId && candidate.chapterId === chapterId ? candidate : null;
   const hideLauncher = !!liveCandidate && verified === liveCandidate.measurement.layoutRevision;
@@ -219,12 +248,14 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
     let geometry: AmbientAvatarGeometry | null = null;
     let button: HTMLButtonElement | null = null;
     try {
-      geometry = anchor.current ? measureAmbientIdleAvatar(anchor.current, node) : null;
+      geometry = anchor.current ? measureAmbientIdleAvatar(anchor.current, node, readContinuingLandscapeMenu) : null;
       if (geometry && sameGeometry(geometry, liveCandidate.geometry)) {
         button = verifyAmbientIdleAvatarPaint(node, geometry);
       }
     } catch { /* an unqualified measurement retains the ordinary launcher */ }
-    if (!button) {
+    if (!button || (geometry?.checkedMenu && (!hideLauncher ||
+        committedHidden.current?.measurement !== liveCandidate.measurement))) {
+      committedHidden.current = null;
       blocked.current = liveCandidate.geometry;
       current.current = null;
       setCandidate(null);
@@ -233,14 +264,18 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       return;
     }
     setFallbackRequired(false);
-    if (!hideLauncher) {
+    if (hideLauncher) {
+      const element = anchor.current;
+      committedHidden.current = element?.isConnected && element.hidden
+        ? { measurement: liveCandidate.measurement, anchor: element, portal: node } : null;
+    } else {
       if (node.ownerDocument.activeElement === localToggle.current && anchor.current) {
         focusTransfer.current = { kind: "from-local", visit: scopeVisit.current, anchor: anchor.current,
           measurement: liveCandidate.measurement };
       }
       setVerified(liveCandidate.measurement.layoutRevision);
     }
-  }, [liveCandidate, hideLauncher, anchor, localToggle]);
+  }, [liveCandidate, hideLauncher, anchor, localToggle, readContinuingLandscapeMenu]);
 
   useLayoutEffect(() => {
     const request = focusTransfer.current;
@@ -265,6 +300,7 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
         let button: HTMLButtonElement | null = null;
         try { button = verifyAmbientIdleAvatarPaint(node, liveCandidate.geometry); } catch { /* retain fallback */ }
         if (!button) {
+          committedHidden.current = null;
           blocked.current = liveCandidate.geometry;
           current.current = null;
           setCandidate(null);
@@ -287,12 +323,12 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
     const node = host.current;
     if (owner !== requestOwner || existing?.measurement !== measured || !element || !node) return null;
     try {
-      const geometry = measureAmbientIdleAvatar(element, node);
+      const geometry = measureAmbientIdleAvatar(element, node, readContinuingLandscapeMenu);
       // Recheck actual geometry on explicit click/read; a displaced/stale portal cannot act
       // during the brief interval before the next observer pass.
       return geometry && sameGeometry(geometry, existing.geometry) ? verifyAmbientIdleAvatarPaint(node, geometry) : null;
     } catch { return null; }
-  }, [anchor, owner]);
+  }, [anchor, owner, readContinuingLandscapeMenu]);
   const owns = useCallback((requestOwner: object, measured: VoiceAvatarMeasurement) =>
     readExposedButton(requestOwner, measured) !== null, [readExposedButton]);
   return { owner, candidate: liveCandidate, hideLauncher, fallbackRequired: eligible && fallbackRequired,

@@ -9,6 +9,7 @@
  *   smoke       the built desktop app, driven through its own renderer
  *   web         the browser build, over its own storage
  *   browser-archive  actual synthetic browser archive download, import and independent cold recovery
+ *   browser-back  direct and compact Back during a held real checked save acknowledgement, then cold recovery
  *   audit       the real window at 1440x900, for dead ends and missing controls
  *   phone       the same window at 390x844, because the phone layout is a real surface
  *   glasses     the 600x600 page for Meta Ray-Ban Display, in a browser at that size
@@ -43,6 +44,7 @@ const CHECKS = [
   { id: "smoke", script: "scripts/smoke.mjs", what: "the built app, through its own renderer" },
   { id: "web", script: "scripts/web-smoke.mjs", what: "the browser build and its storage" },
   { id: "browser-archive", script: "scripts/browser-archive-action-check.mjs", what: "actual browser archive actions and independent cold recovery" },
+  { id: "browser-back", script: "scripts/browser-back-navigation-check.mjs", what: "direct and compact Back with a held real checked save acknowledgement" },
   {
     id: "reader-review-web", script: "scripts/web-smoke.mjs", args: ["--reader-review-refusal"],
     what: "the isolated built browser reader refusal", optIn: true, stampCommit: true

@@ -31,6 +31,8 @@ interface Props {
   /** Read-only current local owner admission for a new workspace navigation modal. */
   registerLandscapeModalSafety?: ((read: () => boolean) => () => void) | undefined;
   onLandscapeModalSafetyChange?: (() => void) | undefined;
+  /** Exact currently checked nonmodal Workspace navigation surface, not a modal exemption. */
+  readCheckedLandscapeMenu?: (() => HTMLElement | null) | undefined;
   /** Actual parent current-editor observation; unknown cannot permit intentional overlap. */
   readEditorComposing?: (() => boolean | null) | undefined;
   /** The next chapter, when there is one. */
@@ -105,6 +107,7 @@ export function AmbientPanel({
   moreAccess,
   registerLandscapeModalSafety,
   onLandscapeModalSafetyChange,
+  readCheckedLandscapeMenu,
   readEditorComposing,
   onNextChapter,
   onChanged,
@@ -674,7 +677,9 @@ export function AmbientPanel({
   }, [bookId, chapterId, registerLandscapeModalSafety]);
   // The independently reachable 44px launcher stays measured while its explicitly opened
   // bubble layer is active; it is not proof that listening/turn work is idle.
-  const avatar = useAmbientIdleAvatar({ eligible: compact || floatingOpenCurrent, bookId, chapterId, anchor: ambientAnchor, localToggle: actionsToggle });
+  const avatar = useAmbientIdleAvatar({ eligible: compact || floatingOpenCurrent, bookId, chapterId, anchor: ambientAnchor,
+    localToggle: actionsToggle, readCheckedLandscapeMenu: legacyCompact && safeFloatingCollapse && !floatingOpenCurrent
+      ? readCheckedLandscapeMenu : undefined });
   const openFloatingDetails = useCallback((source?: HTMLButtonElement) => {
     const previous = floatingSessionRef.current;
     if (priorDraft()) return;
