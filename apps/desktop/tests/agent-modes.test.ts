@@ -344,7 +344,7 @@ describe("versioned synthetic prompt-eval request and receipt contract", () => {
   // Raw fixture directories can contain invalid records that the public lists omit.
   // Count only bounded entries; preserve absent versus empty, never retain filenames.
   async function directoryCount(path: string): Promise<number | null> {
-    let directory;
+    let directory: Awaited<ReturnType<typeof opendir>>;
     try {
       directory = await opendir(path);
     } catch (error) {
