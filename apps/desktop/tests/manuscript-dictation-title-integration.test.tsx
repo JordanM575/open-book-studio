@@ -383,6 +383,15 @@ test("a title write acknowledged late cannot claim Saved over a newer body kept 
     expect(disk.version).toBe(metadata.chapter.version);
     await expectConflictCopy(f, final.conflict, authoredBody);
     expect(saveStatus()).toBe("Not saved");
+    // An ordinary subsequent blur must not publish the already-retained words over the title
+    // revision or create a second conflict merely because its acknowledgement changed the base.
+    await testing.act(async () => { editor.focus(); titleInput.focus(); await drain(); });
+    await testing.act(async () => { await drain(); });
+    expect(f.save).toHaveBeenCalledTimes(1);
+    expect(saveStatus()).toBe("Not saved");
+    expect(editor.value).toBe(authoredBody);
+    expect(await cold(f)).toEqual(disk);
+    await expectConflictCopy(f, final.conflict, authoredBody);
   }
   expect(f.updateMeta).toHaveBeenCalledTimes(1);
   expect(f.save).toHaveBeenCalledTimes(1);

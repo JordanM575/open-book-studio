@@ -4,6 +4,11 @@ import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { IDBFactory } from "fake-indexeddb";
 import { unzipSync, strFromU8 } from "fflate";
 import type { Result, StudioApi } from "@ai-book-studio/core/ipc";
+import { bookChanges } from "@ai-book-studio/core/library/book-merge";
+import { chapterPath } from "@ai-book-studio/core/library/paths";
+import { encodeMarkdownManuscript } from "@ai-book-studio/core/manuscript-export";
+import { parseChapterFile, serializeChapterEnvelope } from "@ai-book-studio/core/markdown";
+import type { Character } from "@ai-book-studio/core/schema";
 import { matterHash, newMatterSection, NO_MATTER } from "@ai-book-studio/core/matter";
 import { createBrowserStudioApi } from "../../src/runtime/browser-api";
 import { BrowserLibraries } from "../../src/runtime/browser-libraries";
@@ -75,6 +80,21 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
       const info = await libraries.openBrowserStorage();
       const studio = createBrowserStudioApi(libraries);
       const book = value(await studio.books.create({ title: "Synthetic ferry / الميناء", description: "Mixed-language synthetic backup" }));
+      // These are synthetic portable author references, never a provider credential or a local connection.
+      const narrator = { kind: "provider", provider: "fixture-provider", model: "fixture-model", voice: "SYNTHETIC_PRIVATE_NARRATOR" } as const;
+      const voice = { kind: "device", voiceURI: "SYNTHETIC_PRIVATE_LOCAL_VOICE", localService: true } as const;
+      const bookMetadata = { version: 1, tags: ["SYNTHETIC_PRIVATE_BOOK_TAG"], narrator, unknownBookDetail: { retained: ["Exact"] } };
+      const characterMetadata = { version: 1, tags: ["SYNTHETIC_PRIVATE_CHARACTER_TAG"], unknownCharacterDetail: { retained: ["Case"] } };
+      const cast: Character = { id: "char_backup00001", name: "ليلى / Layla", role: "Guide", description: "Synthetic character.", motivations: "Return.", notes: "Keep this.", studioMetadata: characterMetadata };
+      const metadataSeed = value(await studio.books.edit(book.id, bookChanges(book, { studioMetadata: bookMetadata, characters: [cast] })));
+      if (metadataSeed.status !== "saved") throw new Error("Synthetic portable details did not save");
+      expect(metadataSeed.book.studioMetadata).toEqual(bookMetadata);
+      expect(metadataSeed.book.characters).toEqual([cast]);
+      const characterVoice = { ...cast, studioMetadata: { ...characterMetadata, voice } };
+      const assigned = value(await studio.books.edit(book.id, bookChanges(metadataSeed.book, { characters: [characterVoice] })));
+      if (assigned.status !== "saved") throw new Error("Synthetic character voice did not save");
+      expect(assigned.book.characters).toEqual([characterVoice]);
+      expect(assigned.book.studioMetadata).toEqual(bookMetadata);
       const first = await chapterWith(studio, book.id, "Fog / ضباب", "First saved draft.\nليلى: ١٢ 🌙\n");
       const second = await chapterWith(studio, book.id, "Tide / 潮", "航海 — café — مرحبا.\n");
       value(await studio.books.update(book.id, { description: "Updated synthetic metadata – café" }));
@@ -85,7 +105,35 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
       if (revised.status !== "saved") throw new Error("Late fixture save conflicted.");
       expect(revised.chapter.version).toBe(first.version + 1);
       expect(revised.chapter.hash).not.toBe(first.hash);
+      // Simulate another portable-folder writer before the archive: this checked raw fixture
+      // does not assume the not-yet-shipping author narration UI/IPC exists.
+      const hidden = "SYNTHETIC_PRIVATE_NARRATION_CUE";
+      const chapterMetadata = { version: 1, tags: ["SYNTHETIC_PRIVATE_CHAPTER_TAG"], narration: [{ id: "cue_backup00001", speaker: { kind: "character", characterId: cast.id }, text: hidden }], unknownChapterDetail: { retained: ["Exact"] } };
+      const path = chapterPath(book.id, revised.chapter.path);
+      const port = libraries.requirePort();
+      const beforeCue = must(await port.readFile(path));
+      expect(sha(beforeCue.bytes)).toBe(revised.chapter.hash);
+      const { content, path: _path, hash: _hash, wordCount: _wordCount, ...fallback } = revised.chapter;
+      const parsed = parseChapterFile(new TextDecoder("utf-8", { fatal: true }).decode(beforeCue.bytes), revised.chapter.path, fallback);
+      expect(parsed.hadFrontMatter).toBe(true);
+      expect(parsed.content).toBe(content);
+      expect(content).toBe(late);
+      const cueBytes = new TextEncoder().encode(serializeChapterEnvelope({ ...parsed.meta, version: parsed.meta.version + 1, studioMetadata: chapterMetadata }, parsed.content));
+      const cueWrite = await port.commitFile(path, cueBytes, { kind: "sha256", value: beforeCue.sha256 });
+      expect(cueWrite.status).toBe("written");
+      expect(sha(must(await port.readFile(path)).bytes)).toBe(sha(cueBytes));
       const expected = value(await studio.books.open(book.id));
+      expect(expected.book.studioMetadata).toEqual(bookMetadata);
+      expect(expected.book.characters).toEqual([characterVoice]);
+      expect(expected.chapters[0]?.studioMetadata).toEqual(chapterMetadata);
+      expect(expected.chapters[0]?.version).toBe(revised.chapter.version + 1);
+      expect(expected.chapters[0]?.hash).toBe(sha(cueBytes));
+      const ordinary = encodeMarkdownManuscript(expected);
+      const publication = new TextDecoder("utf-8", { fatal: true }).decode(ordinary);
+      expect(publication).toContain(late.trimEnd());
+      expect(publication).toContain("航海 — café — مرحبا.");
+      expect(publication).toContain("For Zoë / أمينة.");
+      expect(publication).not.toContain("SYNTHETIC_PRIVATE_");
       expect(expected.book.matter).toMatchObject({ version: 1, sections: [{ id: "mat_ferry01", kind: "dedication", text: "For Zoë / أمينة." }] });
       expect(expected.chapters.map(chapter => chapter.id)).toEqual([first.id, second.id]);
       expect(expected.chapters[0]?.content).toBe(late);
@@ -126,7 +174,7 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
         expect(sha(actual)).toBe(entry.sha256);
       }
       expect(inventory(source)).toEqual(sourceBefore);
-      return { expected, sourceBefore, sourceDevice: info.deviceId, sourceLibrary: info.root, name, manifest, zipped };
+      return { expected, ordinary, sourceBefore, sourceDevice: info.deviceId, sourceLibrary: info.root, name, manifest, zipped };
     })();
     // No source service/port is passed to the destination. Source I/O must fail if reached.
     retire(source);
@@ -164,6 +212,9 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
     expect(reopened.service).not.toBe(restored.service);
     const final = value(await createBrowserStudioApi(reopened).books.open(bookId));
     expect(final).toEqual(seeded.expected);
+    const reopenedOrdinary = encodeMarkdownManuscript(final);
+    expect(reopenedOrdinary).toEqual(seeded.ordinary);
+    expect(new TextDecoder("utf-8", { fatal: true }).decode(reopenedOrdinary)).not.toContain("SYNTHETIC_PRIVATE_");
     expect(sourceTouchesAfterRetirement).toBe(0);
     expect(inventory(source)).toEqual(seeded.sourceBefore);
     expect(sha(must(external.files.get(seeded.name)).bytes)).toBe(sha(seeded.zipped));
