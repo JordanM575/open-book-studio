@@ -442,7 +442,9 @@ function classifySendError(error) {
     if (line.length>4096) continue;
     // The pinned client uses colors.dim around the compressed call log; remove
     // only those two known SGR wrappers, never preserve the remaining text.
-    const formatted=line.replace(/\x1b\[(?:2|22)m/g,"");
+    const escape=String.fromCharCode(27);
+    const formatted=line.split(escape).map((part,index)=>index===0?part:
+      part.startsWith("[2m")?part.slice(3):part.startsWith("[22m")?part.slice(4):escape+part).join("");
     const body=/^\s*(?:- |[1-9]\d{0,3} × )(.+)$/.exec(formatted)?.[1];
     if (body==="element is not stable") actionability="stable";
     else if (body==="element is not visible") actionability="visible";

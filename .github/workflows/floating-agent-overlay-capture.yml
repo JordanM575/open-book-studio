@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = 4d8e63436265c7e08cbf736f85b32578a92bda18
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = 1b648f6cf4dbdbada3d680d1c77cf8cfdd8cd8e9
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = bf61d6747c473f141bb5e83ca92854a1d9f12e23
@@ -92,7 +92,7 @@ jobs:
           const integer = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max;
           const root = process.cwd(), output = join(root,"floating-agent-overlay-capture-output");
           const scripts = [
-            ["scripts/floating-agent-overlay-capture.mjs",81359,"4d8e63436265c7e08cbf736f85b32578a92bda18"],
+            ["scripts/floating-agent-overlay-capture.mjs",81521,"1b648f6cf4dbdbada3d680d1c77cf8cfdd8cd8e9"],
             ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
