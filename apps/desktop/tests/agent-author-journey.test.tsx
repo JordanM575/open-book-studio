@@ -1286,12 +1286,13 @@ test("ordinary Edit Stop and explicit Discuss Retry retain exact attempts throug
     expect(journey.delivered.find((event) => event.type === "approval" && event.turnId === stoppedTurn))
       .toMatchObject({ name: "overwrite_chapter" });
     expect(testing.within(approval).getByRole("button", { name: "Allow" })).toBeTruthy();
-    expect(view.queryByTestId("chat-send")).toBeNull();
+    expect(view.queryByTestId("chat-send") === null).toBe(true);
     expect(journey.stops).toEqual([]);
     await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-stop")); });
     await testing.waitFor(() => {
-      expect(view.getByText("Stopped · 0 chapters changed")).toBeTruthy();
-      expect(view.queryByTestId("chat-stop")).toBeNull();
+      expect(journey.delivered.some((event) => event.turnId === stoppedTurn && event.type === "stopped")).toBe(true);
+      expect(view.queryByText("Stopped · 0 chapters changed") !== null).toBe(true);
+      expect(view.queryByTestId("chat-stop") === null).toBe(true);
     }, { timeout: 5_000 });
     expect(journey.stops).toEqual([stoppedTurn]);
     expect(journey.starts).toHaveLength(1);
@@ -1300,9 +1301,9 @@ test("ordinary Edit Stop and explicit Discuss Retry retain exact attempts throug
     expect(journey.delivered.filter((event) => event.turnId === stoppedTurn &&
       (event.type === "done" || event.type === "stopped" || event.type === "error")))
       .toEqual([expect.objectContaining({ type: "stopped", turnId: stoppedTurn, changed: 0 })]);
-    expect(view.queryByTestId("agent-retry-request")).toBeNull();
+    expect(view.queryByTestId("agent-retry-request") === null).toBe(true);
     expect(testing.within(view.getByTestId("agent-approval")).getByText("Expired")).toBeTruthy();
-    expect(view.queryByTestId("agent-approve")).toBeNull();
+    expect(view.queryByTestId("agent-approve") === null).toBe(true);
     const threadId = (await journey.library.threads.list(journey.bookId))[0]?.id;
     if (!threadId) throw new Error("Missing stored ordinary conversation");
     const stopped = await storedThread(journey.library, journey.bookId, threadId);
@@ -1321,7 +1322,7 @@ test("ordinary Edit Stop and explicit Discuss Retry retain exact attempts throug
     const options = testing.within(await view.findByRole("dialog", { name: "Turn options" }));
     testing.fireEvent.change(options.getByTestId("agent-guidance"), { target: { value: guidance } });
     await testing.act(async () => { testing.fireEvent.click(options.getByTestId("agent-options-done")); });
-    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" }) === null).toBe(true));
     testing.fireEvent.change(view.getByTestId("chat-input"), { target: { value: retryPrompt } });
     await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-send")); });
     const retryButton = await view.findByTestId("agent-retry-request", {}, { timeout: 5_000 });
@@ -1350,9 +1351,13 @@ test("ordinary Edit Stop and explicit Discuss Retry retain exact attempts throug
 
     await testing.act(async () => { testing.fireEvent.click(retryButton); });
     await testing.waitFor(() => {
-      expect(view.getByText(reply)).toBeTruthy();
-      expect(view.queryByTestId("chat-stop")).toBeNull();
-      expect(view.queryByTestId("agent-retry-request")).toBeNull();
+      // Streaming text may arrive before the terminal event and before Stop retires.
+      // Keep each failed poll primitive so Bun never recursively formats the live DOM.
+      const current = journey.turns[2];
+      expect(typeof current === "string" && journey.delivered.some((event) => event.turnId === current && event.type === "done")).toBe(true);
+      expect(view.queryByText(reply) !== null).toBe(true);
+      expect(view.queryByTestId("chat-stop") === null).toBe(true);
+      expect(view.queryByTestId("agent-retry-request") === null).toBe(true);
     }, { timeout: 5_000 });
     const retriedTurn = journey.turns[2];
     if (!retriedTurn) throw new Error("Missing actual retried Discuss turn");
@@ -1393,8 +1398,8 @@ test("ordinary Edit Stop and explicit Discuss Retry retain exact attempts throug
         "Edit", "Edit", "Discuss", "Discuss", "Discuss"
       ]);
     }, { timeout: 5_000 });
-    expect(coldChat.view.queryByTestId("chat-stop")).toBeNull();
-    expect(coldChat.view.queryByTestId("agent-retry-request")).toBeNull();
+    expect(coldChat.view.queryByTestId("chat-stop") === null).toBe(true);
+    expect(coldChat.view.queryByTestId("agent-retry-request") === null).toBe(true);
     expect(coldWiring.factoryCalls()).toBe(0);
     expect(coldBridge.starts).toEqual([]);
     expect(coldBridge.stops).toEqual([]);
