@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, Volume2, type LucideIcon } from "lucide-react";
+import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, Menu as MenuIcon, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, Volume2, type LucideIcon } from "lucide-react";
 import type {
   BookDetail,
   Chapter,
@@ -25,7 +25,7 @@ import { previewCatalogues, usableConnectionsFor, type PreviewCatalogueCache } f
 import { IllustrationDialog } from "../components/IllustrationDialog";
 import { AgentDialog } from "../components/AgentDialog";
 import { AmbientPanel } from "../components/AmbientPanel";
-import type { AmbientIdleMoreOffer } from "../lib/ambient-idle-more";
+import { checkedAmbientExposedTarget, type AmbientIdleMoreOffer } from "../lib/ambient-idle-more";
 import { createWorkspaceAmbientMoreOwner, type WorkspaceAmbientMoreOwner } from "../lib/workspace-ambient-more";
 import { StoryBibleDialog } from "../components/StoryBibleDialog";
 import { SearchDialog } from "../components/SearchDialog";
@@ -239,6 +239,117 @@ function repeatedChapterActionContext(chapter: Chapter, index: number, chapters:
   const position = chapter.isPrologue ? `Prologue (position ${index + 1})` : `Chapter ${index + 1}`;
   const title = titleOf(chapter);
   return { line: `${position} · ${title}`, action: `${position}, ${title}` };
+}
+
+const SHORT_LANDSCAPE_WORKSPACE = "(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)";
+function shortLandscapeWorkspace(): boolean {
+  try {
+    return window.innerWidth >= 480 && window.innerWidth <= 999 && window.innerWidth > window.innerHeight &&
+      window.matchMedia?.(SHORT_LANDSCAPE_WORKSPACE).matches === true;
+  }
+  catch { return false; }
+}
+
+type LandscapeDestination = "chapters" | "search" | "agent" | "more";
+interface LandscapeMenuFrame { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+interface LandscapeMenuTicket {
+  readonly epoch: number;
+  readonly identity: string;
+  readonly launcher: HTMLButtonElement;
+  destination: LandscapeDestination | null;
+}
+
+const LANDSCAPE_PROTECTED_SELECTOR = [
+  '[role="alert"]', '[role="status"]', '[aria-live="assertive"]', '[data-testid="app-notice"]',
+  '[data-testid="agent-approval"]', '[data-testid="workspace-export-cancel"]',
+  'button[aria-label^="Stop"]', 'button[aria-label="Start dictation"]', '[data-testid="ambient-action-stop"]',
+  '[data-testid="ambient-pause"]', '[data-testid="ambient-stop-speaking"]', '[data-testid="chat-stop"]',
+  '[data-testid="hands-free-stop"]', '[data-testid="hands-free-stop-turn"]', '[data-voice-layer-target$="stop"]',
+  '[data-testid="floating-voice-avatar"]', '[data-testid="floating-voice-conversation-card"]',
+  '[data-testid="ambient-floating-conversation-fallback"]', '[data-testid="ambient-panel"]', '[data-testid="chat-panel"]',
+  '[data-voice-layer-target="status"]', '[data-voice-layer-target="composer"]',
+  '[data-voice-layer-target="move"]', '[data-voice-layer-target="close"]', '[data-voice-layer-target="collapse-blocked"]'
+].join(",");
+
+/** Positive base capability only; a missing host/viewport/minimum safe frame retains the
+ * ordinary existing navigation rather than replacing it with a permanently unusable button. */
+function landscapeWorkspaceBounds(workspace: HTMLElement): LandscapeMenuFrame | null {
+  const view = workspace.ownerDocument.defaultView;
+  const main = workspace.querySelector<HTMLElement>("main.workspace-main");
+  const viewport = view?.visualViewport;
+  if (window.studio.platform !== "web" || !view || !viewport || viewport.scale !== 1 || !main?.isConnected ||
+      !view.ResizeObserver || !view.MutationObserver || !view.requestAnimationFrame) return null;
+  const rect = main.getBoundingClientRect();
+  const left = Math.max(rect.left, viewport.offsetLeft, 0);
+  const top = Math.max(rect.top, viewport.offsetTop, 0);
+  const right = Math.min(rect.right, viewport.offsetLeft + viewport.width, view.innerWidth);
+  const bottom = Math.min(rect.bottom, viewport.offsetTop + viewport.height, view.innerHeight);
+  if (![left, top, right, bottom].every(Number.isFinite) || right - left < 196 || bottom - top < 120) return null;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** The explicit nonmodal drawer lives only in actual manuscript space. Keep independently
+ * actionable Stop, mic, approval and critical notices outside its painted box. */
+function measureLandscapeMenuFrame(workspace: HTMLElement, ownMenu: HTMLElement | null = null): LandscapeMenuFrame | null {
+  const doc = workspace.ownerDocument, view = doc.defaultView;
+  const bounds = landscapeWorkspaceBounds(workspace);
+  if (!view || !bounds) return null;
+  for (const modal of doc.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"]')) {
+    if (modal === ownMenu) continue;
+    const style = view.getComputedStyle(modal);
+    if (modal.isConnected && !modal.closest("[hidden],[inert]") && style.display !== "none" &&
+        style.visibility !== "hidden" && style.visibility !== "collapse" && modal.getClientRects().length > 0) return null;
+  }
+  const left = bounds.x, top = bounds.y, right = bounds.x + bounds.width, bottom = bounds.y + bounds.height;
+  const width = Math.min(280, bounds.width);
+  const critical = doc.querySelectorAll<HTMLElement>(LANDSCAPE_PROTECTED_SELECTOR);
+  if (critical.length > 256) return null;
+  const protectedBoxes: DOMRect[] = [];
+  for (const control of critical) {
+    if (ownMenu?.contains(control) || control.closest("[hidden],[inert]")) continue;
+    const style = view.getComputedStyle(control);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+        control.getClientRects().length === 0) continue;
+    const box = control.getBoundingClientRect();
+    if (![box.left, box.top, box.right, box.bottom].every(Number.isFinite)) return null;
+    if (box.width > 0 && box.height > 0 && box.right > left && box.left < right && box.bottom > top && box.top < bottom) protectedBoxes.push(box);
+  }
+  let best: LandscapeMenuFrame | null = null;
+  for (const x of [left, right - width]) {
+    let segments = [{ top, bottom }];
+    for (const box of protectedBoxes) {
+      if (box.right + 4 <= x || box.left - 4 >= x + width) continue;
+      segments = segments.flatMap(segment => {
+        if (box.bottom + 4 <= segment.top || box.top - 4 >= segment.bottom) return [segment];
+        return [
+          { top: segment.top, bottom: Math.min(segment.bottom, box.top - 4) },
+          { top: Math.max(segment.top, box.bottom + 4), bottom: segment.bottom }
+        ].filter(part => part.bottom - part.top >= 120);
+      });
+    }
+    for (const segment of segments) {
+      const height = segment.bottom - segment.top;
+      if (height >= 120 && (!best || height > best.height)) best = { x, y: segment.top, width, height };
+    }
+  }
+  return best;
+}
+
+function sameLandscapeFrame(a: LandscapeMenuFrame | null, b: LandscapeMenuFrame | null): boolean {
+  return !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function checkedLandscapeMenuPaint(menu: HTMLElement, frame: LandscapeMenuFrame, ticket: LandscapeMenuTicket): boolean {
+  if (!menu.isConnected || menu.getAttribute("data-landscape-menu-epoch") !== String(ticket.epoch) ||
+      menu.getAttribute("data-state") !== "open" || menu.closest("[hidden],[inert],[aria-hidden=true]")) return false;
+  const box = menu.getBoundingClientRect();
+  if (![box.left, box.top, box.right, box.bottom, box.width, box.height].every(Number.isFinite) ||
+      box.width < 196 || box.height < 120 || box.left < frame.x - 0.5 || box.top < frame.y - 0.5 ||
+      box.right > frame.x + frame.width + 0.5 || box.bottom > frame.y + frame.height + 0.5) return false;
+  const close = menu.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
+  const controls = [...menu.querySelectorAll<HTMLButtonElement>('button[data-testid^="landscape-menu-"]')];
+  return !!close && !!checkedAmbientExposedTarget(close) && controls.length === 4 &&
+    controls.some(control => !!checkedAmbientExposedTarget(control));
 }
 
 function isRendered(element: HTMLElement): boolean {
@@ -481,6 +592,27 @@ export function WorkspaceView({
   const chapterActionsSerial = useRef(0);
   const chapterActionsIntent = useRef<{ ticket: ChapterActionsTicket; action: ChapterActionsIntent } | null>(null);
   const chapterDeleteFocus = useRef<ChapterDeleteFocus | null>(null);
+  const [shortLandscape, setShortLandscape] = useState(false);
+  const shortLandscapeCurrent = useRef(shortLandscape);
+  shortLandscapeCurrent.current = shortLandscape;
+  const landscapeSafetyReader = useRef<{ identity: string; chapterId: string | null; read: () => boolean } | null>(null);
+  const [landscapeSafetyEpoch, setLandscapeSafetyEpoch] = useState(0);
+  const landscapeSafetyLast = useRef(false);
+  const landscapeOrientation = useRef<{ width: number; orientation: string | null; eligible: boolean } | null>(null);
+  const isShortLandscapeActive = useCallback(() => shortLandscapeCurrent.current && shortLandscapeWorkspace(), []);
+  const [landscapeMenuOpen, setLandscapeMenuOpen] = useState(false);
+  const [landscapeMenuFrame, setLandscapeMenuFrame] = useState<LandscapeMenuFrame | null>(null);
+  const [landscapeMenuQualified, setLandscapeMenuQualified] = useState(false);
+  const landscapeMenuPaint = useRef<{ ticket: LandscapeMenuTicket; menu: HTMLDivElement; frame: LandscapeMenuFrame } | null>(null);
+  const landscapeMenuContent = useRef<HTMLDivElement>(null);
+  const [landscapeMenuNode, setLandscapeMenuNode] = useState<HTMLDivElement | null>(null);
+  const attachLandscapeMenuContent = useCallback((node: HTMLDivElement | null) => {
+    landscapeMenuContent.current = node;
+    setLandscapeMenuNode(node);
+  }, []);
+  const landscapeMenuLauncher = useRef<HTMLButtonElement>(null);
+  const landscapeMenuEpoch = useRef(0);
+  const landscapeMenuTicket = useRef<LandscapeMenuTicket | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [ambientMoreUnavailable, setAmbientMoreUnavailable] = useState(false);
   const ambientMoreMenu = useRef<HTMLDivElement | null>(null);
@@ -536,11 +668,11 @@ export function WorkspaceView({
     const wide = window.matchMedia?.("(min-width: 700px)").matches ?? true;
     const desktop = workspace?.querySelector<HTMLElement>('[data-testid="toggle-chat"]');
     const compact = workspace?.querySelector<HTMLElement>('[data-testid="mobile-agent"]');
-    const target = (wide ? [desktop, compact] : [compact, desktop]).find(
+    const target = (isShortLandscapeActive() ? [landscapeMenuLauncher.current] : wide ? [desktop, compact] : [compact, desktop]).find(
       (control) => control?.isConnected && isRendered(control)
     );
     (target ?? workspaceHeader.current)?.focus({ preventScroll: true });
-  }, [chatOpen]);
+  }, [chatOpen, isShortLandscapeActive]);
   const exportCancelButton = useRef<HTMLButtonElement>(null);
   const formatExportPreflight = useRef<(() => Promise<void>) | null>(null);
   const registerExportPreflight = useCallback((check: () => Promise<void>) => {
@@ -607,7 +739,12 @@ export function WorkspaceView({
     moreMenuEpoch.current++;
     moreFocusEpoch.current++;
     moreDialogFocus.current = null;
+    landscapeMenuEpoch.current++;
+    landscapeMenuTicket.current = null;
+    setLandscapeMenuOpen(false);
     return () => {
+      landscapeMenuEpoch.current++;
+      landscapeMenuTicket.current = null;
       pendingTool.current = null;
       pendingAmbientMore.current = null;
       moreMenuEpoch.current++;
@@ -629,17 +766,184 @@ export function WorkspaceView({
     reportLifetime.current++;
     loadGeneration.current++;
   }
+  // The landscape capability subscription follows the actual current Ambient owner below.
+  useLayoutEffect(() => {
+    landscapeMenuPaint.current = null;
+    setLandscapeMenuQualified(false);
+    if (!landscapeMenuOpen) return;
+    const ticket = landscapeMenuTicket.current;
+    const menu = landscapeMenuNode;
+    const workspace = ticket?.launcher.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const doc = workspace?.ownerDocument, view = doc?.defaultView;
+    if (!ticket || !menu || !workspace || !doc || !view || !landscapeMenuFrame) return;
+    // This synchronous post-mount check runs before browser paint or user interaction.
+    // The actual Radix content, not its desired style, must be contained by the fresh
+    // unobstructed frame with an independently reachable Close and a real menu action.
+    const actualFrame = measureLandscapeMenuFrame(workspace, menu);
+    if (!sameLandscapeFrame(actualFrame, landscapeMenuFrame) || !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
+      ticket.destination = null;
+      setLandscapeMenuOpen(false);
+      onNotice(new Error("The workspace menu did not fit without covering current controls."));
+      return;
+    }
+    landscapeMenuPaint.current = { ticket, menu, frame: landscapeMenuFrame };
+    setLandscapeMenuQualified(true);
+    if (doc.activeElement === ticket.launcher || doc.activeElement === doc.body) {
+      menu.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.focus({ preventScroll: true });
+    }
+    let frame = 0;
+    const observed = new WeakSet<Element>();
+    const refresh = () => {
+      frame = 0;
+      if (landscapeMenuTicket.current !== ticket) return;
+      const controls = doc.querySelectorAll<HTMLElement>(LANDSCAPE_PROTECTED_SELECTOR);
+      if (controls.length <= 256) for (const control of controls) {
+        if (!observed.has(control)) { resize.observe(control); observed.add(control); }
+      }
+      const next = measureLandscapeMenuFrame(workspace, menu);
+      if (!sameLandscapeFrame(next, landscapeMenuFrame) ||
+          !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
+        landscapeMenuPaint.current = null;
+        setLandscapeMenuQualified(false);
+        ticket.destination = null;
+        setLandscapeMenuOpen(false);
+        onNotice(new Error("The workspace menu no longer fits without covering current controls."));
+      }
+    };
+    const schedule = () => { if (!frame) frame = view.requestAnimationFrame(refresh); };
+    const resize = new view.ResizeObserver(schedule);
+    resize.observe(workspace);
+    resize.observe(menu);
+    const main = workspace.querySelector("main.workspace-main");
+    if (main) resize.observe(main);
+    const mutation = new view.MutationObserver(schedule);
+    mutation.observe(doc.documentElement, { subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ["class", "style", "hidden", "role", "aria-label", "aria-live", "aria-hidden", "aria-modal", "inert",
+        "disabled", "aria-disabled", "tabindex", "data-state", "data-testid", "data-voice-layer-target", "data-paint-qualified"] });
+    view.addEventListener("resize", schedule);
+    view.addEventListener("scroll", schedule, true);
+    view.visualViewport?.addEventListener("resize", schedule);
+    view.visualViewport?.addEventListener("scroll", schedule);
+    schedule();
+    return () => {
+      landscapeMenuPaint.current = null;
+      if (frame) view.cancelAnimationFrame(frame);
+      resize.disconnect();
+      mutation.disconnect();
+      view.removeEventListener("resize", schedule);
+      view.removeEventListener("scroll", schedule, true);
+      view.visualViewport?.removeEventListener("resize", schedule);
+      view.visualViewport?.removeEventListener("scroll", schedule);
+    };
+  }, [landscapeMenuOpen, landscapeMenuFrame, landscapeMenuNode, onNotice]);
   const detailIdentity = useRef<string | null>(null);
   const shownLibraryRoot = useRef(libraryRoot);
   shownLibraryRoot.current = libraryRoot;
   const editorRef = useRef<EditorHandle>(null);
   const selected = detailIdentity.current === identity ? detail?.chapters.find((chapter) => chapter.id === selectedId) ?? null : null;
   const ambientMoreChapterId = selected?.id ?? null;
+  const landscapeSafetyScope = useRef({ identity, chapterId: ambientMoreChapterId, bookId, busy, chatOpen,
+    emptyCheckedBook: !!detail && detailIdentity.current === identity && detail.chapters.length === 0 });
+  landscapeSafetyScope.current = { identity, chapterId: ambientMoreChapterId, bookId, busy, chatOpen,
+    emptyCheckedBook: !!detail && detailIdentity.current === identity && detail.chapters.length === 0 };
+  const readLandscapeModalSafety = useCallback(() => {
+    const current = landscapeSafetyReader.current, scope = landscapeSafetyScope.current;
+    const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]');
+    if (!current || !workspace?.isConnected || current.identity !== renderedIdentity.current || current.identity !== scope.identity ||
+        current.chapterId !== scope.chapterId || detailIdentity.current !== scope.identity || scope.busy || scope.chatOpen) return false;
+    // This is a current presentation gate, not a global/background Agent settlement.
+    // The writing Chat panel must not be open, and a current editor's actual source
+    // must be positively readable, unheld and non-composing. Do not infer from its absence.
+    const chat = workspace.querySelector<HTMLElement>('[data-testid="chat-panel"]');
+    if (chat?.isConnected && isRendered(chat)) return false;
+    try {
+      const editor = editorRef.current;
+      if (scope.chapterId) {
+        if (!editor || editor.readLocalDictationIdle?.() !== true) return false;
+        const live = editor.getReviewSnapshot();
+        const save = editor.getStatus().kind;
+        if (!live || live.identity.bookId !== scope.bookId || live.identity.chapterId !== scope.chapterId ||
+            live.composing || live.held || save === "conflict" || save === "error") return false;
+      } else if (!scope.emptyCheckedBook || editor) return false;
+      return current.read() === true;
+    } catch { return false; }
+  }, []);
+  const notifyLandscapeSafety = useCallback(() => {
+    const next = readLandscapeModalSafety();
+    if (next === landscapeSafetyLast.current) return;
+    landscapeSafetyLast.current = next;
+    setLandscapeSafetyEpoch(epoch => epoch + 1);
+  }, [readLandscapeModalSafety]);
+  const registerLandscapeModalSafety = useCallback((read: () => boolean) => {
+    const { identity: scopeIdentity, chapterId } = landscapeSafetyScope.current;
+    const registration = { identity: scopeIdentity, chapterId, read };
+    landscapeSafetyReader.current = registration;
+    notifyLandscapeSafety();
+    return () => {
+      if (landscapeSafetyReader.current !== registration) return;
+      landscapeSafetyReader.current = null;
+      notifyLandscapeSafety();
+    };
+  }, [notifyLandscapeSafety]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: exact editor, workspace and panel transitions retry a previously unqualified layout.
+  useLayoutEffect(() => {
+    const media = window.matchMedia?.(SHORT_LANDSCAPE_WORKSPACE);
+    const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const view = workspace?.ownerDocument.defaultView;
+    if (!media || !workspace || !view) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const width = view.innerWidth;
+      const orientation = view.screen.orientation?.type ?? null;
+      const previous = landscapeOrientation.current;
+      // A height-only keyboard contraction must not switch the navigation owner. A
+      // current landscape layout can continue; first entrance from portrait requires
+      // a changed layout width or an actual reported landscape orientation transition.
+      const orientationChanged = !!previous && orientation !== previous.orientation && orientation?.startsWith("landscape");
+      const eligible = shortLandscapeWorkspace() && (!previous || previous.eligible || width !== previous.width || orientationChanged === true);
+      landscapeOrientation.current = { width, orientation, eligible };
+      const capable = eligible && landscapeWorkspaceBounds(workspace) !== null;
+      // Initial short presentation requires a positive actual current local Ambient owner.
+      // Later active/unknown work retains the current layout but refuses modal destinations.
+      const next = capable && (shortLandscapeCurrent.current || readLandscapeModalSafety());
+      if (!next && landscapeMenuTicket.current) {
+        // Rotation or loss of base capability must not dispatch an action for a disappearing launcher.
+        landscapeMenuTicket.current.destination = null;
+        setLandscapeMenuOpen(false);
+      }
+      setShortLandscape(next);
+    };
+    const schedule = () => {
+      if (view.requestAnimationFrame && !frame) frame = view.requestAnimationFrame(update);
+    };
+    const observer = view.ResizeObserver ? new view.ResizeObserver(schedule) : null;
+    observer?.observe(workspace);
+    const main = workspace.querySelector("main.workspace-main");
+    if (main) observer?.observe(main);
+    media.addEventListener?.("change", update);
+    view.addEventListener("resize", update);
+    view.addEventListener("orientationchange", update);
+    view.screen.orientation?.addEventListener("change", update);
+    view.visualViewport?.addEventListener("resize", schedule);
+    update();
+    return () => {
+      if (frame) view.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      media.removeEventListener?.("change", update);
+      view.removeEventListener("resize", update);
+      view.removeEventListener("orientationchange", update);
+      view.screen.orientation?.removeEventListener("change", update);
+      view.visualViewport?.removeEventListener("resize", schedule);
+    };
+  }, [landscapeSafetyEpoch, readLandscapeModalSafety, ordinaryEditorReadyEpoch, identity, ambientMoreChapterId, busy, chatOpen]);
   const ambientMoreAccess = useMemo(() => {
     const owner: WorkspaceAmbientMoreOwner = createWorkspaceAmbientMoreOwner(bookId, ambientMoreChapterId, () => {
       const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]') ?? null;
       const wide = window.matchMedia?.("(min-width: 700px)").matches ?? true;
-      const launcher = wide ? bookToolsLauncher.current
+      // The landscape hamburger opens a navigation drawer, not More directly.
+      // Do not certify its two-step route as an authoritative Ambient More launcher.
+      const launcher = isShortLandscapeActive() ? null : wide ? bookToolsLauncher.current
         : workspace?.querySelector<HTMLButtonElement>('button[data-testid="mobile-more"]') ?? null;
       return {
         workspace, launcher, menu: ambientMoreMenu.current,
@@ -658,7 +962,7 @@ export function WorkspaceView({
       });
     });
     return owner;
-  }, [bookId, ambientMoreChapterId, identity]);
+  }, [bookId, ambientMoreChapterId, identity, isShortLandscapeActive]);
   // A floating card may overlap only inactive prose. Use the exact current mounted editor's
   // own live composition receipt; a stale or absent editor is unknown, not inferred idle.
   const ambientReadEditorComposing = useCallback((): boolean | null => {
@@ -675,7 +979,7 @@ export function WorkspaceView({
       return live.composing;
     } catch { return null; }
   }, [identity, bookId, libraryRoot, ambientMoreChapterId]);
-  const ambientRouteOffer = window.studio.platform === "web" && ambientMoreRegistration?.owner === ambientMoreAccess
+  const ambientRouteOffer = !shortLandscape && window.studio.platform === "web" && ambientMoreRegistration?.owner === ambientMoreAccess
     ? ambientMoreRegistration.offer : null;
   useLayoutEffect(() => {
     ambientMoreCurrent.current = ambientMoreAccess;
@@ -856,6 +1160,10 @@ export function WorkspaceView({
       finishOrdinaryAttempt(attempt, false);
     }
   }, [chapterSelectionGate, finishOrdinaryAttempt]);
+  useLayoutEffect(() => {
+    // A wide-source navigation attempt must not survive removal of the wide rail.
+    if (shortLandscape) retireOrdinaryAttempt("wide-rail");
+  }, [shortLandscape, retireOrdinaryAttempt]);
   const closeChapterRail = useCallback(() => {
     retireOrdinaryAttempt("compact-rail");
     setRailOpen(false);
@@ -1861,11 +2169,18 @@ export function WorkspaceView({
     const media = window.matchMedia?.("(min-width: 700px)");
     if (!media) return;
     const leaveCompact = (): void => {
-      if (media.matches) closeChapterRail();
+      if (media.matches && !isShortLandscapeActive()) closeChapterRail();
     };
     media.addEventListener?.("change", leaveCompact);
-    return () => media.removeEventListener?.("change", leaveCompact);
-  }, [railOpen, closeChapterRail]);
+    const landscape = window.matchMedia?.(SHORT_LANDSCAPE_WORKSPACE);
+    landscape?.addEventListener?.("change", leaveCompact);
+    // Requalify on committed route transitions, but skip a stale render's immediate check.
+    if (shortLandscape === shortLandscapeCurrent.current) leaveCompact();
+    return () => {
+      media.removeEventListener?.("change", leaveCompact);
+      landscape?.removeEventListener?.("change", leaveCompact);
+    };
+  }, [railOpen, closeChapterRail, shortLandscape, isShortLandscapeActive]);
 
   // The compact chapter drawer is a modal surface: focus enters it, native Tab and Shift+Tab wrap
   // inside it, and every close path returns focus to the launcher that opened it.
@@ -1914,14 +2229,22 @@ export function WorkspaceView({
       // that strands the caret, so restore focus only while the launcher is still painted.
       const restoreLauncher = (): void => {
         if (railOverlay.current) return;
-        if (launcher?.isConnected && isRendered(launcher)) launcher.focus();
+        if (launcher?.isConnected && isRendered(launcher)) { launcher.focus(); return; }
+        // The compact rail can survive rotation between portrait and short landscape.
+        // Only map its original compact launcher when that physical control disappeared.
+        if (!launcher || document.activeElement !== document.body ||
+            document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+        const workspace = workspaceHeader.current?.closest('[data-testid="workspace-view"]');
+        const target = isShortLandscapeActive() ? landscapeMenuLauncher.current :
+          (window.matchMedia?.("(min-width: 700px)").matches ? null : workspace?.querySelector<HTMLElement>('[data-testid="mobile-chapters"]'));
+        if (target?.isConnected && isRendered(target)) target.focus({ preventScroll: true });
       };
       restoreLauncher();
       // React restores the commit-time focus target after this cleanup. When that target was the
       // page body (a pointer press on non-focusable drawer chrome), it would override the restore.
       queueMicrotask(restoreLauncher);
     };
-  }, [railOpen, closeChapterRail]);
+  }, [railOpen, closeChapterRail, isShortLandscapeActive]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: each book view invalidates its prior export UI, including A → B → A
   useEffect(() => {
@@ -1974,7 +2297,7 @@ export function WorkspaceView({
     const desktop = bookToolsLauncher.current;
     const compact = workspaceHeader.current?.closest('[data-testid="workspace-view"]')?.querySelector<HTMLButtonElement>('[data-testid="mobile-more"]');
     const wide = window.matchMedia?.("(min-width: 700px)").matches ?? true;
-    return (wide ? [desktop, compact] : [compact, desktop]).find(
+    return (isShortLandscapeActive() ? [landscapeMenuLauncher.current] : wide ? [desktop, compact] : [compact, desktop]).find(
       (control) => control?.isConnected && isRendered(control)
     ) ?? workspaceHeader.current;
   };
@@ -1987,6 +2310,84 @@ export function WorkspaceView({
     moreFocusEpoch.current++;
     moreDialogFocus.current = null;
     setMoreOpen(true);
+  };
+  const openLandscapeMenu = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const launcher = event.currentTarget;
+    if (!isShortLandscapeActive() || launcher !== landscapeMenuLauncher.current || !launcher.isConnected ||
+        !isRendered(launcher) || landscapeMenuTicket.current) return;
+    const workspace = launcher.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const frame = workspace ? measureLandscapeMenuFrame(workspace) : null;
+    if (!frame) {
+      onNotice(new Error("The workspace menu cannot fit without covering current controls. Close or resolve the current window, then try again."));
+      return;
+    }
+    setLandscapeMenuFrame(frame);
+    landscapeMenuTicket.current = { epoch: ++landscapeMenuEpoch.current, identity: renderedIdentity.current, launcher, destination: null };
+    setLandscapeMenuOpen(true);
+  };
+  const chooseLandscapeDestination = (destination: LandscapeDestination, event: ReactMouseEvent<HTMLButtonElement>) => {
+    const ticket = landscapeMenuTicket.current;
+    if (!ticket || ticket.epoch !== landscapeMenuEpoch.current || ticket.identity !== renderedIdentity.current ||
+        ticket.launcher !== landscapeMenuLauncher.current || !isShortLandscapeActive()) return;
+    if (!readLandscapeModalSafety()) {
+      ticket.destination = null;
+      setLandscapeMenuOpen(false);
+      onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
+      return;
+    }
+    const workspace = ticket.launcher.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const menu = landscapeMenuContent.current;
+    const frame = workspace && menu ? measureLandscapeMenuFrame(workspace, menu) : null;
+    const proof = landscapeMenuPaint.current;
+    if (!frame || !sameLandscapeFrame(frame, landscapeMenuFrame) || !menu || !proof ||
+        proof.ticket !== ticket || proof.menu !== menu || !sameLandscapeFrame(proof.frame, frame) ||
+        !menu.contains(event.currentTarget) || !checkedLandscapeMenuPaint(menu, frame, ticket) ||
+        !checkedAmbientExposedTarget(event.currentTarget)) {
+      ticket.destination = null;
+      setLandscapeMenuOpen(false);
+      onNotice(new Error("The workspace menu moved or is no longer reachable. Open it again to continue."));
+      return;
+    }
+    ticket.destination = destination;
+    setLandscapeMenuOpen(false);
+  };
+  const closeLandscapeMenu = (open: boolean) => {
+    if (open) return;
+    if (landscapeMenuTicket.current) landscapeMenuTicket.current.destination = null;
+    setLandscapeMenuOpen(false);
+  };
+  const finishLandscapeMenu = (event: Event) => {
+    const closing = event.currentTarget;
+    const ticket = landscapeMenuTicket.current;
+    event.preventDefault();
+    if (!(closing instanceof HTMLElement) || !ticket ||
+        closing.getAttribute("data-landscape-menu-epoch") !== String(ticket.epoch) ||
+        ticket.epoch !== landscapeMenuEpoch.current || ticket.identity !== renderedIdentity.current) return;
+    landscapeMenuTicket.current = null;
+    window.setTimeout(() => {
+      if (ticket.epoch !== landscapeMenuEpoch.current || ticket.identity !== renderedIdentity.current ||
+          landscapeMenuTicket.current || document.querySelector('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])')) return;
+      const stillLandscape = isShortLandscapeActive();
+      const launcher = stillLandscape ? landscapeMenuLauncher.current : currentMoreLauncher();
+      if (!(launcher instanceof HTMLButtonElement) || !launcher.isConnected || !isRendered(launcher) ||
+          (stillLandscape && launcher !== ticket.launcher)) return;
+      const landed = launcher.ownerDocument.activeElement;
+      const insideClosing = landed !== null && closing.contains(landed);
+      if (landed instanceof HTMLElement && landed !== launcher.ownerDocument.body && landed !== launcher &&
+          landed.isConnected && isRendered(landed) && !insideClosing) return;
+      launcher.focus({ preventScroll: true });
+      if (launcher.ownerDocument.activeElement !== launcher || !stillLandscape || !ticket.destination) return;
+      if (!readLandscapeModalSafety()) {
+        onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
+        return;
+      }
+      if (ticket.destination === "chapters") {
+        railLauncher.current = launcher;
+        setRailOpen(true);
+      } else if (ticket.destination === "search") setSearchOpen(true);
+      else if (ticket.destination === "agent") setChatOpen(open => !open);
+      else if (ticket.destination === "more") openMore();
+    }, 0);
   };
   const chooseWorkspaceTool = (tool: NonNullable<typeof toolWindow> | MoreDialogDestination) => {
     pendingAmbientMore.current = null;
@@ -2099,7 +2500,7 @@ export function WorkspaceView({
       if (document.querySelector('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])')) return;
       const landed = document.activeElement;
       const insideClosing = closing instanceof Node && landed !== null && closing.contains(landed);
-      const landedOnLauncher = landed === bookToolsLauncher.current || landed?.getAttribute("data-testid") === "mobile-more";
+      const landedOnLauncher = landed === bookToolsLauncher.current || landed === landscapeMenuLauncher.current || landed?.getAttribute("data-testid") === "mobile-more";
       if (landed instanceof HTMLElement && landed !== document.body && landed.isConnected &&
           isRendered(landed) && !landed.closest('[aria-hidden="true"]') && !insideClosing && !landedOnLauncher) return;
       const target = currentMoreLauncher();
@@ -3371,12 +3772,16 @@ export function WorkspaceView({
         ref={workspaceHeader}
         tabIndex={-1}
         data-testid="workspace-header"
-        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-2 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
+        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 ${shortLandscape ? "" : "min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-2 min-[700px]:pr-4"} ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
       >
-        <div className="flex min-w-0 items-center gap-1.5 min-[700px]:min-w-44 min-[700px]:flex-1 min-[700px]:gap-2">
+        <div className={shortLandscape ? "flex min-w-0 flex-1 items-center gap-1.5" : "flex min-w-0 items-center gap-1.5 min-[700px]:min-w-44 min-[700px]:flex-1 min-[700px]:gap-2"}>
           <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="shrink-0">
             <ChevronLeft size={18} />
           </Button>
+          {shortLandscape ? <Button ref={landscapeMenuLauncher} type="button" variant="ghost" size="icon"
+            className="titlebar-no-drag min-h-11 min-w-11 shrink-0" aria-label="Open workspace menu"
+            aria-haspopup="dialog" aria-expanded={landscapeMenuOpen} data-testid="mobile-workspace-menu"
+            onClick={openLandscapeMenu}><MenuIcon size={20} aria-hidden="true" /></Button> : null}
           <div className="min-w-0">
             <h1 className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
             <p className="tabular text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)">
@@ -3385,7 +3790,7 @@ export function WorkspaceView({
           </div>
         </div>
 
-        <div className="titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[1000px]:contents">
+        <div className={shortLandscape ? "titlebar-no-drag flex shrink-0 items-center gap-2" : "titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[1000px]:contents"}>
           <span
             className="titlebar-no-drag flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"
@@ -3418,8 +3823,8 @@ export function WorkspaceView({
           </span>
 
           <div
-            data-testid="workspace-tool-strip"
-            className="titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[1000px]:basis-full min-[700px]:max-[1000px]:gap-0! min-[700px]:max-[1000px]:[&>button]:shrink-0 min-[700px]:max-[1000px]:[&>button]:min-h-[var(--touch-target)] min-[700px]:max-[1000px]:[&>button]:min-w-[var(--touch-target)]"
+            data-testid="workspace-tool-strip" hidden={shortLandscape}
+            className={shortLandscape ? "hidden" : "titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[1000px]:basis-full min-[700px]:max-[1000px]:gap-0! min-[700px]:max-[1000px]:[&>button]:shrink-0 min-[700px]:max-[1000px]:[&>button]:min-h-[var(--touch-target)] min-[700px]:max-[1000px]:[&>button]:min-w-[var(--touch-target)]"}
           >
             <Button
               variant="ghost"
@@ -3647,7 +4052,7 @@ export function WorkspaceView({
       ) : null}
 
       <main className="workspace-main relative flex min-h-0 flex-1 gap-3 px-3 pb-3 min-[700px]:gap-4 min-[700px]:px-4 min-[700px]:pb-4">
-        <div className="hidden min-[700px]:flex">
+        <div hidden={shortLandscape} className={shortLandscape ? "hidden" : "hidden min-[700px]:flex"}>
           <ChapterRail
             chapters={detail?.chapters ?? []}
             selectedId={selectedId}
@@ -3668,7 +4073,7 @@ export function WorkspaceView({
             aria-label="Chapters"
             data-compact-rail="true"
             tabIndex={-1}
-            className="chapter-drawer-safe-frame fixed inset-0 z-30 flex min-[700px]:hidden"
+            className={shortLandscape ? "chapter-drawer-safe-frame fixed inset-0 z-30 flex" : "chapter-drawer-safe-frame fixed inset-0 z-30 flex min-[700px]:hidden"}
             onMouseDown={keepDrawerPointerFocus}
           >
             <button
@@ -3804,6 +4209,7 @@ export function WorkspaceView({
               ordinal={ordinal}
               onSaved={onSaved}
               onEditorReady={noteOrdinaryEditorReady}
+              onLocalDictationIdleChange={notifyLandscapeSafety}
               onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
               onStatusProvenance={onEditorStatusProvenance}
@@ -3860,6 +4266,8 @@ export function WorkspaceView({
       {!chatOpen ? <NoticeOutsideDialog placement="workspace" /> : null}
 
       <AmbientPanel
+        registerLandscapeModalSafety={registerLandscapeModalSafety}
+        onLandscapeModalSafetyChange={notifyLandscapeSafety}
         moreAccess={ambientMoreAccess}
         readEditorComposing={ambientReadEditorComposing}
         bookId={bookId}
@@ -3872,7 +4280,7 @@ export function WorkspaceView({
         onNotice={onNotice}
       />
 
-      <nav
+      {!shortLandscape ? <nav
         className="workspace-mobile-actions glass mx-3 mb-3 flex items-center justify-around gap-2 rounded-[var(--corner-xl)] px-1.5 py-1.5 min-[700px]:hidden"
         aria-label="Workspace actions"
       >
@@ -3880,7 +4288,30 @@ export function WorkspaceView({
         <MobileTab icon={Search} label="Search" testid="mobile-search" onClick={() => setSearchOpen(true)} />
         <MobileTab icon={MessageSquare} label="Agent" testid="mobile-agent" active={chatOpen} onClick={() => setChatOpen((open) => !open)} />
         <MobileTab icon={MoreHorizontal} label="More" testid="mobile-more" onClick={openMore} />
-      </nav>
+      </nav> : null}
+
+      <Dialog modal={false} open={landscapeMenuOpen} onOpenChange={closeLandscapeMenu}>
+        <DialogContent title="Workspace menu" description="Chapters, search, writing agent, and more tools."
+          ref={attachLandscapeMenuContent} data-testid="landscape-workspace-menu" data-landscape-menu-epoch={landscapeMenuTicket.current?.epoch}
+          data-landscape-menu-qualified={landscapeMenuQualified ? "true" : "false"}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onClickCapture={(event) => { if (!landscapeMenuPaint.current) { event.preventDefault(); event.stopPropagation(); } }}
+          style={landscapeMenuFrame ? { position: "fixed", left: landscapeMenuFrame.x, top: landscapeMenuFrame.y,
+            width: landscapeMenuFrame.width, height: landscapeMenuFrame.height, maxHeight: landscapeMenuFrame.height } : undefined}
+          className="w-[280px] max-w-full max-h-full p-3 [&>[data-slot=dialog-scroll-body]]:mt-2 [&_[data-slot=dialog-description]]:sr-only [&_[data-slot=dialog-heading-row]>button]:min-h-11 [&_[data-slot=dialog-heading-row]>button]:min-w-11"
+          onCloseAutoFocus={finishLandscapeMenu}>
+          <div className="grid gap-1">
+            <Button type="button" variant="ghost" className="min-h-11 justify-start" data-testid="landscape-menu-chapters"
+              onClick={(event) => chooseLandscapeDestination("chapters", event)}><List size={18} aria-hidden="true" /> Chapters</Button>
+            <Button type="button" variant="ghost" className="min-h-11 justify-start" data-testid="landscape-menu-search"
+              onClick={(event) => chooseLandscapeDestination("search", event)}><Search size={18} aria-hidden="true" /> Search</Button>
+            <Button type="button" variant="ghost" className="min-h-11 justify-start" data-testid="landscape-menu-agent" aria-pressed={chatOpen}
+              onClick={(event) => chooseLandscapeDestination("agent", event)}><MessageSquare size={18} aria-hidden="true" /> Agent</Button>
+            <Button type="button" variant="ghost" className="min-h-11 justify-start" data-testid="landscape-menu-more"
+              onClick={(event) => chooseLandscapeDestination("more", event)}><MoreHorizontal size={18} aria-hidden="true" /> More</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <WorkspaceToolWindow key={`${identity}:reader`} open={toolWindow === "reader"} title="Reader review"
         description="Structured feedback on your selected saved chapters." testId="reader-review-window"
