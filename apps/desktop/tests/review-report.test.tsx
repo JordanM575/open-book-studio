@@ -15,7 +15,7 @@ import {
 import type { ReviewRunView } from "@ai-book-studio/app/components/ReviewReportDialog";
 import type { ReviewWorkerReply, ReviewWorkerRequest } from "@ai-book-studio/app/lib/review-worker-protocol";
 import { matchesRepetitionEvidence } from "@ai-book-studio/core/review/repetition";
-import { buildEditorialMetrics } from "@ai-book-studio/core/review/editorial-metrics";
+import { buildEditorialMetrics, type EditorialMetricsRequest } from "@ai-book-studio/core/review/editorial-metrics";
 import { realUtf8Library } from "./support/utf8-library";
 
 let testing!: typeof import("@testing-library/react/pure");
@@ -145,7 +145,7 @@ describe("EditorialMetricsSections", () => {
     };
     const bundle = buildEditorialMetrics(source, { namedWord: "ALPHA", paragraphLengths: true });
     const view = testing.render(React.createElement(EditorialMetricsSections, { bundle, freshness: {
-      status: "stale", changes: [{ kind: "changed", chapterId: "ch_metrics0001" }]
+      status: "stale", reason: "source-references"
     } }));
     const section = view.getByTestId("editorial-metrics-sections");
     const named = view.getByTestId("editorial-named-word"), paragraphs = view.getByTestId("editorial-paragraph-length");
@@ -205,7 +205,7 @@ describe("EditorialMetricsSections", () => {
       return rows;
     });
     view.rerender(React.createElement(EditorialMetricsSections, {
-      bundle, freshness: { status: "checking", cancellableRun: false }
+      bundle, freshness: { status: "checking" }
     }));
     for (const [index, id] of metricIds.entries()) {
       const metric = view.getByTestId(id), rows = duplicateRows(metric), original = at(firstRows, index);
@@ -226,7 +226,7 @@ describe("EditorialMetricsSections", () => {
     };
     const bundle = buildEditorialMetrics(source, { namedWord: "one", paragraphLengths: true });
     const view = testing.render(React.createElement(EditorialMetricsSections, { bundle, freshness: {
-      status: "checking", cancellableRun: true
+      status: "checking"
     } }));
     expect(view.getByTestId("editorial-named-word").textContent).toContain("Insufficient lexical evidence · No aggregate count is shown");
     expect(view.getByTestId("editorial-paragraph-length").textContent).toContain("Insufficient lexical evidence · No aggregate count is shown");
@@ -250,6 +250,110 @@ describe("EditorialMetricsSections", () => {
 });
 
 describe("ReviewReportDialog", () => {
+  test("optional editorial request controls require a real owner and emit only explicit frozen intent", () => {
+    const report = dialogReport();
+    const requests: Readonly<EditorialMetricsRequest>[] = [];
+    const onRunAgain = mock(() => {}), onNavigate = mock(() => {});
+    const props = { open: true, bookTitle: "Synthetic optional metrics", onRunAgain, onNavigate,
+      onCancelRun: () => {}, onClose: () => {} };
+    const view = testing.render(React.createElement(ReviewReportDialog, {
+      ...props, view: { kind: "report", report, freshness: { status: "current" } }
+    }));
+    const body = testing.within(document.body);
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    expect(body.queryByTestId("editorial-metrics-sections") === null).toBe(true);
+    const onRunWithEditorialMetrics = (request: Readonly<EditorialMetricsRequest>) => { requests.push(request); };
+    view.rerender(React.createElement(ReviewReportDialog, {
+      ...props, onRunWithEditorialMetrics, view: { kind: "report", report, freshness: { status: "current" } }
+    }));
+    const run = body.getByTestId("review-run-editorial") as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    expect(run.classList.contains("min-h-11")).toBe(true);
+    testing.fireEvent.click(run);
+    expect(requests).toHaveLength(0);
+    const named = body.getByRole("checkbox", { name: "Measure named word frequency" });
+    const paragraphs = body.getByRole("checkbox", { name: "Measure paragraph lengths" });
+    testing.fireEvent.click(named);
+    const word = body.getByRole("textbox", { name: "Word to count" }) as HTMLInputElement;
+    expect(word.maxLength).toBe(128);
+    testing.fireEvent.change(word, { target: { value: " ALPHA " } });
+    testing.fireEvent.click(paragraphs);
+    expect(requests).toHaveLength(0);
+    expect(run.disabled).toBe(false);
+    testing.fireEvent.click(run);
+    expect(requests).toHaveLength(1);
+    const captured = at(requests, 0);
+    expect(captured.namedWord).toBe(" ALPHA ");
+    expect(captured.paragraphLengths).toBe(true);
+    expect(Object.isFrozen(captured)).toBe(true);
+    testing.fireEvent.change(word, { target: { value: "later" } });
+    testing.fireEvent.click(named);
+    expect(body.queryByRole("textbox", { name: "Word to count" }) === null).toBe(true);
+    testing.fireEvent.click(run);
+    expect(requests).toHaveLength(2);
+    expect(at(requests, 1).namedWord).toBeNull();
+    expect(at(requests, 1).paragraphLengths).toBe(true);
+    expect(captured.namedWord).toBe(" ALPHA ");
+    expect(onRunAgain).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+    testing.fireEvent.click(body.getByTestId("review-run-again"));
+    expect(onRunAgain).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(2);
+    view.rerender(React.createElement(ReviewReportDialog, {
+      ...props, onRunWithEditorialMetrics,
+      view: { kind: "report", report, freshness: { status: "checking", cancellableRun: true } }
+    }));
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    expect(body.getByTestId("review-cancel-run").isConnected).toBe(true);
+    expect(requests).toHaveLength(2);
+  });
+
+  test("run-bound optional results use independent freshness and finite unavailable copy without replacing the ordinary report", () => {
+    const report = dialogReport();
+    const request = Object.freeze({ namedWord: "absent", paragraphLengths: true });
+    // Synthetic presentational input only; actual worker ownership is checked outside this dialog.
+    const bundle = Object.freeze(buildEditorialMetrics(dialogSource, request));
+    const onNavigate = mock(() => {});
+    const props = { open: true, bookTitle: "Synthetic metric display", onNavigate,
+      onRunAgain: () => {}, onCancelRun: () => {}, onClose: () => {} };
+    const view = testing.render(React.createElement(ReviewReportDialog, {
+      ...props, view: { kind: "report", report, freshness: { status: "current" },
+        editorialMetrics: { outcome: { kind: "complete", request, bundle }, freshness: { status: "stale", reason: "source-references" } } }
+    }));
+    const body = testing.within(document.body);
+    const coverage = body.getByTestId("review-coverage"), findings = body.getByTestId("review-findings");
+    const metrics = body.getByTestId("editorial-metrics-sections");
+    expect(body.queryByTestId("review-stale") === null).toBe(true);
+    expect(testing.within(metrics).getByRole("status").textContent).toContain("These are not current counts.");
+    expect(body.getByTestId("editorial-named-occurrences").textContent).toBe("0");
+    expect(body.getByTestId("editorial-named-denominator").textContent).toBe("2");
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    const onRunWithEditorialMetrics = mock(() => {});
+    view.rerender(React.createElement(ReviewReportDialog, {
+      ...props, onRunWithEditorialMetrics, view: { kind: "report", report, freshness: { status: "current" },
+        editorialMetrics: { outcome: { kind: "complete", request, bundle }, freshness: { status: "checking" } } }
+    }));
+    expect(body.getByTestId("review-coverage") === coverage).toBe(true);
+    expect(body.getByTestId("review-findings") === findings).toBe(true);
+    expect(body.queryByTestId("review-checking") === null).toBe(true);
+    expect(body.queryByTestId("review-cancel-run") === null).toBe(true);
+    expect(testing.within(body.getByTestId("editorial-metrics-sections")).getByRole("status").textContent)
+      .toContain("Checking current source identities");
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    expect(onRunWithEditorialMetrics).not.toHaveBeenCalled();
+    view.rerender(React.createElement(ReviewReportDialog, {
+      ...props, view: { kind: "report", report, freshness: { status: "current" },
+        editorialMetrics: { outcome: { kind: "unavailable", request, reason: "worker-failed" }, freshness: { status: "unavailable", reason: "read" } } }
+    }));
+    expect(body.getByTestId("review-coverage") === coverage).toBe(true);
+    expect(body.getByTestId("review-findings") === findings).toBe(true);
+    expect(body.getByTestId("review-editorial-unavailable").textContent).toContain("No optional counts are shown.");
+    expect(body.queryByTestId("editorial-metrics-sections") === null).toBe(true);
+    expect(body.queryByTestId("editorial-named-occurrences") === null).toBe(true);
+    expect(body.queryByTestId("editorial-paragraph-count") === null).toBe(true);
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   test("running shows progress with a cancel control", () => {
     const { onCancelRun } = renderReport({ kind: "running" });
 

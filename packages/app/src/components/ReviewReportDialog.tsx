@@ -9,12 +9,22 @@ import { Button } from "@ai-book-studio/ui/button";
 import { Dialog, DialogContent, DialogFooter } from "@ai-book-studio/ui/dialog";
 import { formatWords, pluralize } from "../lib/utils";
 import { validVisibleEvidence, type ReviewFailureCoverageEntry } from "../lib/review-worker-validation";
+import type { EditorialMetricsRequest } from "@ai-book-studio/core/review/editorial-metrics";
+import { NAMED_WORD_FREQUENCY_LIMITS } from "@ai-book-studio/core/review/word-frequency";
+import type { EditorialMetricsOutcome } from "../lib/review-editorial-run";
+import { EditorialMetricsSections, type EditorialMetricsDisplayFreshness } from "./EditorialMetricsSections";
 
 export type ReviewRunView =
   | { kind: "running" }
   | { kind: "stopped" }
   | { kind: "failed"; message: string; guidance: string; coverage?: readonly ReviewFailureCoverageEntry[] }
-  | { kind: "report"; report: ReviewReportResult; freshness: ReviewDisplayFreshness };
+  | { kind: "report"; report: ReviewReportResult; freshness: ReviewDisplayFreshness; editorialMetrics?: EditorialMetricsReportView };
+
+/** Only the checked run-local owner can supply the optional outcome and its source check. */
+export type EditorialMetricsReportView = {
+  readonly outcome: EditorialMetricsOutcome;
+  readonly freshness: EditorialMetricsDisplayFreshness;
+};
 
 /** Source identity and individual worker excerpts are distinct checks. */
 export type ReviewDisplayFreshness = ReviewReportFreshness
@@ -29,6 +39,9 @@ interface Props {
   onCancelRun: () => void;
   /** Start a new run over the current saved chapters. */
   onRunAgain: () => void;
+  /** Optional future owner; absent means no metric request controls exist. This
+   * callback is intent only: the owner must capture it before the checked save gate. */
+  onRunWithEditorialMetrics?: (request: Readonly<EditorialMetricsRequest>) => void;
   onClose: () => void;
   /** Open a finding's evidence span in the manuscript after revalidation. */
   onNavigate: (findingId: string, evidenceIndex: number) => void;
@@ -96,7 +109,7 @@ function StatusCopy({ view }: { view: Extract<ReviewRunView, { kind: "report" }>
  * report is held in memory, never written anywhere, and a new run replaces it. Evidence
  * navigation rechecks the saved version and hash before opening a span (T012).
  */
-export function ReviewReportDialog({ open, view, bookTitle, onCancelRun, onRunAgain, onClose, onNavigate, onMalformedEvidence, onRetryFreshness, onOpenChange }: Props) {
+export function ReviewReportDialog({ open, view, bookTitle, onCancelRun, onRunAgain, onRunWithEditorialMetrics, onClose, onNavigate, onMalformedEvidence, onRetryFreshness, onOpenChange }: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -174,6 +187,8 @@ export function ReviewReportDialog({ open, view, bookTitle, onCancelRun, onRunAg
             bookTitle={bookTitle}
             report={view.report}
             freshness={view.freshness}
+            editorialMetrics={view.editorialMetrics}
+            onRunWithEditorialMetrics={onRunWithEditorialMetrics}
             onNavigate={onNavigate}
             onMalformedEvidence={onMalformedEvidence}
             onRetryFreshness={onRetryFreshness}
@@ -191,6 +206,8 @@ function ReportBody({
   bookTitle,
   report,
   freshness,
+  editorialMetrics,
+  onRunWithEditorialMetrics,
   onNavigate,
   onMalformedEvidence,
   onRetryFreshness,
@@ -201,6 +218,8 @@ function ReportBody({
   bookTitle: string;
   report: ReviewReportResult;
   freshness: ReviewDisplayFreshness;
+  editorialMetrics: EditorialMetricsReportView | undefined;
+  onRunWithEditorialMetrics: Props["onRunWithEditorialMetrics"];
   onNavigate: (findingId: string, evidenceIndex: number) => void;
   onMalformedEvidence: Props["onMalformedEvidence"];
   onRetryFreshness: Props["onRetryFreshness"];
@@ -306,6 +325,15 @@ function ReportBody({
         )}
       </section>
 
+      {editorialMetrics?.outcome.kind === "complete" ? (
+        <EditorialMetricsSections bundle={editorialMetrics.outcome.bundle} freshness={editorialMetrics.freshness} />
+      ) : editorialMetrics?.outcome.kind === "unavailable" ? (
+        <EditorialMetricsUnavailable reason={editorialMetrics.outcome.reason} />
+      ) : null}
+      {onRunWithEditorialMetrics && freshness.status !== "checking" && editorialMetrics?.freshness.status !== "checking" ? (
+        <EditorialMetricsRequestControls onRequest={onRunWithEditorialMetrics} />
+      ) : null}
+
       <DialogFooter>
         <Button variant="ghost" onClick={onClose} data-testid="review-close">
           Close
@@ -316,6 +344,56 @@ function ReportBody({
       </DialogFooter>
     </>
   );
+}
+
+/** Explicit optional intent only. Never starts a worker or saves from a form effect,
+ * relies on neither ordinary report freshness nor a provider, and is not rendered without
+ * a real owning callback. The future Workspace must retire intent on visit/gate loss. */
+function EditorialMetricsRequestControls({ onRequest }: { onRequest: NonNullable<Props["onRunWithEditorialMetrics"]> }) {
+  const [namedEnabled, setNamedEnabled] = useState(false);
+  const [word, setWord] = useState("");
+  const [paragraphLengths, setParagraphLengths] = useState(false);
+  const enabled = namedEnabled || paragraphLengths;
+  return <fieldset className="mt-4 min-w-0 space-y-2 rounded-[var(--corner-md)] border border-[var(--border)] p-3"
+    data-testid="review-editorial-options">
+    <legend className="px-1 text-(length:--text-callout-size) font-semibold">Optional editorial statistics</legend>
+    <p className="text-(length:--text-subheadline-size) text-muted-foreground">
+      Run a new review over saved chapters with these optional local measurements. They describe the text, not its quality.
+    </p>
+    <label className="flex min-h-11 items-center gap-2 text-(length:--text-subheadline-size)">
+      <input type="checkbox" checked={namedEnabled} onChange={event => setNamedEnabled(event.currentTarget.checked)} />
+      Measure named word frequency
+    </label>
+    {namedEnabled ? <label className="block min-w-0 space-y-1 text-(length:--text-subheadline-size)">
+      <span>Word to count</span>
+      <input type="text" value={word} maxLength={NAMED_WORD_FREQUENCY_LIMITS.queryUnits}
+        onChange={event => setWord(event.currentTarget.value)}
+        className="min-h-11 w-full rounded-[var(--corner-sm)] border border-[var(--border)] bg-background px-3"
+        autoComplete="off" spellCheck={false} />
+    </label> : null}
+    <label className="flex min-h-11 items-center gap-2 text-(length:--text-subheadline-size)">
+      <input type="checkbox" checked={paragraphLengths} onChange={event => setParagraphLengths(event.currentTarget.checked)} />
+      Measure paragraph lengths
+    </label>
+    <Button type="button" variant="secondary" className="min-h-11 w-full whitespace-normal" disabled={!enabled}
+      data-testid="review-run-editorial" onClick={() => {
+        if (enabled) onRequest(Object.freeze({ namedWord: namedEnabled ? word : null, paragraphLengths }));
+      }}>Run with optional statistics</Button>
+  </fieldset>;
+}
+
+function EditorialMetricsUnavailable({ reason }: { reason: Extract<EditorialMetricsOutcome, { kind: "unavailable" }>["reason"] }) {
+  const copy = reason === "source-limit" ? "The saved source exceeds the local metric scan limit."
+    : reason === "source-mismatch" || reason === "completion-mismatch" ? "The result could not be matched to this exact saved review."
+      : reason === "cancelled" ? "The optional measurement was cancelled."
+        : reason === "not-completed" ? "The optional measurement did not complete."
+          : "The optional local measurement could not be completed.";
+  return <section aria-label="Editorial statistics" className="mt-4 min-w-0 space-y-2" data-testid="review-editorial-unavailable">
+    <h3 className="text-(length:--text-callout-size) font-semibold">Editorial statistics unavailable</h3>
+    <p role="status" className="text-(length:--text-subheadline-size) text-muted-foreground">
+      {copy} No optional counts are shown. The ordinary manuscript review remains available.
+    </p>
+  </section>;
 }
 
 const FINDINGS_PER_PAGE = 5;
