@@ -22,6 +22,12 @@ const SOURCE_PATHS = [SCRIPT, "scripts/jmc251-header-geometry.mjs", "scripts/flo
 const dist = resolve(root, "apps", "web", "dist");
 const OUTPUT = resolve(root, "jmc251-header-capture-output");
 const VIEWS = ["idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal"];
+// Fixed refusal telemetry only; never log source, browser errors, or partial evidence.
+const ABORT_CELLS=["none","light-320x568","dark-320x568","light-393x852","dark-393x852","light-568x320","dark-568x320","light-844x390","dark-844x390","light-744x1133","dark-744x1133","light-1440x900","dark-1440x900"];
+const ABORT_STAGES=["admission","build","launch","setup","idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal","cold-readback","capture-custody","source-custody","publication"];
+const ABORT_REASONS=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
+let producerCell="none",producerStage="admission";
+const finite=(value,allowed,fallback)=>allowed.includes(value)?value:fallback;
 const VOICE_REFUSAL = "Voice provider preferences are available in the desktop app only.";
 const TITLE = "Synthetic Floating Conversation";
 const CHAPTER = "The Ferry";
@@ -600,36 +606,44 @@ async function walkHeader(browser,port,size,theme,commit) {
     };
     const replace=page.getByTestId("replace-selection");
     const mic=page.getByRole("button",{name:"Start dictation",exact:true});
+    producerStage="idle";
     await grab("idle","idle","absent");
+    producerStage="selected";
     await first.click();
     await editor.press("Control+Home");
     await editor.press("Shift+End");
     let selected=await occurrence(page);
     refuse(selected.start===0&&selected.end===LINES[0].length&&selected.counts.keydown>=2&&selected.counts.pointerdown>=1,"header-exact-real-selection");
     await grab("selected","selected","selection");
+    producerStage="armed";
     await returnTop(page);
     await click44(replace,"header-arm");
     refuse(await replace.getAttribute("aria-pressed")==="true","header-arm-state");
     await grab("armed","armed","armed");
+    producerStage="armed-collapsed";
     await first.click();
     await editor.press("ArrowRight");
     let collapsed=await occurrence(page);
     refuse(collapsed.start===collapsed.end&&await replace.getAttribute("aria-pressed")==="true","header-arm-retained");
     await grab("armed-collapsed","armed","armed");
+    producerStage="focused-collapsed";
     await returnTop(page);
     await click44(replace,"header-disarm");
     refuse(await replace.getAttribute("aria-pressed")==="false"&&await replace.getAttribute("aria-disabled")==="true"&&
       await replace.evaluate(n=>n.ownerDocument.activeElement===n),"header-contextual-focused");
     await grab("focused-collapsed","focused-collapsed","focused-disabled");
+    producerStage="restored-idle";
     await first.click();
     await replace.waitFor({state:"detached"});
     await grab("restored-idle","idle","absent");
+    producerStage="refusal";
     refuse(await voiceRefusal(page),"header-before-real-refusal");
     await returnTop(page);
     await click44(mic,"header-refusal");
     await page.getByTestId("manuscript-editor").getByRole("alert").filter({hasText:VOICE_REFUSAL}).waitFor({state:"visible"});
     await mic.waitFor({state:"visible"});
     await grab("refusal","refusal","absent",VOICE_REFUSAL);
+    producerStage="cold-readback";
     const after=await readSyntheticBook(page,fixture);
     const finalOccurrence=await occurrence(page);
     refuse(await voiceRefusal(page)&&await noConnections(page)&&await idlePort(page)&&isDeepStrictEqual(before,after),"header-source-after-actions");
@@ -656,15 +670,20 @@ async function main(){
   const clean=()=>git("status","--porcelain","--untracked-files=no")==="";
   refuse(/^[a-f0-9]{40}$/.test(commit)&&/^[a-f0-9]{40}$/.test(tree)&&clean()&&
     (!process.env.GITHUB_SHA||process.env.GITHUB_SHA===commit)&&isDeepStrictEqual(SIZES,JMC251_SIZES),"header-source-admission");
+  producerStage="build";
   const scripts=await scriptIdentity(),lockSha256=sha256(await readFile(join(root,"bun.lock"))),build=await captureBuild();
   await mkdir(OUTPUT,{mode:0o700});refuse(await realpath(OUTPUT)===OUTPUT,"header-output-path");
   const server=serveCapture(build.assets);
   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
   const captures=[],scenarios=[];let browser,browserVersion,total=0;
   try{
+    producerStage="launch";
     browser=await chromium.launch({args:["--disable-background-networking"]});browserVersion=browser.version();
     for(const size of SIZES)for(const theme of THEMES){
+      producerCell=theme+"-"+size.width+"x"+size.height;
+      producerStage="setup";
       const {shots,...scenario}=await walkHeader(browser,server.address().port,size,theme,commit);
+      producerStage="capture-custody";
       scenarios.push({size,theme,...scenario});
       for(const {view,frame,png,...evidence} of shots){
         refuse(VIEWS.includes(view)&&["top","controls","prose"].includes(frame),"header-shot-role");
@@ -675,8 +694,11 @@ async function main(){
       }
     }
   }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
+  producerCell="none";
+  producerStage="source-custody";
   refuse((await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
     sha256(await readFile(join(root,"bun.lock")))===lockSha256&&isDeepStrictEqual(await scriptIdentity(),scripts),"header-source-build-changed");
+  producerStage="capture-custody";
   const names=captures.map(c=>c.name).sort();
   refuse(scenarios.length===12&&new Set(names).size===names.length&&isDeepStrictEqual((await readdir(OUTPUT)).sort(),names),"header-output-set");
   const expected=[];
@@ -691,8 +713,13 @@ async function main(){
   const manifest={commit,tree,lockSha256,scripts,fixtureDigest,artifact:{digest:build.digest,files:build.files},browserVersion,
     status:qualified?"passed":"not-qualified-diagnostic",qualified,expectedCells:12,views:VIEWS,captures,scenarios,
     notRun:["Native/macOS/iOS","Dynamic Type","Recording/transcription/cancellation/retained charge receipt","Real audio/provider/model","Measured old-source baseline"]};
+  producerStage="publication";
   await publishManifest(qualified?"receipt.json":"diagnostic.json",manifest,names);
   console.log("[jmc251-header] "+manifest.status+": "+scenarios.length+" cells; "+captures.length+" frames");
   if(!qualified)process.exitCode=1;
 }
-main().catch(()=>{console.error("[jmc251-header] capture aborted without qualified manifest");process.exitCode=1;});
+main().catch(error=>{
+  const reason=error instanceof CaptureRefusal?finite(error.message,ABORT_REASONS,"unknown"):"unknown";
+  console.error("[jmc251-header-abort] "+finite(producerCell,ABORT_CELLS,"none")+" "+finite(producerStage,ABORT_STAGES,"admission")+" "+reason);
+  process.exitCode=1;
+});
