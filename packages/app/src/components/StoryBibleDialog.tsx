@@ -252,6 +252,12 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
           <CharacterProfileFields character={profileCharacter} ordinal={profileOrdinal} section={profileSection}
             onSection={setProfileSection} nameError={nameError?.id === profile.id} nameErrorId={nameErrorId}
             nameRef={invalidNameRef} discardPending={discardProfile}
+            onVoiceChange={(expected, patch) => {
+              if (discardProfile || profileSection !== "voice" || expected.id !== profile.id) return;
+              setCharacters((current) => current.filter((character) => character.id === profile.id).length === 1
+                ? current.map((character) => character === expected ? { ...character, ...patch } : character)
+                : current);
+            }}
             onChange={(patch) => {
               setCharacters((current) => current.map((character) => character.id === profile.id ? { ...character, ...patch } : character));
               if (patch.name?.trim() && nameError?.id === profile.id) setNameError(null);
