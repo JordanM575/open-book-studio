@@ -1,8 +1,10 @@
 /// <reference types="bun" />
-import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import type { VoiceOperationView } from "@ai-book-studio/core/ipc";
+import { createBrowserStudioApi } from "../../web/src/runtime/browser-api";
+import { BrowserLibraries } from "../../web/src/runtime/browser-libraries";
 
 /**
  * The microphone, through the hook the buttons and the hands-free mode both use.
@@ -255,6 +257,68 @@ describe("a build that cannot record", () => {
     });
     expect(errors).toEqual(["This build cannot record audio. Voice dictation needs the desktop app."]);
     expect(harness.state).toBe("idle");
+  });
+});
+
+describe("the shipped browser fallback in a mobile shell", () => {
+  test("explicit fresh dictation starts refuse before asking for a microphone or recording", async () => {
+    const libraries = new BrowserLibraries();
+    // Creating this real browser API registers an ordinary pagehide draft listener. No draft
+    // exists here; capture and remove only the registration made during its synchronous creation.
+    const registration = spyOn(window, "addEventListener");
+    const studio = (() => {
+      try {
+        const actual = createBrowserStudioApi(libraries);
+        expect(registration.mock.calls.map(([type]) => type)).toEqual(["pagehide"]);
+        return actual;
+      } finally {
+        const listeners = [...registration.mock.calls];
+        registration.mockRestore();
+        for (const [type, listener, options] of listeners) {
+          window.removeEventListener(type, listener, options);
+        }
+      }
+    })();
+    expect(studio.platform).toBe("web");
+    expect(libraries.info()).toBeNull();
+    const reason = "Voice provider preferences are available in the desktop app only.";
+    const settings = spyOn(studio.voice, "settings");
+    const transcribe = spyOn(studio.voice, "transcribe");
+    const connections = spyOn(studio.voice, "connections");
+    const setDraft = spyOn(studio.drafts, "set");
+    const clearDraft = spyOn(studio.drafts, "clear");
+    const getUserMedia = mock(async () => { throw new Error("Synthetic microphone sentinel"); });
+    try {
+      expect(await studio.voice.settings()).toEqual({ ok: false, error: { code: "unsupported", message: reason } });
+      withMicrophone();
+      Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+      (window as { studio?: unknown }).studio = studio;
+      for (const attempt of [1, 2]) {
+        const current = mount();
+        try {
+          await testing.act(async () => { await harness.start(); });
+          expect(harness.state).toBe("idle");
+          expect(errors).toEqual(Array.from({ length: attempt }, () => reason));
+          expect(settings).toHaveBeenCalledTimes(attempt + 1);
+          expect(connections).not.toHaveBeenCalled();
+          expect(getUserMedia).not.toHaveBeenCalled();
+          expect(FakeRecorder.instances).toHaveLength(0);
+          expect(transcribe).not.toHaveBeenCalled();
+          expect(setDraft).not.toHaveBeenCalled();
+          expect(clearDraft).not.toHaveBeenCalled();
+          expect(texts).toEqual([]);
+          expect(libraries.info()).toBeNull();
+        } finally {
+          current.unmount();
+        }
+      }
+    } finally {
+      settings.mockRestore();
+      transcribe.mockRestore();
+      connections.mockRestore();
+      setDraft.mockRestore();
+      clearDraft.mockRestore();
+    }
   });
 });
 
