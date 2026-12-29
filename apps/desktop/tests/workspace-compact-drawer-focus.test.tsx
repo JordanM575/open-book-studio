@@ -619,11 +619,11 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       menu = await openMenu();
       const closedEpoch = menu.getAttribute("data-landscape-menu-epoch");
       testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Close" }));
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null ? "native-close-menu-absent" : "native-close-menu-present").toBe("native-close-menu-absent"));
       await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
       expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt")).toBe(closedEpoch + ":explicit-close");
-      expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
-      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
+      expect(view.queryByRole("dialog", { name: "Chapters" }) === null ? "native-close-chapters-absent" : "native-close-chapters-present").toBe("native-close-chapters-absent");
+      expect(view.queryByRole("dialog", { name: "More" }) === null ? "native-close-more-absent" : "native-close-more-present").toBe("native-close-more-absent");
 
       menu = await openMenu();
       testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-chapters"));
@@ -666,13 +666,13 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         testing.fireEvent.click(departingMore);
         editor!.focus({ preventScroll: true });
       });
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null ? "foreign-focus-menu-absent" : "foreign-focus-menu-present").toBe("foreign-focus-menu-absent"));
       await testing.act(async () => {
         // Let the actual Radix focus-scope close task and Workspace's handoff task settle.
         await new Promise(resolve => setTimeout(resolve, 0));
         await new Promise(resolve => setTimeout(resolve, 0));
       });
-      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
+      expect(view.queryByRole("dialog", { name: "More" }) === null ? "foreign-focus-more-absent" : "foreign-focus-more-present").toBe("foreign-focus-more-absent");
       expect(document.activeElement === editor).toBe(true);
       expect(view.getByTestId("manuscript-text") === editor).toBe(true);
       expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
@@ -683,13 +683,13 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       menu = await openMenu();
       await testing.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       testing.fireEvent.pointerDown(editor!, { pointerType: "mouse", button: 0 });
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null ? "outside-pointer-menu-absent" : "outside-pointer-menu-present").toBe("outside-pointer-menu-absent"));
       await testing.act(async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         await new Promise(resolve => setTimeout(resolve, 0));
       });
-      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
-      expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+      expect(view.queryByRole("dialog", { name: "More" }) === null ? "outside-pointer-more-absent" : "outside-pointer-more-present").toBe("outside-pointer-more-absent");
+      expect(view.queryByRole("dialog", { name: "Chapters" }) === null ? "outside-pointer-chapters-absent" : "outside-pointer-chapters-present").toBe("outside-pointer-chapters-absent");
 
       // The actual Ambient event owner invalidates the old checked idle read while
       // the drawer is already open. A previously available destination cannot force a modal.
@@ -734,12 +734,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         testing.fireEvent.click(closingAction);
         for (const listener of agentListeners) listener({ type: "text", turnId: "turn_other_after_close", delta: "Synthetic" });
       });
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null ? "owner-close-menu-absent" : "owner-close-menu-present").toBe("owner-close-menu-absent"));
       await testing.act(async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         await new Promise(resolve => setTimeout(resolve, 0));
       });
-      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
+      expect(view.queryByRole("dialog", { name: "More" }) === null ? "owner-close-more-absent" : "owner-close-more-present").toBe("owner-close-more-absent");
       expect(view.getByTestId("manuscript-text") === editor).toBe(true);
       expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
       await testing.act(async () => {

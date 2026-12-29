@@ -319,17 +319,21 @@ async function beginLandscapeMoreTrace(page){
       }
       const root=launcher.closest('[data-testid="workspace-view"]');
       const serial=menu.getAttribute("data-landscape-menu-epoch");
-      const reasons=["open","scope","initial-frame","initial-target","refresh-frame","refresh-target",
+      const reasons=["scope","initial-frame","initial-target","refresh-frame","refresh-target",
         "base-orientation","base-bounds","base-safety","action-safety","action-paint","accepted","generic",
-        "explicit-close","escape","outside-pointer","outside-focus","unknown","multiple"];
+        "explicit-close","escape","outside-pointer","outside-focus","unknown"];
       const readCloseReason=()=>{
         if(!root||typeof serial!=="string"||!/^[1-9][0-9]{0,15}$/.test(serial)||
             !Number.isSafeInteger(Number(serial)))return "unavailable";
         const value=root.getAttribute("data-landscape-close-receipt");
         const prefix=serial+":";
-        if(typeof value!=="string"||value.length>40||!value.startsWith(prefix))return "unavailable";
-        const reason=value.slice(prefix.length);
-        return reasons.includes(reason)?reason:"unavailable";
+        if(typeof value!=="string"||value.length>80||!value.startsWith(prefix))return "unavailable";
+        const receipt=value.slice(prefix.length);
+        if(receipt==="open")return receipt;
+        const overflow=receipt.endsWith("!");
+        const ordered=(overflow?receipt.slice(0,-1):receipt).split(",");
+        return ordered.length>=1&&ordered.length<=3&&(!overflow||ordered.length===3)&&
+          new Set(ordered).size===ordered.length&&ordered.every(reason=>reasons.includes(reason))?receipt:"unavailable";
       };
       // Only the original captured ticket's reset marker can admit its later
       // diagnostic receipt. A replacement ticket or a missing root stays unknown.
@@ -420,9 +424,18 @@ async function finishLandscapeMoreTrace(handle){
     // attributes, paths, timings, coordinates or actionability error strings.
     const events=typeof value?.events==="string"&&/^[qocdrx][012][01]{2}[qocdrx][012][01]{2}[01]-(?:[ducf][cb][mlifdx][01x][qocdrx][012][01]{2}[01]{2}|sxxx[qocdrx][012][01]{2}xx){0,24}$/.test(value.events)
       ?value.events:"unavailable";
-    // Independent closed vocabulary check. Never emit the ticket serial or root attribute.
-    const closeReason=typeof value?.closeReason==="string"&&/^(?:open|scope|initial-frame|initial-target|refresh-frame|refresh-target|base-orientation|base-bounds|base-safety|action-safety|action-paint|accepted|generic|explicit-close|escape|outside-pointer|outside-focus|unknown|multiple)$/.test(value.closeReason)
-      ?value.closeReason:"unavailable";
+    // Independently validate the bounded ordered vocabulary and overflow marker.
+    // Never emit the ticket serial or an unchecked root attribute.
+    const validateCloseReceipt=receipt=>{
+      if(typeof receipt!=="string"||receipt.length>60)return false;
+      if(receipt==="open")return true;
+      const overflow=receipt.endsWith("!");
+      const ordered=(overflow?receipt.slice(0,-1):receipt).split(",");
+      return ordered.length>=1&&ordered.length<=3&&(!overflow||ordered.length===3)&&
+        new Set(ordered).size===ordered.length&&ordered.every(reason=>
+          /^(?:scope|initial-frame|initial-target|refresh-frame|refresh-target|base-orientation|base-bounds|base-safety|action-safety|action-paint|accepted|generic|explicit-close|escape|outside-pointer|outside-focus|unknown)$/.test(reason));
+    };
+    const closeReason=validateCloseReceipt(value?.closeReason)?value.closeReason:"unavailable";
     return {events,closeReason};
   }catch{return unavailable;}
   finally{try{await handle.dispose();}catch{}}

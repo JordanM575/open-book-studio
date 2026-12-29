@@ -261,7 +261,7 @@ interface LandscapeSafetyRegistration {
 type LandscapeCancelSignal = "explicit-close" | "escape" | "outside-pointer" | "outside-focus";
 type LandscapeCloseReason = LandscapeCancelSignal | "scope" | "initial-frame" | "initial-target" |
   "refresh-frame" | "refresh-target" | "base-orientation" | "base-bounds" | "base-safety" |
-  "action-safety" | "action-paint" | "accepted" | "generic" | "unknown" | "multiple";
+  "action-safety" | "action-paint" | "accepted" | "generic" | "unknown";
 
 interface LandscapeMenuTicket {
   readonly epoch: number;
@@ -272,15 +272,17 @@ interface LandscapeMenuTicket {
   disposition: { kind: "open" } | { kind: "accepted-close"; destination: LandscapeDestination; menu: HTMLDivElement } |
     { kind: "cancelled-close" };
   readonly diagnosticRoot: HTMLElement | null;
-  pendingCancelSignal: LandscapeCancelSignal | "multiple" | null;
-  closeReason: LandscapeCloseReason | null;
+  readonly pendingCancelSignals: LandscapeCancelSignal[];
+  readonly closeReasons: LandscapeCloseReason[];
+  closeReasonOverflow: boolean;
 }
 
 const LANDSCAPE_CLOSE_RECEIPT = "data-landscape-close-receipt";
 
 /** Finite diagnostic only. No state update, focus action, geometry read or dispatch gate.
  * The current ticket's original workspace root retains the reason after its menu disappears.
- * A superseding ticket's marker is never overwritten; simultaneous distinct reasons stay unknown.
+ * A superseding ticket's marker is never overwritten. Preserve the first recorded close
+ * source and at most two distinct later sources; overflow means there were additional sources.
  */
 function resetLandscapeCloseReceipt(ticket: LandscapeMenuTicket): void {
   if (!Number.isSafeInteger(ticket.epoch) || ticket.epoch < 1) return;
@@ -288,14 +290,16 @@ function resetLandscapeCloseReceipt(ticket: LandscapeMenuTicket): void {
 }
 
 function recordLandscapeClose(ticket: LandscapeMenuTicket, reason: LandscapeCloseReason): void {
-  const previous = ticket.closeReason;
-  ticket.closeReason = previous === null || previous === reason ? reason : "multiple";
+  if (!ticket.closeReasons.includes(reason)) {
+    if (ticket.closeReasons.length < 3) ticket.closeReasons.push(reason);
+    else ticket.closeReasonOverflow = true;
+  }
   if (!Number.isSafeInteger(ticket.epoch) || ticket.epoch < 1) return;
   try {
     const root = ticket.diagnosticRoot;
     const prefix = `${ticket.epoch}:`;
     if (!root || !root.getAttribute(LANDSCAPE_CLOSE_RECEIPT)?.startsWith(prefix)) return;
-    const receipt = prefix + ticket.closeReason;
+    const receipt = prefix + ticket.closeReasons.join(",") + (ticket.closeReasonOverflow ? "!" : "");
     if (root.getAttribute(LANDSCAPE_CLOSE_RECEIPT) !== receipt) root.setAttribute(LANDSCAPE_CLOSE_RECEIPT, receipt);
   } catch { /* diagnostic only */ }
 }
@@ -2378,7 +2382,8 @@ export function WorkspaceView({
     setLandscapeMenuFrame(frame);
     const ticket: LandscapeMenuTicket = { epoch: ++landscapeMenuEpoch.current, identity: renderedIdentity.current,
       chapterId: landscapeSafetyScope.current.chapterId, safetyOwner: landscapeSafetyReader.current,
-      launcher, disposition: { kind: "open" }, diagnosticRoot: workspace, pendingCancelSignal: null, closeReason: null };
+      launcher, disposition: { kind: "open" }, diagnosticRoot: workspace,
+      pendingCancelSignals: [], closeReasons: [], closeReasonOverflow: false };
     landscapeMenuTicket.current = ticket;
     resetLandscapeCloseReceipt(ticket);
     setLandscapeMenuOpen(true);
@@ -2419,8 +2424,7 @@ export function WorkspaceView({
     const menu = landscapeMenuContent.current;
     if (!ticket || landscapeMenuTicket.current !== ticket || !menu?.isConnected ||
         menu.getAttribute("data-landscape-menu-epoch") !== String(ticket.epoch)) return;
-    const previous = ticket.pendingCancelSignal;
-    ticket.pendingCancelSignal = previous === null || previous === signal ? signal : "multiple";
+    if (!ticket.pendingCancelSignals.includes(signal)) ticket.pendingCancelSignals.push(signal);
     ticket.disposition = { kind: "cancelled-close" };
   };
   const closeLandscapeMenu = (open: boolean) => {
@@ -2431,8 +2435,9 @@ export function WorkspaceView({
     // Only a checked action can mint accepted-close; actual cancellation signals
     // retire it explicitly before the generic closure notification.
     if (ticket.disposition.kind === "accepted-close") recordLandscapeClose(ticket, "accepted");
-    else if (ticket.pendingCancelSignal !== null) recordLandscapeClose(ticket, ticket.pendingCancelSignal);
-    else if (ticket.closeReason === null) recordLandscapeClose(ticket, "generic");
+    else if (ticket.pendingCancelSignals.length > 0) {
+      for (const signal of ticket.pendingCancelSignals) recordLandscapeClose(ticket, signal);
+    } else if (ticket.closeReasons.length === 0) recordLandscapeClose(ticket, "generic");
     if (ticket.disposition.kind === "open") ticket.disposition = { kind: "cancelled-close" };
     setLandscapeMenuOpen(false);
   };
@@ -2445,7 +2450,7 @@ export function WorkspaceView({
         ticket.epoch !== landscapeMenuEpoch.current || ticket.identity !== renderedIdentity.current) return;
     const accepted = ticket.disposition.kind === "accepted-close" && ticket.disposition.menu === closing
       ? ticket.disposition : null;
-    if (ticket.closeReason === null) recordLandscapeClose(ticket, "unknown");
+    if (ticket.closeReasons.length === 0) recordLandscapeClose(ticket, "unknown");
     landscapeMenuTicket.current = null;
     window.setTimeout(() => {
       if (ticket.epoch !== landscapeMenuEpoch.current || ticket.identity !== renderedIdentity.current ||
