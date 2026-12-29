@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = a985420587762d44005b0dd2ae7ca5e7438e36fd
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = 556417cfd1c9e039c6699d0f10225b0ebea20adf
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = bf61d6747c473f141bb5e83ca92854a1d9f12e23
@@ -92,7 +92,7 @@ jobs:
           const integer = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max;
           const root = process.cwd(), output = join(root,"floating-agent-overlay-capture-output");
           const scripts = [
-            ["scripts/floating-agent-overlay-capture.mjs",70944,"a985420587762d44005b0dd2ae7ca5e7438e36fd"],
+            ["scripts/floating-agent-overlay-capture.mjs",73114,"556417cfd1c9e039c6699d0f10225b0ebea20adf"],
             ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
@@ -172,7 +172,9 @@ jobs:
             "synthetic-author-data-or-refusal-changed","readback-failed","explicit-open-focus-missing","actual-menu-initial-state",
             "actual-menu-owner-or-visibility","menu-dispatched-without-send","draft-dispatched-without-send","actual-message-owner-receipt",
             "conversation-placement-unconfirmed","qualified-card-lost","qualified-card-missing","actual-overlap-receipt-invalid",
-            "actual-overlap-receipt-changed-across-screenshot","floating-geometry-or-flow-red","actual-intentional-overlap-receipt-not-qualified","geometry-changed-across-screenshot",
+            "actual-overlap-receipt-changed-across-screenshot","actual-overlap-card-removed","actual-overlap-card-replaced",
+            "actual-overlap-card-unqualified","actual-overlap-card-hidden","actual-overlap-marker-missing","actual-overlap-marker-invalid",
+            "actual-overlap-strict-to-intentional","actual-overlap-intentional-to-strict","actual-overlap-proof-unknown","floating-geometry-or-flow-red","actual-intentional-overlap-receipt-not-qualified","geometry-changed-across-screenshot",
             "editor-events-changed-across-screenshot","underlying-editor-identity-selection-or-events","workspace-zero-flow-closure","zero-flow-idle-avatar-not-qualified",
             "checked-dedicated-fallback-not-final-bubble","active-bubble-no-fit","pending-bubble-no-fit","moved-bubble-no-fit",
             "reopen-bubble-no-fit","no-distinct-move-observed","actual-move-focus-missing","exact-avatar-close-focus",

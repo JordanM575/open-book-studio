@@ -46,7 +46,9 @@ const ABORT_REASONS = [
   "synthetic-author-data-or-refusal-changed","readback-failed","explicit-open-focus-missing","actual-menu-initial-state",
   "actual-menu-owner-or-visibility","menu-dispatched-without-send","draft-dispatched-without-send","actual-message-owner-receipt",
   "conversation-placement-unconfirmed","qualified-card-lost","qualified-card-missing","actual-overlap-receipt-invalid",
-  "actual-overlap-receipt-changed-across-screenshot","floating-geometry-or-flow-red","actual-intentional-overlap-receipt-not-qualified","geometry-changed-across-screenshot",
+  "actual-overlap-receipt-changed-across-screenshot","actual-overlap-card-removed","actual-overlap-card-replaced",
+  "actual-overlap-card-unqualified","actual-overlap-card-hidden","actual-overlap-marker-missing","actual-overlap-marker-invalid",
+  "actual-overlap-strict-to-intentional","actual-overlap-intentional-to-strict","actual-overlap-proof-unknown","floating-geometry-or-flow-red","actual-intentional-overlap-receipt-not-qualified","geometry-changed-across-screenshot",
   "editor-events-changed-across-screenshot","underlying-editor-identity-selection-or-events","workspace-zero-flow-closure","zero-flow-idle-avatar-not-qualified",
   "checked-dedicated-fallback-not-final-bubble","active-bubble-no-fit","pending-bubble-no-fit","moved-bubble-no-fit",
   "reopen-bubble-no-fit","no-distinct-move-observed","actual-move-focus-missing","exact-avatar-close-focus",
@@ -379,6 +381,32 @@ async function waitExactSend(page, card, button, cardSelector, sendSelector) {
   return facts;
 }
 
+// Observe only the exact physical card and its finite, actual placement marker.
+// Never return a raw DOM attribute, exception, text, image or guessed reason.
+function exactCardReceipt({card,selector}) {
+  const cards=document.querySelectorAll(selector);
+  if (!card?.isConnected) return {state:cards.length===0?"actual-overlap-card-removed":"actual-overlap-card-replaced",marker:null};
+  if (cards.length!==1 || cards[0]!==card) return {state:"actual-overlap-card-replaced",marker:null};
+  if (card.getAttribute("data-paint-qualified")!=="true") return {state:"actual-overlap-card-unqualified",marker:null};
+  const bounds=card.getBoundingClientRect();
+  if (![bounds.x,bounds.y,bounds.width,bounds.height].every(Number.isFinite) ||
+      bounds.width<=0 || bounds.height<=0 || !card.getClientRects().length)
+    return {state:"actual-overlap-card-hidden",marker:null};
+  for (let node=card;node;node=node.parentElement) {
+    const style=getComputedStyle(node);
+    if (node.hidden || style.display==="none" || style.visibility!=="visible" || Number(style.opacity)===0)
+      return {state:"actual-overlap-card-hidden",marker:null};
+  }
+  const marker=card.getAttribute("data-inactive-prose-overlap");
+  if (marker===null) return {state:"actual-overlap-marker-missing",marker:null};
+  if (marker!=="true" && marker!=="false") return {state:"actual-overlap-marker-invalid",marker:null};
+  return {state:"ready",marker};
+}
+async function readExactCardReceipt(page,card,selector) {
+  const receipt=await page.evaluate(exactCardReceipt,{card,selector}).catch(()=>null);
+  if (receipt?.state==="ready" && (receipt.marker==="true" || receipt.marker==="false")) return receipt.marker;
+  throw new CaptureRefusal(ABORT_REASONS.includes(receipt?.state)?receipt.state:"actual-overlap-proof-unknown");
+}
 async function editorOccurrence(page) {
   const editor = await page.getByTestId("manuscript-text").elementHandle();
   const owner = await page.getByTestId("ambient-panel").elementHandle();
@@ -624,17 +652,17 @@ async function walk(browser, port, size, theme, commit) {
       refuse(closure, "workspace-zero-flow-closure");
       const owner = await fixtureSnapshot(page);
       const hasBubble = state === "bubble-open" || state === "active-bubble" || state === "unconfirmed-bubble";
-      let overlap = "none", actualOverlapReceipt = null;
+      let overlap = "none", actualOverlapReceipt = null, actualCardNode = null;
+      try {
       if (hasBubble) {
         refuse(await cardOutcome(page) === "card", "qualified-card-lost");
         const actual = page.locator('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]');
         refuse(await actual.count() === 1 && await actual.isVisible(), "qualified-card-missing");
-        // Never infer permission from overlap. If the frozen product has no explicit receipt
-        // attribute, strict independent non-overlap may still qualify; actual covered prose
-        // must fail without the positive checked receipt.
-        actualOverlapReceipt = await actual.getAttribute("data-inactive-prose-overlap");
-        refuse(actualOverlapReceipt === null || actualOverlapReceipt === "true" || actualOverlapReceipt === "false",
-          "actual-overlap-receipt-invalid");
+        // Current exact product emits the strict/intentional marker for every qualified
+        // card. Bind its physical node before measuring and never infer permission.
+        actualCardNode = await actual.elementHandle();
+        refuse(actualCardNode, "actual-overlap-card-removed");
+        actualOverlapReceipt = await readExactCardReceipt(page,actualCardNode,CONTRACT.bubbleSurface);
         overlap = actualOverlapReceipt === "true" ? "strict-no-fit" : "none";
       }
       const expected = {
@@ -655,10 +683,11 @@ async function walk(browser, port, size, theme, commit) {
       const png = await page.screenshot({ animations: "disabled", caret: "hide", scale: "css" });
       const after = await measureFloatingAgentOverlay(page, CONTRACT, expected);
       if (hasBubble) {
-        const actual = page.locator('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]');
-        refuse(await actual.count() === 1 && await actual.isVisible() &&
-          await actual.getAttribute("data-inactive-prose-overlap") === actualOverlapReceipt,
-          "actual-overlap-receipt-changed-across-screenshot");
+        const currentMarker=await readExactCardReceipt(page,actualCardNode,CONTRACT.bubbleSurface);
+        refuse(currentMarker===actualOverlapReceipt,
+          actualOverlapReceipt==="false"&&currentMarker==="true"?"actual-overlap-strict-to-intentional":
+            actualOverlapReceipt==="true"&&currentMarker==="false"?"actual-overlap-intentional-to-strict":
+              "actual-overlap-receipt-changed-across-screenshot");
       }
       const closureAfter = await flowClosure(page);
       checkSafe();
@@ -673,6 +702,7 @@ async function walk(browser, port, size, theme, commit) {
         throw new CaptureRefusal("actual-intentional-overlap-receipt-not-qualified");
       refuse(!evidence.reasons.length && matchedFlow, "floating-geometry-or-flow-red");
       return evidence;
+      } finally { await actualCardNode?.dispose(); }
     };
 
     stage = "idle-avatar"; producerStage = stage;
