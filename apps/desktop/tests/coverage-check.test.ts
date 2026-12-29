@@ -468,8 +468,16 @@ describe("coverage failure diagnostics", () => {
       { stderr: failedOutput([failed("synthetic lookalike"), failed(name)], 1), reason: "result-count-mismatch",
         counts: "[coverage] result counts: footerFail=1 stderrFail=2 footerErrors=none repeatedRecords=0 anonymousRecords=0 outOfScopeRecords=0" },
       { stderr: failedOutput([failed(secretName)]), reason: "safe-candidates-unavailable" },
-      { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable" },
-      { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable" },
+      { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=1 sourcesRead=0 sourcesUnavailable=1 nonliteralCandidates=0" },
+      { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=1 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=1" },
+      { stderr: failedOutput([failed("synthetic arbitrary child text"), failed("synthetic another child title"), `${untracked}:`, failed(name)], 3),
+        reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=3 sourcesRead=1 sourcesUnavailable=1 nonliteralCandidates=2" },
+      { stderr: failedOutput(Array.from({ length: 6 }, (_, i) => failed(`synthetic unregistered title ${i}`))),
+        reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=5 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=5" },
       { stdout: complete, stderr: "", reason: "stderr-unavailable" },
       { stderr: complete, error: new Error(secretName), reason: "child-capture-error" },
       { stderr: complete, signal: "SIGTERM", reason: "child-signal" },
@@ -484,6 +492,12 @@ describe("coverage failure diagnostics", () => {
       expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({ code: 1, messages });
     }
     expect(check.judge({ status: 1, stderr: complete }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
+    });
+    // A trustworthy committed identity still wins; never add unresolved aggregate counts.
+    const mixed = failedOutput([failed("synthetic arbitrary child text"), failed(name)]);
+    expect(check.judge({ status: 1, stderr: mixed }, root, { diagnostics: true })).toEqual({
       code: 1,
       messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
     });

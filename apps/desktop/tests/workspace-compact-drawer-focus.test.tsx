@@ -428,6 +428,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     const restore: Array<() => void> = [];
     const held: Array<ReturnType<typeof setTimeout>> = [];
     let width = 393, height = 852, visualHeight = 852, viewportScale = 1, paintedMenuOffset = 0;
+    let clippedMenuMore = false, coveredMenuMore = false;
     function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
       const original = Object.getOwnPropertyDescriptor(target, key);
       Object.defineProperty(target, key, { ...descriptor, configurable: true });
@@ -445,6 +446,8 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       if (node.getAttribute("aria-label") === "Start dictation") return new DOMRect(width - 70, 72, 44, 44);
       if (id === "landscape-test-critical" || node.id === "landscape-test-retained-card" || node.id === "landscape-test-modal")
         return new DOMRect(12, 56, width - 24, height - 76);
+      if (id === "landscape-test-segment")
+        return new DOMRect(12, 56 + Math.floor((height - 76) / 2) - 10, width - 24, 20);
       const menu = node.closest<HTMLElement>('[data-testid="landscape-workspace-menu"]');
       if (menu) {
         const x = Number.parseFloat(menu.style.left) + paintedMenuOffset, y = Number.parseFloat(menu.style.top);
@@ -452,7 +455,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         if (node === menu) return new DOMRect(x, y, w, h);
         if (node.getAttribute("data-slot") === "dialog-scroll-body") return new DOMRect(x + 8, y + 48, w - 16, h - 56);
         const index = ["landscape-menu-chapters", "landscape-menu-search", "landscape-menu-agent", "landscape-menu-more"].indexOf(id ?? "");
-        if (index >= 0) return new DOMRect(x + 8, y + 48 + index * 44, w - 16, 44);
+        if (index >= 0) {
+          const cellWidth = (w - 20) / 2;
+          const cellX = x + 8 + (index % 2) * (cellWidth + 4);
+          const cellY = clippedMenuMore && index === 3 ? height - 20 : y + 48 + Math.floor(index / 2) * 52;
+          return new DOMRect(cellX, cellY, cellWidth, 48);
+        }
         if (node.getAttribute("aria-label") === "Close") return new DOMRect(x + w - 52, y + 4, 44, 44);
       }
       return new DOMRect(0, 0, 0, 0);
@@ -468,10 +476,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     override(document, "elementFromPoint", { value: (x: number, y: number) => {
       const menu = document.querySelector<HTMLElement>('[data-testid="landscape-workspace-menu"]');
       const nodes = menu ? [...menu.querySelectorAll<HTMLElement>("button"), menu] : [];
-      return nodes.find(node => {
+      const hit = nodes.find(node => {
         const box = fixtureRect(node);
         return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
-      }) ?? document.getElementById("root");
+      });
+      if (coveredMenuMore && hit?.getAttribute("data-testid") === "landscape-menu-more") return document.getElementById("root");
+      return hit ?? document.getElementById("root");
     } });
     override(window, "innerWidth", { get: () => width });
     override(window, "innerHeight", { get: () => height });
@@ -543,7 +553,27 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       expect(view.getByTestId("workspace-tool-strip").hasAttribute("hidden")).toBe(false);
       viewportScale = 1;
       await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      const tallHamburger = await view.findByTestId("mobile-workspace-menu");
+      // An actual current short layout loses its basic frame, not just a protected segment.
+      // The ordinary routes return without replacing the writing or microphone owner.
+      await testing.act(async () => {
+        height = 240;
+        visualHeight = 240;
+        window.dispatchEvent(new Event("resize"));
+      });
+      await testing.waitFor(() => expect(tallHamburger.isConnected).toBe(false));
+      expect(view.queryByTestId("mobile-workspace-menu")).toBeNull();
+      expect(view.getByRole("navigation", { name: "Workspace actions", hidden: true })).toBeTruthy();
+      expect(view.getByTestId("workspace-tool-strip").hasAttribute("hidden")).toBe(false);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+      await testing.act(async () => {
+        height = landscapeHeight;
+        visualHeight = landscapeHeight;
+        window.dispatchEvent(new Event("resize"));
+      });
       const hamburger = await view.findByTestId("mobile-workspace-menu");
+      expect(hamburger === tallHamburger).toBe(false);
       expect(hamburger.classList.contains("min-h-11")).toBe(true);
       expect(hamburger.classList.contains("min-w-11")).toBe(true);
       expect(view.queryByRole("navigation", { name: "Workspace actions" })).toBeNull();
@@ -559,6 +589,11 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         for (const action of ["chapters", "search", "agent", "more"]) {
           const button = testing.within(menu).getByTestId("landscape-menu-" + action);
           expect(button.classList.contains("min-h-11")).toBe(true);
+          expect(button.classList.contains("min-w-11")).toBe(true);
+          expect(button.parentElement?.classList.contains("grid-cols-2")).toBe(true);
+          const rect = button.getBoundingClientRect();
+          expect(rect.width >= 44 && rect.height >= 44 && rect.bottom <= height).toBe(true);
+          expect(button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))).toBe(true);
         }
         return menu;
       };
@@ -641,6 +676,26 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
         expect(notice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("cannot fit") }));
       } finally { critical.remove(); }
+      // A valid overall frame can still have no safe 176px segment. A protected
+      // control is not authority to remount the navigation or displace the current owner.
+      // Keep the explicit no-fit refusal, without opening another modal or changing routes.
+      const segment = document.createElement("p");
+      segment.setAttribute("role", "alert");
+      segment.dataset.testid = "landscape-test-segment";
+      segment.textContent = "Synthetic protected segment";
+      main.append(segment);
+      try {
+        const before = notice.mock.calls.length;
+        hamburger.focus();
+        testing.fireEvent.click(hamburger);
+        expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+        expect(notice.mock.calls.slice(before).some(([error]) =>
+          error instanceof Error && error.message.includes("cannot fit"))).toBe(true);
+        expect(view.getByTestId("mobile-workspace-menu") === hamburger).toBe(true);
+        expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+        expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+        expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      } finally { segment.remove(); }
       // A current retained floating surface is protected as a whole, even without a Stop
       // child. A competing visible modal also cannot be substituted by the drawer.
       const retained = document.createElement("div");
@@ -662,6 +717,22 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         testing.fireEvent.click(hamburger);
         expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
       } finally { competing.remove(); }
+
+      // A partially clipped or covered fourth destination must not qualify the other three as a complete menu.
+      for (const obstruction of ["clip", "cover"] as const) {
+        clippedMenuMore = obstruction === "clip";
+        coveredMenuMore = obstruction === "cover";
+        const before = notice.mock.calls.length;
+        hamburger.focus();
+        testing.fireEvent.click(hamburger);
+        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+        expect(notice.mock.calls.slice(before).some(([error]) =>
+          error instanceof Error && error.message.includes("did not fit"))).toBe(true);
+        await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+        expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      }
+      clippedMenuMore = false;
+      coveredMenuMore = false;
 
       // The intended style is not actual paint. Model an independently displaced
       // physical content box; it must never qualify or dispatch any destination.

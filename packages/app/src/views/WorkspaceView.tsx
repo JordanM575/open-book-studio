@@ -259,6 +259,9 @@ interface LandscapeMenuTicket {
   destination: LandscapeDestination | null;
 }
 
+// Reserve room for two native target rows, the Close/header and dialog spacing.
+// The actual post-paint check remains authoritative at any text size.
+const LANDSCAPE_MENU_MIN_HEIGHT = 176;
 const LANDSCAPE_PROTECTED_SELECTOR = [
   '[role="alert"]', '[role="status"]', '[aria-live="assertive"]', '[data-testid="app-notice"]',
   '[data-testid="agent-approval"]', '[data-testid="workspace-export-cancel"]',
@@ -284,7 +287,7 @@ function landscapeWorkspaceBounds(workspace: HTMLElement): LandscapeMenuFrame | 
   const top = Math.max(rect.top, viewport.offsetTop, 0);
   const right = Math.min(rect.right, viewport.offsetLeft + viewport.width, view.innerWidth);
   const bottom = Math.min(rect.bottom, viewport.offsetTop + viewport.height, view.innerHeight);
-  if (![left, top, right, bottom].every(Number.isFinite) || right - left < 196 || bottom - top < 120) return null;
+  if (![left, top, right, bottom].every(Number.isFinite) || right - left < 196 || bottom - top < LANDSCAPE_MENU_MIN_HEIGHT) return null;
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
@@ -324,12 +327,12 @@ function measureLandscapeMenuFrame(workspace: HTMLElement, ownMenu: HTMLElement 
         return [
           { top: segment.top, bottom: Math.min(segment.bottom, box.top - 4) },
           { top: Math.max(segment.top, box.bottom + 4), bottom: segment.bottom }
-        ].filter(part => part.bottom - part.top >= 120);
+        ].filter(part => part.bottom - part.top >= LANDSCAPE_MENU_MIN_HEIGHT);
       });
     }
     for (const segment of segments) {
       const height = segment.bottom - segment.top;
-      if (height >= 120 && (!best || height > best.height)) best = { x, y: segment.top, width, height };
+      if (height >= LANDSCAPE_MENU_MIN_HEIGHT && (!best || height > best.height)) best = { x, y: segment.top, width, height };
     }
   }
   return best;
@@ -344,12 +347,14 @@ function checkedLandscapeMenuPaint(menu: HTMLElement, frame: LandscapeMenuFrame,
       menu.getAttribute("data-state") !== "open" || menu.closest("[hidden],[inert],[aria-hidden=true]")) return false;
   const box = menu.getBoundingClientRect();
   if (![box.left, box.top, box.right, box.bottom, box.width, box.height].every(Number.isFinite) ||
-      box.width < 196 || box.height < 120 || box.left < frame.x - 0.5 || box.top < frame.y - 0.5 ||
+      box.width < 196 || box.height < LANDSCAPE_MENU_MIN_HEIGHT || box.left < frame.x - 0.5 || box.top < frame.y - 0.5 ||
       box.right > frame.x + frame.width + 0.5 || box.bottom > frame.y + frame.height + 0.5) return false;
   const close = menu.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
   const controls = [...menu.querySelectorAll<HTMLButtonElement>('button[data-testid^="landscape-menu-"]')];
-  return !!close && !!checkedAmbientExposedTarget(close) && controls.length === 4 &&
-    controls.some(control => !!checkedAmbientExposedTarget(control));
+  const expected = ["landscape-menu-chapters", "landscape-menu-search", "landscape-menu-agent", "landscape-menu-more"];
+  return !!close && !!checkedAmbientExposedTarget(close) && controls.length === expected.length &&
+    expected.every(id => controls.filter(control => control.getAttribute("data-testid") === id).length === 1) &&
+    controls.every(control => !!checkedAmbientExposedTarget(control));
 }
 
 function isRendered(element: HTMLElement): boolean {
@@ -778,7 +783,7 @@ export function WorkspaceView({
     if (!ticket || !menu || !workspace || !doc || !view || !landscapeMenuFrame) return;
     // This synchronous post-mount check runs before browser paint or user interaction.
     // The actual Radix content, not its desired style, must be contained by the fresh
-    // unobstructed frame with an independently reachable Close and a real menu action.
+    // unobstructed frame with an independently reachable Close and every real menu action.
     const actualFrame = measureLandscapeMenuFrame(workspace, menu);
     if (!sameLandscapeFrame(actualFrame, landscapeMenuFrame) || !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
       ticket.destination = null;
@@ -4300,14 +4305,14 @@ export function WorkspaceView({
             width: landscapeMenuFrame.width, height: landscapeMenuFrame.height, maxHeight: landscapeMenuFrame.height } : undefined}
           className="w-[280px] max-w-full max-h-full p-3 [&>[data-slot=dialog-scroll-body]]:mt-2 [&_[data-slot=dialog-description]]:sr-only [&_[data-slot=dialog-heading-row]>button]:min-h-11 [&_[data-slot=dialog-heading-row]>button]:min-w-11"
           onCloseAutoFocus={finishLandscapeMenu}>
-          <div className="grid gap-1">
-            <Button type="button" variant="ghost" className="min-h-11 justify-start" data-testid="landscape-menu-chapters"
+          <div className="grid grid-cols-2 gap-1">
+            <Button type="button" variant="ghost" className="min-h-11 min-w-11 h-auto flex-col gap-0.5 px-1 py-1 text-center whitespace-normal" data-testid="landscape-menu-chapters"
               onClick={(event) => chooseLandscapeDestination("chapters", event)}><List size={18} aria-hidden="true" /> Chapters</Button>
-            <Button type="button" variant="ghost" className="min-h-11 justify-start" data-testid="landscape-menu-search"
+            <Button type="button" variant="ghost" className="min-h-11 min-w-11 h-auto flex-col gap-0.5 px-1 py-1 text-center whitespace-normal" data-testid="landscape-menu-search"
               onClick={(event) => chooseLandscapeDestination("search", event)}><Search size={18} aria-hidden="true" /> Search</Button>
-            <Button type="button" variant="ghost" className="min-h-11 justify-start" data-testid="landscape-menu-agent" aria-pressed={chatOpen}
+            <Button type="button" variant="ghost" className="min-h-11 min-w-11 h-auto flex-col gap-0.5 px-1 py-1 text-center whitespace-normal" data-testid="landscape-menu-agent" aria-pressed={chatOpen}
               onClick={(event) => chooseLandscapeDestination("agent", event)}><MessageSquare size={18} aria-hidden="true" /> Agent</Button>
-            <Button type="button" variant="ghost" className="min-h-11 justify-start" data-testid="landscape-menu-more"
+            <Button type="button" variant="ghost" className="min-h-11 min-w-11 h-auto flex-col gap-0.5 px-1 py-1 text-center whitespace-normal" data-testid="landscape-menu-more"
               onClick={(event) => chooseLandscapeDestination("more", event)}><MoreHorizontal size={18} aria-hidden="true" /> More</Button>
           </div>
         </DialogContent>
