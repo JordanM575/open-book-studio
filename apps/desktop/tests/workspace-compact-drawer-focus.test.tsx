@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
 import { bookSchema, chapterMetaSchema } from "@ai-book-studio/core/schema";
 import type { Chapter } from "@ai-book-studio/core/schema";
+import type { AgentEvent } from "@ai-book-studio/core/agent";
 
 let testing!: typeof import("@testing-library/react/pure");
 let WorkspaceView!: typeof import("@ai-book-studio/app/views/WorkspaceView").WorkspaceView;
@@ -14,6 +15,8 @@ let WorkspaceView!: typeof import("@ai-book-studio/app/views/WorkspaceView").Wor
 // The product closes the compact drawer when the 700 px breakpoint is crossed. Happy DOM has no
 // layout, so the test owns that media signal and can flip it for the resize case.
 let mediaMatches = false;
+let shortLandscapeMatches = false;
+const landscapeListeners = new Set<() => void>();
 const mediaListeners = new Set<() => void>();
 let originalMatchMedia: typeof window.matchMedia;
 
@@ -22,6 +25,16 @@ beforeAll(async () => {
   ({ WorkspaceView } = await import("@ai-book-studio/app/views/WorkspaceView"));
   originalMatchMedia = window.matchMedia;
   window.matchMedia = ((query: string) => {
+    if (query.includes("max-height: 480px") && query.includes("orientation: landscape") && query.includes("max-width: 999px")) {
+      return {
+        get matches() { return shortLandscapeMatches; }, media: query, onchange: null,
+        addEventListener: (_type: string, listener: () => void) => { landscapeListeners.add(listener); },
+        removeEventListener: (_type: string, listener: () => void) => { landscapeListeners.delete(listener); },
+        addListener: (listener: () => void) => { landscapeListeners.add(listener); },
+        removeListener: (listener: () => void) => { landscapeListeners.delete(listener); },
+        dispatchEvent: () => true
+      } as unknown as MediaQueryList;
+    }
     if (!query.includes("min-width: 700px")) return originalMatchMedia.call(window, query);
     return {
       get matches() { return mediaMatches; },
@@ -41,6 +54,8 @@ afterAll(async () => {
 });
 afterEach(() => {
   mediaMatches = false;
+  shortLandscapeMatches = false;
+  landscapeListeners.clear();
   mediaListeners.clear();
   testing.cleanup();
 });
@@ -342,6 +357,363 @@ describe("tablet writing toolbar", () => {
     expect(noProviderModels).not.toHaveBeenCalled();
     expect(actions.create).not.toHaveBeenCalled();
     expect(actions.move).not.toHaveBeenCalled();
+  });
+});
+
+/** Hold only the ordinary editor's two synchronous debounce schedules caused by this
+ * one synthetic dirty change. Other callbacks, including dialog/focus/resize, stay real. */
+function holdLandscapeEditorChange(change: () => void, held: Array<ReturnType<typeof setTimeout>>): number[] {
+  const original = globalThis.setTimeout;
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+  if (!descriptor) throw new Error("Missing editor timer descriptor");
+  const delays: number[] = [];
+  Object.defineProperty(globalThis, "setTimeout", { ...descriptor, value:
+    (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      if ((delay === 300 || delay === 700) && args.length === 0) {
+        delays.push(delay);
+        const handle = original(() => {}, 24 * 60 * 60 * 1000);
+        held.push(handle);
+        return handle;
+      }
+      return original(callback, delay, ...args);
+    }
+  });
+  try { change(); }
+  finally { Object.defineProperty(globalThis, "setTimeout", descriptor); }
+  return delays.sort((a, b) => a - b);
+}
+
+describe("short landscape workspace menu (synthetic physical geometry)", () => {
+  test.each([[568, 320], [844, 390]] as const)("portrait → %ix%i short landscape → portrait keeps one editor and existing routes", async (landscapeWidth, landscapeHeight) => {
+    const writes = studio();
+    const notice = mock((_error: unknown) => {});
+    const starts = mock(async () => { throw new Error("Unexpected Agent start"); });
+    const agentListeners = new Set<(event: AgentEvent) => void>();
+    const changedTitle = "First — edited title";
+    const titleUpdate = mock(async (...args: Parameters<typeof window.studio.chapters.updateMeta>) => {
+      expect(args).toEqual([BOOK, CHAPTERS[0]!.id, { title: changedTitle },
+        { baseVersion: CHAPTERS[0]!.version, baseHash: CHAPTERS[0]!.hash }]);
+      return { ok: true as const, data: { status: "saved" as const, chapter: { ...CHAPTERS[0]!,
+        title: changedTitle, version: CHAPTERS[0]!.version + 1, hash: "b".repeat(64) } } };
+    });
+    let expectedDirtyBody = "";
+    const checkedBlurSave = mock(async (request: Parameters<typeof window.studio.chapters.save>[0]) => {
+      expect(request).toEqual({ bookId: BOOK, chapterId: CHAPTERS[0]!.id,
+        content: expectedDirtyBody, baseVersion: CHAPTERS[0]!.version + 1, baseHash: "b".repeat(64) });
+      return { ok: true as const, data: { status: "saved" as const, chapter: { ...CHAPTERS[0]!,
+        title: changedTitle, content: expectedDirtyBody, version: CHAPTERS[0]!.version + 2, hash: "c".repeat(64) } } };
+    });
+    Object.assign(window.studio.chapters, { updateMeta: titleUpdate, save: checkedBlurSave });
+    Object.assign(window.studio, { platform: "web" });
+    Object.assign(window.studio.agent, {
+      start: starts,
+      onEvent: (listener: (event: AgentEvent) => void) => {
+        agentListeners.add(listener);
+        return () => { agentListeners.delete(listener); };
+      },
+      ambient: mock(async (bookId: string, chapterId?: string | null) => {
+        const chapter = CHAPTERS.find(candidate => candidate.id === chapterId) ?? CHAPTERS[0]!;
+        return { ok: true as const, data: {
+          book: { id: bookId, title: "The Salt Road", stage: "drafting" },
+          chapter: { id: chapter.id, title: chapter.title, order: chapter.order, wordCount: chapter.wordCount },
+          progress: { chapters: CHAPTERS.length, words: 6, lastOrder: 3 },
+          lastChange: null, lastSaid: null, working: false, say: "Synthetic current chapter.",
+          actions: [
+            { id: "read_aloud", label: "Read it aloud", spoken: "read it aloud", available: true },
+            { id: "where_am_i", label: "Where am I", spoken: "where am I", available: true }
+          ]
+        }};
+      })
+    });
+    const restore: Array<() => void> = [];
+    const held: Array<ReturnType<typeof setTimeout>> = [];
+    let width = 393, height = 852, visualHeight = 852, viewportScale = 1, paintedMenuOffset = 0;
+    function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
+      const original = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { ...descriptor, configurable: true });
+      restore.push(() => { if (original) Object.defineProperty(target, key, original); else Reflect.deleteProperty(target, key); });
+    }
+    const fixtureRect = (node: HTMLElement): DOMRect => {
+      if (!node.isConnected) return new DOMRect(0, 0, 0, 0);
+      const id = node.getAttribute("data-testid");
+      if (node === document.body || node === document.documentElement || node.id === "root" ||
+          id === "workspace-view" || node.getAttribute("data-slot") === "dialog-safe-frame") return new DOMRect(0, 0, width, height);
+      if (node.classList.contains("workspace-main")) return new DOMRect(12, 56, width - 24, height - 76);
+      if (id === "workspace-header") return new DOMRect(0, 0, width, 56);
+      if (id === "mobile-workspace-menu") return new DOMRect(60, 6, 44, 44);
+      if (id === "save-status") return new DOMRect(width - 80, 6, 70, 44);
+      if (node.getAttribute("aria-label") === "Start dictation") return new DOMRect(width - 70, 72, 44, 44);
+      if (id === "landscape-test-critical" || node.id === "landscape-test-retained-card" || node.id === "landscape-test-modal")
+        return new DOMRect(12, 56, width - 24, height - 76);
+      const menu = node.closest<HTMLElement>('[data-testid="landscape-workspace-menu"]');
+      if (menu) {
+        const x = Number.parseFloat(menu.style.left) + paintedMenuOffset, y = Number.parseFloat(menu.style.top);
+        const w = Number.parseFloat(menu.style.width), h = Number.parseFloat(menu.style.height);
+        if (node === menu) return new DOMRect(x, y, w, h);
+        if (node.getAttribute("data-slot") === "dialog-scroll-body") return new DOMRect(x + 8, y + 48, w - 16, h - 56);
+        const index = ["landscape-menu-chapters", "landscape-menu-search", "landscape-menu-agent", "landscape-menu-more"].indexOf(id ?? "");
+        if (index >= 0) return new DOMRect(x + 8, y + 48 + index * 44, w - 16, 44);
+        if (node.getAttribute("aria-label") === "Close") return new DOMRect(x + w - 52, y + 4, 44, 44);
+      }
+      return new DOMRect(0, 0, 0, 0);
+    };
+    override(HTMLElement.prototype, "getBoundingClientRect", { value: function(this: HTMLElement) { return fixtureRect(this); } });
+    override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
+      const box = fixtureRect(this); return box.width > 0 && box.height > 0 ? [box] : [];
+    } });
+    override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) { return fixtureRect(this).width; } });
+    override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return fixtureRect(this).height; } });
+    override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
+    override(HTMLElement.prototype, "clientTop", { get: () => 0 });
+    override(document, "elementFromPoint", { value: (x: number, y: number) => {
+      const menu = document.querySelector<HTMLElement>('[data-testid="landscape-workspace-menu"]');
+      const nodes = menu ? [...menu.querySelectorAll<HTMLElement>("button"), menu] : [];
+      return nodes.find(node => {
+        const box = fixtureRect(node);
+        return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+      }) ?? document.getElementById("root");
+    } });
+    override(window, "innerWidth", { get: () => width });
+    override(window, "innerHeight", { get: () => height });
+    override(window, "visualViewport", { value: { get width() { return width; }, get height() { return visualHeight; },
+      get scale() { return viewportScale; }, offsetLeft: 0, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {} } });
+    override(window, "ResizeObserver", { value: class { observe() {} disconnect() {} unobserve() {} } });
+    const portrait = () => {
+      width = 393; height = 852; visualHeight = 852; shortLandscapeMatches = false; mediaMatches = false;
+      for (const fn of landscapeListeners) fn();
+      for (const fn of mediaListeners) fn();
+      window.dispatchEvent(new Event("resize"));
+    };
+    const landscape = () => {
+      width = landscapeWidth; height = landscapeHeight; visualHeight = landscapeHeight; shortLandscapeMatches = true; mediaMatches = width >= 700;
+      for (const fn of landscapeListeners) fn();
+      for (const fn of mediaListeners) fn();
+      window.dispatchEvent(new Event("resize"));
+    };
+    let editor: HTMLTextAreaElement | null = null;
+    let originalBody = "";
+    let settleMicRequest: ((result: Awaited<ReturnType<typeof window.studio.voice.settings>>) => void) | undefined;
+    const micRefused = { ok: false, error: { code: "invalid", message: "Synthetic local microphone unavailable" } } as const;
+    try {
+      const view = renderWorkspace({ onNotice: notice }, child => React.createElement("div", {
+        id: "root", style: { padding: "0px", "--touch-target": "44px", "--space-1": "4px" } as React.CSSProperties
+      }, child));
+      await openBook(view);
+      editor = view.getByTestId("manuscript-text") as HTMLTextAreaElement;
+      originalBody = editor.value;
+      const mic = view.getByRole("button", { name: "Start dictation" });
+      const title = view.getByRole("textbox", { name: "Chapter title" }) as HTMLInputElement;
+      title.focus();
+      testing.fireEvent.change(title, { target: { value: changedTitle } });
+      expect(titleUpdate).not.toHaveBeenCalled();
+      editor.focus();
+      testing.fireEvent.click(editor);
+      await testing.waitFor(() => expect(titleUpdate).toHaveBeenCalledTimes(1));
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(view.getByRole("textbox", { name: "Chapter title" }) === title).toBe(true);
+      expect(title.value).toBe(changedTitle);
+      // Model a height-only keyboard contraction, even with a misleading orientation
+      // media signal. This is browser fixture evidence, not a native keyboard receipt.
+      visualHeight = 300;
+      shortLandscapeMatches = true;
+      await testing.act(async () => {
+        for (const fn of landscapeListeners) fn();
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(view.queryByTestId("mobile-workspace-menu")).toBeNull();
+      expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(document.activeElement === editor || editor.contains(document.activeElement)).toBe(true);
+      visualHeight = 852;
+      shortLandscapeMatches = false;
+      await testing.act(async () => { for (const fn of landscapeListeners) fn(); window.dispatchEvent(new Event("resize")); });
+      const dirty = originalBody + "Synthetic unsaved landscape words.\n";
+      expectedDirtyBody = dirty;
+      expect(holdLandscapeEditorChange(() => testing.fireEvent.change(editor!, { target: { value: dirty } }), held)).toEqual([300, 700]);
+      expect(editor.value).toBe(dirty);
+      editor.selectionStart = 3;
+      editor.selectionEnd = 3;
+      expect(view.queryByTestId("mobile-workspace-menu")).toBeNull();
+      expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
+      // Unsupported geometry is a real fallback, not a dead hamburger that hides existing routes.
+      viewportScale = 2;
+      await testing.act(async () => landscape());
+      expect(view.queryByTestId("mobile-workspace-menu")).toBeNull();
+      expect(view.getByRole("navigation", { name: "Workspace actions", hidden: true })).toBeTruthy();
+      expect(view.getByTestId("workspace-tool-strip").hasAttribute("hidden")).toBe(false);
+      viewportScale = 1;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      const hamburger = await view.findByTestId("mobile-workspace-menu");
+      expect(hamburger.classList.contains("min-h-11")).toBe(true);
+      expect(hamburger.classList.contains("min-w-11")).toBe(true);
+      expect(view.queryByRole("navigation", { name: "Workspace actions" })).toBeNull();
+      expect(view.getByTestId("workspace-tool-strip").hasAttribute("hidden")).toBe(true);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+      const openMenu = async () => {
+        hamburger.focus();
+        testing.fireEvent.click(hamburger);
+        const menu = await view.findByRole("dialog", { name: "Workspace menu" });
+        await testing.waitFor(() => expect(menu.getAttribute("data-landscape-menu-qualified")).toBe("true"));
+        expect(hamburger.getAttribute("aria-expanded")).toBe("true");
+        for (const action of ["chapters", "search", "agent", "more"]) {
+          const button = testing.within(menu).getByTestId("landscape-menu-" + action);
+          expect(button.classList.contains("min-h-11")).toBe(true);
+        }
+        return menu;
+      };
+      let menu = await openMenu();
+      // The real focused editor blurs when the ordinary hamburger receives focus.
+      // Admit exactly that normal checked save and its real base/title receipt; no menu action may add writes.
+      await testing.waitFor(() => expect(checkedBlurSave).toHaveBeenCalledTimes(1));
+      await testing.waitFor(() => expect(window.studio.drafts.clear).toHaveBeenCalledTimes(1));
+      expect(checkedBlurSave.mock.calls[0]?.[0]?.content).toBe(dirty);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(editor.value).toBe(dirty);
+      testing.within(menu).getByTestId("landscape-menu-chapters").focus();
+      testing.fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+
+      menu = await openMenu();
+      testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-chapters"));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      const rail = await view.findByRole("dialog", { name: "Chapters" });
+      testing.fireEvent.click(testing.within(testing.within(rail).getByTestId("chapter-rail")).getByRole("button", { name: "Close chapters" }));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull());
+      await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+
+      menu = await openMenu();
+      testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-search"));
+      const search = await view.findByRole("dialog", { name: "Search this book" });
+      expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+      testing.fireEvent.click(testing.within(search).getByRole("button", { name: "Close" }));
+      await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+
+      menu = await openMenu();
+      testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-agent"));
+      const chat = await view.findByTestId("chat-panel");
+      expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+      testing.fireEvent.click(testing.within(chat).getByRole("button", { name: "Close the writing agent" }));
+      await testing.waitFor(() => expect(view.queryByTestId("chat-panel")).toBeNull());
+      await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+
+      menu = await openMenu();
+      testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-more"));
+      const more = await view.findByRole("dialog", { name: "More" });
+      expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+      testing.fireEvent.click(testing.within(more).getByRole("button", { name: "Close" }));
+      await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+
+      // The actual Ambient event owner invalidates the old checked idle read while
+      // the drawer is already open. A previously available destination cannot force a modal.
+      menu = await openMenu();
+      await testing.act(async () => {
+        for (const listener of agentListeners) listener({ type: "text", turnId: "turn_other_landscape", delta: "Synthetic" });
+      });
+      testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-chapters"));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull();
+      expect(notice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("current hands-free controls") }));
+      await testing.act(async () => {
+        for (const listener of agentListeners) listener({ type: "stopped", turnId: "turn_other_landscape" });
+      });
+      await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).not.toBe("strip"));
+
+      const main = view.getByTestId("workspace-view").querySelector("main.workspace-main");
+      if (!main) throw new Error("Missing actual manuscript area");
+      const critical = document.createElement("p");
+      critical.setAttribute("role", "alert");
+      critical.dataset.testid = "landscape-test-critical";
+      critical.textContent = "Synthetic protected critical control";
+      main.append(critical);
+      try {
+        hamburger.focus();
+        testing.fireEvent.click(hamburger);
+        expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+        expect(notice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("cannot fit") }));
+      } finally { critical.remove(); }
+      // A current retained floating surface is protected as a whole, even without a Stop
+      // child. A competing visible modal also cannot be substituted by the drawer.
+      const retained = document.createElement("div");
+      retained.dataset.testid = "floating-voice-conversation-card";
+      retained.setAttribute("data-paint-qualified", "true");
+      retained.id = "landscape-test-retained-card";
+      main.append(retained);
+      try {
+        hamburger.focus();
+        testing.fireEvent.click(hamburger);
+        expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+      } finally { retained.remove(); }
+      const competing = document.createElement("div");
+      competing.setAttribute("role", "dialog");
+      competing.id = "landscape-test-modal";
+      main.append(competing);
+      try {
+        hamburger.focus();
+        testing.fireEvent.click(hamburger);
+        expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+      } finally { competing.remove(); }
+
+      // The intended style is not actual paint. Model an independently displaced
+      // physical content box; it must never qualify or dispatch any destination.
+      paintedMenuOffset = width;
+      hamburger.focus();
+      testing.fireEvent.click(hamburger);
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      expect(notice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("did not fit") }));
+      paintedMenuOffset = 0;
+
+      await openMenu();
+      await testing.act(async () => portrait());
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      expect(view.queryByTestId("mobile-workspace-menu")).toBeNull();
+      expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
+      await testing.waitFor(() => expect(document.activeElement === view.getByTestId("mobile-more")).toBe(true));
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(editor.value).toBe(dirty);
+      expect(editor.selectionStart).toBe(3);
+      expect(editor.selectionEnd).toBe(3);
+      expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+      expect(starts).not.toHaveBeenCalled();
+      expect(titleUpdate).toHaveBeenCalledTimes(1);
+      expect(checkedBlurSave).toHaveBeenCalledTimes(1);
+      expect(window.studio.drafts.set).not.toHaveBeenCalled();
+      expect(window.studio.drafts.clear).toHaveBeenCalledTimes(1);
+      expect(writes.create).not.toHaveBeenCalled();
+      expect(writes.move).not.toHaveBeenCalled();
+      expect(writes.delete).not.toHaveBeenCalled();
+      // Real VoiceButton pending local settings: no audio or host recording operation is admitted.
+      await testing.act(async () => landscape());
+      const nextHamburger = await view.findByTestId("mobile-workspace-menu");
+      nextHamburger.focus();
+      testing.fireEvent.click(nextHamburger);
+      const requestMenu = await view.findByRole("dialog", { name: "Workspace menu" });
+      await testing.waitFor(() => expect(requestMenu.getAttribute("data-landscape-menu-qualified")).toBe("true"));
+      const micSettings = mock(() => new Promise<Awaited<ReturnType<typeof window.studio.voice.settings>>>(resolve => { settleMicRequest = resolve; }));
+      Object.assign(window.studio.voice, { settings: micSettings });
+      testing.fireEvent.click(mic);
+      await testing.waitFor(() => expect(mic.getAttribute("aria-disabled")).toBe("true"));
+      expect(micSettings).toHaveBeenCalledTimes(1);
+      expect(mic.isConnected).toBe(true);
+      const pendingMenu = view.queryByRole("dialog", { name: "Workspace menu" });
+      if (pendingMenu) testing.fireEvent.click(testing.within(pendingMenu).getByTestId("landscape-menu-chapters"));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull();
+      expect(mic.getAttribute("aria-disabled")).toBe("true");
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(checkedBlurSave).toHaveBeenCalledTimes(1);
+      await testing.act(async () => { settleMicRequest?.(micRefused); });
+      await testing.waitFor(() => expect(mic.getAttribute("aria-disabled")).not.toBe("true"));
+    } finally {
+      try {
+        settleMicRequest?.(micRefused);
+        testing.cleanup();
+      } finally {
+        for (const timer of held) clearTimeout(timer);
+        for (const reset of restore.reverse()) reset();
+      }
+    }
   });
 });
 

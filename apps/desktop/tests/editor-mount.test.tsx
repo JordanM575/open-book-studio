@@ -340,6 +340,27 @@ describe("mounted editor surface", () => {
     });
   });
 
+  test("local dictation idle reader retires when its actual mounted microphone leaves the manuscript owner", () => {
+    const mounted = mount();
+    const handle = mountedHandle(mounted);
+    const scope = testing.within(document.body);
+    const mic = scope.getByRole("button", { name: "Start dictation" });
+    expect(handle.readLocalDictationIdle?.()).toBe(true);
+    const parent = mic.parentNode;
+    if (!parent) throw new Error("missing actual microphone parent");
+    const sibling = mic.nextSibling;
+    document.body.append(mic);
+    expect(handle.readLocalDictationIdle?.()).toBe(false);
+    parent.insertBefore(mic, sibling);
+    expect(handle.readLocalDictationIdle?.()).toBe(false);
+    expect(mounted.save).not.toHaveBeenCalled();
+    testing.cleanup();
+    expect(handle.readLocalDictationIdle?.()).toBe(false);
+    const next = mount();
+    expect(mountedHandle(next).readLocalDictationIdle?.()).toBe(true);
+    expect(handle.readLocalDictationIdle?.()).toBe(false);
+  });
+
   test("keeps Replace selection contextual without remounting the mic or editor", async () => {
     const mounted = mount();
     const scope = testing.within(document.body);
