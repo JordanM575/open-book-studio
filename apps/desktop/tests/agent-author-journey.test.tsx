@@ -101,7 +101,18 @@ function replyStream(text: string) {
   };
 }
 
-type StreamEntry = ReturnType<typeof toolStream> | ReturnType<typeof replyStream>;
+function failedStream() {
+  return {
+    stream: simulateReadableStream({
+      chunks: [
+        { type: "stream-start" as const, warnings: [] },
+        { type: "error" as const, error: new Error("Synthetic transport interrupted.") }
+      ]
+    })
+  };
+}
+
+type StreamEntry = ReturnType<typeof toolStream> | ReturnType<typeof replyStream> | ReturnType<typeof failedStream>;
 
 function failure(error: unknown): { code: string; message: string } {
   if (error instanceof Error) {
@@ -211,6 +222,7 @@ interface JourneyBridge {
   readonly agent: JourneyAgent;
   readonly starts: AgentTurnInput[];
   readonly turns: string[];
+  readonly stops: string[];
   readonly cancelPlanInputs: Array<{ bookId: string; threadId: string; planId: string }>;
   readonly cancelPlanCalls: () => number;
   readonly refreshInputs: Array<{
@@ -225,6 +237,7 @@ interface JourneyBridge {
 function createBridge(library: Library, wiring: RuntimeWiring): JourneyBridge {
   const starts: AgentTurnInput[] = [];
   const turns: string[] = [];
+  const stops: string[] = [];
   const cancelPlanInputs: Array<{ bookId: string; threadId: string; planId: string }> = [];
   const refreshInputs: Array<{
     bookId: string;
@@ -245,7 +258,10 @@ function createBridge(library: Library, wiring: RuntimeWiring): JourneyBridge {
         return { ok: false, error: failure(error) };
       }
     },
-    stop: async (turnId) => wrap(() => wiring.runtime.stop(turnId)),
+    stop: async (turnId) => {
+      stops.push(turnId);
+      return wrap(() => wiring.runtime.stop(turnId));
+    },
     cancelPlan: async (input) => {
       cancelPlanCalls += 1;
       cancelPlanInputs.push({ ...input });
@@ -273,7 +289,7 @@ function createBridge(library: Library, wiring: RuntimeWiring): JourneyBridge {
     },
     onEvent: (listener) => wiring.subscribe(listener)
   };
-  return { agent, starts, turns, cancelPlanInputs, cancelPlanCalls: () => cancelPlanCalls, refreshInputs };
+  return { agent, starts, turns, stops, cancelPlanInputs, cancelPlanCalls: () => cancelPlanCalls, refreshInputs };
 }
 
 async function createJourney(script: (chapterId: string) => StreamEntry[], content = BASELINE) {
@@ -1233,5 +1249,168 @@ test("Workspace chapter quest: three precise edits in a 3k-word chapter and an a
       await journey.runtime.stopBook(journey.bookId);
       console.warn("[test] Retaining unresolved synthetic chapter quest fixture:", journey.root);
     } else await journey.cleanup();
+  }
+}, 20_000);
+
+
+test("ordinary Edit Stop and explicit Discuss Retry retain exact attempts through a cold conversation reopen", async () => {
+  const stopPrompt = "Replace the opening only if I approve.";
+  const retryPrompt = "Describe the opening without changing it.";
+  const guidance = "Keep the original words intact.";
+  const reply = "The opening describes a lantern.";
+  const journey = await createJourney((chapterId) => [
+    toolStream([{ name: "overwrite_chapter", input: { chapterId, content: DISCUSS_WRITE } }]),
+    failedStream(),
+    replyStream(reply)
+  ]);
+  let close: (() => void) | null = null;
+  let completed = false;
+  try {
+    const before = await journey.library.readChapter(journey.bookId, journey.chapterId);
+    const beforeBytes = await chapterBytes(journey, before);
+    const bookPath = join(journey.root, "books", journey.bookId, "book.json");
+    const bookBytes = await readFile(bookPath);
+    const mounted = mountChat(journey);
+    close = mounted.unmount;
+    const { view } = mounted;
+    await testing.waitFor(() => expect(view.getByTestId("agent-mode")).toHaveProperty("value", "discuss"));
+    testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
+    testing.fireEvent.change(view.getByTestId("chat-input"), { target: { value: stopPrompt } });
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-send")); });
+    const approval = await view.findByTestId("agent-approval", {}, { timeout: 5_000 });
+    const stoppedTurn = journey.turns[0];
+    if (!stoppedTurn) throw new Error("Missing actual ordinary Edit turn");
+    expect(journey.starts).toHaveLength(1);
+    expect(journey.starts[0]).toMatchObject({ mode: "edit", prompt: stopPrompt });
+    expect(journey.starts[0]).not.toHaveProperty("plan");
+    expect(journey.delivered.find((event) => event.type === "approval" && event.turnId === stoppedTurn))
+      .toMatchObject({ name: "overwrite_chapter" });
+    expect(testing.within(approval).getByRole("button", { name: "Allow" })).toBeTruthy();
+    expect(view.queryByTestId("chat-send")).toBeNull();
+    expect(journey.stops).toEqual([]);
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-stop")); });
+    await testing.waitFor(() => {
+      expect(view.getByText("Stopped · 0 chapters changed")).toBeTruthy();
+      expect(view.queryByTestId("chat-stop")).toBeNull();
+    }, { timeout: 5_000 });
+    expect(journey.stops).toEqual([stoppedTurn]);
+    expect(journey.starts).toHaveLength(1);
+    expect(journey.cancelPlanCalls()).toBe(0);
+    expect(journey.model.doStreamCalls).toHaveLength(1);
+    expect(journey.delivered.filter((event) => event.turnId === stoppedTurn &&
+      (event.type === "done" || event.type === "stopped" || event.type === "error")))
+      .toEqual([expect.objectContaining({ type: "stopped", turnId: stoppedTurn, changed: 0 })]);
+    expect(view.queryByTestId("agent-retry-request")).toBeNull();
+    expect(testing.within(view.getByTestId("agent-approval")).getByText("Expired")).toBeTruthy();
+    expect(view.queryByTestId("agent-approve")).toBeNull();
+    const threadId = (await journey.library.threads.list(journey.bookId))[0]?.id;
+    if (!threadId) throw new Error("Missing stored ordinary conversation");
+    const stopped = await storedThread(journey.library, journey.bookId, threadId);
+    expect(stopped.messages.map((message) => [message.role, message.mode])).toEqual([
+      ["user", "edit"], ["assistant", "edit"]
+    ]);
+    expect(stopped.messages[1]).toMatchObject({ turnId: stoppedTurn });
+    expect(stopped.messages[1]?.parts).toContainEqual(expect.objectContaining({ type: "error", code: "stopped" }));
+    expect(stopped.messages[1]?.parts).toContainEqual(expect.objectContaining({ type: "approval", status: "expired" }));
+    expect(stopped.checkpointTurns).toEqual([]);
+
+    expect(view.getByTestId("agent-mode")).toHaveProperty("value", "discuss");
+    const optionsLauncher = view.getByTestId("agent-turn-options");
+    optionsLauncher.focus();
+    await testing.act(async () => { testing.fireEvent.click(optionsLauncher); });
+    const options = testing.within(await view.findByRole("dialog", { name: "Turn options" }));
+    testing.fireEvent.change(options.getByTestId("agent-guidance"), { target: { value: guidance } });
+    await testing.act(async () => { testing.fireEvent.click(options.getByTestId("agent-options-done")); });
+    await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Turn options" })).toBeNull());
+    testing.fireEvent.change(view.getByTestId("chat-input"), { target: { value: retryPrompt } });
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-send")); });
+    const retryButton = await view.findByTestId("agent-retry-request", {}, { timeout: 5_000 });
+    const failedTurn = journey.turns[1];
+    if (!failedTurn) throw new Error("Missing actual failed Discuss turn");
+    expect(journey.starts).toHaveLength(2);
+    expect(journey.starts[1]).toMatchObject({ mode: "discuss", threadId, prompt: retryPrompt, guidance });
+    expect(journey.factoryCalls()).toBe(2);
+    expect(journey.model.doStreamCalls).toHaveLength(2);
+    expect(journey.delivered.filter((event) => event.turnId === failedTurn &&
+      (event.type === "done" || event.type === "stopped" || event.type === "error")))
+      .toEqual([expect.objectContaining({ type: "error", turnId: failedTurn, changed: 0 })]);
+    const failed = await storedThread(journey.library, journey.bookId, threadId);
+    expect(failed.messages.slice(0, 2)).toEqual(stopped.messages);
+    expect(failed.messages.map((message) => [message.role, message.mode])).toEqual([
+      ["user", "edit"], ["assistant", "edit"], ["user", "discuss"], ["assistant", "discuss"]
+    ]);
+    const request = failed.messages[2], failedAnswer = failed.messages[3];
+    if (!request || !failedAnswer) throw new Error("Missing persisted failed request");
+    expect(request.parts).toContainEqual({ type: "text", text: retryPrompt });
+    expect(request.parts).toContainEqual({ type: "guidance", text: guidance });
+    expect(failedAnswer.turnId).toBe(failedTurn);
+    expect(failedAnswer.parts.some((part) => part.type === "error")).toBe(true);
+    expect(await chapterBytes(journey, before)).toEqual(beforeBytes);
+    expect(await readFile(bookPath)).toEqual(bookBytes);
+
+    await testing.act(async () => { testing.fireEvent.click(retryButton); });
+    await testing.waitFor(() => {
+      expect(view.getByText(reply)).toBeTruthy();
+      expect(view.queryByTestId("chat-stop")).toBeNull();
+      expect(view.queryByTestId("agent-retry-request")).toBeNull();
+    }, { timeout: 5_000 });
+    const retriedTurn = journey.turns[2];
+    if (!retriedTurn) throw new Error("Missing actual retried Discuss turn");
+    expect(new Set([stoppedTurn, failedTurn, retriedTurn]).size).toBe(3);
+    expect(journey.starts).toHaveLength(3);
+    expect(journey.starts[2]).toEqual(journey.starts[1]);
+    expect(journey.stops).toEqual([stoppedTurn]);
+    expect(journey.factoryCalls()).toBe(3);
+    expect(journey.model.doStreamCalls).toHaveLength(3);
+    expect(journey.delivered.filter((event) => event.turnId === retriedTurn &&
+      (event.type === "done" || event.type === "stopped" || event.type === "error")))
+      .toEqual([expect.objectContaining({ type: "done", turnId: retriedTurn, changed: 0 })]);
+    const retried = await storedThread(journey.library, journey.bookId, threadId);
+    expect(retried.messages.slice(0, 4)).toEqual(failed.messages);
+    expect(retried.messages).toHaveLength(5);
+    expect(new Set(retried.messages.map((message) => message.id)).size).toBe(5);
+    expect(retried.messages[4]).toMatchObject({ role: "assistant", mode: "discuss", turnId: retriedTurn });
+    expect(retried.messages[4]?.parts).toContainEqual({ type: "text", text: reply });
+    expect(retried.checkpointTurns).toEqual([]);
+    expect(retried.plans).toEqual([]);
+    expect(await journey.library.listConflicts(journey.bookId)).toEqual([]);
+
+    mounted.unmount();
+    close = null;
+    const reopened = await Library.open(journey.root);
+    const coldWiring = createRuntime(reopened, journey.model);
+    const coldBridge = createBridge(reopened, coldWiring);
+    const coldRead = await coldWiring.runtime.readThread(journey.bookId, threadId);
+    expect(coldRead.thread).toEqual(retried);
+    expect(coldRead.planRuntime).toBeNull();
+    const coldChat = mountChat({ ...journey, agent: coldBridge.agent });
+    close = coldChat.unmount;
+    await testing.waitFor(() => {
+      expect(coldChat.view.getByText(reply)).toBeTruthy();
+      expect(coldChat.view.getAllByText(retryPrompt)).toHaveLength(1);
+      expect(coldChat.view.getByText(stopPrompt)).toBeTruthy();
+      expect(coldChat.view.getAllByTestId("agent-message-mode").map((node) => node.textContent)).toEqual([
+        "Edit", "Edit", "Discuss", "Discuss", "Discuss"
+      ]);
+    }, { timeout: 5_000 });
+    expect(coldChat.view.queryByTestId("chat-stop")).toBeNull();
+    expect(coldChat.view.queryByTestId("agent-retry-request")).toBeNull();
+    expect(coldWiring.factoryCalls()).toBe(0);
+    expect(coldBridge.starts).toEqual([]);
+    expect(coldBridge.stops).toEqual([]);
+    expect(coldWiring.delivered).toEqual([]);
+    expect(journey.model.doStreamCalls).toHaveLength(3);
+    expect(await reopened.readChapter(journey.bookId, journey.chapterId)).toEqual(before);
+    expect(await chapterBytes(journey, before)).toEqual(beforeBytes);
+    expect(await readFile(bookPath)).toEqual(bookBytes);
+    expect(await reopened.listConflicts(journey.bookId)).toEqual([]);
+    completed = true;
+  } finally {
+    close?.();
+    if (completed) await journey.cleanup();
+    else {
+      await journey.runtime.stopBook(journey.bookId);
+      console.warn("[test] Retaining unresolved synthetic ordinary Agent journey fixture.");
+    }
   }
 }, 20_000);
