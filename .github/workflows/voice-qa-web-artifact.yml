@@ -1,0 +1,120 @@
+name: Synthetic voice QA web artifact
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  web-artifact:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE_SHA: bfe942a4d7625d2baba2af3530b38c279d713879
+      SOURCE_TREE: 179bee68e00d8d7c8dbd751852680da80d5625af
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Admit immutable source
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Frozen install
+        run: bun install --frozen-lockfile
+      - name: Install Chromium for synthetic verifier
+        run: bunx playwright install --with-deps chromium
+      - name: Build and verify synthetic source
+        run: |
+          GIT_COMMIT="$SOURCE_SHA" bun run build:web
+          env GITHUB_SHA="$SOURCE_SHA" node scripts/visual-check.mjs --capture-only
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+      - name: Seal bounded web artifact
+        run: |
+          python3 - <<'PY'
+          import hashlib, io, json, os, re, stat, tarfile
+          from pathlib import Path
+          def require(ok, reason):
+              if not ok: raise SystemExit(reason)
+          def sha(data): return hashlib.sha256(data).hexdigest()
+          def canonical(value):
+              return json.dumps(value, ensure_ascii=True, separators=(',', ':')).encode('ascii')
+          def signature(info):
+              return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+          def read_regular(path, info, limit):
+              require(stat.S_ISREG(info.st_mode) and 0 <= info.st_size <= limit, 'file/byte limit')
+              require(path.resolve(strict=True) == path and path.parent.resolve(strict=True) == path.parent, 'unsafe file path')
+              with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as handle:
+                  before = os.fstat(handle.fileno())
+                  require(stat.S_ISREG(before.st_mode) and signature(before) == signature(info), 'artifact changed')
+                  contents = handle.read(before.st_size + 1)
+                  after = os.fstat(handle.fileno())
+                  require(stat.S_ISREG(after.st_mode) and signature(after) == signature(before), 'artifact changed')
+              require(len(contents) == before.st_size and signature(path.lstat()) == signature(after), 'artifact changed')
+              return contents
+          source, tree = os.environ['SOURCE_SHA'], os.environ['SOURCE_TREE']
+          control, run_id, run_attempt = os.environ['GITHUB_SHA'], os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT']
+          require(all(re.fullmatch(r'[a-f0-9]{40}', value) for value in (source, tree, control)), 'invalid source/control identity')
+          require(all(re.fullmatch(r'[1-9][0-9]{0,19}', value) for value in (run_id, run_attempt)), 'invalid run identity')
+          require(os.environ.get('GITHUB_REF') == 'refs/heads/main' and control != source, 'invalid control ref')
+          receipt_path = Path('visual-capture-output/receipt.json').absolute()
+          receipt_bytes = read_regular(receipt_path, receipt_path.lstat(), 4*1024*1024)
+          receipt = json.loads(receipt_bytes)
+          require(receipt.get('commit') == source and receipt.get('tree') == tree, 'source mismatch')
+          lock_path = Path('bun.lock').absolute()
+          require(receipt.get('lockSha256') == sha(read_regular(lock_path, lock_path.lstat(), 32*1024*1024)), 'lock mismatch')
+          root = Path('apps/web/dist').absolute()
+          require(root.resolve(strict=True) == root and root.is_dir(), 'unsafe build root')
+          data, total, visited = {}, 0, 0
+          for folder, dirs, files in os.walk(root, followlinks=False):
+              dirs.sort(); files.sort()
+              for name in dirs + files:
+                  visited += 1
+                  require(visited <= 1024, 'entry limit')
+                  path = Path(folder) / name
+                  info = path.lstat()
+                  rel = path.relative_to(root).as_posix()
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', rel) and '..' not in Path(rel).parts, 'unsafe path')
+                  require(path.resolve(strict=True) == path and not stat.S_ISLNK(info.st_mode), 'unsafe artifact link')
+                  if stat.S_ISDIR(info.st_mode): continue
+                  require(stat.S_ISREG(info.st_mode) and len(data) < 512 and info.st_size <= 32*1024*1024 and total+info.st_size <= 64*1024*1024, 'file/byte limit')
+                  contents = read_regular(path, info, min(32*1024*1024, 64*1024*1024-total))
+                  require(rel not in data, 'duplicate path')
+                  data[rel] = contents; total += len(contents)
+          require('index.html' in data, 'missing web index')
+          manifest = [{'path': p, 'bytes': len(data[p]), 'sha256': sha(data[p])} for p in sorted(data)]
+          require(receipt.get('artifact', {}).get('files') == manifest and receipt['artifact'].get('digest') == sha(canonical(manifest)), 'build receipt mismatch')
+          out = Path(os.environ['RUNNER_TEMP']) / 'voice-qa-transfer'
+          out.mkdir(mode=0o700, exist_ok=False)
+          archive = out / 'web-dist.tar'
+          with tarfile.open(archive, 'w', format=tarfile.USTAR_FORMAT) as tar:
+              for p in sorted(data):
+                  member = tarfile.TarInfo(p)
+                  member.size = len(data[p]); member.mode = 0o644
+                  member.mtime = member.uid = member.gid = 0
+                  tar.addfile(member, io.BytesIO(data[p]))
+          archive_bytes = read_regular(archive, archive.lstat(), 66*1024*1024)
+          with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode='r:') as tar:
+              members = tar.getmembers()
+              require([m.name for m in members] == sorted(data), 'archive path mismatch')
+              for m in members:
+                  require(m.isreg() and m.size == len(data[m.name]), 'archive type/size mismatch')
+                  require(sha(tar.extractfile(m).read(m.size+1)) == sha(data[m.name]), 'archive bytes mismatch')
+          (out / 'receipt.json').write_bytes(receipt_bytes)
+          provenance = {'sourceSha': source, 'sourceTree': tree, 'workflowControlSha': control, 'runId': run_id, 'runAttempt': run_attempt, 'archiveBytes': len(archive_bytes), 'archiveSha256': sha(archive_bytes), 'receiptSha256': sha(receipt_bytes), 'artifactDigest': receipt['artifact']['digest'], 'scope': 'Synthetic browser web build only; not Electron, native iOS, actual OS speech or provider qualification'}
+          (out / 'provenance.json').write_text(json.dumps(provenance, indent=2)+'\n', encoding='utf-8')
+          PY
+      - name: Retain verified web bytes and custody receipts
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-qa-web-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/voice-qa-transfer/
+          if-no-files-found: error
+          retention-days: 3
