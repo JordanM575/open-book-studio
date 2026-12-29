@@ -223,9 +223,17 @@ async function libraryProjection(page,bookId=null){
 }
 
 function verifyProjection(p,bookId,chapters,expectedWords){
-  need(p.books.length===1&&p.books[0].id===bookId&&p.books[0].title===TITLE&&p.books[0].chapterCount===22&&p.books[0].wordCount===expectedWords&&
-    p.detail.book.id===bookId&&p.detail.book.title===TITLE&&p.detail.book.description===DESCRIPTION&&p.detail.book.outline===OUTLINE&&
-    p.detail.chapters.length===chapters.length&&p.detail.chapterReadIssues.length===0&&p.conflicts.length===0,"book-shape");
+  need(p.books.length===1&&p.books[0].id===bookId,"book-summary-identity");
+  need(p.books[0].title===TITLE,"book-summary-title");
+  need(p.books[0].chapterCount===22,"book-summary-chapters");
+  need(p.books[0].wordCount===expectedWords,"book-summary-words");
+  need(p.detail.book.id===bookId,"book-detail-identity");
+  need(p.detail.book.title===TITLE,"book-detail-title");
+  need(p.detail.book.description===DESCRIPTION,"book-detail-description");
+  need(p.detail.book.outline===OUTLINE,"book-detail-outline");
+  need(p.detail.chapters.length===chapters.length,"book-detail-chapters");
+  need(p.detail.chapterReadIssues.length===0,"book-detail-read-issues");
+  need(p.conflicts.length===0,"book-detail-conflicts");
   const ids=new Set();let words=0;
   for(let i=0;i<chapters.length;i++){
     const expected=chapters[i],c=p.detail.chapters[i];
@@ -422,18 +430,34 @@ async function main(){
     // Back commits the ordinary navigation immediately; editor unmount schedules the checked
     // save asynchronously. Library visibility alone is not a persisted-revision receipt.
     const prior=initial.detail.chapters[21],expected=chapters[21];
-    await source.page.waitForFunction(async ({bookId,prior,expected,words})=>{
-      const listing=await window.studio.books.listWithIssues();
-      if(!listing.ok||listing.data.bookReadIssues.length||listing.data.books.length!==1||
-        listing.data.books[0].id!==bookId||listing.data.books[0].wordCount!==words)return false;
-      const opened=await window.studio.books.open(bookId);
-      if(!opened.ok||opened.data.book.id!==bookId||opened.data.chapterReadIssues.length||
-        opened.data.chapters.length!==22)return false;
-      const c=opened.data.chapters[21];
-      return c.id===prior.id&&c.id===expected.id&&c.content===expected.content&&
-        c.wordCount===expected.wordCount&&c.version===prior.version+1&&c.hash!==prior.hash;
-    },{bookId,prior:{id:prior.id,version:prior.version,hash:prior.hash},expected,words:NEW_WORDS},
-      {polling:100,timeout:10000});
+    // Playwright 1.64.1 polls synchronous truthiness, not the resolved value of an async
+    // predicate. Await each real read here; a Promise object itself cannot certify a save.
+    const readbackDeadline=performance.now()+10000;
+    let readbackConfirmed=false;
+    while(performance.now()<readbackDeadline){
+      const remaining=readbackDeadline-performance.now();
+      if(remaining<=0)break;
+      let readbackTimer;
+      const result=await Promise.race([
+        source.page.evaluate(async ({bookId,prior,expected,words})=>{
+          const listing=await window.studio.books.listWithIssues();
+          if(!listing.ok||listing.data.bookReadIssues.length||listing.data.books.length!==1||
+            listing.data.books[0].id!==bookId||listing.data.books[0].wordCount!==words)return false;
+          const opened=await window.studio.books.open(bookId);
+          if(!opened.ok||opened.data.book.id!==bookId||opened.data.chapterReadIssues.length||
+            opened.data.chapters.length!==22)return false;
+          const c=opened.data.chapters[21];
+          return c.id===prior.id&&c.id===expected.id&&c.content===expected.content&&
+            c.wordCount===expected.wordCount&&c.version===prior.version+1&&c.hash!==prior.hash;
+        },{bookId,prior:{id:prior.id,version:prior.version,hash:prior.hash},expected,words:NEW_WORDS}),
+        new Promise(resolve=>{readbackTimer=setTimeout(()=>resolve(null),remaining);})
+      ]).finally(()=>clearTimeout(readbackTimer));
+      if(result===null)break;
+      if(result===true&&performance.now()<=readbackDeadline){readbackConfirmed=true;break;}
+      const delay=Math.min(100,readbackDeadline-performance.now());
+      if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+    }
+    need(readbackConfirmed,"late-save-readback-timeout");
     const edited=verifyProjection(await libraryProjection(source.page,bookId),bookId,chapters,NEW_WORDS);
     assertLate(initial,edited,21);
     stage="source-cold";const before=await cold(source.page,commit,bookId,chapters,NEW_WORDS);
