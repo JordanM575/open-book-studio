@@ -814,12 +814,14 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       setTitle(base.current.title);
       return;
     }
+    const submittedBase = base.current;
+    const submittedEditGeneration = textEditGeneration.current;
     try {
       const result = await window.studio.chapters.updateMeta(
         bookId,
         chapter.id,
         { title: next },
-        { baseVersion: base.current.version, baseHash: base.current.hash }
+        { baseVersion: submittedBase.version, baseHash: submittedBase.hash }
       );
       if (!result.ok) {
         updateStatus({ kind: "error", message: result.error.message });
@@ -830,12 +832,33 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         return;
       }
       const saved = result.data.chapter;
+      // A title reply can arrive after a later body acknowledgement. Never regress that base.
+      if (base.current !== submittedBase) return;
       const previous = readSourceRef.current();
-      base.current = { version: saved.version, hash: saved.hash, content: saved.content, title: saved.title };
+      const savedBase = { version: saved.version, hash: saved.hash, content: saved.content, title: saved.title };
+      base.current = savedBase;
+      const pending = pendingSavedNewline.current;
+      if (pending?.savedBase === submittedBase && pending.editor === editorRef.current && pending.submitted === latest.current &&
+          saved.content === submittedBase.content) {
+        pendingSavedNewline.current = { ...pending, savedBase };
+      }
+      // The old-base body save already kept these words separately against this very title
+      // revision. Retire only its old hash, not the retained conflict or the author's text.
+      const copy = kept.current;
+      if (copy?.hash === submittedBase.hash && copy.status.kind === "conflict" &&
+          copy.status.conflict.reason === "newer-version" && copy.status.conflict.bookId === bookId &&
+          copy.status.conflict.chapterId === chapter.id && copy.status.conflict.diskVersion === saved.version &&
+          copy.status.conflict.localVersion === submittedBase.version + 1 &&
+          saved.version === submittedBase.version + 1 && saved.content === submittedBase.content) {
+        kept.current = { ...copy, hash: saved.hash };
+      }
       touchSource();
       editorRef.current?.rebase(previous);
       onSaved(saved);
-      updateStatus({ kind: "saved", at: Date.now() });
+      // A metadata acknowledgement proves only its saved body. A later edit, in-flight save,
+      // or retained conflict still owns the manuscript's status; never announce Saved for it.
+      if (textEditGeneration.current === submittedEditGeneration && latest.current === saved.content &&
+          savesInFlight.current === 0 && !draftPresent.current) updateStatus({ kind: "saved", at: Date.now() });
     } catch (error) {
       updateStatus({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     }
