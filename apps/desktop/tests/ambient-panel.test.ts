@@ -6,6 +6,7 @@ import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AmbientIdleMoreAccess, AmbientIdleMoreOffer, AmbientIdleMoreReceipt } from "@ai-book-studio/app/lib/ambient-idle-more";
 import { measureAmbientIdleAvatar, verifyAmbientIdleAvatarPaint } from "@ai-book-studio/app/lib/ambient-idle-avatar";
 import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
+import type { AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/ambient-conversation-placement";
 
 /**
  * The minimal mode, end to end through its own component.
@@ -19,6 +20,7 @@ import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 
 let testing!: typeof import("@testing-library/react/pure");
 let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientPanel;
+let FloatingVoiceConversationLayer!: typeof import("@ai-book-studio/app/components/FloatingVoiceConversationLayer").FloatingVoiceConversationLayer;
 
 /** The globals this file replaces, so the next file finds the ones this file found. */
 const realGlobals = {
@@ -30,6 +32,7 @@ const realGlobals = {
 beforeAll(async () => {
   testing = await mountDom();
   ({ AmbientPanel } = await import("@ai-book-studio/app/components/AmbientPanel"));
+  ({ FloatingVoiceConversationLayer } = await import("@ai-book-studio/app/components/FloatingVoiceConversationLayer"));
 });
 afterAll(async () => {
   await unmountDom();
@@ -1181,6 +1184,198 @@ describe("measured legacy idle avatar portal (synthetic DOM geometry only)", () 
       for (const reset of restore.reverse()) reset();
     }
   });
+});
+
+test("a fresh same-slot conversation receipt preserves paint only after rechecking current targets", async () => {
+  const doc = document;
+  const root = doc.createElement("div");
+  root.id = "root";
+  root.style.padding = "0px";
+  root.style.setProperty("--space-1", "4px");
+  const workspace = doc.createElement("div");
+  workspace.dataset.testid = "workspace-view";
+  const header = doc.createElement("header");
+  header.dataset.testid = "workspace-header";
+  const avatar = doc.createElement("button");
+  avatar.dataset.testid = "floating-voice-avatar-open";
+  avatar.textContent = "Synthetic avatar";
+  header.append(avatar);
+  const main = doc.createElement("main");
+  main.className = "workspace-main";
+  const outer = doc.createElement("section");
+  outer.className = "thin-scroll";
+  const inner = doc.createElement("div");
+  inner.className = "cm-scroller";
+  const editor = doc.createElement("div");
+  editor.dataset.testid = "manuscript-text";
+  editor.textContent = "Synthetic visible manuscript.";
+  inner.append(editor); outer.append(inner); main.append(outer);
+  const obstacle = doc.createElement("div");
+  obstacle.setAttribute("role", "status");
+  obstacle.textContent = "Synthetic external status";
+  const anchor = doc.createElement("div");
+  const container = doc.createElement("div");
+  workspace.append(header, main, obstacle, anchor, container);
+  root.append(workspace);
+  doc.body.append(root);
+  const restore: Array<() => void> = [];
+  function override(target: object, key: PropertyKey, value: unknown) {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { value, configurable: true, writable: true });
+    restore.push(() => { if (previous) Object.defineProperty(target, key, previous); else Reflect.deleteProperty(target, key); });
+  }
+  let obstacleX = 20, composerWidth = 200, denseProse = false, blockUpperRight = false, coverComposer = false;
+  const cardBox = (card: HTMLElement) => new DOMRect(Number.parseFloat(card.style.left) || 0, Number.parseFloat(card.style.top) || 0,
+    Number.parseFloat(card.style.width), Number.parseFloat(card.style.height) || 220);
+  const fixtureRect = (element: HTMLElement): DOMRect => {
+    if (!element.isConnected) return new DOMRect(0, 0, 0, 0);
+    if (element === root || element === workspace || element === doc.body || element === doc.documentElement) return new DOMRect(0, 0, 900, 700);
+    if (element === header) return new DOMRect(0, 0, 900, 64);
+    if (element === avatar) return new DOMRect(840, 10, 44, 44);
+    if (element === main || element === outer || element === inner || element === editor) return new DOMRect(12, 68, 876, 620);
+    if (element === obstacle) return blockUpperRight ? new DOMRect(450, 68, 438, 300) : new DOMRect(obstacleX, 92, 80, 20);
+    const card = element.closest<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
+    if (card) {
+      const box = cardBox(card);
+      if (element === card) return box;
+      const role = element.getAttribute("data-voice-layer-target");
+      const relative: Record<string, [number, number, number, number]> = {
+        status: [8, 8, 220, 44], move: [250, 8, 44, 44], close: [304, 8, 44, 44],
+        composer: [8, 166, composerWidth, 44]
+      };
+      const part = role ? relative[role] : undefined;
+      if (part) return new DOMRect(box.x + part[0], box.y + part[1], part[2], part[3]);
+    }
+    return new DOMRect(0, 0, 0, 0);
+  };
+  const containsPoint = (r: DOMRect, x: number, y: number) => x >= r.x && x < r.right && y >= r.y && y < r.bottom;
+  override(HTMLElement.prototype, "getBoundingClientRect", function(this: HTMLElement) { return fixtureRect(this); });
+  override(HTMLElement.prototype, "getClientRects", function(this: HTMLElement) {
+    const r = fixtureRect(this); return r.width > 0 && r.height > 0 ? [r] : [];
+  });
+  override(Object.getPrototypeOf(doc.createRange()), "getClientRects", function() {
+    return (denseProse ? Array.from({ length: 27 }, (_, index) => new DOMRect(16, 70 + index * 22, 864, 20)) :
+      [new DOMRect(16, 80, 280, 22)]) as unknown as DOMRectList;
+  });
+  override(doc, "getSelection", () => null);
+  override(doc, "elementFromPoint", (x: number, y: number) => {
+    const card = doc.querySelector<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
+    if (card && card.style.visibility !== "hidden" && containsPoint(cardBox(card), x, y)) {
+      for (const part of card.querySelectorAll<HTMLElement>("[data-voice-layer-target]")) {
+        if (containsPoint(fixtureRect(part), x, y)) return coverComposer && part.getAttribute("data-voice-layer-target") === "composer" ? workspace : part;
+      }
+      return card;
+    }
+    return containsPoint(fixtureRect(avatar), x, y) ? avatar : workspace;
+  });
+  override(window.studio, "platform", "web");
+  override(window, "innerWidth", 900);
+  override(window, "innerHeight", 700);
+  override(window, "visualViewport", { width: 900, height: 700, scale: 1, offsetLeft: 0, offsetTop: 0,
+    addEventListener: () => {}, removeEventListener: () => {} });
+  override(window, "ResizeObserver", class { observe() {} disconnect() {} });
+  const receipts: Array<Extract<AmbientConversationLayerPlacement, { kind: "placed" }> | null> = [];
+  const onPresentation = (receipt: (typeof receipts)[number]) => { receipts.push(receipt); };
+  const readEditorComposing = () => false;
+  const onCollapse = mock(() => {});
+  const owner = Object.freeze({}), layout = Object.freeze({}), intent = Object.freeze({});
+  const props = {
+    mode: "legacy-reading-actions" as const, owner, layoutRevision: layout, expandedIntent: intent,
+    allowInactiveProseOverlap: true, readEditorComposing, anchor, avatar, open: true, protectedOwner: false,
+    collapseAllowed: true, onCollapse, messages: [], status: React.createElement("span", null, "Synthetic current status"),
+    actions: React.createElement(React.Fragment), composer: React.createElement("input", { type: "text", "data-voice-layer-target": "composer" }),
+    required: ["status", "move", "close", "composer"] as const, onPresentation,
+    checkedFallback: () => React.createElement("div", { className: "", "data-testid": "synthetic-current-fallback" }, "No checked card")
+  };
+  const body = () => testing.within(doc.body);
+  const refresh = async () => { await testing.act(async () => { window.dispatchEvent(new Event("resize")); }); };
+  const latestPositive = () => receipts.at(-1);
+  const waitPositiveAfter = async (start: number) => {
+    await testing.waitFor(() => {
+      expect(receipts.length).toBeGreaterThan(start);
+      const receipt = latestPositive();
+      if (!receipt) throw new Error("No checked current paint receipt");
+      const card = body().getByTestId("floating-voice-conversation-card");
+      expect(receipt.card === card).toBe(true);
+      expect(card.getAttribute("data-paint-qualified")).toBe("true");
+      expect(card.getAttribute("data-inactive-prose-overlap")).toBe(String(receipt.overlapsInactiveProse));
+    });
+    const receipt = latestPositive();
+    if (!receipt) throw new Error("No checked current paint receipt");
+    return receipt;
+  };
+  let unmount: (() => void) | undefined;
+  try {
+    avatar.focus();
+    const view = testing.render(React.createElement(FloatingVoiceConversationLayer, props), { container });
+    unmount = () => view.unmount();
+    const first = await waitPositiveAfter(0);
+    const card = body().getByTestId("floating-voice-conversation-card");
+    expect(first.card === card).toBe(true);
+    expect(card.getAttribute("data-paint-qualified")).toBe("true");
+    expect(card.getAttribute("data-inactive-prose-overlap")).toBe("false");
+    const focused = doc.activeElement;
+    let start = receipts.length;
+    obstacleX = 32;
+    await refresh();
+    const benign = await waitPositiveAfter(start);
+    expect(benign).not.toBe(first);
+    expect(benign.signature).not.toBe(first.signature);
+    expect(benign.rect).toEqual(first.rect);
+    expect(benign.card === card).toBe(true);
+    expect(receipts.slice(start).every(receipt => receipt !== null)).toBe(true);
+    expect(card.getAttribute("data-paint-qualified")).toBe("true");
+    expect(card.getAttribute("data-inactive-prose-overlap")).toBe("false");
+    expect(doc.activeElement === focused).toBe(true);
+
+    start = receipts.length;
+    composerWidth = 212;
+    await refresh();
+    const resizedControl = await waitPositiveAfter(start);
+    expect(receipts.slice(start)).toContain(null);
+    expect(resizedControl.card === card).toBe(true);
+    expect(resizedControl.signature).not.toBe(benign.signature);
+
+    start = receipts.length;
+    blockUpperRight = true;
+    await refresh();
+    const moved = await waitPositiveAfter(start);
+    expect(receipts.slice(start)).toContain(null);
+    expect(moved.rect).not.toEqual(resizedControl.rect);
+
+    start = receipts.length;
+    blockUpperRight = false;
+    denseProse = true;
+    await refresh();
+    const overlap = await waitPositiveAfter(start);
+    expect(receipts.slice(start)).toContain(null);
+    expect(overlap.overlapsInactiveProse).toBe(true);
+    expect(card.getAttribute("data-inactive-prose-overlap")).toBe("true");
+
+    start = receipts.length;
+    const replacementOwner = Object.freeze({});
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, owner: replacementOwner,
+      layoutRevision: Object.freeze({}), expandedIntent: Object.freeze({}) }));
+    const replacement = await waitPositiveAfter(start);
+    expect(receipts.slice(start)).toContain(null);
+    expect(replacement.owner === replacementOwner).toBe(true);
+    expect(replacement.owner === owner).toBe(false);
+
+    start = receipts.length;
+    coverComposer = true;
+    await refresh();
+    await testing.waitFor(() => expect(body().getByTestId("synthetic-current-fallback").isConnected).toBe(true));
+    expect(receipts.slice(start)).toContain(null);
+    expect(latestPositive()).toBeNull();
+    expect(body().queryByTestId("floating-voice-conversation-card")).toBeNull();
+    expect(onCollapse).not.toHaveBeenCalled();
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+  } finally {
+    unmount?.();
+    root.remove();
+    for (const reset of restore.reverse()) reset();
+  }
 });
 
 describe("same-owner floating legacy conversation (synthetic DOM and in-process fixture only)", () => {

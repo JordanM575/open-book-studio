@@ -53,7 +53,7 @@ export type AmbientConversationLayerPlacement =
       card: HTMLElement; collapseAllowed: boolean; readEditorComposing: AmbientConversationLayerInput["readEditorComposing"];
       rect: Readonly<VoicePlacementRect>; safeRect: Readonly<VoicePlacementRect>;
       avatarRect: Readonly<VoicePlacementRect>; targets: AmbientConversationLayerInput["targets"];
-      overlapsInactiveProse: boolean; signature: string }>
+      overlapsInactiveProse: boolean; signature: string; slotSignature: string }>
   | Readonly<{ kind: "no-fit"; reason: "unqualified" | "invalid-geometry" | "blocking-modal" |
       "protected-space" | "insufficient-space"; stage?: AmbientConversationGeometryStage; diagnostic?: AmbientConversationGeometryDiagnostic; fallback: "checked-dedicated-presentation" }>;
 
@@ -376,14 +376,31 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     const signature = JSON.stringify({ safe, avatar: measuredAvatar, card: { width: measuredCard.width, height: measuredCard.height },
       clearance, corner: input.preferredCorner ?? null, protected: overlapsInactiveProse ? unique : withProse,
       overlapsInactiveProse, targets: targetRects });
+    // A fresh measurement may change only unrelated protected rectangles while leaving
+    // the exact physical card slot intact. This is comparison evidence, never paint proof.
+    const slotSignature = JSON.stringify({ safe, avatar: measuredAvatar, card: { width: measuredCard.width, height: measuredCard.height },
+      clearance, corner: input.preferredCorner ?? null, overlapsInactiveProse, targets: targetRects });
     const receipt = Object.freeze({ kind: "placed" as const, owner: input.owner, layoutRevision: input.layoutRevision,
       expandedIntent: input.expandedIntent, anchor, avatar, card, collapseAllowed: input.collapseAllowed,
       readEditorComposing: input.readEditorComposing,
       rect: frozen(placed), safeRect: frozen(safe), avatarRect: frozen(measuredAvatar),
-      targets: Object.freeze(targets), overlapsInactiveProse, signature });
+      targets: Object.freeze(targets), overlapsInactiveProse, signature, slotSignature });
     mintedPlacements.add(receipt);
     return receipt;
   } catch { return noFit("invalid-geometry", exceptionStage); }
+}
+
+/** Compare only genuine minted measurements of the exact same physical card slot. The
+ * complete protected-rectangle signature is intentionally not used for this comparison;
+ * callers still must verify the fresh receipt against actual current paint and ALL gates. */
+export function sameMeasuredAmbientConversationSlot(a: AmbientConversationLayerPlacement, b: AmbientConversationLayerPlacement): boolean {
+  if (!mintedPlacements.has(a) || !mintedPlacements.has(b) || a.kind !== "placed" || b.kind !== "placed") return false;
+  return a.owner === b.owner && a.layoutRevision === b.layoutRevision && a.expandedIntent === b.expandedIntent &&
+    a.anchor === b.anchor && a.avatar === b.avatar && a.card === b.card && a.collapseAllowed === b.collapseAllowed &&
+    a.readEditorComposing === b.readEditorComposing && a.overlapsInactiveProse === b.overlapsInactiveProse &&
+    a.rect.x === b.rect.x && a.rect.y === b.rect.y && a.rect.width === b.rect.width && a.rect.height === b.rect.height &&
+    a.slotSignature === b.slotSignature && a.targets.length === b.targets.length &&
+    a.targets.every((target, index) => target.role === b.targets[index]?.role && target.element === b.targets[index]?.element);
 }
 
 /** After the real card is placed, recheck the exact same owner/layout, geometry, actual card

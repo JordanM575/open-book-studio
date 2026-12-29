@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ChevronDown, Move, X } from "lucide-react";
 import { Button } from "@ai-book-studio/ui/button";
 import {
-  measureAmbientConversationLayer, verifyAmbientConversationLayerPaint,
+  measureAmbientConversationLayer, sameMeasuredAmbientConversationSlot, verifyAmbientConversationLayerPaint,
   type AmbientConversationGeometryDiagnostic, type AmbientConversationGeometryStage, type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
 } from "../lib/ambient-conversation-placement";
 import type { VoicePlacementCorner } from "../lib/floating-voice-placement";
@@ -188,6 +188,22 @@ export function FloatingVoiceConversationLayer({
         previous.input.owner === input.owner && previous.input.layoutRevision === input.layoutRevision &&
         previous.input.expandedIntent === input.expandedIntent && previous.input.preferredCorner === input.preferredCorner &&
         verifyAmbientConversationLayerPaint(input, previous.placement)) return;
+    // An unrelated protected rectangle can change the signature even though the exact
+    // current card, controls, owner and placement remain painted. Publish only a *new*
+    // minted receipt after its full current paint check, never retain an old signature.
+    // Actual geometry, role, owner or overlap changes take the ordinary revocation path.
+    if (next.kind === "placed" && previous && published.current === previous.placement &&
+        sameMeasuredAmbientConversationSlot(previous.placement, next) &&
+        verifyAmbientConversationLayerPaint(input, next)) {
+      current.current = { input, placement: next };
+      setPlacement(next);
+      setVerified(next);
+      setRefusal(null);
+      setRefusalStage(undefined);
+      setRefusalDiagnostic(undefined);
+      publish(next);
+      return;
+    }
     if (next.kind === "no-fit" && (next.reason === "protected-space" || next.reason === "insufficient-space") && trySmallerProbe()) return;
     publish(null);
     setVerified(null);
