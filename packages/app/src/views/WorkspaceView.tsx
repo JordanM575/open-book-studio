@@ -252,11 +252,20 @@ function shortLandscapeWorkspace(): boolean {
 
 type LandscapeDestination = "chapters" | "search" | "agent" | "more";
 interface LandscapeMenuFrame { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
+interface LandscapeSafetyRegistration {
+  readonly identity: string;
+  readonly chapterId: string | null;
+  readonly read: () => boolean;
+}
+
 interface LandscapeMenuTicket {
   readonly epoch: number;
   readonly identity: string;
+  readonly chapterId: string | null;
+  readonly safetyOwner: LandscapeSafetyRegistration | null;
   readonly launcher: HTMLButtonElement;
-  destination: LandscapeDestination | null;
+  disposition: { kind: "open" } | { kind: "accepted-close"; destination: LandscapeDestination; menu: HTMLDivElement } |
+    { kind: "cancelled-close" };
 }
 
 // Reserve room for two native target rows, the Close/header and dialog spacing.
@@ -600,7 +609,7 @@ export function WorkspaceView({
   const [shortLandscape, setShortLandscape] = useState(false);
   const shortLandscapeCurrent = useRef(shortLandscape);
   shortLandscapeCurrent.current = shortLandscape;
-  const landscapeSafetyReader = useRef<{ identity: string; chapterId: string | null; read: () => boolean } | null>(null);
+  const landscapeSafetyReader = useRef<LandscapeSafetyRegistration | null>(null);
   const [landscapeSafetyEpoch, setLandscapeSafetyEpoch] = useState(0);
   const landscapeSafetyLast = useRef(false);
   const landscapeOrientation = useRef<{ width: number; orientation: string | null; eligible: boolean } | null>(null);
@@ -780,13 +789,13 @@ export function WorkspaceView({
     const menu = landscapeMenuNode;
     const workspace = ticket?.launcher.closest<HTMLElement>('[data-testid="workspace-view"]');
     const doc = workspace?.ownerDocument, view = doc?.defaultView;
-    if (!ticket || !menu || !workspace || !doc || !view || !landscapeMenuFrame) return;
+    if (!ticket || ticket.disposition.kind !== "open" || !menu || !workspace || !doc || !view || !landscapeMenuFrame) return;
     // This synchronous post-mount check runs before browser paint or user interaction.
     // The actual Radix content, not its desired style, must be contained by the fresh
     // unobstructed frame with an independently reachable Close and every real menu action.
     const actualFrame = measureLandscapeMenuFrame(workspace, menu);
     if (!sameLandscapeFrame(actualFrame, landscapeMenuFrame) || !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
-      ticket.destination = null;
+      ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
       onNotice(new Error("The workspace menu did not fit without covering current controls."));
       return;
@@ -800,7 +809,9 @@ export function WorkspaceView({
     const observed = new WeakSet<Element>();
     const refresh = () => {
       frame = 0;
-      if (landscapeMenuTicket.current !== ticket) return;
+      // A positively accepted click closes this menu. Its disappearing paint is
+      // not a new geometry failure; scope, focus and safety are checked again at handoff.
+      if (landscapeMenuTicket.current !== ticket || ticket.disposition.kind !== "open") return;
       const controls = doc.querySelectorAll<HTMLElement>(LANDSCAPE_PROTECTED_SELECTOR);
       if (controls.length <= 256) for (const control of controls) {
         if (!observed.has(control)) { resize.observe(control); observed.add(control); }
@@ -810,7 +821,7 @@ export function WorkspaceView({
           !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
         landscapeMenuPaint.current = null;
         setLandscapeMenuQualified(false);
-        ticket.destination = null;
+        ticket.disposition = { kind: "cancelled-close" };
         setLandscapeMenuOpen(false);
         onNotice(new Error("The workspace menu no longer fits without covering current controls."));
       }
@@ -914,7 +925,7 @@ export function WorkspaceView({
       const next = capable && (shortLandscapeCurrent.current || readLandscapeModalSafety());
       if (!next && landscapeMenuTicket.current) {
         // Rotation or loss of base capability must not dispatch an action for a disappearing launcher.
-        landscapeMenuTicket.current.destination = null;
+        landscapeMenuTicket.current.disposition = { kind: "cancelled-close" };
         setLandscapeMenuOpen(false);
       }
       setShortLandscape(next);
@@ -2327,15 +2338,18 @@ export function WorkspaceView({
       return;
     }
     setLandscapeMenuFrame(frame);
-    landscapeMenuTicket.current = { epoch: ++landscapeMenuEpoch.current, identity: renderedIdentity.current, launcher, destination: null };
+    landscapeMenuTicket.current = { epoch: ++landscapeMenuEpoch.current, identity: renderedIdentity.current,
+      chapterId: landscapeSafetyScope.current.chapterId, safetyOwner: landscapeSafetyReader.current,
+      launcher, disposition: { kind: "open" } };
     setLandscapeMenuOpen(true);
   };
   const chooseLandscapeDestination = (destination: LandscapeDestination, event: ReactMouseEvent<HTMLButtonElement>) => {
     const ticket = landscapeMenuTicket.current;
-    if (!ticket || ticket.epoch !== landscapeMenuEpoch.current || ticket.identity !== renderedIdentity.current ||
-        ticket.launcher !== landscapeMenuLauncher.current || !isShortLandscapeActive()) return;
-    if (!readLandscapeModalSafety()) {
-      ticket.destination = null;
+    if (!ticket || ticket.disposition.kind !== "open" || ticket.epoch !== landscapeMenuEpoch.current ||
+        ticket.identity !== renderedIdentity.current || ticket.launcher !== landscapeMenuLauncher.current || !isShortLandscapeActive()) return;
+    if (!ticket.safetyOwner || ticket.safetyOwner !== landscapeSafetyReader.current ||
+        ticket.chapterId !== landscapeSafetyScope.current.chapterId || !readLandscapeModalSafety()) {
+      ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
       onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
       return;
@@ -2348,17 +2362,30 @@ export function WorkspaceView({
         proof.ticket !== ticket || proof.menu !== menu || !sameLandscapeFrame(proof.frame, frame) ||
         !menu.contains(event.currentTarget) || !checkedLandscapeMenuPaint(menu, frame, ticket) ||
         !checkedAmbientExposedTarget(event.currentTarget)) {
-      ticket.destination = null;
+      ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
       onNotice(new Error("The workspace menu moved or is no longer reachable. Open it again to continue."));
       return;
     }
-    ticket.destination = destination;
+    ticket.disposition = { kind: "accepted-close", destination, menu };
     setLandscapeMenuOpen(false);
+  };
+  const landscapeRenderedTicket = landscapeMenuTicket.current;
+  const cancelLandscapeInteraction = () => {
+    const ticket = landscapeRenderedTicket;
+    const menu = landscapeMenuContent.current;
+    if (!ticket || landscapeMenuTicket.current !== ticket || !menu?.isConnected ||
+        menu.getAttribute("data-landscape-menu-epoch") !== String(ticket.epoch)) return;
+    ticket.disposition = { kind: "cancelled-close" };
   };
   const closeLandscapeMenu = (open: boolean) => {
     if (open) return;
-    if (landscapeMenuTicket.current) landscapeMenuTicket.current.destination = null;
+    const ticket = landscapeRenderedTicket;
+    if (!ticket || landscapeMenuTicket.current !== ticket) return;
+    // The controlled close may be acknowledged more than once by the dialog.
+    // Only a checked action can mint accepted-close; actual cancellation signals
+    // retire it explicitly before the generic closure notification.
+    if (ticket.disposition.kind === "open") ticket.disposition = { kind: "cancelled-close" };
     setLandscapeMenuOpen(false);
   };
   const finishLandscapeMenu = (event: Event) => {
@@ -2368,9 +2395,13 @@ export function WorkspaceView({
     if (!(closing instanceof HTMLElement) || !ticket ||
         closing.getAttribute("data-landscape-menu-epoch") !== String(ticket.epoch) ||
         ticket.epoch !== landscapeMenuEpoch.current || ticket.identity !== renderedIdentity.current) return;
+    const accepted = ticket.disposition.kind === "accepted-close" && ticket.disposition.menu === closing
+      ? ticket.disposition : null;
     landscapeMenuTicket.current = null;
     window.setTimeout(() => {
       if (ticket.epoch !== landscapeMenuEpoch.current || ticket.identity !== renderedIdentity.current ||
+          ticket.chapterId !== landscapeSafetyScope.current.chapterId ||
+          (accepted && ticket.safetyOwner !== landscapeSafetyReader.current) ||
           landscapeMenuTicket.current || document.querySelector('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])')) return;
       const stillLandscape = isShortLandscapeActive();
       const launcher = stillLandscape ? landscapeMenuLauncher.current : currentMoreLauncher();
@@ -2381,17 +2412,18 @@ export function WorkspaceView({
       if (landed instanceof HTMLElement && landed !== launcher.ownerDocument.body && landed !== launcher &&
           landed.isConnected && isRendered(landed) && !insideClosing) return;
       launcher.focus({ preventScroll: true });
-      if (launcher.ownerDocument.activeElement !== launcher || !stillLandscape || !ticket.destination) return;
-      if (!readLandscapeModalSafety()) {
+      if (launcher.ownerDocument.activeElement !== launcher || !stillLandscape || !accepted) return;
+      if (!ticket.safetyOwner || ticket.safetyOwner !== landscapeSafetyReader.current ||
+          ticket.chapterId !== landscapeSafetyScope.current.chapterId || !readLandscapeModalSafety()) {
         onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
         return;
       }
-      if (ticket.destination === "chapters") {
+      if (accepted.destination === "chapters") {
         railLauncher.current = launcher;
         setRailOpen(true);
-      } else if (ticket.destination === "search") setSearchOpen(true);
-      else if (ticket.destination === "agent") setChatOpen(open => !open);
-      else if (ticket.destination === "more") openMore();
+      } else if (accepted.destination === "search") setSearchOpen(true);
+      else if (accepted.destination === "agent") setChatOpen(open => !open);
+      else if (accepted.destination === "more") openMore();
     }, 0);
   };
   const chooseWorkspaceTool = (tool: NonNullable<typeof toolWindow> | MoreDialogDestination) => {
@@ -4300,7 +4332,29 @@ export function WorkspaceView({
           ref={attachLandscapeMenuContent} data-testid="landscape-workspace-menu" data-landscape-menu-epoch={landscapeMenuTicket.current?.epoch}
           data-landscape-menu-qualified={landscapeMenuQualified ? "true" : "false"}
           onOpenAutoFocus={(event) => event.preventDefault()}
-          onClickCapture={(event) => { if (!landscapeMenuPaint.current) { event.preventDefault(); event.stopPropagation(); } }}
+          onEscapeKeyDown={cancelLandscapeInteraction}
+          onInteractOutside={(event) => {
+            const original = event.detail.originalEvent;
+            const target = original.target;
+            // A real outside pointer or a connected outside focus destination is
+            // cancellation. Focus disappearing to the document during closure is not.
+            if (original.type === "pointerdown" ||
+                (original.type === "focusin" && target instanceof HTMLElement && target.isConnected &&
+                 target !== target.ownerDocument.body && isRendered(target))) cancelLandscapeInteraction();
+          }}
+          onClickCapture={(event) => {
+            const menu = landscapeMenuContent.current;
+            const target = event.target;
+            const close = menu?.querySelector('button[aria-label="Close"]');
+            const explicitClose = menu === event.currentTarget && close && target instanceof Element &&
+              target.closest('button[aria-label="Close"]') === close;
+            if (explicitClose) cancelLandscapeInteraction();
+            if (!landscapeMenuPaint.current || landscapeMenuTicket.current !== landscapeRenderedTicket ||
+                (!explicitClose && landscapeRenderedTicket?.disposition.kind !== "open")) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
           style={landscapeMenuFrame ? { position: "fixed", left: landscapeMenuFrame.x, top: landscapeMenuFrame.y,
             width: landscapeMenuFrame.width, height: landscapeMenuFrame.height, maxHeight: landscapeMenuFrame.height } : undefined}
           className="w-[280px] max-w-full max-h-full p-3 [&>[data-slot=dialog-scroll-body]]:mt-2 [&_[data-slot=dialog-description]]:sr-only [&_[data-slot=dialog-heading-row]>button]:min-h-11 [&_[data-slot=dialog-heading-row]>button]:min-w-11"

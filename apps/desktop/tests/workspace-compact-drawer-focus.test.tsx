@@ -610,6 +610,14 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
       await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
 
+      // The real native Close is cancellation, not an accepted destination.
+      menu = await openMenu();
+      testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Close" }));
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+      expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull();
+      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+
       menu = await openMenu();
       testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-chapters"));
       await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
@@ -640,6 +648,40 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       testing.fireEvent.click(testing.within(more).getByRole("button", { name: "Close" }));
       await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
 
+      // A current qualified action click must not override a new, meaningful physical
+      // focus destination during its asynchronous dialog-close handoff.
+      menu = await openMenu();
+      const departingMore = testing.within(menu).getByTestId("landscape-menu-more");
+      await testing.act(async () => {
+        expect(menu.isConnected && departingMore.isConnected).toBe(true);
+        testing.fireEvent.click(departingMore);
+        editor!.focus({ preventScroll: true });
+      });
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.act(async () => {
+        // Let the actual Radix focus-scope close task and Workspace's handoff task settle.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      expect(document.activeElement === editor).toBe(true);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+      expect(editor.value).toBe(dirty);
+
+      // A genuine outside pointer may cancel the open nonmodal menu; it must
+      // not be treated as an accepted destination or reopen a previous one.
+      menu = await openMenu();
+      await testing.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      testing.fireEvent.pointerDown(editor!, { pointerType: "mouse", button: 0 });
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull();
+
       // The actual Ambient event owner invalidates the old checked idle read while
       // the drawer is already open. A previously available destination cannot force a modal.
       menu = await openMenu();
@@ -660,6 +702,37 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         error instanceof Error && error.message.includes("current hands-free controls"))).toBe(true);
       await testing.act(async () => {
         for (const listener of agentListeners) listener({ type: "stopped", turnId: "turn_other_landscape" });
+      });
+      await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).not.toBe("strip"));
+
+      // Independently re-establish a real modal route after the prior refusal and
+      // settlement. Only then exercise an owner event during a different close handoff.
+      menu = await openMenu();
+      testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-more"));
+      const reopenedMore = await view.findByRole("dialog", { name: "More" });
+      testing.fireEvent.click(testing.within(reopenedMore).getByRole("button", { name: "Close" }));
+      await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+
+      // Retire a current action with an actual synchronous owner event during the
+      // same close handoff. A late route must not launch after the qualified click.
+      menu = await openMenu();
+      const closingAction = testing.within(menu).getByTestId("landscape-menu-more");
+      await testing.act(async () => {
+        expect(menu.isConnected && closingAction.isConnected && menu.contains(closingAction)).toBe(true);
+        expect(menu.getAttribute("data-landscape-menu-qualified")).toBe("true");
+        testing.fireEvent.click(closingAction);
+        for (const listener of agentListeners) listener({ type: "text", turnId: "turn_other_after_close", delta: "Synthetic" });
+      });
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+      await testing.act(async () => {
+        for (const listener of agentListeners) listener({ type: "stopped", turnId: "turn_other_after_close" });
       });
       await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).not.toBe("strip"));
 

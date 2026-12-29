@@ -57,3 +57,76 @@ export function contextBreakdown(
     totalTokens: measured.reduce((total, section) => total + section.estimatedTokens, conversationTokens)
   };
 }
+
+/**
+ * A measurement of the SDK prompt and tool-definition arrays, not of a provider's
+ * wire payload or tokenizer. The same turn can produce different SDK requests
+ * after a tool result or approval. This receipt is deliberately not admission.
+ */
+export interface SdkContextEnvelopeInput {
+  readonly prompt: readonly { readonly role: string }[];
+  readonly tools?: readonly unknown[] | undefined;
+  readonly maxOutputTokens?: number | undefined;
+}
+
+export interface SdkContextEnvelopeBytes {
+  /** JSON arrays, each including its own delimiters. Do not sum these as wire bytes. */
+  systemMessages: number;
+  historyMessages: number;
+  toolMessages: number;
+  toolDefinitions: number;
+  /** JSON object containing the original prompt and tool array, including delimiters. */
+  promptAndTools: number;
+}
+
+export interface SdkContextEnvelopeReceipt {
+  measurement: "sdk-json-utf8";
+  bytes: SdkContextEnvelopeBytes | null;
+  contextWindowTokens: number | null;
+  requestedOutputTokens: number | null;
+  inputTokens: null;
+  admission: "unqualified";
+}
+
+function positiveSafeInteger(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function serializedBytes(value: unknown): number {
+  const json = JSON.stringify(value);
+  if (json === undefined) throw new Error("SDK context is not serializable.");
+  return new TextEncoder().encode(json).byteLength;
+}
+
+/** Intended for bounded, host-owned SDK snapshots; never log or retain the payload. */
+export function measureSdkContextEnvelope(
+  input: SdkContextEnvelopeInput,
+  contextWindowTokens: number | null
+): SdkContextEnvelopeReceipt {
+  let bytes: SdkContextEnvelopeBytes | null = null;
+  try {
+    const system = input.prompt.filter((message) => message.role === "system");
+    const history = input.prompt.filter((message) => message.role === "user" || message.role === "assistant");
+    const toolMessages = input.prompt.filter((message) => message.role === "tool");
+    if (system.length + history.length + toolMessages.length === input.prompt.length) {
+      const tools = input.tools ?? [];
+      bytes = {
+        systemMessages: serializedBytes(system),
+        historyMessages: serializedBytes(history),
+        toolMessages: serializedBytes(toolMessages),
+        toolDefinitions: serializedBytes(tools),
+        promptAndTools: serializedBytes({ prompt: input.prompt, tools })
+      };
+    }
+  } catch {
+    // Unknown serialization/role is not zero. Never propagate payload/error text.
+  }
+  return {
+    measurement: "sdk-json-utf8",
+    bytes,
+    contextWindowTokens: positiveSafeInteger(contextWindowTokens),
+    requestedOutputTokens: positiveSafeInteger(input.maxOutputTokens),
+    inputTokens: null,
+    admission: "unqualified"
+  };
+}
