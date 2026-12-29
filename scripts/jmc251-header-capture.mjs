@@ -25,7 +25,7 @@ const VIEWS = ["idle","selected","armed","armed-collapsed","focused-collapsed","
 // Fixed refusal telemetry only; never log source, browser errors, or partial evidence.
 const ABORT_CELLS=["none","light-320x568","dark-320x568","light-393x852","dark-393x852","light-568x320","dark-568x320","light-844x390","dark-844x390","light-744x1133","dark-744x1133","light-1440x900","dark-1440x900"];
 const ABORT_STAGES=["admission","build","launch","setup","idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal","cold-readback","capture-custody","source-custody","publication"];
-const ABORT_REASONS=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
+const ABORT_REASONS=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
 let producerCell="none",producerStage="admission";
 const finite=(value,allowed,fallback)=>allowed.includes(value)?value:fallback;
 const VOICE_REFUSAL = "Voice provider preferences are available in the desktop app only.";
@@ -496,12 +496,54 @@ async function measureFrame(page,e,joint) {
   const combined=joint?await jointAvatar(page,{width:e.width,height:e.height},e.theme):null;
   return {geometry,current,combined};
 }
-async function snap(page,e,joint,view,frame,shot) {
+// Diagnose only an already rejected exact frame. Never print measured values or
+// use this categorization to admit a different screenshot.
+const HEADER_STABILITY_FIELDS=[["geometry",[["viewport","header-unstable-geometry-viewport"],["theme","header-unstable-geometry-theme"],["state","header-unstable-geometry-state"],["fixtureDigest","header-unstable-geometry-fixture-digest"],["commit","header-unstable-geometry-commit"],["layout","header-unstable-geometry-layout"],["frame","header-unstable-geometry-frame"],["scrollFrom","header-unstable-geometry-scroll-from"],["safe","header-unstable-geometry-safe"],["outerScrollTop","header-unstable-geometry-outer-scroll-top"],["outerScroll","header-unstable-geometry-outer-scroll"],["meta","header-unstable-geometry-meta"],["chapterRects","header-unstable-geometry-chapter-rects"],["wordRects","header-unstable-geometry-word-rects"],["lineCountVisuallyHidden","header-unstable-geometry-line-count-visually-hidden"],["lineRects","header-unstable-geometry-line-rects"],["title","header-unstable-geometry-title"],["mic","header-unstable-geometry-mic"],["replace","header-unstable-geometry-replace"],["firstProse","header-unstable-geometry-first-prose"],["firstTwoReadable","header-unstable-geometry-first-two-readable"],["oneRow","header-unstable-geometry-one-row"],["titleReachable","header-unstable-geometry-title-reachable"],["micReachable","header-unstable-geometry-mic-reachable"],["micSemantics","header-unstable-geometry-mic-semantics"],["noticeExposed","header-unstable-geometry-notice-exposed"],["statusExposed","header-unstable-geometry-status-exposed"],["receiptExposed","header-unstable-geometry-receipt-exposed"],["reasons","header-unstable-geometry-reasons"]]],["current",[["sameEditor","header-unstable-current-same-editor"],["sameOwner","header-unstable-current-same-owner"],["sameMic","header-unstable-current-same-mic"],["sameTitle","header-unstable-current-same-title"],["sameBody","header-unstable-current-same-body"],["sameTitleValue","header-unstable-current-same-title-value"],["sameVoice","header-unstable-current-same-voice"],["start","header-unstable-current-start"],["end","header-unstable-current-end"]]],["combined",[["mode","header-unstable-combined-mode"],["qualified","header-unstable-combined-qualified"],["closure","header-unstable-combined-closure"],["avatarTarget","header-unstable-combined-avatar-target"],["firstTwoReadable","header-unstable-combined-first-two-readable"],["titleVisibleRect","header-unstable-combined-title-visible-rect"],["geometryRed","header-unstable-combined-geometry-red"]]]];
+const HEADER_STABILITY_COUNTS=[["beforeinput","header-unstable-current-count-beforeinput"],["input","header-unstable-current-count-input"],["change","header-unstable-current-count-change"],["compositionstart","header-unstable-current-count-compositionstart"],["compositionupdate","header-unstable-current-count-compositionupdate"],["compositionend","header-unstable-current-count-compositionend"],["keydown","header-unstable-current-count-keydown"],["pointerdown","header-unstable-current-count-pointerdown"]];
+function unstableHeaderField(before,after) {
+  for(const [part,fields] of HEADER_STABILITY_FIELDS) {
+    const a=before?.[part],b=after?.[part];
+    if(!a||!b||typeof a!=="object"||typeof b!=="object")continue;
+    for(const [key,reason] of fields)if(!isDeepStrictEqual(a[key],b[key]))return reason;
+    if(part==="current"&&a.counts&&b.counts){
+      for(const [key,reason] of HEADER_STABILITY_COUNTS)if(!isDeepStrictEqual(a.counts[key],b.counts[key]))return reason;
+    }
+  }
+  return "header-unstable-frame";
+}
+// Observe only; no author action, screenshot, save, or focus occurs while settling.
+// The selected state has no joint avatar receipt. Never turn an owner/event drift
+// into a new baseline, and never take a second screenshot for a failed equality.
+async function convergeSelectedHeader(page,e,initialOccurrence,initialReasons) {
+  const deadline=performance.now()+1000;
+  let prior=null,consecutive=0,reasons=initialReasons;
+  for(let sample=0;sample<8;sample++){
+    const remaining=deadline-performance.now();
+    if(remaining<=0)break;
+    let timer;
+    const current=await Promise.race([
+      measureFrame(page,e,false),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new CaptureRefusal("header-pre-capture-not-converged")),remaining);})
+    ]).finally(()=>clearTimeout(timer));
+    if(performance.now()>deadline)break;
+    if(!isDeepStrictEqual(initialOccurrence,current.current)||current.combined!==null)
+      throw new CaptureRefusal(unstableHeaderField({current:initialOccurrence,combined:null},{current:current.current,combined:current.combined}));
+    // Top keeps its actual initial reasons; independently prescribed pair frames own
+    // their first pre-sample. No observed reason may disappear or be reclassified.
+    if(reasons===null)reasons=current.geometry.reasons;
+    if(!isDeepStrictEqual(reasons,current.geometry.reasons))throw new CaptureRefusal("header-unstable-geometry-reasons");
+    consecutive=prior&&isDeepStrictEqual(prior,current)?consecutive+1:1;
+    if(consecutive===3)return current;
+    prior=current;
+  }
+  throw new CaptureRefusal("header-pre-capture-not-converged");
+}
+async function snap(page,e,joint,view,frame,shot,initialOccurrence,initialReasons=null) {
   await stableFrame(page);
-  const before=await measureFrame(page,e,joint);
+  const before=view==="selected"&&!joint?await convergeSelectedHeader(page,e,initialOccurrence,initialReasons):await measureFrame(page,e,joint);
   const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
   const after=await measureFrame(page,e,joint);
-  refuse(isDeepStrictEqual(before,after),"header-unstable-frame");
+  if(!isDeepStrictEqual(before,after))throw new CaptureRefusal(unstableHeaderField(before,after));
   shot.push({view,frame,png,...before});
   return before;
 }
@@ -521,10 +563,10 @@ async function captureView(page,size,theme,commit,view,state,replace,notice,shot
     if(down.after!==down.before) {
       const up=await wheel(page,-1000);
       if(up.after===0&&up.before!==up.after) {
-        const controls=await snap(page,expectedCase(size,theme,commit,state,replace,notice,"controls",up.before),false,view,"controls",shot);
+        const controls=await snap(page,expectedCase(size,theme,commit,state,replace,notice,"controls",up.before),false,view,"controls",shot,initial.current);
         const proseScroll=await wheel(page,Math.min(120,Math.max(44,Math.floor(size.height/3))));
         if(proseScroll.after!==proseScroll.before) {
-          const prose=await snap(page,expectedCase(size,theme,commit,state,replace,notice,"prose",proseScroll.before),false,view,"prose",shot);
+          const prose=await snap(page,expectedCase(size,theme,commit,state,replace,notice,"prose",proseScroll.before),false,view,"prose",shot,initial.current);
           return {view,paired:true,qualified:checkJmc251ScrollPair(controls.geometry,prose.geometry) &&
             (controls.geometry.titleReachable||prose.geometry.titleReachable)};
         }
@@ -533,7 +575,7 @@ async function captureView(page,size,theme,commit,view,state,replace,notice,shot
     }
     await returnTop(page);
   }
-  const top=await snap(page,e,joint,view,"top",shot);
+  const top=await snap(page,e,joint,view,"top",shot,initial.current,initial.geometry.reasons);
   return {view,paired:false,qualified:top.geometry.reasons.length===0&&(!joint||top.combined?.qualified===true)};
 }
 async function walkHeader(browser,port,size,theme,commit) {
