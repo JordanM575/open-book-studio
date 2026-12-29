@@ -301,13 +301,122 @@ async function landscapeMoreObservation(page){
     return typeof value==="string"&&/^[012x]{13}$/.test(value)?value:"xxxxxxxxxxxxx";
   }catch{return "xxxxxxxxxxxxx";}
 }
+// Diagnostic only. Retain the exact physical menu, More button and launcher in
+// an ephemeral page handle; never retarget, intercept, cancel or replay input.
+// A bounded finite event trace cannot establish that React accepted a destination.
+async function beginLandscapeMoreTrace(page){
+  try{
+    return await page.evaluateHandle(()=>{
+      const menus=document.querySelectorAll('[data-testid="landscape-workspace-menu"][data-state="open"]');
+      const launchers=document.querySelectorAll('[data-testid="mobile-workspace-menu"]');
+      const menu=menus.length===1?menus[0]:null;
+      const targets=menu?.querySelectorAll('[data-testid="landscape-menu-more"]');
+      const more=targets?.length===1?targets[0]:null;
+      const launcher=launchers.length===1?launchers[0]:null;
+      if(!(menu instanceof HTMLElement)||!(more instanceof HTMLButtonElement)||
+          !(launcher instanceof HTMLButtonElement)||!menu.isConnected||!more.isConnected||!launcher.isConnected){
+        return {finish:()=>"unavailable"};
+      }
+      const bit=v=>v?"1":"0";
+      // Exact retained physical menu: q=open/qualified, o=open/unqualified,
+      // c=closed/connected, d=detached, r=replaced, x=other/ambiguous.
+      // Remaining state digits: open More destination count (2 means many),
+      // original button connected, original launcher connected.
+      const state=()=>{
+        const current=document.querySelectorAll('[data-testid="landscape-workspace-menu"]');
+        let phase="x";
+        if(current.length===1&&current[0]!==menu)phase="r";
+        else if(!menu.isConnected&&current.length===0)phase="d";
+        else if(menu.isConnected&&current.length===1&&current[0]===menu){
+          const open=menu.getAttribute("data-state");
+          if(open==="open")phase=menu.getAttribute("data-landscape-menu-qualified")==="true"?"q":"o";
+          else if(open==="closed")phase="c";
+        }
+        const destination=Math.min(2,document.querySelectorAll('[data-slot="dialog-content"][data-state="open"][data-more-menu-epoch]').length);
+        return phase+destination+bit(more.isConnected)+bit(launcher.isConnected);
+      };
+      const initial=state(),records=[];
+      let last=initial,overflow=false,stopped=false,observer=null,observations=0;
+      const kinds={pointerdown:"d",pointerup:"u",click:"c",focusin:"f"};
+      const classify=target=>{
+        if(!(target instanceof Node))return ["x","x"];
+        const connected=bit(target.isConnected);
+        if(more.contains(target))return ["m",connected];
+        if(launcher.contains(target))return ["l",connected];
+        if(menu.contains(target))return ["i",connected];
+        return [target.isConnected?"f":"d",connected];
+      };
+      const add=record=>{
+        if(stopped)return;
+        if(records.length>=24){overflow=true;detach();return;}
+        records.push(record);
+      };
+      const available=()=>{
+        if(stopped)return false;
+        if(++observations<=128)return true;
+        overflow=true;detach();return false;
+      };
+      const observe=(event,phase)=>{
+        if(!available())return;
+        const kind=kinds[event.type];
+        if(!kind)return;
+        const [target,connected]=classify(event.target);
+        add(kind+phase+target+connected+state()+bit(event.isTrusted)+bit(event.defaultPrevented));
+      };
+      const capture=event=>observe(event,"c"),bubble=event=>observe(event,"b");
+      const detach=()=>{
+        if(stopped)return;
+        stopped=true;
+        for(const type of Object.keys(kinds)){
+          document.removeEventListener(type,capture,true);
+          document.removeEventListener(type,bubble,false);
+        }
+        observer?.disconnect();
+      };
+      try{
+        for(const type of Object.keys(kinds)){
+          document.addEventListener(type,capture,{capture:true,passive:true});
+          document.addEventListener(type,bubble,{passive:true});
+        }
+        observer=new MutationObserver(()=>{
+          if(!available())return;
+          const next=state();
+          if(next!==last){last=next;add("sxxx"+next+"xx");}
+        });
+        observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,
+          attributeFilter:["data-state","data-landscape-menu-qualified","data-testid","data-more-menu-epoch"]});
+      }catch{detach();return {finish:()=>"unavailable"};}
+      return {finish:()=>{
+        detach();
+        return initial+state()+bit(overflow)+"-"+records.join("");
+      }};
+    });
+  }catch{return null;}
+}
+async function finishLandscapeMoreTrace(handle){
+  if(!handle)return "unavailable";
+  try{
+    const value=await handle.evaluate(trace=>trace.finish());
+    // Fixed grammar, at most 24 records of ten characters and 128 observations; no raw text, DOM
+    // attributes, paths, timings, coordinates or actionability error strings.
+    return typeof value==="string"&&/^[qocdrx][012][01]{2}[qocdrx][012][01]{2}[01]-(?:[ducf][cb][mlifdx][01x][qocdrx][012][01]{2}[01]{2}|sxxx[qocdrx][012][01]{2}xx){0,24}$/.test(value)
+      ?value:"unavailable";
+  }catch{return "unavailable";}
+  finally{try{await handle.dispose();}catch{}}
+}
 async function checkedLandscapeMore(page,more){
+  const trace=await beginLandscapeMoreTrace(page);
   const before=await landscapeMoreObservation(page);
+  let failed=false;
   try{await checkedBackStep("back-menu-more-action",()=>activate(more));}
   catch(error){
+    failed=true;
     const after=await landscapeMoreObservation(page);
     const code=error instanceof Assertion&&error.message==="control"?"control":"action";
     throw new Assertion("back-menu-more-"+code+"-b"+before+"-a"+after);
+  }finally{
+    const events=await finishLandscapeMoreTrace(trace);
+    if(failed)console.error("[browser-back-navigation] more-event-trace="+events);
   }
 }
 async function checkedMoreBack(page){
