@@ -841,7 +841,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       try {
         document.addEventListener("pointerdown", captureOutsidePointer, { capture: true, passive: true });
         document.addEventListener("pointerdown", bubbleOutsidePointer, { passive: true });
-        testing.fireEvent.pointerDown(editor!, { pointerType: "mouse", button: 0 });
+        expect(editor!.isConnected && !outsideMenu.contains(editor!)).toBe(true);
+        // Radix Dialog defers primary outside-pointer dismissal until the same ordinary click.
+        // Complete one gesture; a pointerdown alone is not an outside-click dismissal.
+        testing.fireEvent.pointerDown(editor!, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1 });
+        testing.fireEvent.pointerUp(editor!, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 0 });
+        testing.fireEvent.click(editor!, { button: 0, buttons: 0 });
         await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null
           ? "outside-pointer-menu-absent"
           : "outside-pointer-menu-present-" + (pointerRecords.join("") || "none") +

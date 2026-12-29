@@ -338,6 +338,14 @@ async function beginLandscapeMoreTrace(page){
       // Only the original captured ticket's reset marker can admit its later
       // diagnostic receipt. A replacement ticket or a missing root stays unknown.
       const initialReceipt=readCloseReason();
+      const readFrameReceipt=()=>{
+        if(!root?.isConnected||typeof serial!=="string"||!/^[1-9][0-9]{0,15}$/.test(serial)||!Number.isSafeInteger(Number(serial)))return "unavailable";
+        const roots=document.querySelectorAll('[data-testid="workspace-view"]');
+        if(roots.length!==1||roots[0]!==root)return "unavailable";
+        const value=root.getAttribute("data-landscape-frame-receipt"),prefix=serial+":";
+        return typeof value==="string"&&value.length<=300&&value.startsWith(prefix)?value.slice(prefix.length):"unavailable";
+      };
+      const initialFrameReceipt=readFrameReceipt();
       const bit=v=>v?"1":"0";
       // Exact retained physical menu: q=open/qualified, o=open/unqualified,
       // c=closed/connected, d=detached, r=replaced, x=other/ambiguous.
@@ -410,13 +418,14 @@ async function beginLandscapeMoreTrace(page){
       return {finish:()=>{
         detach();
         return {events:initial+state()+bit(overflow)+"-"+records.join(""),
-          closeReason:initialReceipt==="open"?readCloseReason():"unavailable"};
+          closeReason:initialReceipt==="open"?readCloseReason():"unavailable",
+          frameReceipt:initialReceipt==="open"&&initialFrameReceipt===""?readFrameReceipt():"unavailable"};
       }};
     });
   }catch{return null;}
 }
 async function finishLandscapeMoreTrace(handle){
-  const unavailable={events:"unavailable",closeReason:"unavailable"};
+  const unavailable={events:"unavailable",closeReason:"unavailable",frameReceipt:"unavailable"};
   if(!handle)return unavailable;
   try{
     const value=await handle.evaluate(trace=>trace.finish());
@@ -436,7 +445,37 @@ async function finishLandscapeMoreTrace(handle){
           /^(?:scope|initial-frame|initial-target|refresh-frame|refresh-target|base-orientation|base-bounds|base-safety|action-safety|action-paint|accepted|generic|explicit-close|escape|outside-pointer|outside-focus|unknown)$/.test(reason));
     };
     const closeReason=validateCloseReceipt(value?.closeReason)?value.closeReason:"unavailable";
-    return {events,closeReason};
+    const validateFrameReceipt=receipt=>{
+      if(typeof receipt!=="string"||receipt.length>280||!receipt)return false;
+      const records=receipt.split(";");
+      if(records.length>2)return false;
+      const seen=new Set();
+      for(const record of records){
+        const parts=record.split(",");
+        if(parts.length!==9)return false;
+        const [phase,bounds,frame,fit,collisions,presentation,hidden,portals,avatars]=parts;
+        if(!/^(refresh|base)$/.test(phase)||seen.has(phase)||
+            !/^(capability|nonfinite|width|height|width-height|ready)$/.test(bounds)||
+            !/^(unchecked|foreign-dialog|critical-count|critical-nonfinite|preferred-invalid|preferred-outside|preferred-obstacle)$/.test(frame)||
+            !/^(unchecked|alternate|none)$/.test(fit)||!/^(0|[1-9]|[1-5][0-9]|6[0-3])$/.test(collisions)||
+            !/^(launcher|strip|floating-avatar|more-fallback|floating-conversation|floating-conversation-fallback|unknown)$/.test(presentation)||
+            !/^(hidden|visible|unknown)$/.test(hidden)||!/^[012]$/.test(portals)||!/^[012]$/.test(avatars)||
+            (portals!=="1"&&avatars!=="0"))return false;
+        if(bounds!=="ready"){
+          if(frame!=="unchecked"||fit!=="unchecked"||collisions!=="0")return false;
+        }else{
+          if(phase==="base"||frame==="unchecked")return false;
+          const preferred=frame.startsWith("preferred-");
+          if(preferred?(fit!=="alternate"&&fit!=="none"):fit!=="unchecked")return false;
+        }
+        if(phase==="base"&&!closeReason.split(/[!,]/).includes("base-bounds"))return false;
+        if(phase==="refresh"&&!closeReason.split(/[!,]/).includes("refresh-frame"))return false;
+        seen.add(phase);
+      }
+      return true;
+    };
+    const frameReceipt=validateFrameReceipt(value?.frameReceipt)?value.frameReceipt:"unavailable";
+    return {events,closeReason,frameReceipt};
   }catch{return unavailable;}
   finally{try{await handle.dispose();}catch{}}
 }
@@ -455,6 +494,7 @@ async function checkedLandscapeMore(page,more){
     if(failed){
       console.error("[browser-back-navigation] more-event-trace="+diagnostic.events);
       console.error("[browser-back-navigation] more-close-receipt="+diagnostic.closeReason);
+      console.error("[browser-back-navigation] more-frame-receipt="+diagnostic.frameReceipt);
     }
   }
 }
