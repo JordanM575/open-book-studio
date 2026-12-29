@@ -11,6 +11,8 @@ export interface DictationOptions {
   onError: (error: Error) => void;
   /** Called synchronously once Start has been admitted, before the readiness check. */
   onAttempt?: (() => void) | undefined;
+  /** Advisory notification only; it cannot admit, cancel or settle an operation. */
+  onLocalActivityChange?: (() => void) | undefined;
   /** Meta accepts at most ten minutes. */
   maxMs?: number;
 }
@@ -52,17 +54,33 @@ export async function dictationReadiness(): Promise<
  * Microphone lifecycle for one dictation. It records, converts to the WAV Meta accepts and calls
  * the desktop transcription service. The hook never persists audio and stops every track on exit.
  */
-export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION_MS }: DictationOptions) {
-  const [state, setState] = useState<DictationState>("idle");
+export function useDictation({ onText, onError, onAttempt, onLocalActivityChange, maxMs = MAX_DICTATION_MS }: DictationOptions) {
+  const [state, setRenderedState] = useState<DictationState>("idle");
+  const localPhase = useRef<DictationState>("idle");
+  const mounted = useRef(true);
+  const localActivityNotify = useRef(onLocalActivityChange);
+  localActivityNotify.current = onLocalActivityChange;
+  const notifyLocalActivity = useCallback(() => {
+    if (!mounted.current) return;
+    try { localActivityNotify.current?.(); } catch { /* Presentation only. */ }
+  }, []);
+  const setState = useCallback((next: DictationState) => {
+    localPhase.current = next;
+    setRenderedState(next);
+    notifyLocalActivity();
+  }, [notifyLocalActivity]);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [receipt, setReceipt] = useState<VoiceOperationView | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const startedAt = useRef(0);
   const timer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const mounted = useRef(true);
   const attempt = useRef(0);
   const starting = useRef(false);
+  // A canceled attempt can still be waiting for a permission/result. Its late
+  // completion is already handled by the existing attempt fence; do not attest idle meanwhile.
+  const pendingStarts = useRef(0);
+  const pendingTranscriptions = useRef(0);
   /** The host's public id for the in-flight transcription, learned from the operation event. */
   const operationId = useRef<number | null>(null);
   const operationRevision = useRef(0);
@@ -70,6 +88,11 @@ export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION
   const expectingOperation = useRef(false);
   /** A stop was pressed before the host announced the operation; cancel as soon as it does. */
   const cancelArmed = useRef(false);
+  /** Positive current local lifecycle observation only; not global/provider settlement. */
+  const readLocalIdle = useCallback(() => mounted.current && localPhase.current === "idle" &&
+    !starting.current && pendingStarts.current === 0 && pendingTranscriptions.current === 0 &&
+    recorder.current === null && stream.current === null && timer.current === null &&
+    operationId.current === null && !expectingOperation.current && !cancelArmed.current, []);
 
   const clearTimer = useCallback(() => {
     if (timer.current) {
@@ -121,7 +144,7 @@ export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION
         }
       }
     });
-  }, []);
+  }, [setState]);
 
   const fail = useCallback(
     (message: string) => {
@@ -133,7 +156,7 @@ export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION
       setElapsedMs(0);
       onError(new Error(message));
     },
-    [onError]
+    [onError, setState]
   );
 
   const stop = useCallback(() => {
@@ -169,12 +192,14 @@ export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION
       setState("idle");
       setElapsedMs(0);
     }
-  }, [cancelHostRequest, clearTimer, release]);
+  }, [cancelHostRequest, clearTimer, release, setState]);
 
   const start = useCallback(async () => {
     if (state !== "idle" && state !== "cancelling") return;
     if (starting.current) return;
     starting.current = true;
+    pendingStarts.current += 1;
+    try {
     onAttempt?.();
     cancelArmed.current = false;
     operationId.current = null;
@@ -247,6 +272,7 @@ export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION
         fail("The recording was empty. Try again and speak after the microphone starts.");
         return;
       }
+      pendingTranscriptions.current += 1;
       void (async () => {
         if (mounted.current) setState("transcribing");
         try {
@@ -290,6 +316,9 @@ export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION
         } catch (error) {
           if (current !== attempt.current || !mounted.current) return;
           fail(error instanceof Error ? error.message : String(error));
+        } finally {
+          pendingTranscriptions.current -= 1;
+          notifyLocalActivity();
         }
       })();
     });
@@ -310,7 +339,11 @@ export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION
       if (mounted.current) setElapsedMs(elapsed);
       if (elapsed >= maxMs) stop();
     }, 250);
-  }, [clearTimer, fail, maxMs, onAttempt, onError, onText, release, state, stop]);
+    } finally {
+      pendingStarts.current -= 1;
+      notifyLocalActivity();
+    }
+  }, [clearTimer, fail, maxMs, notifyLocalActivity, onAttempt, onError, onText, release, setState, state, stop]);
 
   useEffect(() => {
     mounted.current = true;
@@ -328,5 +361,5 @@ export function useDictation({ onText, onError, onAttempt, maxMs = MAX_DICTATION
     };
   }, [clearTimer, release]);
 
-  return { state, elapsedMs, start, stop, cancel, receipt };
+  return { state, elapsedMs, start, stop, cancel, receipt, readLocalIdle };
 }

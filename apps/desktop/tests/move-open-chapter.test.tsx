@@ -405,25 +405,49 @@ describe("moving the open chapter keeps the editor's base (QA D5)", () => {
   }, 15_000);
 
   test("words typed while a move is on its way are kept and save after it, with no conflict copy", async () => {
-    // The move answers 1.2 s after the library wrote it, so the 0.7 s autosave falls inside the move.
-    const workspace = await mountWorkspace({ moveReplyDelayMs: 1200 });
+    // Hold the real checked move reply until the 0.7 s autosave falls inside the issued move.
+    // Closing the actions dialog alone does not prove that the pre-move save/read admitted it.
+    const reply = deferredStructuralReply();
+    let moved = false;
+    const workspace = await mountWorkspace({
+      reorder: async ({ library, bookId }, chapterId, direction) => {
+        const result = await library.reorderChapter(bookId, chapterId, direction);
+        if (result.status !== "saved") throw new Error("the synthetic move did not save");
+        moved = true;
+        await reply.promise;
+        return result;
+      }
+    });
     const [one] = workspace.chapters;
     if (!one) throw new Error("no first chapter");
+    const editor = textarea();
 
     type("Mara counted the gulls.\n");
     await moveFirstDown();
+    await testing.waitFor(() => expect(moved).toBe(true), { timeout: 3000 });
+    expect(workspace.reorder).toHaveBeenCalledTimes(1);
+    expect(workspace.reorder.mock.calls[0]).toEqual([workspace.bookId, one.id, "down"]);
+    const movedSource = await workspace.library.readChapter(workspace.bookId, one.id);
+    expect(movedSource.order).toBe(2);
+    expect(movedSource.content).toBe("The tide was out.\nMara counted the gulls.\n");
     await settle(100);
     type("She stopped at the gate.\n");
     await settle(900);
     expect(railTitles()).toEqual(["One", "Two", "Three"]);
     expect(editorText()).toContain("She stopped at the gate.");
+    expect(textarea() === editor).toBe(true);
+    expect((await workspace.library.readChapter(workspace.bookId, one.id)).content).toBe(movedSource.content);
 
+    await testing.act(async () => { reply.resolve(); await reply.promise; });
     await testing.waitFor(() => expect(railTitles()).toEqual(["Two", "One", "Three"]), { timeout: 3000 });
     await expectSavedNormally(workspace, one, "She stopped at the gate.");
     const saved = await workspace.library.readChapter(workspace.bookId, one.id);
     expect(saved.content).toBe("The tide was out.\nMara counted the gulls.\nShe stopped at the gate.\n");
     expect(saved.version).toBe(one.version + 3);
+    expect(saved.order).toBe(2);
     expect(editorText()).toBe(saved.content);
+    expect(textarea() === editor).toBe(true);
+    expect(workspace.reorder).toHaveBeenCalledTimes(1);
   }, 15_000);
 
   test("a move that meets an outside edit and is undone again leaves the editor saving normally", async () => {

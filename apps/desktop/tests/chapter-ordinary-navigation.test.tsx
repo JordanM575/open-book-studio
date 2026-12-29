@@ -35,14 +35,21 @@ interface ReadHold {
 }
 
 const fixtures: Array<{ root: string; tasks: Set<Promise<unknown>>; releases: Array<() => void> }> = [];
+let restoreOrdinaryViewport: (() => void) | null = null;
 afterEach(async () => {
-  testing.cleanup();
-  // An unmounted editor may finish its ordinary save; never remove a fixture while a bridge
-  // operation still owns it. A failed test also releases any intentionally held read.
-  for (const fixture of fixtures.splice(0)) {
-    for (const release of fixture.releases) release();
-    while (fixture.tasks.size) await Promise.allSettled([...fixture.tasks]);
-    await rm(fixture.root, { recursive: true, force: true });
+  try {
+    testing.cleanup();
+    // An unmounted editor may finish its ordinary save; never remove a fixture while a bridge
+    // operation still owns it. A failed test also releases any intentionally held read.
+    for (const fixture of fixtures.splice(0)) {
+      for (const release of fixture.releases) release();
+      while (fixture.tasks.size) await Promise.allSettled([...fixture.tasks]);
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  } finally {
+    const restore = restoreOrdinaryViewport;
+    restoreOrdinaryViewport = null;
+    restore?.();
   }
 });
 
@@ -83,7 +90,23 @@ function NavigationHost({ bookId, root, initialRequest, onHandledRequest, onPubl
   );
 }
 
-async function mountWorkspace(options: { initialRequest?: boolean } = {}) {
+async function mountWorkspace(options: { initialRequest?: boolean; route?: Route } = {}) {
+  // Happy DOM defaults to a 1024×768 wide window. A compact route must start in a real
+  // portrait fixture viewport rather than click a responsive control hidden by the wide layout.
+  if (options.route === "compact-rail" || options.route === "search") {
+    const detached = (window as unknown as { happyDOM?: { setWindowSize(size: { width: number; height: number }): void } }).happyDOM;
+    if (!detached || restoreOrdinaryViewport) throw new Error("Missing unique fixture viewport owner");
+    const prior = { width: window.innerWidth, height: window.innerHeight };
+    restoreOrdinaryViewport = () => detached.setWindowSize(prior);
+    detached.setWindowSize({ width: 393, height: 852 });
+    expect(window.innerWidth).toBe(393);
+    expect(window.innerHeight).toBe(852);
+    expect(window.matchMedia("(min-width: 700px)").matches).toBe(false);
+    expect(window.matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches).toBe(false);
+  } else if (options.route === "wide-rail") {
+    expect(window.innerWidth).toBeGreaterThanOrEqual(700);
+    expect(window.matchMedia("(min-width: 700px)").matches).toBe(true);
+  }
   const root = await mkdtemp(join(tmpdir(), "studio-ordinary-navigation-"));
   const tasks = new Set<Promise<unknown>>();
   const releases: Array<() => void> = [];
@@ -268,7 +291,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
 
   for (const route of ["wide-rail", "compact-rail", "search", "ambient"] as const) {
     test(`${route}: a real stale save refuses selection without losing the mounted draft or original target focus`, async () => {
-      const fixture = await mountWorkspace();
+      const fixture = await mountWorkspace({ route });
       const node = editor();
       const other = await fixture.library.saveChapter(fixture.bookId, fixture.first.id, OTHER, {
         baseVersion: fixture.first.version, baseHash: fixture.first.hash
@@ -308,7 +331,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
 
   for (const route of ["search", "ambient"] as const) {
     test(`${route}: checked dirty save then exact target opens normally`, async () => {
-      const fixture = await mountWorkspace();
+      const fixture = await mountWorkspace({ route });
       typeOwn();
       const target = await targetControl(route, fixture.second);
       click(target);
@@ -330,7 +353,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
 
   for (const route of ["compact-rail", "search"] as const) {
     test(`${route}: closing during the actual saved read retires the exact selection`, async () => {
-      const fixture = await mountWorkspace();
+      const fixture = await mountWorkspace({ route });
       const node = editor();
       const target = await targetControl(route, fixture.second);
       const hold = fixture.holdNextRead();
@@ -356,7 +379,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
   }
 
   test("a new Search query retires a held prior result without closing the dialog", async () => {
-    const fixture = await mountWorkspace();
+    const fixture = await mountWorkspace({ route: "search" });
     const node = editor();
     const target = await targetControl("search", fixture.second);
     const hold = fixture.holdNextRead();
