@@ -315,8 +315,25 @@ async function beginLandscapeMoreTrace(page){
       const launcher=launchers.length===1?launchers[0]:null;
       if(!(menu instanceof HTMLElement)||!(more instanceof HTMLButtonElement)||
           !(launcher instanceof HTMLButtonElement)||!menu.isConnected||!more.isConnected||!launcher.isConnected){
-        return {finish:()=>"unavailable"};
+        return {finish:()=>({events:"unavailable",closeReason:"unavailable"})};
       }
+      const root=launcher.closest('[data-testid="workspace-view"]');
+      const serial=menu.getAttribute("data-landscape-menu-epoch");
+      const reasons=["open","scope","initial-frame","initial-target","refresh-frame","refresh-target",
+        "base-orientation","base-bounds","base-safety","action-safety","action-paint","accepted","generic",
+        "explicit-close","escape","outside-pointer","outside-focus","unknown","multiple"];
+      const readCloseReason=()=>{
+        if(!root||typeof serial!=="string"||!/^[1-9][0-9]{0,15}$/.test(serial)||
+            !Number.isSafeInteger(Number(serial)))return "unavailable";
+        const value=root.getAttribute("data-landscape-close-receipt");
+        const prefix=serial+":";
+        if(typeof value!=="string"||value.length>40||!value.startsWith(prefix))return "unavailable";
+        const reason=value.slice(prefix.length);
+        return reasons.includes(reason)?reason:"unavailable";
+      };
+      // Only the original captured ticket's reset marker can admit its later
+      // diagnostic receipt. A replacement ticket or a missing root stays unknown.
+      const initialReceipt=readCloseReason();
       const bit=v=>v?"1":"0";
       // Exact retained physical menu: q=open/qualified, o=open/unqualified,
       // c=closed/connected, d=detached, r=replaced, x=other/ambiguous.
@@ -385,23 +402,29 @@ async function beginLandscapeMoreTrace(page){
         });
         observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,
           attributeFilter:["data-state","data-landscape-menu-qualified","data-testid","data-more-menu-epoch"]});
-      }catch{detach();return {finish:()=>"unavailable"};}
+      }catch{detach();return {finish:()=>({events:"unavailable",closeReason:"unavailable"})};}
       return {finish:()=>{
         detach();
-        return initial+state()+bit(overflow)+"-"+records.join("");
+        return {events:initial+state()+bit(overflow)+"-"+records.join(""),
+          closeReason:initialReceipt==="open"?readCloseReason():"unavailable"};
       }};
     });
   }catch{return null;}
 }
 async function finishLandscapeMoreTrace(handle){
-  if(!handle)return "unavailable";
+  const unavailable={events:"unavailable",closeReason:"unavailable"};
+  if(!handle)return unavailable;
   try{
     const value=await handle.evaluate(trace=>trace.finish());
     // Fixed grammar, at most 24 records of ten characters and 128 observations; no raw text, DOM
     // attributes, paths, timings, coordinates or actionability error strings.
-    return typeof value==="string"&&/^[qocdrx][012][01]{2}[qocdrx][012][01]{2}[01]-(?:[ducf][cb][mlifdx][01x][qocdrx][012][01]{2}[01]{2}|sxxx[qocdrx][012][01]{2}xx){0,24}$/.test(value)
-      ?value:"unavailable";
-  }catch{return "unavailable";}
+    const events=typeof value?.events==="string"&&/^[qocdrx][012][01]{2}[qocdrx][012][01]{2}[01]-(?:[ducf][cb][mlifdx][01x][qocdrx][012][01]{2}[01]{2}|sxxx[qocdrx][012][01]{2}xx){0,24}$/.test(value.events)
+      ?value.events:"unavailable";
+    // Independent closed vocabulary check. Never emit the ticket serial or root attribute.
+    const closeReason=typeof value?.closeReason==="string"&&/^(?:open|scope|initial-frame|initial-target|refresh-frame|refresh-target|base-orientation|base-bounds|base-safety|action-safety|action-paint|accepted|generic|explicit-close|escape|outside-pointer|outside-focus|unknown|multiple)$/.test(value.closeReason)
+      ?value.closeReason:"unavailable";
+    return {events,closeReason};
+  }catch{return unavailable;}
   finally{try{await handle.dispose();}catch{}}
 }
 async function checkedLandscapeMore(page,more){
@@ -415,8 +438,11 @@ async function checkedLandscapeMore(page,more){
     const code=error instanceof Assertion&&error.message==="control"?"control":"action";
     throw new Assertion("back-menu-more-"+code+"-b"+before+"-a"+after);
   }finally{
-    const events=await finishLandscapeMoreTrace(trace);
-    if(failed)console.error("[browser-back-navigation] more-event-trace="+events);
+    const diagnostic=await finishLandscapeMoreTrace(trace);
+    if(failed){
+      console.error("[browser-back-navigation] more-event-trace="+diagnostic.events);
+      console.error("[browser-back-navigation] more-close-receipt="+diagnostic.closeReason);
+    }
   }
 }
 async function checkedMoreBack(page){

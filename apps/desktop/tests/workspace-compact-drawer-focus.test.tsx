@@ -586,6 +586,9 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         const menu = await view.findByRole("dialog", { name: "Workspace menu" });
         await testing.waitFor(() => expect(menu.getAttribute("data-landscape-menu-qualified")).toBe("true"));
         expect(hamburger.getAttribute("aria-expanded")).toBe("true");
+        const epoch = menu.getAttribute("data-landscape-menu-epoch");
+        expect(epoch).toMatch(/^[1-9][0-9]*$/);
+        expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt")).toBe(epoch + ":open");
         for (const action of ["chapters", "search", "agent", "more"]) {
           const button = testing.within(menu).getByTestId("landscape-menu-" + action);
           expect(button.classList.contains("min-h-11")).toBe(true);
@@ -605,18 +608,22 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       expect(checkedBlurSave.mock.calls[0]?.[0]?.content).toBe(dirty);
       expect(view.getByTestId("manuscript-text") === editor).toBe(true);
       expect(editor.value).toBe(dirty);
+      const escapedEpoch = menu.getAttribute("data-landscape-menu-epoch");
       testing.within(menu).getByTestId("landscape-menu-chapters").focus();
       testing.fireEvent.keyDown(document.activeElement!, { key: "Escape" });
       await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
       await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+      expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt")).toBe(escapedEpoch + ":escape");
 
       // The real native Close is cancellation, not an accepted destination.
       menu = await openMenu();
+      const closedEpoch = menu.getAttribute("data-landscape-menu-epoch");
       testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Close" }));
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
       await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
-      expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull();
-      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt")).toBe(closedEpoch + ":explicit-close");
+      expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
 
       menu = await openMenu();
       testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-chapters"));
@@ -642,9 +649,11 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
 
       menu = await openMenu();
+      const acceptedEpoch = menu.getAttribute("data-landscape-menu-epoch");
       testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-more"));
       const more = await view.findByRole("dialog", { name: "More" });
       expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull();
+      expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt")).toBe(acceptedEpoch + ":accepted");
       testing.fireEvent.click(testing.within(more).getByRole("button", { name: "Close" }));
       await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
 
@@ -657,13 +666,13 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         testing.fireEvent.click(departingMore);
         editor!.focus({ preventScroll: true });
       });
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
       await testing.act(async () => {
         // Let the actual Radix focus-scope close task and Workspace's handoff task settle.
         await new Promise(resolve => setTimeout(resolve, 0));
         await new Promise(resolve => setTimeout(resolve, 0));
       });
-      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
       expect(document.activeElement === editor).toBe(true);
       expect(view.getByTestId("manuscript-text") === editor).toBe(true);
       expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
@@ -674,18 +683,19 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       menu = await openMenu();
       await testing.act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
       testing.fireEvent.pointerDown(editor!, { pointerType: "mouse", button: 0 });
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
       await testing.act(async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         await new Promise(resolve => setTimeout(resolve, 0));
       });
-      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
-      expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull();
+      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
+      expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
 
       // The actual Ambient event owner invalidates the old checked idle read while
       // the drawer is already open. A previously available destination cannot force a modal.
       menu = await openMenu();
       const currentAction = testing.within(menu).getByTestId("landscape-menu-chapters");
+      const refusedEpoch = menu.getAttribute("data-landscape-menu-epoch");
       const priorNotices = notice.mock.calls.length;
       await testing.act(async () => {
         // The Ambient listener clears its actual idle receipt synchronously, before React
@@ -700,6 +710,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull();
       expect(notice.mock.calls.slice(priorNotices).some(([error]) =>
         error instanceof Error && error.message.includes("current hands-free controls"))).toBe(true);
+      expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt")).toBe(refusedEpoch + ":action-safety");
       await testing.act(async () => {
         for (const listener of agentListeners) listener({ type: "stopped", turnId: "turn_other_landscape" });
       });
@@ -723,12 +734,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         testing.fireEvent.click(closingAction);
         for (const listener of agentListeners) listener({ type: "text", turnId: "turn_other_after_close", delta: "Synthetic" });
       });
-      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
       await testing.act(async () => {
         await new Promise(resolve => setTimeout(resolve, 0));
         await new Promise(resolve => setTimeout(resolve, 0));
       });
-      expect(view.queryByRole("dialog", { name: "More" })).toBeNull();
+      expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
       expect(view.getByTestId("manuscript-text") === editor).toBe(true);
       expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
       await testing.act(async () => {
