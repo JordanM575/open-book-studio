@@ -462,6 +462,87 @@ describe("mounted manual planning through real filesystem Library and handler", 
     expect(await Promise.all(paths.map((path) => readFile(path)))).toEqual(before);
   });
 
+  test("long references and journal entries retain exact duplicate identities, search, archive and cold readback", async () => {
+    const f = await setup();
+    const paths = [join(f.root, "books", f.book.id, "book.json"), join(f.root, "books", f.book.id, "chapters", f.chapter.path)];
+    const before = await Promise.all(paths.map((path) => readFile(path)));
+    const file = join(f.root, "books", f.book.id, "planning.json");
+    const description = "  Journal marker · 界 😀 e\u0301\n" + "Long reference passage.\n".repeat(700) + "  final reference  ";
+    const notes = "  Private study note\n" + "Research detail · 界\n".repeat(800) + "  retained end  ";
+    expect(description.length).toBeGreaterThan(10_000);
+    expect(notes.length).toBeGreaterThan(10_000);
+    expect(description.length).toBeLessThanOrEqual(20_000);
+    expect(notes.length).toBeLessThanOrEqual(20_000);
+    const section = () => testing.within(page().getByRole("region", { name: "Reference and journal entries" }));
+    const search = async (value: string) => {
+      const region = await page().findByRole("region", { name: "Reference and journal entries" });
+      testing.fireEvent.change(testing.within(region).getByRole("searchbox", { name: "Find references and journal entries" }), { target: { value } });
+    };
+    await open("New world detail");
+    change("Name", "Duplicate entry"); change("Category", "Journal"); change("Description", description); change("Notes", notes);
+    click("Save changes"); await saved(); click("Close editor");
+    const first = required((await planningValue(f.api.read(f.book.id))).data?.worldbuilding[0]);
+    await open("New world detail");
+    change("Name", "Duplicate entry"); change("Category", "Reference"); change("Description", "Second exact entry.");
+    click("Save changes"); await saved(); click("Close editor");
+    const original = required((await planningValue(f.api.read(f.book.id))).data);
+    const second = required(original.worldbuilding[1]);
+    expect(first.id === second.id).toBe(false);
+    expect(first.description).toBe(description);
+    expect(first.notes).toBe(notes);
+    const originalBytes = await readFile(file);
+    await page().findByRole("button", { name: "World detail 2 · Edit Duplicate entry" });
+    await search("jOuRnAl MaRkEr");
+    expect(await section().findByRole("button", { name: "World detail 1 · Edit Duplicate entry" })).toBeTruthy();
+    expect(section().queryByRole("button", { name: "World detail 2 · Edit Duplicate entry" })).toBeNull();
+    await search("Reference"); // Both the category of the second entry and first entry body match.
+    expect(await section().findByRole("button", { name: "World detail 2 · Edit Duplicate entry" })).toBeTruthy();
+    expect(section().getByRole("button", { name: "World detail 1 · Edit Duplicate entry" })).toBeTruthy();
+    await search("retained end");
+    expect(section().getByRole("status").textContent).toContain("1 matching entry");
+    expect(section().queryByRole("button", { name: "World detail 2 · Edit Duplicate entry" })).toBeNull();
+    expect(await readFile(file)).toEqual(originalBytes);
+    await open("World detail 1 · Edit Duplicate entry");
+    expect(input("Description").value).toBe(description); expect(input("Notes").value).toBe(notes);
+    const edited = description + "\n  deliberate edit  ";
+    change("Description", edited); click("Save changes"); await saved(); click("Close editor");
+    const editedData = required((await planningValue(f.api.read(f.book.id))).data);
+    expect(editedData.worldbuilding[0]).toMatchObject({ id: first.id, revision: 2, description: edited, notes });
+    expect(editedData.worldbuilding[1]).toEqual(second);
+    const editedBytes = await readFile(file);
+    await open("World detail 1 · Archive Duplicate entry");
+    click("Save changes"); await page().findByText(/Confirm the archive action before saving/);
+    expect(await readFile(file)).toEqual(editedBytes);
+    click("Close editor");
+    await open("World detail 1 · Archive Duplicate entry");
+    testing.fireEvent.click(page().getByRole("checkbox", { name: "Confirm archive · keep all content" }));
+    click("Save changes"); await saved(); click("Close editor");
+    const archived = required((await planningValue(f.api.read(f.book.id))).data);
+    expect(archived.worldbuilding[0]).toMatchObject({ id: first.id, revision: 3, archived: true, description: edited, notes });
+    expect(archived.worldbuilding[1]).toEqual(second);
+    expect(await page().findByRole("button", { name: "World detail 1 · Restore Duplicate entry" })).toBeTruthy();
+    expect(section().queryByRole("button", { name: "World detail 1 · Edit Duplicate entry" })).toBeNull();
+    f.mounted.unmount();
+    const cold = await Library.open(f.root);
+    const coldApi = createPlanningApi(planningHandler(() => cold));
+    expect((await cold.planning.read(f.book.id)).data).toEqual(archived);
+    testing.render(<PlanningPanel bookId={f.book.id} bookTitle={f.book.title} api={coldApi} navigation={new PlanningNavigation()}
+      sourceGeneration="synthetic:cold" manuscriptState="clean" />);
+    click("Story planning");
+    await page().findByRole("button", { name: "World detail 1 · Restore Duplicate entry" });
+    await search("retained end");
+    expect(section().queryByRole("button", { name: "World detail 2 · Edit Duplicate entry" })).toBeNull();
+    await open("World detail 1 · Restore Duplicate entry");
+    click("Save changes"); await saved(); click("Close editor");
+    const restored = required((await cold.planning.read(f.book.id)).data);
+    expect(restored.worldbuilding[0]).toMatchObject({ id: first.id, revision: 4, archived: false, description: edited, notes });
+    expect(restored.worldbuilding[1]).toEqual(second);
+    await open("World detail 1 · Edit Duplicate entry");
+    expect(input("Description").value).toBe(edited); expect(input("Notes").value).toBe(notes); click("Close editor");
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual(restored);
+    expect(await Promise.all(paths.map((path) => readFile(path)))).toEqual(before);
+  });
+
   test("optional notes no-op, save, edit, clear and reopen preserve identity and keep outline bytes", async () => {
     const f = await setup();
     const bookBytes = await readFile(join(f.root, "books", f.book.id, "book.json"));
