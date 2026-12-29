@@ -6,6 +6,7 @@ export interface AmbientAvatarGeometry {
   readonly header: HTMLElement;
   /** Exact physical region and geometry dependencies; never a reconstructed editor visit. */
   readonly region: HTMLElement;
+  readonly regionKind: "header" | "compact-meta" | "detached-gutter";
   readonly sourceNodes: readonly HTMLElement[];
   /** Sole live checked nonmodal obstacle, observed independently of the physical avatar slot. */
   readonly checkedMenu?: HTMLElement;
@@ -38,7 +39,9 @@ function points(box: VoicePlacementRect): ReadonlyArray<readonly [number, number
   return [[x, y], [x + 12, y], [x - 12, y], [x, y + 12], [x, y - 12]];
 }
 
-interface CompactRegion {
+interface ManuscriptRegion {
+  readonly main: HTMLElement;
+  readonly editor: HTMLElement;
   readonly region: HTMLElement;
   readonly page: HTMLElement;
   readonly title: HTMLInputElement;
@@ -46,8 +49,11 @@ interface CompactRegion {
   readonly inner: HTMLElement;
   readonly outer: HTMLElement;
   readonly text: HTMLElement;
-  readonly available: VoicePlacementRect;
   readonly sourceNodes: readonly HTMLElement[];
+}
+interface CompactRegion extends ManuscriptRegion {
+  readonly available: VoicePlacementRect;
+  readonly kind: "compact-meta" | "detached-gutter";
 }
 const clipping = new Set(["auto", "scroll", "hidden", "clip", "overlay"]);
 function clientBox(node: HTMLElement): VoicePlacementRect | null {
@@ -62,7 +68,10 @@ function clippedRegion(box: VoicePlacementRect, node: HTMLElement, view: Window)
   // that is actually visible through every clipping ancestor, not a scrolled-off page.
   for (let current: HTMLElement | null = node; current; current = current.parentElement) {
     const style = view.getComputedStyle(current);
-    if ((style.transform && style.transform !== "none") || (style.clipPath && style.clipPath !== "none") ||
+    if ((style.transform && style.transform !== "none") ||
+        (style.scale && style.scale !== "none") || (style.rotate && style.rotate !== "none") ||
+        (style.translate && style.translate !== "none") ||
+        (style.clipPath && style.clipPath !== "none") ||
         (style.maskImage && style.maskImage !== "none") || style.display === "none" || style.visibility === "hidden" ||
         style.visibility === "collapse" || (style.opacity && Number(style.opacity) === 0)) return null;
     const clipX = clipping.has(style.overflowX || style.overflow), clipY = clipping.has(style.overflowY || style.overflow);
@@ -79,10 +88,7 @@ function only<T extends Element>(parent: ParentNode, selector: string): T | null
   const nodes = parent.querySelectorAll<T>(selector);
   return nodes.length === 1 ? nodes[0]! : null;
 }
-function compactRegion(workspace: HTMLElement, header: HTMLElement, view: Window): CompactRegion | null {
-  const viewport = view.visualViewport;
-  if (!viewport || viewport.width >= 700 || typeof view.matchMedia !== "function" ||
-      view.matchMedia("(min-width: 700px)").matches) return null;
+function manuscriptRegion(workspace: HTMLElement, header: HTMLElement): ManuscriptRegion | null {
   const main = only<HTMLElement>(workspace, ":scope > main.workspace-main");
   const editor = main && only<HTMLElement>(main, '[data-testid="manuscript-editor"]');
   const outer = editor?.closest<HTMLElement>("main.workspace-main > section.thin-scroll");
@@ -94,7 +100,17 @@ function compactRegion(workspace: HTMLElement, header: HTMLElement, view: Window
   const text = body && only<HTMLElement>(body, '[data-testid="manuscript-text"]');
   if (!main || !editor || !outer || outer.parentElement !== main || !page || !region || !title || !body || !inner || !text ||
       !inner.contains(text) || !outer.contains(editor) || !clientBox(outer) || !clientBox(inner) ||
-      region.closest('[inert],[aria-hidden="true"]')) return null;
+      region.closest('[inert],[aria-hidden="true"]') || page.children.length > 16) return null;
+  return { main, editor, region, page, title, body, inner, outer, text,
+    sourceNodes: [...new Set([header, main, editor, page, region, title, body, outer, inner, text,
+      ...Array.from(page.children).filter((child): child is HTMLElement => child instanceof HTMLElement)])] };
+}
+function compactRegion(workspace: HTMLElement, header: HTMLElement, view: Window, detached = false,
+  source = manuscriptRegion(workspace, header)): CompactRegion | null {
+  const viewport = view.visualViewport;
+  if (!viewport || typeof view.matchMedia !== "function" || !source ||
+      (!detached && (viewport.width >= 700 || view.matchMedia("(min-width: 700px)").matches))) return null;
+  const { page, region, title, body, inner } = source;
   const pageBox = visibleRect(page, view), metaBox = visibleRect(region, view), titleBox = visibleRect(title, view);
   const bodyBox = visibleRect(body, view), innerBox = visibleRect(inner, view);
   if (!pageBox || !metaBox || !titleBox || !bodyBox || !innerBox ||
@@ -105,10 +121,44 @@ function compactRegion(workspace: HTMLElement, header: HTMLElement, view: Window
   // The line may wrap at 320px; never extend into the title, body or a different panel.
   const available = clippedRegion({ x: metaBox.x, y: pageBox.y, width: metaBox.width,
     height: titleBox.y - pageBox.y }, region, view);
-  if (!available) return null;
-  return { region, page, title, body, inner, outer, text, available,
-    sourceNodes: [header, editor, page, region, title, body, outer, inner, text] };
+  return available ? { ...source, available, kind: "compact-meta" } : null;
 }
+/** A side gutter is outside the entire actual editable/reading surface, not a blank
+ * painted paragraph or an assumed page width. The browser's current scrollport supplies
+ * the visible physical space; no extra layout row, padding, or writing reflow is created. */
+function detachedGutters(source: ManuscriptRegion, header: VoicePlacementRect, view: Window): CompactRegion[] {
+  const { main, page, region, title, body, inner, outer, text } = source;
+  const pageBox = visibleRect(page, view), mainBox = visibleRect(main, view), outerBox = clientBox(outer);
+  const metaBox = visibleRect(region, view), bodyBox = visibleRect(body, view), innerBox = visibleRect(inner, view);
+  const textBox = visibleRect(text, view), titleBox = visibleRect(title, view);
+  // A presentation-hidden native title is not an anchor for this side gutter. A title
+  // whose geometry is unknown or merely scrolled/clipped must not be treated as absent.
+  const titleHidden = title.hidden && view.getComputedStyle(title).display === "none" && title.getClientRects().length === 0;
+  if (!pageBox || !mainBox || !outerBox || !metaBox || !bodyBox || !innerBox || !textBox ||
+      (!titleBox && !titleHidden)) return [];
+  const content = [metaBox, bodyBox, innerBox, textBox, ...(titleBox ? [titleBox] : [])];
+  if (content.some(box => ![box.x, box.y, box.width, box.height].every(Number.isFinite) ||
+      box.x < pageBox.x || box.x + box.width > pageBox.x + pageBox.width)) return [];
+  // These are full actual native/content boxes. Protect direct extra page children again
+  // during slot qualification; do not infer spare space from text fragment density.
+  const left = Math.min(...content.map(box => box.x));
+  const right = Math.max(...content.map(box => box.x + box.width));
+  const x = Math.max(outerBox.x, mainBox.x);
+  const end = Math.min(outerBox.x + outerBox.width, mainBox.x + mainBox.width);
+  const y = Math.max(outerBox.y, mainBox.y, pageBox.y, header.y + header.height);
+  const bottom = Math.min(outerBox.y + outerBox.height, mainBox.y + mainBox.height, pageBox.y + pageBox.height);
+  if (![x,end,y,bottom,left,right].every(Number.isFinite) || bottom <= y) return [];
+  const regions = [{ x: right, y, width: end - right, height: bottom - y },
+    { x, y, width: left - x, height: bottom - y }];
+  const result: CompactRegion[] = [];
+  for (const box of regions) {
+    if (box.width <= 0) continue;
+    const available = clippedRegion(box, outer, view);
+    if (available) result.push({ ...source, available, kind: "detached-gutter" });
+  }
+  return result;
+}
+
 type SlotResult =
   | { kind: "placed"; geometry: AmbientAvatarGeometry }
   | { kind: "no-fit" }
@@ -224,7 +274,12 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
       add("prose", visibleRect(compact.body, view!));
       add("prose", visibleRect(compact.inner, view!));
       add("prose", visibleRect(compact.text, view!));
-      if (!collectText(compact.region, "editorControls")) return { kind: "unqualified" };
+      if (compact.kind === "detached-gutter") {
+        // The entire metadata row and every additional actual page child is protected.
+        // No prose, editable whitespace, illustration, or active control is a gutter.
+        for (const child of compact.page.children) add("editorControls", visibleRect(child, view!));
+        add("header", headerRect);
+      } else if (!collectText(compact.region, "editorControls")) return { kind: "unqualified" };
       // The fixed portal must not cover even a corner of an actual document-level control.
       // Five point hits alone cannot establish complete non-overlap. The collector retains
       // the existing exact portal exclusion, intersection and bounded deduplication.
@@ -282,15 +337,19 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
         hit = doc.elementsFromPoint(x, y).find(element => !portalHost.contains(element)) ?? null;
         if (!hit) return { kind: "unqualified" };
       }
-      const background = compact ? hit === compact.page ||
-        (region.contains(hit) && (hit === region || hit.tagName === "DIV" || hit.tagName === "SPAN") && !isControl(hit, region))
-        : header!.contains(hit) && (hit === header || hit.tagName === "DIV" || hit.tagName === "SPAN") && !isControl(hit, header!);
+      const background = compact?.kind === "detached-gutter"
+        ? (hit === compact.page || hit === compact.outer ||
+          (compact.outer.contains(hit) && hit.contains(compact.page))) && !hit.matches(controlSelector)
+        : compact ? hit === compact.page ||
+          (region.contains(hit) && (hit === region || hit.tagName === "DIV" || hit.tagName === "SPAN") && !isControl(hit, region))
+          : header!.contains(hit) && (hit === header || hit.tagName === "DIV" || hit.tagName === "SPAN") && !isControl(hit, header!);
       if (!background) obstructed = true;
     }
     if (obstructed) return { kind: "no-fit" };
     const geometry: AmbientAvatarGeometry = { header: header!, region,
+      regionKind: compact?.kind ?? "header",
       sourceNodes: compact?.sourceNodes ?? [header!], ...(checkedMenu ? { checkedMenu } : {}), portalTarget: doc.body, placement,
-      signature: compact ? JSON.stringify({ region: "compact-manuscript-meta", measurement }) : JSON.stringify(measurement) };
+      signature: compact ? JSON.stringify({ region: compact.kind, measurement }) : JSON.stringify(measurement) };
     if (checkedMenu && checkedMenuBox) {
       // Protect the full drawer, including its edge just outside this candidate region.
       // Only the existing physical portal may remain, with exact measured placement and real hits.
@@ -304,22 +363,36 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
   const primary = slot(headerRect, header, null);
   // Never license another placement from unknown titlebar/native geometry.
   if (primary.kind === "unqualified") return null;
-  // A short landscape FAB should be visually detached from the titlebar. Prefer the
-  // existing precisely measured pre-title slot, with the wider spacing token, only
-  // when it can honestly keep an 8px margin around its 44px target and all obstacles.
-  const shortLandscape = viewport.width < 700 && viewport.height <= 480 && viewport.width > viewport.height;
+  // Match the actual shipped short-landscape navigation branch. Only this deliberate
+  // detached-placement search may extend past 700px; the old compact fallback is unchanged.
+  const shortLandscape = viewport.width >= 480 && viewport.width <= 999 &&
+    viewport.height <= 480 && viewport.width > viewport.height &&
+    typeof view.matchMedia === "function" &&
+    view.matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
+  const launcher = shortLandscape ? only<HTMLButtonElement>(header, 'button[data-testid="mobile-workspace-menu"]') : null;
   const detachedClearance = px(rootStyle.getPropertyValue("--space-2"));
-  if (shortLandscape && detachedClearance !== null && detachedClearance >= 8) {
-    const detached = compactRegion(workspace, header, view);
-    if (detached) {
+  let detachedSource: ManuscriptRegion | null = null;
+  if (shortLandscape && launcher?.isConnected && launcher.getAttribute("aria-haspopup") === "dialog" &&
+      checkedAmbientExposedTarget(launcher) && detachedClearance !== null && detachedClearance >= 8) {
+    detachedSource = manuscriptRegion(workspace, header);
+    if (detachedSource) {
+      detachedSource = { ...detachedSource, sourceNodes: [...detachedSource.sourceNodes, launcher] };
       const margin = Math.max(clearance, detachedClearance);
-      const result = slot(detached.available, detached.region, detached, margin);
-      if (result.kind === "placed" &&
-          result.geometry.placement.rect.y >= headerRect.y + headerRect.height + margin) return result.geometry;
+      const pretitle = compactRegion(workspace, header, view, true, detachedSource);
+      const alternatives = [...(pretitle ? [pretitle] : []), ...detachedGutters(detachedSource, headerRect, view)];
+      for (const detached of alternatives) {
+        const result = slot(detached.available, detached.kind === "detached-gutter" ? detached.outer : detached.region, detached, margin);
+        if (result.kind === "placed" && result.geometry.placement.rect.y >= headerRect.y + headerRect.height + margin) {
+          return result.geometry;
+        }
+      }
     }
   }
-  // A safe header fallback is still reachable but is not detached-FAB visual evidence.
-  if (primary.kind === "placed") return primary.geometry;
+  // A safe header fallback remains reachable, but is not detached-FAB visual evidence.
+  // Observe the actual inspected manuscript nodes even when neither detached candidate fits.
+  if (primary.kind === "placed") return detachedSource
+    ? { ...primary.geometry, sourceNodes: detachedSource.sourceNodes }
+    : primary.geometry;
   // Preserve the existing compact safety fallback when a wider detached fit is impossible.
   const secondary = compactRegion(workspace, header, view);
   if (!secondary) return null;
