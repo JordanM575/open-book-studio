@@ -100,6 +100,10 @@ describe("zero-flow voice avatar presentation (synthetic owner facts only)", () 
     expect(button.className).toContain("min-h-11");
     expect(button.className).toContain("min-w-11");
     expect(button.className).toContain("corner-full");
+    expect(button.getAttribute("data-variant")).toBe("primary");
+    expect(button.className).toContain("border-[var(--primary)]");
+    expect(button.className).toContain("shadow-[var(--elevation-2)]");
+    expect(button.className).not.toContain("glass-strong");
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(view.getAllByRole("button")).toHaveLength(1);
     expect(view.queryByTestId("floating-voice-avatar-status")).toBeNull();
