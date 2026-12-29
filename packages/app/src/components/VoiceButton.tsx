@@ -1,8 +1,15 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Loader2, Mic, MicOff, Square } from "lucide-react";
 import { Button } from "@ai-book-studio/ui/button";
 import { dictationReadiness, useDictation } from "../hooks/use-dictation";
 import { voiceReceiptLine } from "../lib/voice-receipt";
+
+/** A local lifecycle reader tied to one mounted native microphone button, not host authority. */
+export interface LocalDictationIdleRegistration {
+  readonly owner: object;
+  readonly button: HTMLButtonElement;
+  readonly read: () => boolean;
+}
 
 interface Props {
   onText: (text: string) => void;
@@ -10,6 +17,8 @@ interface Props {
   onAttempt?: () => void;
   disabled?: boolean;
   voiceStatusRevision?: number;
+  registerLocalDictationIdle?: ((registration: LocalDictationIdleRegistration) => (() => void)) | undefined;
+  onLocalDictationIdleChange?: (() => void) | undefined;
 }
 
 type Availability = "checking" | "ready" | "unavailable";
@@ -26,10 +35,48 @@ function elapsed(ms: number): string {
  * While a transcription is in flight the button is a Stop control: it asks the host to cancel the
  * request, keeps the slot honest, and shows the host's receipt — never a fabricated cost.
  */
-export function VoiceButton({ onText, onError, onAttempt, disabled = false, voiceStatusRevision = 0 }: Props) {
+export function VoiceButton({ onText, onError, onAttempt, disabled = false, voiceStatusRevision = 0,
+  registerLocalDictationIdle, onLocalDictationIdleChange }: Props) {
   const [availability, setAvailability] = useState<Availability>("checking");
   const [reason, setReason] = useState("Checking voice access…");
-  const { state, elapsedMs, start, stop, cancel, receipt } = useDictation({ onText, onError, onAttempt });
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const registrationOwner = useRef<object | null>(null);
+  const notifyIdleRef = useRef(onLocalDictationIdleChange);
+  notifyIdleRef.current = onLocalDictationIdleChange;
+  const notifyIdle = useCallback(() => {
+    try { notifyIdleRef.current?.(); } catch { /* Presentation only. */ }
+  }, []);
+  const { state, elapsedMs, start, stop, cancel, receipt, readLocalIdle } = useDictation({
+    onText, onError, onAttempt, onLocalActivityChange: notifyIdle
+  });
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    if (!registerLocalDictationIdle || !button?.isConnected) return;
+    const owner = Object.freeze({});
+    registrationOwner.current = owner;
+    const read = (): boolean => {
+      if (registrationOwner.current !== owner) return false;
+      if (buttonRef.current !== button || !button.isConnected) {
+        registrationOwner.current = null; // Observed physical disappearance cannot ABA into authority.
+        return false;
+      }
+      return readLocalIdle() && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
+        button.getAttribute("aria-label") === "Start dictation" && button.getAttribute("aria-pressed") === "false" &&
+        !button.closest("[hidden],[inert],[aria-hidden=true]");
+    };
+    let unregister: (() => void) | undefined;
+    try { unregister = registerLocalDictationIdle(Object.freeze({ owner, button, read })); }
+    catch { registrationOwner.current = null; }
+    notifyIdle();
+    return () => {
+      if (registrationOwner.current === owner) registrationOwner.current = null;
+      try { unregister?.(); } catch { /* Presentation only. */ }
+      notifyIdle();
+    };
+  }, [registerLocalDictationIdle, readLocalIdle, notifyIdle]);
+  // The synchronous lifecycle transition can precede the native button's committed semantics.
+  // Recheck after paint ownership commits; the workspace itself deduplicates equal availability.
+  useLayoutEffect(() => { notifyIdle(); });
   const permissionStatusId = useId();
   const ownsSpace = useRef(false);
   // Native Space activates on release. Its keydown only authorizes the committed phase it began in.
@@ -62,6 +109,7 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
   return (
     <span className="inline-flex min-w-0 items-center gap-2">
       <Button
+        ref={buttonRef}
         type="button"
         variant={recording ? "danger" : "outline"}
         size="icon"

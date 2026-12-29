@@ -10,6 +10,7 @@ import { SpeechService } from "../src/main/speech";
 import { chunkForSpeech } from "@ai-book-studio/core/providers/tts";
 import type { VoiceOperationView } from "@ai-book-studio/core/ipc";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
+import type { LocalDictationIdleRegistration } from "@ai-book-studio/app/components/VoiceButton";
 
 /*
  * The author-facing journey for a host-owned voice request, start to stop.
@@ -222,6 +223,47 @@ function ttsProviderFacts(): ProviderService {
 /* -------------------------------------------------- the dictation journey */
 
 describe("the dictation journey", () => {
+  test("local idle registration belongs to one native control and retires on physical loss, replacement and unmount", () => {
+    const registrations: LocalDictationIdleRegistration[] = [];
+    const retired: object[] = [];
+    const makeRegister = () => (registration: LocalDictationIdleRegistration) => {
+      registrations.push(registration);
+      return () => { retired.push(registration.owner); };
+    };
+    const registerA = makeRegister(), registerB = makeRegister();
+    const props = { onText: () => {}, onError: () => {} };
+    const view = testing.render(React.createElement(VoiceButton, { ...props, registerLocalDictationIdle: registerA }));
+    const first = registrations[0];
+    if (!first) throw new Error("missing actual registration");
+    const mic = view.getByRole("button", { name: "Start dictation" });
+    expect(first.button === mic).toBe(true);
+    expect(first.read()).toBe(true);
+    const parent = mic.parentNode;
+    if (!parent) throw new Error("missing physical button parent");
+    const sibling = mic.nextSibling;
+    mic.remove();
+    expect(first.read()).toBe(false);
+    parent.insertBefore(mic, sibling);
+    expect(first.read()).toBe(false); // observed physical loss cannot ABA
+    view.rerender(React.createElement(VoiceButton, { ...props, registerLocalDictationIdle: registerB }));
+    const second = registrations[1];
+    if (!second) throw new Error("missing replacement registration");
+    expect(second.button === mic).toBe(true);
+    expect(second.owner === first.owner).toBe(false);
+    expect(second.read()).toBe(true);
+    expect(first.read()).toBe(false);
+    expect(retired).toEqual([first.owner]);
+    view.rerender(React.createElement(VoiceButton, { ...props, registerLocalDictationIdle: registerA }));
+    const third = registrations[2];
+    if (!third) throw new Error("missing ABA registration");
+    expect(third.owner === first.owner || third.owner === second.owner).toBe(false);
+    expect(third.read()).toBe(true);
+    expect(second.read()).toBe(false);
+    view.unmount();
+    expect(third.read()).toBe(false);
+    expect(retired).toEqual([first.owner, second.owner, third.owner]);
+  });
+
   test("a pending permission request keeps the same operable control and admits one attempt", async () => {
     const permission = deferred<ReturnType<typeof fakeStream>>();
     const capture = mock(() => permission.promise);
@@ -229,15 +271,25 @@ describe("the dictation journey", () => {
       ...DEFAULT_VOICE_PREFERENCES,
       transcription: { connectionId: "conn_meta000001", model: "muse-voice-transcribe-1.0" }
     } }));
-    const onAttempt = mock(() => expect(settings).toHaveBeenCalledTimes(1));
+    const idleReceipts: LocalDictationIdleRegistration[] = [];
+    const registerLocalDictationIdle = (registration: LocalDictationIdleRegistration) => {
+      idleReceipts.push(registration);
+      return () => {};
+    };
+    const onAttempt = mock(() => {
+      expect(settings).toHaveBeenCalledTimes(1);
+      expect(idleReceipts[0]?.read()).toBe(false); // synchronous start latch before asking the host
+    });
     Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: capture } });
     (window as { studio?: unknown }).studio = {
       voice: { settings, connections: async () => ({ ok: true, data: [{ id: "conn_meta000001", provider: "meta" }] }) }
     };
-    const props = { onAttempt, onText: () => {}, onError: () => {} };
+    const props = { onAttempt, onText: () => {}, onError: () => {}, registerLocalDictationIdle };
     const view = testing.render(React.createElement(VoiceButton, props));
     const mic = view.getByRole("button", { name: "Start dictation" }) as HTMLButtonElement;
     const status = view.getByRole("status");
+    expect(idleReceipts[0]?.button === mic).toBe(true);
+    expect(idleReceipts[0]?.read()).toBe(true);
     expect(status.textContent).toBe("");
     mic.focus();
     await testing.act(async () => {
@@ -249,6 +301,7 @@ describe("the dictation journey", () => {
     expect(document.activeElement).toBe(mic);
     expect(mic.disabled).toBe(false);
     expect(mic.getAttribute("aria-disabled")).toBe("true");
+    expect(idleReceipts[0]?.read()).toBe(false);
     expect(mic.getAttribute("aria-describedby")).toBe(status.id);
     expect(view.getByRole("status")).toBe(status);
     expect(status.textContent).toBe("Requesting microphone access…");
@@ -259,6 +312,7 @@ describe("the dictation journey", () => {
 
     await testing.act(async () => permission.resolve(fakeStream()));
     expect(view.getByRole("button", { name: "Stop dictation" })).toBe(mic);
+    expect(idleReceipts[0]?.read()).toBe(false);
     expect(document.activeElement).toBe(mic);
     expect(mic.hasAttribute("aria-disabled")).toBe(false);
     expect(mic.hasAttribute("aria-describedby")).toBe(false);
@@ -273,6 +327,8 @@ describe("the dictation journey", () => {
   });
 
   test("stop during transcription calls cancel once and keeps the receipt", async () => {
+    const localIdle: LocalDictationIdleRegistration[] = [];
+    const registerLocalDictationIdle = (registration: LocalDictationIdleRegistration) => { localIdle.push(registration); return () => {}; };
     const listeners: OperationListener[] = [];
     const transcribeGate = deferred<unknown>();
     const cancel = mock(async (input: { operationId: number }) => ({
@@ -302,11 +358,13 @@ describe("the dictation journey", () => {
     const view = testing.render(
       React.createElement(VoiceButton, {
         onText: (text: string) => texts.push(text),
-        onError: (error: Error) => errors.push(error.message)
+        onError: (error: Error) => errors.push(error.message),
+        registerLocalDictationIdle
       })
     );
 
     await testing.waitFor(() => expect(view.getByRole("button", { name: "Start dictation" })).toBeTruthy());
+    expect(localIdle[0]?.read()).toBe(true);
     await testing.act(async () => {
       await testing.fireEvent.click(view.getByRole("button", { name: "Start dictation" }));
     });
@@ -321,11 +379,14 @@ describe("the dictation journey", () => {
       }
     });
     const stop = view.getByRole("button", { name: "Stop transcription" });
+    expect(localIdle[0]?.button === stop).toBe(true);
+    expect(localIdle[0]?.read()).toBe(false);
     await testing.act(async () => {
       await testing.fireEvent.click(stop);
     });
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(cancel).toHaveBeenCalledWith({ operationId: 42 });
+    expect(localIdle[0]?.read()).toBe(false);
 
     // The host closes the operation; the receipt arrives via the settled event.
     await testing.act(async () => {
@@ -368,6 +429,7 @@ describe("the dictation journey", () => {
     expect(view.getByTestId("voice-receipt").textContent).toBe(
       "Stopped after the request was sent. The local request was aborted, but the provider may still have received it. Whether it cost anything is unknown."
     );
+    expect(localIdle[0]?.read()).toBe(true); // Local lifecycle only; the displayed charge remains unknown.
   });
 
   test("a successful dictation shows the provider-reported cost", async () => {
