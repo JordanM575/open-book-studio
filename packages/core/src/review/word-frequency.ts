@@ -77,7 +77,8 @@ export function scanNamedWordFrequency(source: ReviewSourceSnapshot, word: strin
   let omitted = false;
   for (const chapter of source.chapters) {
     if (chapter.status === "skipped") {
-      chapters.push({ source: { ...chapter }, status: "skipped", tokenCount: null, occurrences: null });
+      chapters.push({ source: { status: "skipped", fileName: chapter.fileName, order: chapter.order, reason: chapter.reason },
+        status: "skipped", tokenCount: null, occurrences: null });
       omitted = true;
       continue;
     }
@@ -116,7 +117,7 @@ export function scanNamedWordFrequency(source: ReviewSourceSnapshot, word: strin
   return {
     status: tokenCount === 0 ? "insufficient-evidence" : omitted ? "partial" : "complete",
     metricId: NAMED_WORD_FREQUENCY_VERSION,
-    scope: { ...source.scope }, capturedAt: source.capturedAt, normalizedWord, tokenCount, occurrences,
+    scope: { kind: source.scope.kind, bookId: source.scope.bookId }, capturedAt: source.capturedAt, normalizedWord, tokenCount, occurrences,
     chapters, evidence, omittedEvidence: occurrences - evidence.length
   };
 }

@@ -120,6 +120,21 @@ describe("named lexical word frequency", () => {
     }
   });
 
+  test("projects known scope and skipped source fields without retaining structural extras", () => {
+    const skipped = { status: "skipped", fileName: "missing.md", order: null, reason: "Synthetic missing",
+      privateExtra: "not a result field", body: "hidden synthetic extra" } as const;
+    const original = snapshot(chapter(1, "lamp"), skipped);
+    const scope = { ...original.scope, privateExtra: "not a scope field" };
+    const result = analyzed({ ...original, scope }, "lamp");
+    expect(result.scope).toEqual(original.scope);
+    expect(result.chapters[1]?.source).toEqual({
+      status: "skipped", fileName: "missing.md", order: null, reason: "Synthetic missing"
+    });
+    expect(result).toMatchObject({ status: "partial", tokenCount: 1, occurrences: 1 });
+    expect(JSON.stringify(result)).not.toContain("privateExtra");
+    expect(JSON.stringify(result)).not.toContain("hidden synthetic extra");
+  });
+
   test("70k lexical tokens retain exact counts and only first bounded evidence in reading order", () => {
     const source = snapshot(...Array.from({ length: 7 }, (_, i) => chapter(i + 1, "lamp harbor ".repeat(5_000))));
     const result = analyzed(source, "lamp");
