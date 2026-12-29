@@ -276,6 +276,9 @@ interface LandscapeMenuTicket {
   readonly closeReasons: LandscapeCloseReason[];
   closeReasonOverflow: boolean;
   frameObservations?: Partial<Record<"refresh" | "base", string>>;
+  interacted: boolean;
+  adjustedFrame: boolean;
+  pendingAdjustment: { menu: HTMLDivElement; targets: readonly HTMLButtonElement[]; focus: HTMLElement; frame: LandscapeMenuFrame } | null;
 }
 
 const LANDSCAPE_CLOSE_RECEIPT = "data-landscape-close-receipt";
@@ -305,7 +308,8 @@ function recordLandscapeFrameObservation(ticket: LandscapeMenuTicket, phase: "re
     if (!root?.isConnected || !root.getAttribute(LANDSCAPE_CLOSE_RECEIPT)?.startsWith(prefix)) return;
     const prior = root.getAttribute(LANDSCAPE_FRAME_RECEIPT);
     if (!prior?.startsWith(prefix)) return;
-    const entries = ticket.frameObservations ??= {};
+    ticket.frameObservations ??= {};
+    const entries = ticket.frameObservations;
     if (entries[phase]) return;
     const anchors = root.querySelectorAll<HTMLElement>('[data-testid="ambient-panel"]');
     const anchor = anchors.length === 1 ? anchors[0] : null;
@@ -496,6 +500,17 @@ function checkedLandscapeMenuPaint(menu: HTMLElement, frame: LandscapeMenuFrame,
   return !!close && !!checkedAmbientExposedTarget(close) && controls.length === expected.length &&
     expected.every(id => controls.filter(control => control.getAttribute("data-testid") === id).length === 1) &&
     controls.every(control => !!checkedAmbientExposedTarget(control));
+}
+
+/** Identity only. The existing complete painted target check remains authoritative. */
+function landscapeMenuTargetNodes(menu: HTMLElement): readonly HTMLButtonElement[] | null {
+  const close = menu.querySelectorAll<HTMLButtonElement>('button[aria-label="Close"]');
+  const actions = menu.querySelectorAll<HTMLButtonElement>('button[data-testid^="landscape-menu-"]');
+  return close.length === 1 && actions.length === 4 ? [close[0]!, ...actions] : null;
+}
+
+function sameLandscapeTargets(a: readonly HTMLButtonElement[] | null, b: readonly HTMLButtonElement[] | null): boolean {
+  return !!a && !!b && a.length === b.length && a.every((target, index) => target === b[index]);
 }
 
 function isRendered(element: HTMLElement): boolean {
@@ -749,7 +764,9 @@ export function WorkspaceView({
   const [landscapeMenuOpen, setLandscapeMenuOpen] = useState(false);
   const [landscapeMenuFrame, setLandscapeMenuFrame] = useState<LandscapeMenuFrame | null>(null);
   const [landscapeMenuQualified, setLandscapeMenuQualified] = useState(false);
-  const landscapeMenuPaint = useRef<{ ticket: LandscapeMenuTicket; menu: HTMLDivElement; frame: LandscapeMenuFrame } | null>(null);
+  const landscapeMenuPaint = useRef<{ ticket: LandscapeMenuTicket; menu: HTMLDivElement; frame: LandscapeMenuFrame;
+    targets: readonly HTMLButtonElement[] | null } | null>(null);
+  const landscapeAdjustmentSafetyRead = useRef<(() => boolean) | null>(null);
   const landscapeMenuContent = useRef<HTMLDivElement>(null);
   const [landscapeMenuNode, setLandscapeMenuNode] = useState<HTMLDivElement | null>(null);
   const attachLandscapeMenuContent = useCallback((node: HTMLDivElement | null) => {
@@ -924,23 +941,58 @@ export function WorkspaceView({
     const workspace = ticket?.launcher.closest<HTMLElement>('[data-testid="workspace-view"]');
     const doc = workspace?.ownerDocument, view = doc?.defaultView;
     if (!ticket || ticket.disposition.kind !== "open" || !menu || !workspace || !doc || !view || !landscapeMenuFrame) return;
+    // An alternate frame may only continue the same exact local owner and physical menu.
+    const adjustmentOwnerCurrent = () => landscapeMenuTicket.current === ticket && ticket.disposition.kind === "open" &&
+      ticket.epoch === landscapeMenuEpoch.current && ticket.identity === renderedIdentity.current &&
+      ticket.chapterId === landscapeSafetyScope.current.chapterId && !!ticket.safetyOwner &&
+      ticket.safetyOwner === landscapeSafetyReader.current && ticket.diagnosticRoot === workspace && workspace.isConnected &&
+      ticket.launcher === landscapeMenuLauncher.current && ticket.launcher.isConnected && menu === landscapeMenuContent.current &&
+      menu.isConnected && menu.getAttribute("data-landscape-menu-epoch") === String(ticket.epoch) &&
+      menu.getAttribute("data-state") === "open" && isShortLandscapeActive() && landscapeAdjustmentSafetyRead.current?.() === true;
     // This synchronous post-mount check runs before browser paint or user interaction.
     // The actual Radix content, not its desired style, must be contained by the fresh
     // unobstructed frame with an independently reachable Close and every real menu action.
+    const pending = ticket.pendingAdjustment;
+    const targets = landscapeMenuTargetNodes(menu);
+    const adjustmentCurrent = () => !pending || (ticket.pendingAdjustment === pending && !ticket.interacted &&
+      adjustmentOwnerCurrent() && pending.menu === menu && sameLandscapeTargets(pending.targets, targets) &&
+      sameLandscapeTargets(pending.targets, landscapeMenuTargetNodes(menu)) && doc.activeElement === pending.focus &&
+      sameLandscapeFrame(pending.frame, landscapeMenuFrame));
     const actualFrame = measureLandscapeMenuFrame(workspace, menu, landscapeMenuFrame);
     const frameMatches = sameLandscapeFrame(actualFrame, landscapeMenuFrame);
-    if (!frameMatches || !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
+    const paintMatches = frameMatches && checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket);
+    // A genuine cancellation can retire the pending physical menu during a reentrant
+    // geometry/paint read. Its existing controlled close owns retirement; never republish.
+    if (pending && (landscapeMenuTicket.current !== ticket || ticket.disposition.kind !== "open")) return;
+    if (!adjustmentCurrent() || !frameMatches || !paintMatches) {
       recordLandscapeClose(ticket, frameMatches ? "initial-target" : "initial-frame");
       ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
       onNotice(new Error("The workspace menu did not fit without covering current controls."));
       return;
     }
-    landscapeMenuPaint.current = { ticket, menu, frame: landscapeMenuFrame };
+    landscapeMenuPaint.current = { ticket, menu, frame: landscapeMenuFrame, targets };
+    ticket.pendingAdjustment = null;
     setLandscapeMenuQualified(true);
-    if (doc.activeElement === ticket.launcher || doc.activeElement === doc.body) {
+    // Requalification keeps the exact prior focus, not a second auto-focus action.
+    if (!pending && (doc.activeElement === ticket.launcher || doc.activeElement === doc.body)) {
       menu.querySelector<HTMLButtonElement>('button[aria-label="Close"]')?.focus({ preventScroll: true });
     }
+    // Sticky per-ticket input observation, including an unfinished pointer gesture.
+    // No interaction is blocked or replayed by these passive observers.
+    const markInput = () => { if (landscapeMenuTicket.current === ticket) ticket.interacted = true; };
+    const markFocus = (event: FocusEvent) => {
+      if (event.target !== targets?.[0] && event.target !== ticket.launcher) markInput();
+    };
+    const markHover = (event: PointerEvent) => {
+      // Moving onto the actual menu is already an author interaction, even before
+      // press. Do not move another target under the pointer afterward.
+      if (event.target instanceof Node && menu.contains(event.target)) markInput();
+    };
+    const inputEvents = ["pointerdown", "pointerup", "click", "keydown", "keyup", "wheel", "touchstart"] as const;
+    for (const name of inputEvents) doc.addEventListener(name, markInput, { capture: true, passive: true });
+    doc.addEventListener("pointermove", markHover, { capture: true, passive: true });
+    doc.addEventListener("focusin", markFocus, true);
     let frame = 0;
     const observed = new WeakSet<Element>();
     const refresh = () => {
@@ -955,6 +1007,24 @@ export function WorkspaceView({
       const observation = newLandscapeFrameObservation();
       const next = measureLandscapeMenuFrame(workspace, menu, landscapeMenuFrame, observation);
       const frameMatches = sameLandscapeFrame(next, landscapeMenuFrame);
+      // The fixed drawer initially uses the largest safe segment. A small real bounds
+      // contraction can leave a different safe segment before any author interaction.
+      // One same-node adjustment is allowed only for that specific outside-bounds case,
+      // not an obstacle or changed owner. Revoke the old proof before changing geometry.
+      const proof = landscapeMenuPaint.current;
+      const focus = doc.activeElement;
+      if (!frameMatches && next && observation.frame === "preferred-outside" && observation.fit === "alternate" &&
+          observation.collisions === 0 && !ticket.adjustedFrame && !ticket.interacted && adjustmentOwnerCurrent() &&
+          proof?.ticket === ticket && proof.menu === menu && sameLandscapeFrame(proof.frame, landscapeMenuFrame) &&
+          proof.targets && sameLandscapeTargets(proof.targets, landscapeMenuTargetNodes(menu)) &&
+          focus instanceof HTMLElement && (focus === proof.targets[0] || focus === ticket.launcher)) {
+        ticket.adjustedFrame = true;
+        ticket.pendingAdjustment = { menu, targets: proof.targets, focus, frame: next };
+        landscapeMenuPaint.current = null;
+        setLandscapeMenuQualified(false);
+        setLandscapeMenuFrame(next);
+        return;
+      }
       if (!frameMatches || !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
         recordLandscapeClose(ticket, frameMatches ? "refresh-target" : "refresh-frame");
         if (!frameMatches) recordLandscapeFrameObservation(ticket, "refresh", observation);
@@ -985,12 +1055,15 @@ export function WorkspaceView({
       if (frame) view.cancelAnimationFrame(frame);
       resize.disconnect();
       mutation.disconnect();
+      for (const name of inputEvents) doc.removeEventListener(name, markInput, true);
+      doc.removeEventListener("pointermove", markHover, true);
+      doc.removeEventListener("focusin", markFocus, true);
       view.removeEventListener("resize", schedule);
       view.removeEventListener("scroll", schedule, true);
       view.visualViewport?.removeEventListener("resize", schedule);
       view.visualViewport?.removeEventListener("scroll", schedule);
     };
-  }, [landscapeMenuOpen, landscapeMenuFrame, landscapeMenuNode, onNotice]);
+  }, [landscapeMenuOpen, landscapeMenuFrame, landscapeMenuNode, onNotice, isShortLandscapeActive]);
   const detailIdentity = useRef<string | null>(null);
   const shownLibraryRoot = useRef(libraryRoot);
   shownLibraryRoot.current = libraryRoot;
@@ -1023,6 +1096,7 @@ export function WorkspaceView({
       return current.read() === true;
     } catch { return false; }
   }, []);
+  landscapeAdjustmentSafetyRead.current = readLandscapeModalSafety;
   const notifyLandscapeSafety = useCallback(() => {
     const next = readLandscapeModalSafety();
     if (next === landscapeSafetyLast.current) return;
@@ -2500,7 +2574,8 @@ export function WorkspaceView({
     const ticket: LandscapeMenuTicket = { epoch: ++landscapeMenuEpoch.current, identity: renderedIdentity.current,
       chapterId: landscapeSafetyScope.current.chapterId, safetyOwner: landscapeSafetyReader.current,
       launcher, disposition: { kind: "open" }, diagnosticRoot: workspace,
-      pendingCancelSignals: [], closeReasons: [], closeReasonOverflow: false };
+      pendingCancelSignals: [], closeReasons: [], closeReasonOverflow: false,
+      interacted: false, adjustedFrame: false, pendingAdjustment: null };
     landscapeMenuTicket.current = ticket;
     resetLandscapeCloseReceipt(ticket);
     setLandscapeMenuOpen(true);
@@ -2541,8 +2616,14 @@ export function WorkspaceView({
     const menu = landscapeMenuContent.current;
     if (!ticket || landscapeMenuTicket.current !== ticket || !menu?.isConnected ||
         menu.getAttribute("data-landscape-menu-epoch") !== String(ticket.epoch)) return;
+    const pendingPhysicalClose = ticket.disposition.kind === "open" && ticket.pendingAdjustment?.menu === menu &&
+      !landscapeMenuPaint.current && ticket.epoch === landscapeMenuEpoch.current && ticket.identity === renderedIdentity.current;
     if (!ticket.pendingCancelSignals.includes(signal)) ticket.pendingCancelSignals.push(signal);
     ticket.disposition = { kind: "cancelled-close" };
+    // The old action proof is intentionally absent during an adjustment. A genuine
+    // same-ticket cancellation must still close immediately, even if Radix's generic
+    // close is later suppressed (e.g. the native Close click capture has no paint).
+    if (pendingPhysicalClose) closeLandscapeMenu(false);
   };
   const closeLandscapeMenu = (open: boolean) => {
     if (open) return;
@@ -4520,6 +4601,8 @@ export function WorkspaceView({
             const close = menu?.querySelector('button[aria-label="Close"]');
             const explicitClose = menu === event.currentTarget && close && target instanceof Element &&
               target.closest('button[aria-label="Close"]') === close;
+            if (landscapeRenderedTicket?.pendingAdjustment?.menu === menu && landscapeMenuTicket.current === landscapeRenderedTicket &&
+                !landscapeMenuPaint.current) landscapeRenderedTicket.interacted = true;
             if (explicitClose) cancelLandscapeInteraction("explicit-close");
             if (!landscapeMenuPaint.current || landscapeMenuTicket.current !== landscapeRenderedTicket ||
                 (!explicitClose && landscapeRenderedTicket?.disposition.kind !== "open")) {
