@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = adc731845d2e218aec2aa7adf627dcef99f71e58
+          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = 406292fc47849787bac6ff961921efe65073fbce
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = daa65cab3e229ec7094bdec8559e57de799b745c
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
@@ -77,7 +77,7 @@ jobs:
           const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
-            ["scripts/jmc251-header-capture.mjs",39068,"adc731845d2e218aec2aa7adf627dcef99f71e58"],
+            ["scripts/jmc251-header-capture.mjs",43324,"406292fc47849787bac6ff961921efe65073fbce"],
             ["scripts/jmc251-header-geometry.mjs",17694,"daa65cab3e229ec7094bdec8559e57de799b745c"],
             ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
@@ -121,13 +121,19 @@ jobs:
             same(Object.keys(o.counts??{}).sort(),["beforeinput","change","compositionend","compositionstart","compositionupdate","input","keydown","pointerdown"])&&
             ["beforeinput","change","compositionend","compositionstart","compositionupdate","input"].every(k=>o.counts[k]===0)&&
             ["keydown","pointerdown"].every(k=>integer(o.counts[k],0,100));
-          const closure=c=>c&&box(c.root)&&["top","bottom","gap","closureError"].every(k=>number(c[k]))&&c.closureError>=0&&c.closureError<=1&&
+          const closure=(c,viewport)=>c&&box(c.root)&&["top","bottom","gap","closureError"].every(k=>number(c[k]))&&c.closureError>=0&&c.closureError<=1&&
             c.anchorZero===true&&c.flowFallback===false&&Array.isArray(c.children)&&
             same(c.children.map(x=>x.name),c.children.length===2?["header","main"]:["header","main","nav"])&&
-            c.children.every(x=>[x.x,x.y,x.width,x.height,x.before,x.after].every(number)&&x.width>0&&x.height>0);
-          const joint=j=>j&&same(Object.keys(j).sort(),["avatarTarget","closure","firstTwoReadable","geometryRed","mode","qualified","titleVisibleRect"])&&
+            c.children.every(x=>[x.x,x.y,x.width,x.height,x.before,x.after].every(number)&&x.width>0&&x.height>0)&&
+            (viewport.width>=480&&viewport.width<=999&&viewport.height<=480&&viewport.width>viewport.height
+              ? c.navigation==="landscape-hamburger"&&c.children.length===2&&box(c.hamburger)&&
+                c.hamburger.width>=44&&c.hamburger.height>=44&&inside(c.hamburger,c.root)&&
+                inside(c.hamburger,{x:c.children[0].x,y:c.children[0].y,width:c.children[0].width,height:c.children[0].height})&&
+                inside(c.hamburger,{x:0,y:0,width:viewport.width,height:viewport.height})
+              : c.hamburger===null&&(c.children.length===2?c.navigation==="hidden-nav":c.navigation==="bottom-nav"));
+          const joint=(j,viewport)=>j&&same(Object.keys(j).sort(),["avatarTarget","closure","firstTwoReadable","geometryRed","mode","qualified","titleVisibleRect"])&&
             ["floating-avatar","more-fallback","launcher","strip"].includes(j.mode)&&boolean(j.qualified)&&boolean(j.geometryRed)&&
-            (j.closure===null||closure(j.closure))&&nullableBox(j.avatarTarget)&&nullableBox(j.titleVisibleRect)&&
+            (j.closure===null||closure(j.closure,viewport))&&nullableBox(j.avatarTarget)&&nullableBox(j.titleVisibleRect)&&
             (j.firstTwoReadable===null||Array.isArray(j.firstTwoReadable)&&j.firstTwoReadable.length<=2&&j.firstTwoReadable.every(boolean))&&
             j.qualified===(j.mode==="floating-avatar"&&!!j.closure&&!j.geometryRed)&&
             (!j.qualified||(box(j.avatarTarget)&&j.avatarTarget.width===44&&j.avatarTarget.height===44&&
@@ -194,7 +200,7 @@ jobs:
               need(key&&views.includes(c.view)&&["top","controls","prose"].includes(c.frame)&&(!idle||c.frame==="top")&&
                 c.name===key+"-"+c.view+"-"+c.frame+".png"&&!byName.has(c.name)&&integer(c.bytes,57,8*1024*1024)&&
                 hex(c.sha256)&&hex(c.pixelsSha256)&&occurrence(c.current)&&geometry(c.geometry,c,r)&&
-                (idle?joint(c.combined):c.combined===null));
+                (idle?joint(c.combined,c.viewport):c.combined===null));
               if(c.view==="selected"||c.view==="armed")need(c.current.start===0&&c.current.end===lines[0].length&&c.current.counts.keydown>=2&&c.current.counts.pointerdown>=1);
               else if(c.view!=="idle")need(c.current.start===c.current.end);
               const png=read(join(output,c.name),Math.min(8*1024*1024,256*1024*1024-total));total+=png.length;

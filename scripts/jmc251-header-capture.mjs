@@ -228,9 +228,60 @@ async function flowClosure(page) {
     const root = document.querySelector('[data-testid="workspace-view"]');
     const header = root?.querySelector(':scope > [data-testid="workspace-header"]');
     const main = root?.querySelector(":scope > main.workspace-main");
-    const nav = root?.querySelector(":scope > .workspace-mobile-actions");
+    const navs = root?.querySelectorAll(":scope > .workspace-mobile-actions");
+    const nav = navs?.[0] ?? null;
     const anchor = root?.querySelector(':scope > [data-testid="ambient-panel"]');
-    if (!root || !header || !main || !nav || !anchor) return null;
+    if (!root || !header || !main || !navs || !anchor) return null;
+    // The shipped short-landscape branch intentionally does not mount bottom navigation.
+    // Only qualify absence when its exact responsive route has a real exposed hamburger.
+    const short = innerWidth >= 480 && innerWidth <= 999 && innerWidth > innerHeight &&
+      matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
+    if (short ? navs.length !== 0 : navs.length !== 1) return null;
+    let hamburger = null;
+    if (short) {
+      const controls = root.querySelectorAll('button[data-testid="mobile-workspace-menu"]');
+      const button = controls[0], vv = window.visualViewport;
+      if (controls.length !== 1 || !(button instanceof HTMLButtonElement) || !header.contains(button) ||
+          !button.isConnected || button.disabled || button.matches(":disabled") || button.tabIndex < 0 ||
+          button.getAttribute("aria-label") !== "Open workspace menu" || button.getAttribute("aria-haspopup") !== "dialog" ||
+          button.getAttribute("aria-expanded") !== "false" ||
+          button.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],fieldset[disabled]') ||
+          !button.checkVisibility({checkVisibilityCSS:true,checkOpacity:true}) || !button.getClientRects().length ||
+          !vv || vv.scale !== 1 || vv.offsetLeft !== 0 || vv.offsetTop !== 0 ||
+          ![vv.width,vv.height].every(Number.isFinite)) return null;
+      const appRoot=document.getElementById("root");
+      if (!appRoot) return null;
+      const rootStyle=getComputedStyle(appRoot);
+      const px=value=>/^\d+(?:\.\d+)?px$/.test(value.trim())?Number.parseFloat(value):NaN;
+      const safeLeft=px(rootStyle.paddingLeft),safeTop=px(rootStyle.paddingTop),
+        safeRight=px(rootStyle.paddingRight),safeBottom=px(rootStyle.paddingBottom);
+      const rect = button.getBoundingClientRect(), hr = header.getBoundingClientRect();
+      if (![safeLeft,safeTop,safeRight,safeBottom,rect.x,rect.y,rect.width,rect.height,hr.left,hr.top,hr.right,hr.bottom].every(Number.isFinite) ||
+          rect.width < 44 || rect.height < 44 || rect.left < Math.max(safeLeft,hr.left) || rect.top < Math.max(safeTop,hr.top) ||
+          rect.right > Math.min(Math.min(innerWidth,vv.width)-safeRight,hr.right) ||
+          rect.bottom > Math.min(Math.min(innerHeight,vv.height)-safeBottom,hr.bottom)) return null;
+      const clipping = new Set(["auto","scroll","hidden","clip","overlay"]);
+      for (let ancestor=button;ancestor;ancestor=ancestor.parentElement) {
+        const a=getComputedStyle(ancestor), opacity=Number(a.opacity);
+        if (!Number.isFinite(opacity)||opacity<=0||a.display==="none"||a.visibility==="hidden"||a.visibility==="collapse"||
+            (a.clipPath&&a.clipPath!=="none")||(a.maskImage&&a.maskImage!=="none")) return null;
+        if (ancestor===button) continue;
+        const clipX=clipping.has(a.overflowX||a.overflow),clipY=clipping.has(a.overflowY||a.overflow);
+        if (!clipX&&!clipY) continue;
+        if ((a.transform&&a.transform!=="none")||(a.scale&&a.scale!=="none")||(a.rotate&&a.rotate!=="none")) return null;
+        const ar=ancestor.getBoundingClientRect(),x=ar.left+ancestor.clientLeft,y=ar.top+ancestor.clientTop;
+        if (clipX&&(!Number.isFinite(x)||ancestor.clientWidth<=0||rect.left<x||rect.right>x+ancestor.clientWidth)) return null;
+        if (clipY&&(!Number.isFinite(y)||ancestor.clientHeight<=0||rect.top<y||rect.bottom>y+ancestor.clientHeight)) return null;
+      }
+      const x=rect.x+rect.width/2,y=rect.y+rect.height/2;
+      if (![[x,y],[rect.left+2,y],[rect.right-2,y],[x,rect.top+2],[x,rect.bottom-2]].every(([px,py])=>{
+        const hit=document.elementFromPoint(px,py);
+        return !!hit&&button.contains(hit);
+      })) return null;
+      if ([...root.querySelectorAll('[data-testid="workspace-tool-strip"],nav[aria-label="Workspace actions"]')].some(node=>
+        node.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&node.getBoundingClientRect().height>0)) return null;
+      hamburger={x:rect.x,y:rect.y,width:rect.width,height:rect.height};
+    }
     const style = getComputedStyle(root);
     if (style.display !== "flex" || style.flexDirection !== "column" || Number(getComputedStyle(main).flexGrow) <= 0 ||
         !anchor.hidden || anchor.getClientRects().length || anchor.getBoundingClientRect().width ||
@@ -247,7 +298,7 @@ async function flowClosure(page) {
       return s.display !== "none" && s.position !== "fixed" && s.position !== "absolute" &&
         r.width > 0 && r.height > 0;
     });
-    const navVisible = nav.getBoundingClientRect().height > 0 && getComputedStyle(nav).display !== "none";
+    const navVisible = !!nav && nav.getBoundingClientRect().height > 0 && getComputedStyle(nav).display !== "none";
     const expected = navVisible ? [header,main,nav] : [header,main];
     if (children.length !== expected.length || children.some((child,index) => child !== expected[index])) return null;
     let cursor = top;
@@ -262,7 +313,8 @@ async function flowClosure(page) {
     }
     if (Math.abs(cursor - bottom) > 1) return null;
     return { root: { x: rb.x, y: rb.y, width: rb.width, height: rb.height }, top, bottom, gap,
-      closureError: Math.abs(cursor-bottom), children: measured, anchorZero: true, flowFallback: false };
+      closureError: Math.abs(cursor-bottom), children: measured, anchorZero: true, flowFallback: false,
+      navigation:short?"landscape-hamburger":navVisible?"bottom-nav":"hidden-nav",hamburger };
   });
 }
 
