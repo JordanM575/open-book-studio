@@ -311,6 +311,8 @@ function failedTests(stderr, root) {
   if (candidates.length === 0) return { identities: [], reason: "safe-candidates-unavailable" };
 
   const sources = new Map();
+  const unavailableSources = new Set();
+  let nonliteralCandidates = 0;
   let suggestionPhase = null;
   const identities = candidates.flatMap(({ file, label, name }) => {
     // Use a committed test declaration as the output source. A plausible stderr line or a
@@ -330,6 +332,7 @@ function failedTests(stderr, root) {
         stdio: ["ignore", "pipe", "ignore"],
         maxBuffer: 256 * 1024
       });
+      if (source.status !== 0 || source.error) unavailableSources.add(file);
       sources.set(file, source.status === 0 && !source.error ? source.stdout : "");
     }
     const declarations = sources.get(file).matchAll(
@@ -345,9 +348,15 @@ function failedTests(stderr, root) {
       const displayed = characters.length > MAX_TEST_NAME ? `${characters.slice(0, MAX_TEST_NAME - 1).join("")}…` : title;
       return [`[coverage] failed test in ${file} · ${displayed}`];
     }
+    if (!unavailableSources.has(file)) nonliteralCandidates += 1;
     return [];
   });
-  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null, suggestionPhase };
+  // Only bounded aggregate counts for this diagnostic branch; no child labels or paths.
+  // All counters are limited by MAX_FAILURES, including the unique source sets.
+  const counts = identities.length === 0
+    ? `[coverage] attribution counts: safeCandidates=${candidates.length} sourcesRead=${sources.size - unavailableSources.size} sourcesUnavailable=${unavailableSources.size} nonliteralCandidates=${nonliteralCandidates}`
+    : undefined;
+  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null, suggestionPhase, counts };
 }
 
 // The child result is process metadata, not its output. Only fixed known values may be printed.
