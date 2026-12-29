@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = adc731845d2e218aec2aa7adf627dcef99f71e58
+          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = e989567f81067d370ad6af340137a34acca7ef19
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = daa65cab3e229ec7094bdec8559e57de799b745c
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
@@ -77,7 +77,7 @@ jobs:
           const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
-            ["scripts/jmc251-header-capture.mjs",39068,"adc731845d2e218aec2aa7adf627dcef99f71e58"],
+            ["scripts/jmc251-header-capture.mjs",53613,"e989567f81067d370ad6af340137a34acca7ef19"],
             ["scripts/jmc251-header-geometry.mjs",17694,"daa65cab3e229ec7094bdec8559e57de799b745c"],
             ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
@@ -121,13 +121,19 @@ jobs:
             same(Object.keys(o.counts??{}).sort(),["beforeinput","change","compositionend","compositionstart","compositionupdate","input","keydown","pointerdown"])&&
             ["beforeinput","change","compositionend","compositionstart","compositionupdate","input"].every(k=>o.counts[k]===0)&&
             ["keydown","pointerdown"].every(k=>integer(o.counts[k],0,100));
-          const closure=c=>c&&box(c.root)&&["top","bottom","gap","closureError"].every(k=>number(c[k]))&&c.closureError>=0&&c.closureError<=1&&
+          const closure=(c,viewport)=>c&&box(c.root)&&["top","bottom","gap","closureError"].every(k=>number(c[k]))&&c.closureError>=0&&c.closureError<=1&&
             c.anchorZero===true&&c.flowFallback===false&&Array.isArray(c.children)&&
             same(c.children.map(x=>x.name),c.children.length===2?["header","main"]:["header","main","nav"])&&
-            c.children.every(x=>[x.x,x.y,x.width,x.height,x.before,x.after].every(number)&&x.width>0&&x.height>0);
-          const joint=j=>j&&same(Object.keys(j).sort(),["avatarTarget","closure","firstTwoReadable","geometryRed","mode","qualified","titleVisibleRect"])&&
+            c.children.every(x=>[x.x,x.y,x.width,x.height,x.before,x.after].every(number)&&x.width>0&&x.height>0)&&
+            (viewport.width>=480&&viewport.width<=999&&viewport.height<=480&&viewport.width>viewport.height
+              ? c.navigation==="landscape-hamburger"&&c.children.length===2&&box(c.hamburger)&&
+                c.hamburger.width>=44&&c.hamburger.height>=44&&inside(c.hamburger,c.root)&&
+                inside(c.hamburger,{x:c.children[0].x,y:c.children[0].y,width:c.children[0].width,height:c.children[0].height})&&
+                inside(c.hamburger,{x:0,y:0,width:viewport.width,height:viewport.height})
+              : c.hamburger===null&&(c.children.length===2?c.navigation==="hidden-nav":c.navigation==="bottom-nav"));
+          const joint=(j,viewport)=>j&&same(Object.keys(j).sort(),["avatarTarget","closure","firstTwoReadable","geometryRed","mode","qualified","titleVisibleRect"])&&
             ["floating-avatar","more-fallback","launcher","strip"].includes(j.mode)&&boolean(j.qualified)&&boolean(j.geometryRed)&&
-            (j.closure===null||closure(j.closure))&&nullableBox(j.avatarTarget)&&nullableBox(j.titleVisibleRect)&&
+            (j.closure===null||closure(j.closure,viewport))&&nullableBox(j.avatarTarget)&&nullableBox(j.titleVisibleRect)&&
             (j.firstTwoReadable===null||Array.isArray(j.firstTwoReadable)&&j.firstTwoReadable.length<=2&&j.firstTwoReadable.every(boolean))&&
             j.qualified===(j.mode==="floating-avatar"&&!!j.closure&&!j.geometryRed)&&
             (!j.qualified||(box(j.avatarTarget)&&j.avatarTarget.width===44&&j.avatarTarget.height===44&&
@@ -148,11 +154,23 @@ jobs:
             g.chapterRects.length>0&&g.wordRects.length>0&&same(g.firstTwoReadable,[true,true])&&
             g.lineCountVisuallyHidden===compact&&(!compact||g.lineRects.length===0)&&
             (compact||g.lineRects.length>0)&&(!(compact&&(view==="idle"||view==="restored-idle"))||g.oneRow===true);
+          const abortCells=["none","light-320x568","dark-320x568","light-393x852","dark-393x852","light-568x320","dark-568x320","light-844x390","dark-844x390","light-744x1133","dark-744x1133","light-1440x900","dark-1440x900"];
+          const abortStages=["admission","build","launch","setup","idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal","cold-readback","capture-custody","source-custody","publication"];
+          const abortReasons=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
+          let validationStage="source-admission",validationCell="none",producerAbort=null;
           try {
             need(git("rev-parse","HEAD")===process.env.EXPECTED_COMMIT&&process.env.EXPECTED_COMMIT===process.env.GITHUB_SHA&&
               git("rev-parse","HEAD^{tree}")===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
-            need(lstatSync(output).isDirectory()&&realpathSync(output)===output);
+            validationStage="producer-admission";
             const passed=process.env.CAPTURE_EXIT==="0";need(passed||process.env.CAPTURE_EXIT==="1");
+            const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
+            const aborted=/^\[jmc251-header-abort\] ([a-z0-9-]+) ([a-z0-9-]+) ([a-z0-9-]+)\n$/.exec(log);
+            if(!passed&&aborted&&aborted[0]===log&&abortCells.includes(aborted[1])&&abortStages.includes(aborted[2])&&abortReasons.includes(aborted[3])){
+              producerAbort={cell:aborted[1],stage:aborted[2],reason:aborted[3]};
+              need(false);
+            }
+            validationStage="manifest-admission";
+            need(lstatSync(output).isDirectory()&&realpathSync(output)===output);
             const manifest=passed?"receipt.json":"diagnostic.json";
             const r=JSON.parse(read(join(output,manifest),32*1024*1024));
             need(r.commit===process.env.EXPECTED_COMMIT&&r.tree===process.env.EXPECTED_TREE&&
@@ -160,6 +178,7 @@ jobs:
               r.expectedCells===12&&same(r.views,views)&&r.qualified===passed&&r.status===(passed?"passed":"not-qualified-diagnostic")&&
               typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){1,4}$/.test(r.browserVersion)&&
               same(r.notRun,["Native/macOS/iOS","Dynamic Type","Recording/transcription/cancellation/retained charge receipt","Real audio/provider/model","Measured old-source baseline"]));
+            validationStage="script-custody";
             need(Array.isArray(r.scripts)&&r.scripts.length===scripts.length);
             for(let i=0;i<scripts.length;i++){
               const [path,bytes,gitBlob]=scripts[i],actual=read(join(root,path),256*1024);
@@ -168,6 +187,7 @@ jobs:
                 same(r.scripts[i],{path,bytes,sha256:hash(actual),gitBlob}));
             }
             // Independently hash every bounded exact artifact file, not only its manifest.
+            validationStage="build-custody";
             const dist=join(root,"apps/web/dist"), files=[];
             let totalBuild=0, visited=0;
             function walk(dir) {
@@ -187,14 +207,16 @@ jobs:
             files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
             need(files.some(x=>x.path==="index.html") && same(r.artifact?.files,files) &&
               r.artifact.digest===hash(JSON.stringify(files)));
+            validationStage="capture-custody";
             need(Array.isArray(r.captures)&&r.captures.length>=84&&r.captures.length<=144&&Array.isArray(r.scenarios)&&r.scenarios.length===12);
             const names=[],byName=new Map(),seen=new Set();let total=0;
             for(const c of r.captures){
               const key=keyOf(c.theme,c.viewport),idle=c.view==="idle"||c.view==="restored-idle";
+              validationCell=abortCells.includes(key)?key:"none";
               need(key&&views.includes(c.view)&&["top","controls","prose"].includes(c.frame)&&(!idle||c.frame==="top")&&
                 c.name===key+"-"+c.view+"-"+c.frame+".png"&&!byName.has(c.name)&&integer(c.bytes,57,8*1024*1024)&&
                 hex(c.sha256)&&hex(c.pixelsSha256)&&occurrence(c.current)&&geometry(c.geometry,c,r)&&
-                (idle?joint(c.combined):c.combined===null));
+                (idle?joint(c.combined,c.viewport):c.combined===null));
               if(c.view==="selected"||c.view==="armed")need(c.current.start===0&&c.current.end===lines[0].length&&c.current.counts.keydown>=2&&c.current.counts.pointerdown>=1);
               else if(c.view!=="idle")need(c.current.start===c.current.end);
               const png=read(join(output,c.name),Math.min(8*1024*1024,256*1024*1024-total));total+=png.length;
@@ -210,9 +232,12 @@ jobs:
               need(decoded.width===c.viewport.width&&decoded.height===c.viewport.height&&decoded.data.length===decoded.width*decoded.height*4&&hash(decoded.data)===c.pixelsSha256);
               names.push(c.name);byName.set(c.name,c);
             }
+            validationStage="scenario-custody";
+            validationCell="none";
             const expected=[];
             for(const s of r.scenarios){
               const key=keyOf(s.theme,s.size),identity={target:"web",platform:"web",commit:r.commit};
+              validationCell=abortCells.includes(key)?key:"none";
               need(key&&!seen.has(key)&&same(s.buildIdentity,identity)&&same(s.coldBuild,identity)&&hex(s.chapterHash)&&integer(s.version,1,Number.MAX_SAFE_INTEGER)&&
                 s.unchanged===true&&s.coldUnchanged===true&&s.coldRefusal===true&&occurrence(s.finalOccurrence)&&
                 Array.isArray(s.views)&&same(s.views.map(v=>v.view),views)&&boolean(s.restoredFlow)&&boolean(s.qualified));
@@ -237,14 +262,21 @@ jobs:
               const restored=!!a&&!!b&&["meta","title","mic","firstProse","outerScroll"].every(k=>same(a.geometry[k],b.geometry[k]))&&same(a.combined.closure,b.combined.closure);
               need(s.restoredFlow===restored&&s.qualified===(restored&&s.views.every(v=>v.qualified)));
             }
+            validationStage="final-output-custody";
+            validationCell="none";
             need(seen.size===12&&same(expected.sort(),names.sort())&&r.scenarios.every(s=>s.qualified)===passed&&
               same(readdirSync(output).sort(),[...names,manifest].sort()));
-            const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
+            validationStage="completion-summary";
             need(log==="[jmc251-header] "+r.status+": "+r.scenarios.length+" cells; "+r.captures.length+" frames\n");
+            validationStage="publication";
             const {appendFileSync}=await import("node:fs");
             appendFileSync(process.env.GITHUB_OUTPUT,"kind="+(passed?"qualified":"diagnostic")+"\n");
             console.log(passed?"Qualified independent header capture custody.":"Complete unqualified header diagnostic custody.");
-          }catch{console.error("Header capture not admitted: incomplete or unsafe custody.");process.exitCode=1;}
+          }catch{
+            if(producerAbort)console.error("Header capture producer aborted:",producerAbort.cell,producerAbort.stage,producerAbort.reason);
+            else console.error("Header capture independent validator refused:",validationStage,validationCell);
+            process.exitCode=1;
+          }
           NODE
       - name: Retain complete qualified synthetic header capture
         if: success() && steps.capture.outputs.kind == 'qualified'

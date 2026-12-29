@@ -15,12 +15,14 @@ import {
 import type { ReviewRunView } from "@ai-book-studio/app/components/ReviewReportDialog";
 import type { ReviewWorkerReply, ReviewWorkerRequest } from "@ai-book-studio/app/lib/review-worker-protocol";
 import { matchesRepetitionEvidence } from "@ai-book-studio/core/review/repetition";
+import { buildEditorialMetrics, type EditorialMetricsRequest } from "@ai-book-studio/core/review/editorial-metrics";
 import { realUtf8Library } from "./support/utf8-library";
 
 let testing!: typeof import("@testing-library/react/pure");
 // Loaded in beforeAll, once the DOM exists.
 let ManuscriptEditor!: typeof import("@ai-book-studio/app/components/ManuscriptEditor").ManuscriptEditor;
 let ReviewReportDialog!: typeof import("@ai-book-studio/app/components/ReviewReportDialog").ReviewReportDialog;
+let EditorialMetricsSections!: typeof import("@ai-book-studio/app/components/EditorialMetricsSections").EditorialMetricsSections;
 let WorkspaceView!: typeof import("@ai-book-studio/app/views/WorkspaceView").WorkspaceView;
 
 beforeAll(async () => {
@@ -29,6 +31,7 @@ beforeAll(async () => {
   // So the components load here, after the DOM exists, and not at module scope.
   ({ ManuscriptEditor } = await import("@ai-book-studio/app/components/ManuscriptEditor"));
   ({ ReviewReportDialog } = await import("@ai-book-studio/app/components/ReviewReportDialog"));
+  ({ EditorialMetricsSections } = await import("@ai-book-studio/app/components/EditorialMetricsSections"));
   ({ WorkspaceView } = await import("@ai-book-studio/app/views/WorkspaceView"));
 });
 afterAll(async () => {
@@ -95,7 +98,262 @@ function renderReport(view: ReviewRunView, handlers?: { onNavigate?: (findingId:
   return { onNavigate, onCancelRun, onRunAgain, onClose };
 }
 
+describe("EditorialMetricsSections", () => {
+  test("omitted metrics have no fabricated counts or inactive run/navigation controls", () => {
+    const bundle = buildEditorialMetrics(dialogSource, { namedWord: null, paragraphLengths: false });
+    const view = testing.render(React.createElement(EditorialMetricsSections, { bundle, freshness: { status: "current" } }));
+    const section = view.getByTestId("editorial-metrics-sections");
+    const named = view.getByTestId("editorial-named-word"), paragraphs = view.getByTestId("editorial-paragraph-length");
+    expect(section.textContent).toContain("Whole saved book");
+    expect(section.textContent).toContain("Lexical tokens are not the Studio whitespace word count");
+    expect(named.textContent).toContain("Not requested · No named word was measured.");
+    expect(paragraphs.textContent).toContain("Not requested · No paragraph lengths were measured.");
+    expect(view.queryByTestId("editorial-named-occurrences") === null).toBe(true);
+    expect(view.queryByTestId("editorial-named-denominator") === null).toBe(true);
+    expect(view.queryByTestId("editorial-paragraph-count") === null).toBe(true);
+    expect(section.querySelectorAll("a,button,input,textarea,select")).toHaveLength(0);
+  });
+
+  test("a positive scanned denominator distinguishes a measured zero from Studio whitespace words", () => {
+    const bundle = buildEditorialMetrics(dialogSource, { namedWord: "absent", paragraphLengths: true });
+    const view = testing.render(React.createElement(EditorialMetricsSections, { bundle, freshness: { status: "current" } }));
+    const named = view.getByTestId("editorial-named-word"), paragraphs = view.getByTestId("editorial-paragraph-length");
+    expect(view.getByTestId("editorial-named-occurrences").textContent).toBe("0");
+    expect(view.getByTestId("editorial-named-denominator").textContent).toBe("2");
+    expect(view.getByTestId("editorial-paragraph-count").textContent).toBe("1");
+    expect(named.textContent).toContain("Normalized lexical token: absent");
+    expect(named.textContent).toContain("1 with lexical evidence · 1 empty · 0 skipped · 0 malformed Unicode · 2 in scope");
+    expect(named.textContent).toContain("No lexical tokens in this readable chapter");
+    expect(paragraphs.textContent).toContain("No lexical paragraphs in this readable chapter");
+    expect(paragraphs.textContent).toContain("Paragraphs by lexical-word range");
+    expect(paragraphs.textContent).toContain("1–20 words");
+    expect(view.getByRole("status").textContent).toContain("identities match");
+    expect(view.getByRole("status").textContent).toContain("not independently verified");
+  });
+
+  test("partial counts, exact literal bounded examples and omitted examples stay separate from unknown chapters", () => {
+    const source: ReviewSourceSnapshot = {
+      ...dialogSource,
+      chapters: [
+        { status: "saved", chapterId: "ch_metrics0001", title: "<em>Literal title</em>", order: 1, version: 7,
+          hash: "a".repeat(64), body: "<script> " + "alpha ".repeat(70) + "\n\n" +
+            "x ".repeat(102) + "\n\n" + Array.from({ length: 9 }, () => "z").join("\n\n") },
+        { status: "saved", chapterId: "ch_metrics0002", title: "Malformed fixture", order: 2, version: 1,
+          hash: "b".repeat(64), body: "\ud800" },
+        { status: "skipped", fileName: "missing-fixture.md", order: 3, reason: "Synthetic source read refusal" }
+      ]
+    };
+    const bundle = buildEditorialMetrics(source, { namedWord: "ALPHA", paragraphLengths: true });
+    const view = testing.render(React.createElement(EditorialMetricsSections, { bundle, freshness: {
+      status: "stale", reason: "source-references"
+    } }));
+    const section = view.getByTestId("editorial-metrics-sections");
+    const named = view.getByTestId("editorial-named-word"), paragraphs = view.getByTestId("editorial-paragraph-length");
+    expect(view.getByTestId("editorial-named-occurrences").textContent).toBe("70");
+    expect(view.getByTestId("editorial-named-denominator").textContent).toBe("182");
+    expect(view.getByTestId("editorial-paragraph-count").textContent).toBe("11");
+    for (const metric of [named, paragraphs]) {
+      expect(metric.textContent).toContain("Partial worker-reported coverage");
+      expect(metric.textContent).toContain("1 with lexical evidence · 0 empty · 1 skipped · 1 malformed Unicode · 3 in scope");
+      expect(metric.textContent).toContain("Malformed Unicode · Counts unavailable");
+      expect(metric.textContent).toContain("Skipped · Counts unavailable");
+      expect(metric.textContent).toContain("Synthetic source read refusal");
+      expect(metric.textContent).toContain("<em>Literal title</em>");
+    }
+    expect(named.textContent).toContain("Normalized lexical token: alpha");
+    expect(named.textContent).toContain("64 retained examples · 6 not retained");
+    expect(paragraphs.textContent).toContain("10 retained examples · 1 not retained");
+    expect(named.querySelectorAll("blockquote")).toHaveLength(64);
+    expect(paragraphs.querySelectorAll("blockquote")).toHaveLength(10);
+    expect(paragraphs.textContent).toContain("Literal prefix, not the full paragraph");
+    expect(paragraphs.textContent).toContain("Full paragraph example");
+    expect(paragraphs.textContent).toContain("Saved version 7 · UTF-16 range [0, 160)");
+    expect(paragraphs.textContent).toContain("Full paragraph UTF-16 range [0, 429)");
+    expect(paragraphs.querySelector("blockquote")?.textContent?.startsWith("<script>")).toBe(true);
+    expect(section.querySelector("script,em") === null).toBe(true);
+    expect(section.querySelectorAll("a,button,input,textarea,select")).toHaveLength(0);
+    expect(view.getByRole("status").textContent).toContain("These are not current counts.");
+    // Native disclosure and responsive wrapping are DOM structure evidence only,
+    // not actual browser layout or keyboard-interaction qualification.
+    const summaries = [...section.querySelectorAll("summary")];
+    expect(summaries.length).toBeGreaterThan(0);
+    expect(summaries.every(summary => summary.parentElement?.tagName === "DETAILS" && summary.classList.contains("min-h-11"))).toBe(true);
+    expect(section.classList.contains("min-w-0")).toBe(true);
+  });
+
+  test("repeated skipped file names and orders remain distinct coverage rows across rerender", () => {
+    const source: ReviewSourceSnapshot = {
+      ...dialogSource,
+      chapters: [
+        at(dialogSource.chapters, 1),
+        { status: "skipped", fileName: "same-fixture.md", order: 3, reason: "First synthetic read refusal" },
+        { status: "skipped", fileName: "same-fixture.md", order: 3, reason: "Second synthetic read refusal" }
+      ]
+    };
+    const bundle = buildEditorialMetrics(source, { namedWord: "one", paragraphLengths: true });
+    const view = testing.render(React.createElement(EditorialMetricsSections, { bundle, freshness: { status: "current" } }));
+    const duplicateRows = (metric: HTMLElement) => [...metric.querySelectorAll("li")].filter(row =>
+      row.firstElementChild?.textContent === "same-fixture.md");
+    const metricIds = ["editorial-named-word", "editorial-paragraph-length"];
+    const firstRows = metricIds.map(id => {
+      const metric = view.getByTestId(id), rows = duplicateRows(metric);
+      expect(metric.textContent).toContain("1 with lexical evidence · 0 empty · 2 skipped · 0 malformed Unicode · 3 in scope");
+      expect(rows).toHaveLength(2);
+      expect(at(rows, 0).textContent).toContain("First synthetic read refusal");
+      expect(at(rows, 1).textContent).toContain("Second synthetic read refusal");
+      expect(at(rows, 0) !== at(rows, 1)).toBe(true);
+      return rows;
+    });
+    view.rerender(React.createElement(EditorialMetricsSections, {
+      bundle, freshness: { status: "checking" }
+    }));
+    for (const [index, id] of metricIds.entries()) {
+      const metric = view.getByTestId(id), rows = duplicateRows(metric), original = at(firstRows, index);
+      expect(metric.textContent).toContain("1 with lexical evidence · 0 empty · 2 skipped · 0 malformed Unicode · 3 in scope");
+      expect(rows).toHaveLength(2);
+      expect(at(rows, 0) === at(original, 0) && at(rows, 1) === at(original, 1)).toBe(true);
+      expect(at(rows, 0).textContent).toContain("First synthetic read refusal");
+      expect(at(rows, 1).textContent).toContain("Second synthetic read refusal");
+    }
+  });
+
+  test("insufficient or refused metrics suppress aggregate zeros; freshness remains a separate receipt", () => {
+    const source: ReviewSourceSnapshot = {
+      ...dialogSource, chapters: [
+        at(dialogSource.chapters, 0),
+        { status: "skipped", fileName: "unreadable.md", order: null, reason: "Synthetic refusal" }
+      ]
+    };
+    const bundle = buildEditorialMetrics(source, { namedWord: "one", paragraphLengths: true });
+    const view = testing.render(React.createElement(EditorialMetricsSections, { bundle, freshness: {
+      status: "checking"
+    } }));
+    expect(view.getByTestId("editorial-named-word").textContent).toContain("Insufficient lexical evidence · No aggregate count is shown");
+    expect(view.getByTestId("editorial-paragraph-length").textContent).toContain("Insufficient lexical evidence · No aggregate count is shown");
+    expect(view.queryByTestId("editorial-named-occurrences") === null).toBe(true);
+    expect(view.queryByTestId("editorial-named-denominator") === null).toBe(true);
+    expect(view.queryByTestId("editorial-paragraph-count") === null).toBe(true);
+    expect(view.getByRole("status").textContent).toContain("Checking current source identities");
+    view.rerender(React.createElement(EditorialMetricsSections, { bundle, freshness: { status: "unavailable", reason: "read" } }));
+    expect(view.getByRole("status").textContent).toContain("Current source identities could not be checked");
+    const sameChapter = at(dialogSource.chapters, 1);
+    const refused = buildEditorialMetrics({ ...source, chapters: [sameChapter, sameChapter] }, {
+      namedWord: "two words", paragraphLengths: true
+    });
+    view.rerender(React.createElement(EditorialMetricsSections, { bundle: refused, freshness: { status: "current" } }));
+    expect(view.getByTestId("editorial-named-word").textContent).toContain("Not calculated · Select exactly one lexical token");
+    expect(view.getByTestId("editorial-paragraph-length").textContent).toContain("Not calculated · Saved source identity could not be accepted");
+    expect(view.queryByTestId("editorial-named-occurrences") === null).toBe(true);
+    expect(view.queryByTestId("editorial-paragraph-count") === null).toBe(true);
+    expect(view.getByTestId("editorial-metrics-sections").querySelectorAll("blockquote")).toHaveLength(0);
+  });
+});
+
 describe("ReviewReportDialog", () => {
+  test("optional editorial request controls require a real owner and emit only explicit frozen intent", () => {
+    const report = dialogReport();
+    const requests: Readonly<EditorialMetricsRequest>[] = [];
+    const onRunAgain = mock(() => {}), onNavigate = mock(() => {});
+    const props = { open: true, bookTitle: "Synthetic optional metrics", onRunAgain, onNavigate,
+      onCancelRun: () => {}, onClose: () => {} };
+    const view = testing.render(React.createElement(ReviewReportDialog, {
+      ...props, view: { kind: "report", report, freshness: { status: "current" } }
+    }));
+    const body = testing.within(document.body);
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    expect(body.queryByTestId("editorial-metrics-sections") === null).toBe(true);
+    const onRunWithEditorialMetrics = (request: Readonly<EditorialMetricsRequest>) => { requests.push(request); };
+    view.rerender(React.createElement(ReviewReportDialog, {
+      ...props, onRunWithEditorialMetrics, view: { kind: "report", report, freshness: { status: "current" } }
+    }));
+    const run = body.getByTestId("review-run-editorial") as HTMLButtonElement;
+    expect(run.disabled).toBe(true);
+    expect(run.classList.contains("min-h-11")).toBe(true);
+    testing.fireEvent.click(run);
+    expect(requests).toHaveLength(0);
+    const named = body.getByRole("checkbox", { name: "Measure named word frequency" });
+    const paragraphs = body.getByRole("checkbox", { name: "Measure paragraph lengths" });
+    testing.fireEvent.click(named);
+    const word = body.getByRole("textbox", { name: "Word to count" }) as HTMLInputElement;
+    expect(word.maxLength).toBe(128);
+    testing.fireEvent.change(word, { target: { value: " ALPHA " } });
+    testing.fireEvent.click(paragraphs);
+    expect(requests).toHaveLength(0);
+    expect(run.disabled).toBe(false);
+    testing.fireEvent.click(run);
+    expect(requests).toHaveLength(1);
+    const captured = at(requests, 0);
+    expect(captured.namedWord).toBe(" ALPHA ");
+    expect(captured.paragraphLengths).toBe(true);
+    expect(Object.isFrozen(captured)).toBe(true);
+    testing.fireEvent.change(word, { target: { value: "later" } });
+    testing.fireEvent.click(named);
+    expect(body.queryByRole("textbox", { name: "Word to count" }) === null).toBe(true);
+    testing.fireEvent.click(run);
+    expect(requests).toHaveLength(2);
+    expect(at(requests, 1).namedWord).toBeNull();
+    expect(at(requests, 1).paragraphLengths).toBe(true);
+    expect(captured.namedWord).toBe(" ALPHA ");
+    expect(onRunAgain).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+    testing.fireEvent.click(body.getByTestId("review-run-again"));
+    expect(onRunAgain).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(2);
+    view.rerender(React.createElement(ReviewReportDialog, {
+      ...props, onRunWithEditorialMetrics,
+      view: { kind: "report", report, freshness: { status: "checking", cancellableRun: true } }
+    }));
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    expect(body.getByTestId("review-cancel-run").isConnected).toBe(true);
+    expect(requests).toHaveLength(2);
+  });
+
+  test("run-bound optional results use independent freshness and finite unavailable copy without replacing the ordinary report", () => {
+    const report = dialogReport();
+    const request = Object.freeze({ namedWord: "absent", paragraphLengths: true });
+    // Synthetic presentational input only; actual worker ownership is checked outside this dialog.
+    const bundle = Object.freeze(buildEditorialMetrics(dialogSource, request));
+    const onNavigate = mock(() => {});
+    const props = { open: true, bookTitle: "Synthetic metric display", onNavigate,
+      onRunAgain: () => {}, onCancelRun: () => {}, onClose: () => {} };
+    const view = testing.render(React.createElement(ReviewReportDialog, {
+      ...props, view: { kind: "report", report, freshness: { status: "current" },
+        editorialMetrics: { outcome: { kind: "complete", request, bundle }, freshness: { status: "stale", reason: "source-references" } } }
+    }));
+    const body = testing.within(document.body);
+    const coverage = body.getByTestId("review-coverage"), findings = body.getByTestId("review-findings");
+    const metrics = body.getByTestId("editorial-metrics-sections");
+    expect(body.queryByTestId("review-stale") === null).toBe(true);
+    expect(testing.within(metrics).getByRole("status").textContent).toContain("These are not current counts.");
+    expect(body.getByTestId("editorial-named-occurrences").textContent).toBe("0");
+    expect(body.getByTestId("editorial-named-denominator").textContent).toBe("2");
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    const onRunWithEditorialMetrics = mock(() => {});
+    view.rerender(React.createElement(ReviewReportDialog, {
+      ...props, onRunWithEditorialMetrics, view: { kind: "report", report, freshness: { status: "current" },
+        editorialMetrics: { outcome: { kind: "complete", request, bundle }, freshness: { status: "checking" } } }
+    }));
+    expect(body.getByTestId("review-coverage") === coverage).toBe(true);
+    expect(body.getByTestId("review-findings") === findings).toBe(true);
+    expect(body.queryByTestId("review-checking") === null).toBe(true);
+    expect(body.queryByTestId("review-cancel-run") === null).toBe(true);
+    expect(testing.within(body.getByTestId("editorial-metrics-sections")).getByRole("status").textContent)
+      .toContain("Checking current source identities");
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    expect(onRunWithEditorialMetrics).not.toHaveBeenCalled();
+    view.rerender(React.createElement(ReviewReportDialog, {
+      ...props, view: { kind: "report", report, freshness: { status: "current" },
+        editorialMetrics: { outcome: { kind: "unavailable", request, reason: "worker-failed" }, freshness: { status: "unavailable", reason: "read" } } }
+    }));
+    expect(body.getByTestId("review-coverage") === coverage).toBe(true);
+    expect(body.getByTestId("review-findings") === findings).toBe(true);
+    expect(body.getByTestId("review-editorial-unavailable").textContent).toContain("No optional counts are shown.");
+    expect(body.queryByTestId("editorial-metrics-sections") === null).toBe(true);
+    expect(body.queryByTestId("editorial-named-occurrences") === null).toBe(true);
+    expect(body.queryByTestId("editorial-paragraph-count") === null).toBe(true);
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
   test("running shows progress with a cancel control", () => {
     const { onCancelRun } = renderReport({ kind: "running" });
 

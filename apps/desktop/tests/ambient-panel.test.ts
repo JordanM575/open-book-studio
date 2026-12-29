@@ -21,6 +21,9 @@ import type { AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/
 let testing!: typeof import("@testing-library/react/pure");
 let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientPanel;
 let FloatingVoiceConversationLayer!: typeof import("@ai-book-studio/app/components/FloatingVoiceConversationLayer").FloatingVoiceConversationLayer;
+let useAmbientIdleAvatar!: typeof import("@ai-book-studio/app/hooks/use-ambient-idle-avatar").useAmbientIdleAvatar;
+let FloatingVoiceAvatarIndicator!: typeof import("@ai-book-studio/app/components/FloatingVoiceAvatarIndicator").FloatingVoiceAvatarIndicator;
+let createPortal!: typeof import("react-dom").createPortal;
 
 /** The globals this file replaces, so the next file finds the ones this file found. */
 const realGlobals = {
@@ -33,6 +36,9 @@ beforeAll(async () => {
   testing = await mountDom();
   ({ AmbientPanel } = await import("@ai-book-studio/app/components/AmbientPanel"));
   ({ FloatingVoiceConversationLayer } = await import("@ai-book-studio/app/components/FloatingVoiceConversationLayer"));
+  ({ useAmbientIdleAvatar } = await import("@ai-book-studio/app/hooks/use-ambient-idle-avatar"));
+  ({ FloatingVoiceAvatarIndicator } = await import("@ai-book-studio/app/components/FloatingVoiceAvatarIndicator"));
+  ({ createPortal } = await import("react-dom"));
 });
 afterAll(async () => {
   await unmountDom();
@@ -41,6 +47,38 @@ afterAll(async () => {
 
 
 const BOOK = "book_amb000001";
+
+interface PendingAvatarHarnessProps {
+  readCurrentDialog: () => HTMLElement | null;
+  observeAnchor: (element: HTMLElement) => void;
+  onPortalMounted: (anchor: HTMLElement | null) => void;
+}
+
+/** Stable test component; each fixture supplies its own physical observer and current drawer. */
+function PendingAvatarHarness({ readCurrentDialog, observeAnchor, onPortalMounted }: PendingAvatarHarnessProps) {
+  const anchor = React.useRef<HTMLElement | null>(null);
+  const localToggle = React.useRef<HTMLButtonElement | null>(null);
+  const avatar = useAmbientIdleAvatar({ eligible: true, bookId: BOOK, chapterId: "ch_amb00000001",
+    anchor, localToggle, readCheckedLandscapeMenu: readCurrentDialog });
+  const ownAnchor = React.useCallback((element: HTMLElement | null) => {
+    anchor.current = element;
+    if (element) observeAnchor(element);
+  }, [observeAnchor]);
+  const attachPortal = React.useCallback((node: HTMLDivElement | null) => {
+    if (node) onPortalMounted(anchor.current);
+    return avatar.portalRef(node);
+  }, [avatar.portalRef, onPortalMounted]);
+  const candidate = avatar.candidate;
+  return React.createElement(React.Fragment, null,
+    React.createElement("section", { ref: ownAnchor, hidden: avatar.hideLauncher, "data-testid": "pending-avatar-anchor" },
+      React.createElement("button", { ref: localToggle, type: "button" }, "Reading actions")),
+    candidate ? createPortal(React.createElement("div", { ref: attachPortal, className: "contents" },
+      React.createElement(FloatingVoiceAvatarIndicator, { mode: "legacy-reading-actions",
+        state: { kind: "idle", owner: candidate.measurement.owner, layoutRevision: candidate.measurement.layoutRevision },
+        measurement: candidate.measurement, detailsOpen: false, onOpenDetails: () => {},
+        checkedDetails: React.createElement(React.Fragment), checkedFallback: React.createElement(React.Fragment) })),
+      candidate.geometry.portalTarget) : null);
+}
 
 const status: AmbientStatus = {
   book: { id: BOOK, title: "The Salt Road", stage: "drafting" },
@@ -3175,7 +3213,12 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   header.dataset.testid = "workspace-header";
   const back = doc.createElement("button");
   back.textContent = "Synthetic completely occupied titlebar";
-  header.append(back);
+  const hamburger = doc.createElement("button");
+  hamburger.dataset.testid = "mobile-workspace-menu";
+  hamburger.setAttribute("aria-label", "Open workspace menu");
+  hamburger.setAttribute("aria-haspopup", "dialog");
+  hamburger.hidden = true;
+  header.append(back, hamburger);
   const main = doc.createElement("main");
   main.className = "workspace-main";
   const outer = doc.createElement("section");
@@ -3226,7 +3269,16 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   // re-read rather than allowing the existing avatar to conceal an unqualified obstruction.
   const foreign = doc.createElement("button");
   foreign.textContent = "Foreign control";
+  const checkedDialog = doc.createElement("div");
+  checkedDialog.setAttribute("role", "dialog");
+  checkedDialog.setAttribute("data-testid", "landscape-workspace-menu");
+  checkedDialog.setAttribute("data-state", "open");
+  const otherDialog = doc.createElement("div");
+  otherDialog.setAttribute("role", "alertdialog");
+  let dialogRect = new DOMRect(12, 200, 280, 400);
+  let currentDialog: HTMLElement | null = null;
   let occupied = false, shortClip = false, foreignUnderlay = false, shortLandscape = false, overlappingHeader = false;
+  let shortTight = false, wideLandscape = false, wideBodyExpanded = false;
   let foreignRect: DOMRect | null = null;
   const restore: Array<() => void> = [];
   function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
@@ -3235,18 +3287,33 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     restore.push(() => { if (before) Object.defineProperty(target, key, before); else Reflect.deleteProperty(target, key); });
   }
   const fixtureRect = (node: HTMLElement): DOMRect => {
-    if (!node.isConnected) return new DOMRect(0, 0, 0, 0);
+    if (!node.isConnected || node === title && title.hidden || node === hamburger && hamburger.hidden) return new DOMRect(0, 0, 0, 0);
+    if (wideLandscape) {
+      if (node === doc.body || node === doc.documentElement || node === root || node === workspace) return new DOMRect(0, 0, 844, 390);
+      if (node === header) return new DOMRect(0, 0, 844, 56);
+      if (node === back) return new DOMRect(0, 0, 600, 56);
+      if (node === hamburger) return new DOMRect(604, 4, 44, 44);
+      if (node === main || node === outer) return new DOMRect(16, 56, 812, 330);
+      if (node === editor || node === page) return new DOMRect(42, 56, 760, 900);
+      if (node === meta) return new DOMRect(95, 64, 654, 44);
+      if (node === counts) return new DOMRect(95, 79, 208, 14);
+      if (node === actions || node === mic) return new DOMRect(705, 64, 44, 44);
+      if (node === title) return new DOMRect(95, 112, 654, 44);
+      // A model of actual full editable bounds, not a claim about the historical screenshot.
+      if (node === body || node === inner || node === text) return new DOMRect(wideBodyExpanded ? 42 : 95, 168, wideBodyExpanded ? 760 : 654, 572);
+    }
     if (shortLandscape) {
       if (node === doc.body || node === doc.documentElement || node === root || node === workspace) return new DOMRect(0, 0, 568, 320);
       if (node === header) return new DOMRect(0, 0, 568, overlappingHeader ? 84 : 56);
       if (node === back) return new DOMRect(0, 0, 400, 56);
+      if (node === hamburger) return new DOMRect(404, 4, 44, 44);
       if (node === main || node === outer) return new DOMRect(12, 56, 544, 197);
       if (node === editor || node === page) return new DOMRect(12, 56, 544, 900);
       if (node === meta) return new DOMRect(48, 64, 472, 44);
       if (node === counts) return new DOMRect(48, 79, 137, 14);
       if (node === actions || node === mic) return new DOMRect(476, 64, 44, 44);
-      if (node === title) return new DOMRect(48, 124, 472, 44);
-      if (node === body || node === inner || node === text) return new DOMRect(48, 171, 472, 82);
+      if (node === title) return new DOMRect(48, shortTight ? 112 : 124, 472, 44);
+      if (node === body || node === inner || node === text) return new DOMRect(48, shortTight ? 168 : 171, 472, 82);
     }
     if (node === doc.body || node === doc.documentElement || node === root || node === workspace) return new DOMRect(0, 0, 393, 852);
     if (node === header || node === back) return new DOMRect(0, 0, 393, 56);
@@ -3260,6 +3327,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     if (node === title) return new DOMRect(33, 132, 326, 44);
     if (node === body || node === inner || node === text) return new DOMRect(33, 188, 326, 572);
     if (node === foreign && foreignRect) return foreignRect;
+    if (node === checkedDialog || node === otherDialog) return dialogRect;
     if (node.getAttribute("data-testid") === "floating-voice-avatar-open") {
       const host = node.closest<HTMLElement>('[data-testid="floating-voice-avatar"]');
       if (host) {
@@ -3275,7 +3343,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   };
   const underlying = (x: number, y: number): HTMLElement | null => {
     if (foreignUnderlay && foreign.isConnected && contains(foreign, x, y)) return foreign;
-    for (const node of [back, replace, mic, title, text, counts, actions, meta, page, header]) {
+    for (const node of [back, hamburger, replace, mic, title, text, counts, actions, meta, page, outer, header]) {
       if (contains(node, x, y)) return node;
     }
     return null;
@@ -3307,8 +3375,9 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   override(window, "visualViewport", { value: { width: 393, height: 852, scale: 1, offsetLeft: 0, offsetTop: 0,
     addEventListener: () => {}, removeEventListener: () => {} } });
   const originalMedia = window.matchMedia.bind(window);
-  override(window, "matchMedia", { value: (query: string) => query.includes("min-width: 700px")
-    ? { matches: false, media: query } : originalMedia(query) });
+  override(window, "matchMedia", { value: (query: string) => query.includes("max-width: 999px")
+    ? { matches: shortLandscape || wideLandscape, media: query }
+    : query.includes("min-width: 700px") ? { matches: wideLandscape, media: query } : originalMedia(query) });
   const resizeObservers: Array<{ targets: Set<Element>; notify: () => void }> = [];
   override(window, "ResizeObserver", { value: class {
     readonly targets = new Set<Element>();
@@ -3326,6 +3395,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     // The detached pre-title slot must win, using the wider measured token; no text or mic
     // is moved and a blocked detached slot retains the independently checked header fallback.
     shortLandscape = true;
+    hamburger.hidden = false;
     override(window, "innerWidth", { value: 568 });
     override(window, "innerHeight", { value: 320 });
     override(window, "visualViewport", { value: { width: 568, height: 320, scale: 1, offsetLeft: 0, offsetTop: 0,
@@ -3353,11 +3423,106 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     foreignUnderlay = false;
     foreign.remove();
     foreignRect = null;
+    // Actual 44+8+8 cannot fit in a 56px pre-title band or 36px side margins.
+    shortTight = true;
+    const tight = measureAmbientIdleAvatar(container, null);
+    expect(tight?.regionKind).toBe("header");
+    expect(tight?.sourceNodes.includes(body)).toBe(true);
+    expect(tight?.sourceNodes.includes(outer)).toBe(true);
+    shortTight = false;
     shortLandscape = false;
+    wideLandscape = true;
+    override(window, "innerWidth", { value: 844 });
+    override(window, "innerHeight", { value: 390 });
+    override(window, "visualViewport", { value: { width: 844, height: 390, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} } });
+    const wide = measureAmbientIdleAvatar(container, null);
+    if (!wide) throw new Error("Expected a checked synthetic 844 side gutter");
+    expect(wide.regionKind).toBe("detached-gutter");
+    expect(wide.region === outer).toBe(true);
+    expect(wide.placement.rect.width).toBe(44);
+    expect(wide.placement.rect.height).toBe(44);
+    expect(wide.placement.rect.y >= fixtureRect(header).bottom + 8).toBe(true);
+    expect(wide.placement.rect.x >= fixtureRect(body).right + 8).toBe(true);
+    expect(wide.placement.rect.x + 44 <= fixtureRect(outer).right - 8).toBe(true);
+    expect(wide.sourceNodes.includes(hamburger) && wide.sourceNodes.includes(inner) && wide.sourceNodes.includes(text)).toBe(true);
+    // Individual CSS transforms can leave computed transform="none" while changing
+    // the actual mapping of client geometry. Never qualify that clipping ancestor.
+    for (const [property, value] of [["scale", "0.9"], ["rotate", "5deg"], ["translate", "1px"]] as const) {
+      outer.style.setProperty(property, value);
+      expect(window.getComputedStyle(outer).getPropertyValue(property)).toBe(value);
+      expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("header");
+      outer.style.removeProperty(property);
+      expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("detached-gutter");
+    }
+    // A presentation-hidden title is not needed for a side gutter; the whole actual
+    // native body, scroller and metadata remain protected. This is not focus-mode integration.
+    title.hidden = true;
+    title.style.display = "none";
+    expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("detached-gutter");
+    title.hidden = false;
+    title.style.removeProperty("display");
+    // A newly occupied real right gutter must not be covered; the opposite slot is
+    // eligible only because its whole physical editor/client clearance remains measured.
+    foreignRect = new DOMRect(749, 56, 79, 330);
+    foreignUnderlay = true;
+    doc.body.append(foreign);
+    const shifted = measureAmbientIdleAvatar(container, null);
+    expect(shifted?.regionKind).toBe("detached-gutter");
+    expect(shifted !== null && shifted.placement.rect.x + 44 <= fixtureRect(body).left - 8).toBe(true);
+    foreignUnderlay = false;
+    foreign.remove();
+    foreignRect = null;
+    wideBodyExpanded = true;
+    expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("header");
+    wideBodyExpanded = false;
+    wideLandscape = false;
+    hamburger.hidden = true;
     override(window, "innerWidth", { value: 393 });
     override(window, "innerHeight", { value: 852 });
     override(window, "visualViewport", { value: { width: 393, height: 852, scale: 1, offsetLeft: 0, offsetTop: 0,
       addEventListener: () => {}, removeEventListener: () => {} } });
+
+    // Use the actual hook and indicator to insert the real DOM obstacle on the first
+    // portal ref commit, before the candidate's first hidden-launcher acknowledgement.
+    // A connected, hittable candidate is not the previous committed hidden receipt.
+    let pendingPortalMounted = false;
+    let pendingWasHidden = false;
+    const pendingTransitions: MutationRecord[] = [];
+    const pendingMonitor = new window.MutationObserver(records => { pendingTransitions.push(...records); });
+    const readCurrentDialog = () => currentDialog;
+    const observeAnchor = (element: HTMLElement) => pendingMonitor.observe(element, {
+      attributes: true, attributeOldValue: true, attributeFilter: ["hidden"]
+    });
+    const onPortalMounted = (anchor: HTMLElement | null) => {
+      if (pendingPortalMounted) return;
+      pendingPortalMounted = true;
+      // Only the exact boolean false proves the ordinary launcher was not hidden.
+      pendingWasHidden = anchor?.hidden !== false;
+      currentDialog = checkedDialog;
+      doc.body.append(checkedDialog);
+    };
+    const pendingContainer = doc.createElement("div");
+    workspace.append(pendingContainer);
+    const pendingView = testing.render(React.createElement(PendingAvatarHarness, {
+      readCurrentDialog, observeAnchor, onPortalMounted
+    }), { container: pendingContainer });
+    try {
+      await testing.waitFor(() => {
+        expect(pendingPortalMounted).toBe(true);
+        expect(pendingWasHidden).toBe(false);
+        expect(testing.within(doc.body).queryByTestId("floating-voice-avatar-open") === null).toBe(true);
+        expect(pendingView.getByTestId("pending-avatar-anchor").hasAttribute("hidden")).toBe(false);
+      });
+      pendingTransitions.push(...pendingMonitor.takeRecords());
+      expect(pendingTransitions).toHaveLength(0);
+    } finally {
+      pendingMonitor.disconnect();
+      pendingView.unmount();
+      pendingContainer.remove();
+      currentDialog = null;
+      checkedDialog.remove();
+    }
 
     const measured = measureAmbientIdleAvatar(container, null);
     if (!measured) throw new Error("Expected checked compact metadata whitespace");
@@ -3373,6 +3538,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
 
     const view = testing.render(React.createElement(AmbientPanel, {
       bookId: BOOK, chapterId: "ch_amb00000001", chapterTitle: "The Light", chapterContent: "The ferry crossed.",
+      readCheckedLandscapeMenu: () => currentDialog,
       onNextChapter: () => {}, onNotice: mock(() => {})
     }), { container });
     unmount = () => view.unmount();
@@ -3384,6 +3550,114 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     expect(verifyAmbientIdleAvatarPaint(portal, measured) === button).toBe(true);
     expect(portal.parentElement === doc.body).toBe(true);
     expect(started).toEqual([]); expect(spoken).toEqual([]); expect(FakeRecorder.instances).toEqual([]);
+
+    // Resize the same mounted owner into a measured wide gutter. Then intrinsically
+    // widen its actual editable surface: the fallback must be remeasured, not inferred.
+    wideLandscape = true;
+    hamburger.hidden = false;
+    override(window, "innerWidth", { value: 844 });
+    override(window, "innerHeight", { value: 390 });
+    override(window, "visualViewport", { value: { width: 844, height: 390, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} } });
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => {
+      const current = all.getByTestId("floating-voice-avatar-open");
+      const currentPortal = all.getByTestId("ambient-idle-avatar-portal");
+      const checked = measureAmbientIdleAvatar(container, currentPortal);
+      expect(checked?.regionKind).toBe("detached-gutter");
+      expect(checked !== null && verifyAmbientIdleAvatarPaint(currentPortal, checked) === current).toBe(true);
+      expect(panel.hidden === true && all.getByTestId("ambient-panel") === panel).toBe(true);
+    });
+    const gutterObserver = resizeObservers.find(({ targets }) => targets.has(body) && targets.has(inner) && targets.has(outer));
+    if (!gutterObserver) throw new Error("Expected exact physical gutter dependencies");
+    wideBodyExpanded = true;
+    await testing.act(async () => {
+      gutterObserver.notify();
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+    });
+    await testing.waitFor(() => {
+      const current = all.getByTestId("floating-voice-avatar-open");
+      const currentPortal = all.getByTestId("ambient-idle-avatar-portal");
+      const checked = measureAmbientIdleAvatar(container, currentPortal);
+      expect(checked?.regionKind).toBe("header");
+      expect(checked !== null && verifyAmbientIdleAvatarPaint(currentPortal, checked) === current).toBe(true);
+      expect(panel.hidden === true && all.getByTestId("ambient-panel") === panel).toBe(true);
+    });
+    wideBodyExpanded = false;
+    await testing.act(async () => {
+      gutterObserver.notify();
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+    });
+    await testing.waitFor(() => {
+      const current = all.getByTestId("floating-voice-avatar-open");
+      const currentPortal = all.getByTestId("ambient-idle-avatar-portal");
+      const checked = measureAmbientIdleAvatar(container, currentPortal);
+      expect(checked?.regionKind).toBe("detached-gutter");
+      expect(checked !== null && verifyAmbientIdleAvatarPaint(currentPortal, checked) === current).toBe(true);
+    });
+    wideLandscape = false;
+    hamburger.hidden = true;
+    override(window, "innerWidth", { value: 393 });
+    override(window, "innerHeight", { value: 852 });
+    override(window, "visualViewport", { value: { width: 393, height: 852, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} } });
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => {
+      const current = all.getByTestId("floating-voice-avatar-open");
+      const currentPortal = all.getByTestId("ambient-idle-avatar-portal");
+      const checked = measureAmbientIdleAvatar(container, currentPortal);
+      expect(checked?.regionKind).toBe("compact-meta");
+      expect(checked !== null && verifyAmbientIdleAvatarPaint(currentPortal, checked) === current).toBe(true);
+    });
+    // Continue the original same-portal owner checks using the currently painted handles.
+    expect(all.getByTestId("ambient-idle-avatar-portal") === portal).toBe(true);
+    expect(all.getByTestId("floating-voice-avatar-open") === button).toBe(true);
+    expect(started).toEqual([]); expect(spoken).toEqual([]); expect(FakeRecorder.instances).toEqual([]);
+
+    // The actual mounted Ambient owner retains only the same exposed avatar when its
+    // parent supplies the exact current nonmodal navigation node. This is a synthetic
+    // geometry/owner fixture, not a browser drawer or host admission receipt.
+    const dialogTransitions: MutationRecord[] = [];
+    const dialogMonitor = new window.MutationObserver(records => { dialogTransitions.push(...records); });
+    dialogMonitor.observe(panel, { attributes: true, attributeOldValue: true,
+      attributeFilter: ["hidden", "data-ambient-presentation"] });
+    try {
+      currentDialog = checkedDialog;
+      doc.body.append(checkedDialog);
+      const retained = measureAmbientIdleAvatar(container, portal, () => currentDialog);
+      if (!retained) throw new Error("Expected current checked drawer disjoint from painted avatar");
+      expect(retained.checkedMenu === checkedDialog).toBe(true);
+      expect(verifyAmbientIdleAvatarPaint(portal, retained) === button).toBe(true);
+      expect(measureAmbientIdleAvatar(container, portal)).toBeNull();
+      expect(measureAmbientIdleAvatar(container, null, () => currentDialog)).toBeNull();
+      expect(measureAmbientIdleAvatar(container, portal, () => otherDialog)).toBeNull();
+      checkedDialog.setAttribute("aria-modal", "true");
+      expect(measureAmbientIdleAvatar(container, portal, () => currentDialog)).toBeNull();
+      checkedDialog.removeAttribute("aria-modal");
+      doc.body.append(otherDialog);
+      expect(measureAmbientIdleAvatar(container, portal, () => currentDialog)).toBeNull();
+      otherDialog.remove();
+      const actual = fixtureRect(button);
+      const priorDialogRect = dialogRect;
+      // Real rectangle-only edge overlap is a refusal even though the modeled cardinal hits still see the avatar.
+      dialogRect = new DOMRect(actual.x + actual.width - 2, actual.y + actual.height - 2, 24, 24);
+      expect(measureAmbientIdleAvatar(container, portal, () => currentDialog)).toBeNull();
+      dialogRect = priorDialogRect;
+      await testing.act(async () => {
+        window.dispatchEvent(new Event("resize"));
+        await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+      });
+      expect(all.getByTestId("floating-voice-avatar-open") === button).toBe(true);
+      expect(panel.hasAttribute("hidden")).toBe(true);
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar");
+      dialogTransitions.push(...dialogMonitor.takeRecords());
+      expect(dialogTransitions).toHaveLength(0);
+    } finally {
+      dialogMonitor.disconnect();
+      currentDialog = null;
+      checkedDialog.remove();
+      otherDialog.remove();
+    }
 
     // A newly visible control wholly inside already-protected metadata changes the
     // complete obstacle signature, but not the exact checked 44px slot. The actual
@@ -3488,6 +3762,18 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
     await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
 
+    // Losing the exact current nonmodal receipt does not keep an avatar hidden under
+    // an unknown presentation. The mounted local launcher must become reachable again.
+    currentDialog = null;
+    doc.body.append(checkedDialog);
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+    expect(all.queryByTestId("floating-voice-avatar-open") === null).toBe(true);
+    expect(panel.hasAttribute("hidden")).toBe(false);
+    checkedDialog.remove();
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+
     // Actual new full underlay cannot be masked by the old fixed portal on remeasurement.
     // Freeze its physical bounds; the obstacle does not follow a repositioned avatar.
     foreignRect = fixtureRect(all.getByTestId("floating-voice-avatar-open"));
@@ -3502,6 +3788,8 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   } finally {
     unmount?.();
     foreign.remove();
+    checkedDialog.remove();
+    otherDialog.remove();
     root.remove();
     for (const reset of restore.reverse()) reset();
   }

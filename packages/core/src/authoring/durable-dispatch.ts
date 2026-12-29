@@ -237,6 +237,9 @@ function validateSnapshot(value: JournalData): void {
         validateReceipt(r.terminal, value.grant); requireValue(receiptMatches(r, r.terminal), "foreign-terminal");
         requireValue(r.terminalFence !== null, "missing-terminal-fence"); validateFence(r.terminalFence);
         requireValue(fenceAtMost(r.dispatchFence, r.terminalFence) && fenceAtMost(r.terminalFence, value.fence), "invalid-terminal-fence");
+        // Cancel is only prepared before a terminal record exists. A later fence cannot
+        // retrospectively authorize a cancellation of an already-terminal operation.
+        requireValue(r.cancelFence === null || fenceAtMost(r.cancelFence, r.terminalFence), "cancel-after-terminal-fence");
       }
       requireValue((r.reconciliation !== null) === (r.reconciliationFence !== null), "reconciliation-fence-mismatch");
       if (r.reconciliation) {

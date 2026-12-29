@@ -252,6 +252,27 @@ test("actual reported overrun is retained and latches a refusal instead of inven
   expect(() => reserve(state, request("again", 1))).toThrow("enforcement-violation");
 });
 
+test("cold readback rejects a cancellation fenced after a settled terminal receipt", () => {
+  const req = request();
+  let state = dispatch(reserve(ready(), req), req.binding).state;
+  const cancelled = apply(state, "cancel-current", { kind: "cancel", binding: req.binding });
+  expect(cancelled.observation).toMatchObject({ kind: "cancel-intent-persisted", cancelFence: secondFence });
+  state = apply(cancelled.state, "terminal-current", { kind: "terminal",
+    receipt: receipt(req, { kind: "reported", microUsd: 5 }, "terminal-current", secondFence, "stopped") }).state;
+  const recovered = apply(openPersistedAccountJournal(state.journal), "takeover-settled", { kind: "advance-fence", next: thirdFence });
+  expect(recovered.observation).toBeNull();
+  const record = recovered.state.journal.operations[0]!;
+  expect(record.cancelFence).toEqual(secondFence);
+  expect(record.terminalFence).toEqual(secondFence);
+  const cold = openPersistedAccountJournal(recovered.state.journal);
+  expect(cold.needsFence).toBe(true);
+  expect(accountDispatchTotals(cold.journal)).toEqual({ reportedOrPartialMicroUsd: 5, retainedReservationMicroUsd: 0, unresolved: 0 });
+  // Both individual fences can be otherwise valid and within the current journal,
+  // but the newer cancellation could not have occurred before this terminal.
+  const impossible = { ...cold.journal, operations: [{ ...record, cancelFence: thirdFence }] };
+  expect(() => openPersistedAccountJournal(impossible)).toThrow("cancel-after-terminal-fence");
+});
+
 test("journal rejects malformed durable history, extra sensitive fields and uncommitted phase fabrication", () => {
   const req = request();
   const state = reserve(ready(), req);

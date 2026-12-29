@@ -1,6 +1,6 @@
 /// <reference types="bun" />
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { mkdtemp, opendir, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import React from "react";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { AgentEvent, AgentTurnInput } from "@ai-book-studio/core/agent";
+import type { HandsFreePort, HandsFreeSnapshot } from "@ai-book-studio/app/lib/hands-free";
 import type { DraftInput, SaveChapterInput } from "@ai-book-studio/core/ipc";
 import type { Chapter } from "@ai-book-studio/core/schema";
 import { DraftBuffer } from "../src/main/drafts";
@@ -1419,3 +1420,454 @@ test("ordinary Edit Stop and explicit Discuss Retry retain exact attempts throug
     }
   }
 }, 20_000);
+
+
+/** JMC189: a synthetic capture/STT port with real disposable Library/AgentRuntime receipts.
+ * No native authority: the fixture alone publishes checked source changes to its in-process facts.
+ */
+test("confirmed Hands-free Discuss revokes a changed saved source before dispatch and cold-reopens only a fresh exact turn", async () => {
+  const rejectedWords = "Synthetic words from the old saved source.";
+  const confirmedWords = "Describe the current synthetic lantern.";
+  const reply = "Synthetic current-source response.";
+  const journey = await createJourney(() => [replyStream(reply)]);
+  const { library, bookId, chapterId } = journey;
+  const voiceStarts: AgentTurnInput[] = [];
+  const voiceTurns: string[] = [];
+  let close: (() => void) | null = null;
+  let releaseFlush: () => void = () => {};
+  const flush = new Promise<void>((resolve) => { releaseFlush = resolve; });
+  let flushes = 0;
+  let completed = false;
+  const libraryId = createHash("sha256").update(journey.root, "utf8").digest("hex");
+  const sourceDigest = (chapter: Chapter) =>
+    createHash("sha256").update(JSON.stringify([libraryId, bookId, chapter.id, chapter.version, chapter.hash]), "utf8").digest("hex");
+
+  function host(threadId: string, chapter: Chapter, text: string, generation: number) {
+    const identity = { hostId: "synthetic-host", windowId: "synthetic-window", frameId: "synthetic-frame",
+      origin: "file://", libraryId };
+    const grant = { grantId: `synthetic-grant-${generation}`, sessionId: `synthetic-session-${generation}`,
+      generation, hostId: identity.hostId, windowId: identity.windowId, frameId: identity.frameId,
+      origin: identity.origin, active: true, audioOnly: true, expiresAt: 60_000 };
+    const route = { connectionId: "conn_synthetic", provider: "openrouter", model: "synthetic-model",
+      destination: "synthetic", voice: null, revision: 1 };
+    let facts: HandsFreeSnapshot = { hostRevision: 1, identity, routes: { stt: route, tts: null, agent: route },
+      grant, sourceDigest: sourceDigest(chapter), available: true, visible: true, unlocked: true };
+    const listeners = new Set<(revision: number) => void>();
+    let segment: ((event: { segmentId: number }) => void) | null = null;
+    let retiredSegment: ((event: { segmentId: number }) => void) | null = null;
+    let captureOpen = false;
+    let captureStarts = 0;
+    let transcriptions = 0;
+    let observedCurrentScope = false;
+    const port: HandsFreePort = {
+      qualification: "synthetic-in-process-v1",
+      currentRevision: () => facts.hostRevision,
+      onFactsChanged(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      snapshot: async (scope) => {
+        // Passive fixture readiness only: the real mounted HandsFree owner receives the
+        // selected thread after ChatPanel's asynchronous saved-thread read commits.
+        if (scope.bookId === bookId && scope.chapterId === chapterId && scope.threadId === threadId && scope.mode === "discuss") {
+          observedCurrentScope = true;
+        }
+        return facts;
+      },
+      now: () => 1_000,
+      admit(input, start) {
+        if (input.revision !== facts.hostRevision || !facts.available || !facts.visible || !facts.unlocked ||
+            facts.identity !== identity || facts.grant !== grant || !facts.sourceDigest ||
+            input.scope.bookId !== bookId || input.scope.chapterId !== chapterId ||
+            input.scope.threadId !== threadId || input.scope.mode !== "discuss") return { admitted: false };
+        return { admitted: true, value: start() };
+      },
+      async startCapture(token) {
+        if (captureOpen || token.sessionId !== grant.sessionId || token.generation !== generation) {
+          return { ok: false, reason: "Synthetic capture owner mismatch" };
+        }
+        captureOpen = true;
+        captureStarts++;
+        return { ok: true };
+      },
+      async stopCapture(token) {
+        if (token.sessionId !== grant.sessionId || token.generation !== generation) {
+          return { ok: false, reason: "Synthetic capture owner mismatch" };
+        }
+        captureOpen = false;
+        return { ok: true };
+      },
+      async transcribeSegment() {
+        if (captureOpen) return { ok: false, reason: "Synthetic capture is still open" };
+        transcriptions++;
+        return { ok: true, text };
+      },
+      async startAgent(request) {
+        voiceStarts.push(structuredClone(request));
+        if (request.bookId !== bookId || request.chapterId !== chapterId || request.threadId !== threadId ||
+            request.mode !== "discuss" || request.plan || request.planProposal || request.prompt !== text) {
+          return { ok: false, error: { code: "synthetic-scope", message: "Unexpected synthetic voice request" } };
+        }
+        const outcome = await wrap(() => journey.runtime.start(request));
+        if (outcome.ok) voiceTurns.push(outcome.data.turnId);
+        return outcome;
+      },
+      onSegment(listener) {
+        segment = listener;
+        retiredSegment = listener;
+        return () => { if (segment === listener) segment = null; };
+      }
+    };
+    return {
+      port,
+      emit: () => segment?.({ segmentId: 1 }),
+      late: () => retiredSegment?.({ segmentId: 2 }),
+      counts: () => ({ captureStarts, transcriptions }),
+      observedCurrentScope: () => observedCurrentScope,
+      open: () => captureOpen,
+      publishCheckedSource(next: Chapter) {
+        captureOpen = false; // The synthetic host independently closes on its own fact loss.
+        facts = { ...facts, hostRevision: facts.hostRevision + 1, sourceDigest: sourceDigest(next) };
+        for (const listener of [...listeners]) listener(facts.hostRevision);
+      }
+    };
+  }
+
+  function mounted(threadId: string, port: HandsFreePort, before: () => Promise<void>) {
+    (window as unknown as { studio: unknown }).studio = { platform: "linux", agent: journey.agent };
+    const render = testing.render(React.createElement(ChatPanel, {
+      bookId, chapterId, openThreadId: threadId, handsFreePort: port,
+      onClose: () => {}, onBeforeSend: before, onChanged: () => {}, onReconnect: () => {},
+      onChooseModel: () => {}, onChooseTurnModel: () => {}, onTurnModelUsed: () => {}, onNotice: () => {}
+    }));
+    return { view: testing.within(document.body), unmount: render.unmount };
+  }
+
+  // Public indexes cannot prove that raw invalid records were not written. Count only bounded
+  // disposable fixture entries, distinguishing absence from an empty directory.
+  async function directoryCount(path: string): Promise<number | null> {
+    let directory: Awaited<ReturnType<typeof opendir>>;
+    try {
+      directory = await opendir(path);
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null;
+      throw error;
+    }
+    try {
+      let count = 0;
+      while (await directory.read()) {
+        if (++count > 64) throw new Error("Unexpected synthetic fixture directory inventory");
+      }
+      return count;
+    } finally {
+      await directory.close();
+    }
+  }
+
+  async function sourceArtifactInventory() {
+    return {
+      checkpoints: await directoryCount(join(journey.root, "books", bookId, ".studio", "checkpoints")),
+      bookConflicts: await directoryCount(join(journey.root, "books", bookId, "conflicts")),
+      rootConflicts: await directoryCount(join(journey.root, "conflicts"))
+    };
+  }
+
+  async function begin(view: View, owner: ReturnType<typeof host>, text: string) {
+    await testing.act(async () => {});
+    // Do not manufacture a stale Turn options handoff while the saved-thread read is
+    // still binding the real selected conversation. The actual dialog path remains required.
+    await testing.waitFor(() => expect(owner.observedCurrentScope()).toBe(true));
+    const launcher = view.getByTestId("agent-turn-options");
+    launcher.focus();
+    await testing.act(async () => { testing.fireEvent.click(launcher); });
+    const options = testing.within(await view.findByRole("dialog", { name: "Turn options" }));
+    await testing.act(async () => { testing.fireEvent.click(options.getByTestId("open-hands-free")); });
+    await view.findByRole("dialog", { name: "Hands-free Discuss" });
+    await testing.waitFor(() => expect((view.getByTestId("hands-free-start") as HTMLButtonElement).disabled).toBe(false));
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("hands-free-start")); });
+    await testing.waitFor(() => expect(view.getByTestId("hands-free-status").textContent).toContain("Listening"));
+    await testing.act(async () => owner.emit());
+    await testing.waitFor(() => expect((view.getByTestId("hands-free-draft") as HTMLTextAreaElement).value).toBe(text));
+    expect(owner.counts()).toEqual({ captureStarts: 1, transcriptions: 1 });
+    expect(voiceStarts).toEqual([]);
+  }
+
+  try {
+    const original = await library.readChapter(bookId, chapterId);
+    const neighbor = await library.createChapter(bookId, { title: "Neighbor", content: "Untouched synthetic neighbor.\n" });
+    const rawArtifacts = await sourceArtifactInventory();
+    expect(Object.values(rawArtifacts).every((count) => count === null || count === 0)).toBe(true);
+    const threadsDirectory = join(journey.root, "books", bookId, "threads");
+    const initialThreadCount = await directoryCount(threadsDirectory);
+    expect(initialThreadCount === null || initialThreadCount === 0).toBe(true);
+    expect(await library.threads.list(bookId)).toEqual([]);
+    const oldThread = await library.threads.create(bookId, "Old source conversation");
+    const oldThreadCount = await directoryCount(threadsDirectory);
+    expect(oldThreadCount).toBe(1);
+    expect((await library.threads.list(bookId)).map((thread) => thread.id)).toEqual([oldThread.id]);
+    const first = host(oldThread.id, original, rejectedWords, 1);
+    const a = mounted(oldThread.id, first.port, async () => { flushes++; await flush; });
+    close = a.unmount;
+    await begin(a.view, first, rejectedWords);
+    await testing.act(async () => { testing.fireEvent.click(a.view.getByTestId("hands-free-confirm")); });
+    await testing.waitFor(() => expect(flushes).toBe(1));
+    expect(voiceStarts).toEqual([]);
+    const external = await Library.open(journey.root);
+    const edited = await external.saveChapter(bookId, chapterId, "The author updated the synthetic source.\n",
+      { baseVersion: original.version, baseHash: original.hash });
+    if (edited.status !== "saved") throw new Error("Missing independent checked source revision");
+    expect(edited.chapter.version).toBe(original.version + 1);
+    expect(edited.chapter.hash).not.toBe(original.hash);
+    await testing.act(async () => { first.publishCheckedSource(edited.chapter); releaseFlush(); });
+    await testing.waitFor(() => {
+      expect(a.view.queryByTestId("hands-free-confirm") === null).toBe(true);
+      expect(a.view.queryByTestId("agent-retry-request") === null).toBe(true);
+      expect(a.view.queryAllByText(rejectedWords).length > 0).toBe(true);
+      expect(a.view.queryAllByText("The voice session ended before dispatch. Nothing was sent.").length > 0).toBe(true);
+    });
+    expect(voiceStarts).toEqual([]);
+    expect(journey.starts).toEqual([]);
+    expect(journey.factoryCalls()).toBe(0);
+    expect(journey.model.doStreamCalls).toHaveLength(0);
+    expect((await storedThread(library, bookId, oldThread.id)).messages).toEqual([]);
+    expect((await library.threads.list(bookId)).map((thread) => thread.id)).toEqual([oldThread.id]);
+    expect(await directoryCount(threadsDirectory)).toBe(oldThreadCount);
+    expect(await sourceArtifactInventory()).toEqual(rawArtifacts);
+    expect(first.open()).toBe(false);
+    a.unmount();
+    close = null;
+    await testing.act(async () => first.late());
+    expect(voiceStarts).toEqual([]);
+
+    const current = await library.readChapter(bookId, chapterId);
+    expect(current).toEqual(edited.chapter);
+    const currentBytes = await chapterBytes(journey, current);
+    const neighborBytes = await chapterBytes(journey, neighbor);
+    const bookPath = join(journey.root, "books", bookId, "book.json");
+    const bookBytes = await readFile(bookPath);
+    const newThread = await library.threads.create(bookId, "Fresh source conversation");
+    expect(newThread.id).not.toBe(oldThread.id);
+    const expectedThreadIds = [oldThread.id, newThread.id].sort();
+    expect((await library.threads.list(bookId)).map((thread) => thread.id).sort()).toEqual(expectedThreadIds);
+    expect(await directoryCount(threadsDirectory)).toBe(2);
+    const second = host(newThread.id, current, confirmedWords, 2);
+    const b = mounted(newThread.id, second.port, async () => { flushes++; });
+    close = b.unmount;
+    await begin(b.view, second, confirmedWords);
+    await testing.act(async () => { first.late(); testing.fireEvent.click(b.view.getByTestId("hands-free-confirm")); });
+    await testing.waitFor(() => {
+      const turn = voiceTurns[0];
+      expect(typeof turn === "string" && journey.delivered.some((event) => event.turnId === turn && event.type === "done")).toBe(true);
+      expect(b.view.queryAllByText(reply).length > 0).toBe(true);
+      expect(b.view.queryByTestId("hands-free-stop-turn") === null).toBe(true);
+    }, { timeout: 5_000 });
+    expect(flushes).toBe(2);
+    expect(voiceStarts).toHaveLength(1);
+    expect(voiceStarts[0]).toMatchObject({ bookId, chapterId, threadId: newThread.id, mode: "discuss", prompt: confirmedWords });
+    expect(voiceStarts[0]).not.toHaveProperty("plan");
+    expect(voiceStarts[0]).not.toHaveProperty("planProposal");
+    expect(voiceTurns).toHaveLength(1);
+    expect(journey.starts).toEqual([]);
+    expect(journey.factoryCalls()).toBe(1);
+    expect(journey.model.doStreamCalls).toHaveLength(1);
+    expect(journey.model.doStreamCalls[0]?.tools?.map((tool) => tool.name).sort()).toEqual([...READ_TOOL_NAMES].sort());
+    expect(journey.delivered.filter((event) => event.type === "done" || event.type === "error" || event.type === "stopped"))
+      .toEqual([expect.objectContaining({ type: "done", turnId: voiceTurns[0], changed: 0 })]);
+    expect(journey.delivered.some((event) => event.type === "approval")).toBe(false);
+    await testing.act(async () => { testing.fireEvent.click(b.view.getByTestId("hands-free-stop")); });
+    await testing.waitFor(() => expect(b.view.getByTestId("hands-free-status").textContent).toBe("Stopped."));
+    expect(second.open()).toBe(false);
+    b.unmount();
+    close = null;
+    await testing.act(async () => { first.late(); second.late(); });
+    expect(voiceStarts).toHaveLength(1);
+
+    const reopened = await Library.open(journey.root);
+    expect((await reopened.threads.list(bookId)).map((thread) => thread.id).sort()).toEqual(expectedThreadIds);
+    expect(await directoryCount(threadsDirectory)).toBe(2);
+    const oldCold = await storedThread(reopened, bookId, oldThread.id);
+    const freshCold = await storedThread(reopened, bookId, newThread.id);
+    expect(oldCold.messages).toEqual([]);
+    expect(oldCold.checkpointTurns).toEqual([]);
+    expect(freshCold.messages.map((message) => [message.role, message.mode])).toEqual([["user", "discuss"], ["assistant", "discuss"]]);
+    expect(freshCold.messages[0]?.parts).toContainEqual({ type: "text", text: confirmedWords });
+    expect(freshCold.messages[1]).toMatchObject({ turnId: voiceTurns[0] });
+    expect(freshCold.messages[1]?.parts).toContainEqual({ type: "text", text: reply });
+    expect(freshCold.checkpointTurns).toEqual([]);
+    expect(freshCold.plans).toEqual([]);
+    expect(await reopened.readChapter(bookId, chapterId)).toEqual(current);
+    expect(await reopened.readChapter(bookId, neighbor.id)).toEqual(neighbor);
+    expect(await chapterBytes(journey, current)).toEqual(currentBytes);
+    expect(await chapterBytes(journey, neighbor)).toEqual(neighborBytes);
+    expect(await readFile(bookPath)).toEqual(bookBytes);
+    expect(await reopened.listConflicts(bookId)).toEqual([]);
+    expect(await sourceArtifactInventory()).toEqual(rawArtifacts);
+    expect(voiceStarts).toHaveLength(1);
+    expect(journey.factoryCalls()).toBe(1);
+    completed = true;
+  } finally {
+    releaseFlush();
+    close?.();
+    await journey.runtime.stopBook(bookId);
+    if (completed) await journey.cleanup();
+    else console.warn("[test] Retaining unresolved synthetic hands-free fixture.");
+  }
+}, 20_000);
+
+// Hold only the real pinned Radix FocusScope close event on this exact dialog node.
+// The original mounted listener is delivered once after the explicit saved-thread barrier.
+function holdHandsFreeOptionsClose(dialog: HTMLElement) {
+  const eventName = "focusScope.autoFocusOnUnmount";
+  const target: Pick<EventTarget, "addEventListener" | "removeEventListener" | "dispatchEvent"> = dialog;
+  const add = target.addEventListener.bind(target), remove = target.removeEventListener.bind(target), dispatch = target.dispatchEvent.bind(target);
+  let listener: EventListenerOrEventListenerObject | null = null;
+  let held = false;
+  const addSpy = spyOn(target, "addEventListener").mockImplementation((type, callback, options) => {
+    if (type === eventName) listener = callback;
+    add(type, callback, options);
+  });
+  try {
+    const dispatchSpy = spyOn(target, "dispatchEvent").mockImplementation(event => {
+      if (event.type === eventName) {
+        held = true;
+        event.preventDefault();
+        return false;
+      }
+      return dispatch(event);
+    });
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      dispatchSpy.mockRestore(); addSpy.mockRestore();
+    };
+    return {
+      ready: () => held && listener !== null,
+      replay: () => {
+        const callback = listener;
+        if (!held || !callback) throw new Error("Missing held options close");
+        cleanup();
+        listener = null;
+        add(eventName, callback);
+        try { return dispatch(new window.Event(eventName, { cancelable: true })); }
+        finally { remove(eventName, callback); }
+      },
+      cleanup
+    };
+  } catch (error) {
+    addSpy.mockRestore();
+    throw error;
+  }
+}
+
+test.each(["read-before-click", "read-after-close"] as const)("real saved-thread handoff ordering: %s", async (order) => {
+  const journey = await createJourney(() => [replyStream("Unused synthetic response.")]);
+  const { bookId, chapterId } = journey;
+  let close: (() => void) | null = null;
+  let gate: ReturnType<typeof holdHandsFreeOptionsClose> | null = null;
+  let releaseRead = () => {};
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  let readReturned = false, observedThread = false, dispatchedRead = false;
+  let captureCalls = 0, admissionCalls = 0, sttCalls = 0, voiceCalls = 0;
+  try {
+    // Read the actual disposable saved thread through the same runtime bridge. Only
+    // delivery of its completed result is held; no thread, scope or owner is fabricated.
+    const thread = await journey.library.threads.create(bookId, "Synthetic ordering thread");
+    const port: HandsFreePort = {
+      qualification: "synthetic-in-process-v1",
+      currentRevision: () => 1,
+      onFactsChanged: () => () => {},
+      snapshot: async scope => {
+        if (scope.bookId === bookId && scope.chapterId === chapterId && scope.threadId === thread.id && scope.mode === "discuss") {
+          observedThread = true;
+        }
+        return null; // Deliberately no host capability, permission or audio.
+      },
+      admit() { admissionCalls++; return { admitted: false }; },
+      async startCapture() { captureCalls++; return { ok: false }; },
+      async stopCapture() { return { ok: false }; },
+      async transcribeSegment() { sttCalls++; return { ok: false, reason: "Synthetic disabled" }; },
+      async startAgent() { voiceCalls++; return { ok: false, error: { code: "synthetic", message: "Synthetic disabled" } }; },
+      onSegment: () => () => {}
+    };
+    const actualRead = journey.agent.threads.read;
+    const agent = { ...journey.agent, threads: { ...journey.agent.threads, read: async (book: string, id: string) => {
+      expect([book, id]).toEqual([bookId, thread.id]);
+      const result = await actualRead(book, id);
+      readReturned = true;
+      await readGate;
+      dispatchedRead = true;
+      return result;
+    } } };
+    (window as unknown as { studio: unknown }).studio = { platform: "linux", agent };
+    const rendered = testing.render(React.createElement(ChatPanel, {
+      bookId, chapterId, openThreadId: thread.id, handsFreePort: port,
+      onClose: () => {}, onBeforeSend: async () => {}, onChanged: () => {}, onReconnect: () => {},
+      onChooseModel: () => {}, onChooseTurnModel: () => {}, onTurnModelUsed: () => {}, onNotice: () => {}
+    }));
+    close = rendered.unmount;
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(readReturned).toBe(true));
+    expect(dispatchedRead).toBe(false);
+    expect(observedThread).toBe(false);
+    const bindSavedThread = async () => {
+      await testing.act(async () => { releaseRead(); });
+      await testing.waitFor(() => expect(observedThread).toBe(true));
+      expect(dispatchedRead).toBe(true);
+    };
+    if (order === "read-before-click") await bindSavedThread();
+    const launcher = view.getByTestId("agent-turn-options");
+    const openOptions = async () => {
+      launcher.focus();
+      await testing.act(async () => { testing.fireEvent.click(launcher); });
+      return view.findByRole("dialog", { name: "Turn options" });
+    };
+    const options = await openOptions();
+    expect(observedThread).toBe(order === "read-before-click");
+    gate = holdHandsFreeOptionsClose(options);
+    await testing.act(async () => { testing.fireEvent.click(testing.within(options).getByTestId("open-hands-free")); });
+    await testing.waitFor(() => expect(!options.isConnected && gate?.ready() === true).toBe(true));
+    expect(view.queryByRole("dialog", { name: "Hands-free Discuss" }) === null).toBe(true);
+    expect(observedThread).toBe(order === "read-before-click");
+    if (order === "read-after-close") await bindSavedThread();
+    // The actual retained Radix listener sees current scope at its real deferred handoff.
+    // A zero-delay task barrier drains the already scheduled restore, not an extended retry.
+    const heldGate = gate;
+    let restoreScheduled = 0, restoreDelivered = false;
+    await testing.act(async () => {
+      // The actual browser method has a numeric handle; do not ask Bun to mock the
+      // global Node overload merged onto typeof window by the test type environment.
+      const timerTarget: Pick<Window, "setTimeout"> = window;
+      const originalTimeout = timerTarget.setTimeout.bind(window);
+      // Observe only zero-delay calls synchronously scheduled by this one retained
+      // autofocus listener; keep their actual timing and original callback intact.
+      const timer = spyOn(timerTarget, "setTimeout").mockImplementation((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+        if (delay === 0 && typeof handler === "function" && args.length === 0) {
+          restoreScheduled++;
+          return originalTimeout(() => { handler(); restoreDelivered = true; }, delay);
+        }
+        return originalTimeout(handler, delay, ...args);
+      });
+      try { expect(heldGate.replay()).toBe(false); }
+      finally { timer.mockRestore(); }
+      expect(restoreScheduled).toBe(1);
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+    });
+    expect(restoreDelivered).toBe(true);
+    if (order === "read-after-close") {
+      expect(view.queryByRole("dialog", { name: "Hands-free Discuss" }) === null).toBe(true);
+      // The old visit is refused, but an explicit new action on the current scope works.
+      const fresh = await openOptions();
+      await testing.act(async () => { testing.fireEvent.click(testing.within(fresh).getByTestId("open-hands-free")); });
+    }
+    await view.findByRole("dialog", { name: "Hands-free Discuss" });
+    expect([captureCalls, admissionCalls, sttCalls, voiceCalls]).toEqual([0, 0, 0, 0]);
+    expect(journey.starts).toEqual([]);
+    expect(journey.factoryCalls()).toBe(0);
+    expect(journey.model.doStreamCalls).toHaveLength(0);
+    expect((await storedThread(journey.library, bookId, thread.id)).messages).toEqual([]);
+  } finally {
+    releaseRead();
+    gate?.cleanup();
+    close?.();
+    await journey.runtime.stopBook(bookId);
+    await journey.cleanup();
+  }
+});
