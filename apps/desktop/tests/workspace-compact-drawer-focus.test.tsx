@@ -383,6 +383,161 @@ function holdLandscapeEditorChange(change: () => void, held: Array<ReturnType<ty
   return delays.sort((a, b) => a - b);
 }
 
+describe("ordinary manuscript writing focus", () => {
+  test("one checked title-to-body gesture hides only chrome, preserves the same editor and exits around a height-only viewport change", async () => {
+    const writes = studio();
+    Object.assign(window.studio, { platform: "web" });
+    const agentEvents = new Set<(event: AgentEvent) => void>();
+    const starts = mock(async () => { throw new Error("Unexpected Agent start"); });
+    const checkedAmbient = mock(async (bookId: string, chapterId?: string | null) => {
+      const chapter = CHAPTERS.find(candidate => candidate.id === chapterId) ?? CHAPTERS[0]!;
+      return { ok: true as const, data: {
+        book: { id: bookId, title: "The Salt Road", stage: "drafting" },
+        chapter: { id: chapter.id, title: chapter.title, order: chapter.order, wordCount: chapter.wordCount },
+        progress: { chapters: CHAPTERS.length, words: 6, lastOrder: 3 },
+        lastChange: null, lastSaid: null, working: false, say: "Synthetic current chapter.",
+        actions: [{ id: "where_am_i", label: "Where am I", spoken: "where am I", available: true }]
+      }};
+    });
+    Object.assign(window.studio.agent, { start: starts, ambient: checkedAmbient,
+      onEvent: (listener: (event: AgentEvent) => void) => {
+        agentEvents.add(listener);
+        return () => { agentEvents.delete(listener); };
+      }
+    });
+    const authoredTitle = "Synthetic checked writing focus title";
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof window.studio.chapters.updateMeta>>>();
+    const updateMeta = mock((...args: Parameters<typeof window.studio.chapters.updateMeta>) => {
+      expect(args).toEqual([BOOK, CHAPTERS[0]!.id, { title: authoredTitle },
+        { baseVersion: CHAPTERS[0]!.version, baseHash: CHAPTERS[0]!.hash }]);
+      return pending.promise;
+    });
+    Object.assign(window.studio.chapters, { updateMeta });
+    const restores: Array<() => void> = [];
+    let height = 852;
+    function viewport(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
+      const old = Object.getOwnPropertyDescriptor(target, key);
+      Object.defineProperty(target, key, { ...descriptor, configurable: true });
+      restores.push(() => { if (old) Object.defineProperty(target, key, old); else Reflect.deleteProperty(target, key); });
+    }
+    viewport(window, "innerWidth", { get: () => 393 });
+    viewport(window, "innerHeight", { get: () => height });
+    viewport(window, "visualViewport", { value: { width: 393, get height() { return height; }, scale: 1,
+      offsetLeft: 0, offsetTop: 0, addEventListener: () => {}, removeEventListener: () => {} } });
+    try {
+      const view = renderWorkspace();
+      await openBook(view);
+      await testing.waitFor(() => expect(checkedAmbient).toHaveBeenCalledWith(BOOK, CHAPTERS[0]!.id));
+      await testing.act(async () => {});
+      const workspace = view.getByTestId("workspace-view");
+      const editor = view.getByTestId("manuscript-text") as HTMLTextAreaElement;
+      const title = view.getByRole("textbox", { name: "Chapter title" }) as HTMLInputElement;
+      const mic = view.getByRole("button", { name: "Start dictation" });
+      const save = view.getByTestId("save-status");
+      const originalBody = editor.value;
+      const pointer = { button: 0, isPrimary: true, pointerId: 7, clientX: 10, clientY: 10 };
+      const setCaret = async (offset: number) => testing.act(async () => {
+        editor.focus();
+        expect(Reflect.set(editor, "selectionStart", offset)).toBe(true);
+        expect(Reflect.set(editor, "selectionEnd", offset)).toBe(true);
+      });
+      const clickBody = async () => {
+        testing.fireEvent.pointerDown(editor, pointer);
+        await setCaret(4);
+        testing.fireEvent.pointerUp(editor, pointer);
+        testing.fireEvent.click(editor, { button: 0, detail: 1, clientX: 10, clientY: 10 });
+      };
+
+      title.focus();
+      testing.fireEvent.change(title, { target: { value: authoredTitle } });
+      await clickBody();
+      expect(updateMeta).toHaveBeenCalledTimes(1);
+      expect(workspace.getAttribute("data-writing-focus")).toBe("false");
+      expect(title.hidden).toBe(false);
+      const savedTitle = { ...CHAPTERS[0]!, title: authoredTitle, version: CHAPTERS[0]!.version + 1, hash: "b".repeat(64) };
+      await testing.act(async () => { pending.resolve({ ok: true, data: { status: "saved", chapter: savedTitle } }); });
+      const exit = await view.findByTestId("exit-writing-focus");
+      expect(exit.classList.contains("min-h-11")).toBe(true);
+      expect(exit.classList.contains("min-w-11")).toBe(true);
+      expect(workspace.getAttribute("data-writing-focus")).toBe("true");
+      expect(view.queryByRole("navigation", { name: "Workspace actions" })).toBeNull();
+      expect(view.queryByRole("button", { name: "Back to library" })).toBeNull();
+      expect(view.queryByRole("heading", { name: "The Salt Road" })).toBeNull();
+      expect(view.getByTestId("workspace-tool-strip").hasAttribute("hidden")).toBe(true);
+      expect(title.hidden).toBe(true);
+      expect(title.isConnected).toBe(true);
+      expect(title.value).toBe(authoredTitle);
+      expect(view.getByTestId("save-status") === save).toBe(true);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+      expect(document.activeElement === editor).toBe(true);
+      expect(editor.value).toBe(originalBody);
+      expect(editor.selectionStart).toBe(4);
+      expect(editor.selectionEnd).toBe(4);
+
+      // In a browser fixture this is only a height-only contraction, not a physical keyboard
+      // or rotation receipt. The portrait navigation must not switch owners when focus exits.
+      height = 320;
+      shortLandscapeMatches = true;
+      await testing.act(async () => {
+        for (const listener of landscapeListeners) listener();
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(workspace.getAttribute("data-writing-focus")).toBe("true");
+      expect(view.queryByTestId("mobile-workspace-menu")).toBeNull();
+      testing.fireEvent.keyDown(editor, { key: "Escape" });
+      await testing.waitFor(() => expect(workspace.getAttribute("data-writing-focus")).toBe("false"));
+      expect(view.queryByTestId("mobile-workspace-menu")).toBeNull();
+      expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
+      expect(view.getByRole("textbox", { name: "Chapter title" }) === title).toBe(true);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(document.activeElement === editor).toBe(true);
+      expect(editor.selectionStart).toBe(4);
+      expect(editor.selectionEnd).toBe(4);
+
+      height = 852;
+      shortLandscapeMatches = false;
+      await testing.act(async () => {
+        for (const listener of landscapeListeners) listener();
+        window.dispatchEvent(new Event("resize"));
+      });
+      await clickBody();
+      const explicitExit = await view.findByTestId("exit-writing-focus");
+      explicitExit.focus();
+      testing.fireEvent.click(explicitExit);
+      await testing.waitFor(() => expect(workspace.getAttribute("data-writing-focus")).toBe("false"));
+      expect(document.activeElement === editor).toBe(true);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(editor.selectionStart).toBe(4);
+      expect(editor.selectionEnd).toBe(4);
+
+      await clickBody();
+      await view.findByTestId("exit-writing-focus");
+      // The actual live Ambient owner, not an injected boolean, revokes presentation on unknown activity.
+      await testing.act(async () => {
+        for (const listener of agentEvents) listener({ type: "text", turnId: "turn_focus_other", delta: "Synthetic" });
+      });
+      await testing.waitFor(() => expect(workspace.getAttribute("data-writing-focus")).toBe("false"));
+      expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
+      expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+      expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(editor.value).toBe(originalBody);
+      expect(updateMeta).toHaveBeenCalledTimes(1);
+      expect(window.studio.chapters.save).not.toHaveBeenCalled();
+      expect(window.studio.drafts.set).not.toHaveBeenCalled();
+      expect(window.studio.drafts.clear).not.toHaveBeenCalled();
+      expect(starts).not.toHaveBeenCalled();
+      expect(writes.create).not.toHaveBeenCalled();
+      expect(writes.move).not.toHaveBeenCalled();
+      expect(writes.delete).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve({ ok: false, error: { code: "io", message: "Synthetic fixture retired" } });
+      try { testing.cleanup(); }
+      finally { for (const restore of restores.reverse()) restore(); }
+    }
+  });
+});
+
 describe("short landscape workspace menu (synthetic physical geometry)", () => {
   test.each([[568, 320], [844, 390]] as const)("portrait → %ix%i short landscape → portrait keeps one editor and existing routes", async (landscapeWidth, landscapeHeight) => {
     const writes = studio();

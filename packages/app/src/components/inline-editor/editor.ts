@@ -4,7 +4,7 @@ import { insertNewline, standardKeymap } from "@codemirror/commands";
 import { normalizePasteText } from "@ai-book-studio/core/paste";
 import { insertTranscript, replaceTranscript } from "../../lib/voice-text";
 import { buildOverlapIndex, inlineSpanKey, overlapAt, type InlineSpan, type OverlapIndex } from "../../../../core/src/review/inline/overlap";
-import { isExactCurrent, sameInlineSource, type EditOrigin, type InlineEditorOptions, type InlineSnapshot, type InlineSource, type ReviewApplyExpectation, type ReviewCommand, type ReviewResult, type TextSelection, type ValidatedInlineLayer } from "./contracts";
+import { isExactCurrent, sameInlineSource, type EditOrigin, type InlineEditorOptions, type InlineSnapshot, type InlineSource, type OrdinaryTitleFocusClick, type ReviewApplyExpectation, type ReviewCommand, type ReviewResult, type TextSelection, type ValidatedInlineLayer } from "./contracts";
 
 const replaceMarks = StateEffect.define<DecorationSet>();
 const marks = StateField.define<DecorationSet>({
@@ -54,6 +54,27 @@ export class InlineEditor {
   private hidden = false;
   private active: InlineSpan | null = null;
   private pointerStart: { x: number; y: number } | null = null;
+  private ordinaryPointer: OrdinaryPointerReceipt | null = null;
+  private ordinaryClick: { event: Event; receipt: OrdinaryPointerReceipt } | null = null;
+  private ordinaryActivity = 0;
+  private deferredTitleClick: { click: OrdinaryTitleFocusClick; snapshot: InlineSnapshot; activity: number } | null = null;
+  private readonly cancelledTitleFocusOperations = new WeakSet<object>();
+  private readonly titleFocusRebases = new WeakMap<object, TitleFocusRebaseWitness>();
+  private readonly retireOrdinaryPointer = (): void => {
+    this.ordinaryPointer = null;
+    this.ordinaryClick = null;
+    this.deferredTitleClick = null;
+    this.ordinaryActivity += 1;
+  };
+  private readonly retireOutsideOrdinaryPointer = (event: Event): void => {
+    if (!(event.target instanceof Node) || !this.view.contentDOM.contains(event.target)) this.retireOrdinaryPointer();
+  };
+  private readonly bindOrdinaryClick = (event: Event): void => {
+    const receipt = this.ordinaryPointer;
+    this.retireOrdinaryPointer();
+    if (receipt?.released && event.target instanceof Node && this.view.contentDOM.contains(event.target))
+      this.ordinaryClick = { event, receipt };
+  };
 
   constructor(parent: HTMLElement, private readonly options: InlineEditorOptions) {
     this.identity = Object.freeze({ ...options.readSource() });
@@ -108,19 +129,59 @@ export class InlineEditor {
               }, 0);
               return false;
             },
-            blur: () => { options.onBlur(); return false; },
+            blur: () => { this.retireOrdinaryPointer(); options.onBlur(); return false; },
             pointerdown: (event) => {
               this.pointerStart = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+              this.retireOrdinaryPointer();
+              if (options.onOrdinaryClick && primaryCaretPointer(event) && event.target instanceof Element &&
+                  this.view.contentDOM.contains(event.target) && !event.target.closest(".inline-review-mark") &&
+                  !this.destroyed && !this.composing && !this.view.compositionStarted && this.holds === 0) {
+                const source = options.readSource();
+                if (source.available === true && this.sameVisit(source)) {
+                  this.ordinaryPointer = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+                    source: Object.freeze({ ...source }), revision: this.revision, released: false, titleOperation: null };
+                }
+              }
+              return false;
+            },
+            pointerup: (event) => {
+              const receipt = this.ordinaryPointer;
+              this.retireOrdinaryPointer();
+              if (receipt && !receipt.released && primaryCaretPointer(event) && event.pointerId === receipt.pointerId &&
+                  Math.hypot(receipt.x - event.clientX, receipt.y - event.clientY) <= 4 &&
+                  event.target instanceof Element && this.view.contentDOM.contains(event.target) &&
+                  !event.target.closest(".inline-review-mark") && this.revision === receipt.revision &&
+                  sameInlineSource(options.readSource(), receipt.source)) {
+                this.ordinaryPointer = { ...receipt, released: true };
+              }
               return false;
             },
             click: (event) => {
               const start = this.pointerStart;
               this.pointerStart = null;
-              if (!start || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 4 ||
-                !this.view.state.selection.main.empty || event.shiftKey || event.metaKey || event.ctrlKey ||
-                !(event.target instanceof Element) || !event.target.closest(".inline-review-mark")) return false;
-              const offset = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
-              if (offset !== null) this.inspectAt(offset);
+              const receipt = this.ordinaryClick?.event === event ? this.ordinaryClick.receipt : null;
+              this.retireOrdinaryPointer();
+              // Keep the pre-existing review inspection path independent of the ordinary click receipt.
+              if (start && !(Math.hypot(start.x - event.clientX, start.y - event.clientY) > 4) &&
+                  this.view.state.selection.main.empty && !event.shiftKey && !event.metaKey && !event.ctrlKey &&
+                  event.target instanceof Element && event.target.closest(".inline-review-mark")) {
+                const offset = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
+                if (offset !== null) this.inspectAt(offset);
+              } else if (receipt?.released && options.onOrdinaryClick && event.button === 0 && event.detail === 1 &&
+                  !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey &&
+                  (!("pointerId" in event) || event.pointerId === receipt.pointerId) &&
+                  Math.hypot(receipt.x - event.clientX, receipt.y - event.clientY) <= 4 &&
+                  this.view.hasFocus && this.view.state.selection.main.empty && event.target instanceof Element &&
+                  this.view.contentDOM.contains(event.target) && !event.target.closest(".inline-review-mark")) {
+                const snapshot = this.getSnapshot();
+                if (snapshot.available && !snapshot.destroyed && !snapshot.composing && !snapshot.held &&
+                    snapshot.revision === receipt.revision && sameInlineSource(snapshot, receipt.source)) {
+                  const titleFocus = receipt.titleOperation === null ? undefined :
+                    Object.freeze({ operation: receipt.titleOperation, receipt: Object.freeze({}) });
+                  if (titleFocus) this.deferredTitleClick = { click: titleFocus, snapshot, activity: this.ordinaryActivity };
+                  options.onOrdinaryClick(snapshot, titleFocus);
+                }
+              }
               return false; // Preserve ordinary caret placement and native pointer behavior.
             }
           })
@@ -131,6 +192,14 @@ export class InlineEditor {
     if (this.view.state.doc.toString() !== options.initialText) {
       this.view.destroy();
       throw new Error("The inline editor could not preserve the source text.");
+    }
+    if (options.onOrdinaryClick) {
+      // Capture foreign gestures before the view's native handlers can see a new pointer.
+      const document = this.view.contentDOM.ownerDocument;
+      document.addEventListener("pointerdown", this.retireOrdinaryPointer, true);
+      document.addEventListener("pointercancel", this.retireOrdinaryPointer, true);
+      document.addEventListener("pointerup", this.retireOutsideOrdinaryPointer, true);
+      document.addEventListener("click", this.bindOrdinaryClick, true);
     }
   }
 
@@ -169,6 +238,10 @@ export class InlineEditor {
       }));
     }
     if (transactions.some((transaction) => transaction.selection !== undefined)) {
+      // Native caret placement is allowed during a down/up gesture. A later selection
+      // retires a completed click waiting for a title acknowledgement, even on ABA.
+      this.deferredTitleClick = null;
+      this.ordinaryActivity += 1;
       this.options.onSelection?.(this.getSnapshot().selection);
     }
   }
@@ -186,6 +259,7 @@ export class InlineEditor {
   }
 
   private invalidate(render = true): void {
+    this.retireOrdinaryPointer();
     this.revision += 1;
     this.request += 1;
     this.pending?.abort();
@@ -204,6 +278,7 @@ export class InlineEditor {
    * marks and any in-flight proof without claiming the text changed.
    */
   discardEvidence(): void {
+    this.retireOrdinaryPointer();
     this.revision += 1;
     this.request += 1;
     this.pending?.abort();
@@ -229,6 +304,79 @@ export class InlineEditor {
       this.holds -= 1;
       this.revision += 1;
     };
+  }
+
+  /** Bind only a currently recorded physical body gesture to its ordinary title blur save. */
+  bindOrdinaryTitleFocus(operation: object, previous: InlineSource): boolean {
+    const receipt = this.ordinaryPointer;
+    if (this.cancelledTitleFocusOperations.has(operation) || !receipt || receipt.titleOperation !== null || receipt.revision !== this.revision ||
+        this.destroyed || this.composing || this.view.compositionStarted || this.holds !== 0 ||
+        !sameInlineSource(receipt.source, previous) || !sameInlineSource(previous, this.options.readSource())) return false;
+    this.ordinaryPointer = { ...receipt, titleOperation: operation };
+    return true;
+  }
+
+  cancelOrdinaryTitleFocus(operation: object): void {
+    this.cancelledTitleFocusOperations.add(operation);
+    if (this.ordinaryPointer?.titleOperation === operation ||
+        this.ordinaryClick?.receipt.titleOperation === operation ||
+        this.deferredTitleClick?.click.operation === operation) this.retireOrdinaryPointer();
+  }
+
+  /**
+   * Before the exact successful title-only rebase, consume one physical gesture (still
+   * down/up), or one completed checked click. No title save or source mutation lives here.
+   */
+  prepareOrdinaryTitleFocusRebase(operation: object, previous: InlineSource, completed?: object): object | null {
+    const before = this.getSnapshot();
+    if (this.cancelledTitleFocusOperations.has(operation) || before.destroyed || !before.available || before.composing || before.held ||
+        !sameInlineSource(before, previous)) return null;
+    const pending = this.ordinaryPointer;
+    const deferred = this.deferredTitleClick;
+    const pointer = completed === undefined && pending?.titleOperation === operation &&
+      pending.revision === before.revision && sameInlineSource(pending.source, before) ? pending : null;
+    const clicked = completed !== undefined && deferred?.click.operation === operation &&
+      deferred.click.receipt === completed && deferred.activity === this.ordinaryActivity &&
+      deferred.snapshot.revision === before.revision && sameInlineSource(deferred.snapshot, before) &&
+      deferred.snapshot.body === before.body && deferred.snapshot.selection.anchor === before.selection.anchor &&
+      deferred.snapshot.selection.head === before.selection.head && before.selection.anchor === before.selection.head &&
+      this.view.hasFocus;
+    if (!pointer && !clicked) return null;
+    const witness = Object.freeze({});
+    this.titleFocusRebases.set(witness, { operation, before, activity: this.ordinaryActivity, pointer });
+    // Consume the exact basis now; only this witness can survive the one checked rebase.
+    this.ordinaryPointer = null;
+    this.ordinaryClick = null;
+    this.deferredTitleClick = null;
+    return witness;
+  }
+
+  /**
+   * Finish ONLY the existing metadata-only ack transition (base epoch and status epoch,
+   * exactly one real rebase). Generic pointer retirement still occurs inside rebase.
+   * A click after this resumes the native gesture; a completed click returns the current
+   * focused caret only. Intervening selection, focus, pointer or source activity refuses.
+   */
+  finishOrdinaryTitleFocusRebase(witness: object, acknowledged: InlineSource): InlineSnapshot | null {
+    const proof = this.titleFocusRebases.get(witness);
+    this.titleFocusRebases.delete(witness);
+    if (!proof || this.cancelledTitleFocusOperations.has(proof.operation)) return null;
+    const before = proof.before;
+    const live = this.getSnapshot();
+    if (this.ordinaryActivity !== proof.activity + 1 || live.revision !== before.revision + 1 ||
+        live.sourceEpoch !== before.sourceEpoch + 2 || live.version !== before.version + 1 ||
+        live.rawHash === before.rawHash || !/^[a-f0-9]{64}$/.test(live.rawHash) ||
+        !this.sameVisit(live) || !sameInlineSource(live, acknowledged) ||
+        live.savedBody !== before.savedBody || live.body !== before.body ||
+        live.clean !== before.clean || live.pending !== before.pending || live.destroyed ||
+        !live.available || live.composing || live.held ||
+        live.selection.anchor !== before.selection.anchor || live.selection.head !== before.selection.head) return null;
+    if (proof.pointer) {
+      this.ordinaryPointer = { ...proof.pointer, source: Object.freeze({ ...acknowledged }),
+        revision: live.revision, titleOperation: null };
+      return null;
+    }
+    return this.view.hasFocus && live.selection.anchor === live.selection.head ? live : null;
   }
 
   /** Metadata-only rebase notification never replaces a dirty buffer. Save queue stays in the host. */
@@ -462,10 +610,39 @@ export class InlineEditor {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    const document = this.view.contentDOM.ownerDocument;
+    document.removeEventListener("pointerdown", this.retireOrdinaryPointer, true);
+    document.removeEventListener("pointercancel", this.retireOrdinaryPointer, true);
+    document.removeEventListener("pointerup", this.retireOutsideOrdinaryPointer, true);
+    document.removeEventListener("click", this.bindOrdinaryClick, true);
     if (this.compositionTimer !== undefined) clearTimeout(this.compositionTimer);
     this.invalidate(false);
     this.view.destroy();
   }
+}
+
+interface OrdinaryPointerReceipt {
+  readonly pointerId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly source: InlineSource;
+  readonly revision: number;
+  readonly released: boolean;
+  readonly titleOperation: object | null;
+}
+
+interface TitleFocusRebaseWitness {
+  readonly operation: object;
+  readonly before: InlineSnapshot;
+  readonly activity: number;
+  readonly pointer: OrdinaryPointerReceipt | null;
+}
+
+function primaryCaretPointer(event: PointerEvent): boolean {
+  return event.isPrimary === true && event.button === 0 &&
+    Number.isSafeInteger(event.pointerId) && event.pointerId >= 0 &&
+    Number.isFinite(event.clientX) && Number.isFinite(event.clientY) &&
+    !event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey;
 }
 
 function validSelection(selection: TextSelection, text: string): boolean {

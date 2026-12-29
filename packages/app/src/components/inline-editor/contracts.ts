@@ -97,6 +97,12 @@ export interface InlineInspection {
   readonly choices: readonly InlineSpan[];
 }
 
+/** Opaque, editor-minted click receipt for a checked title-only acknowledgement. */
+export interface OrdinaryTitleFocusClick {
+  readonly operation: object;
+  readonly receipt: object;
+}
+
 export interface InlineEditorOptions {
   readonly initialText: string;
   readonly readSource: () => InlineSource;
@@ -108,6 +114,8 @@ export interface InlineEditorOptions {
   readonly onComposition: (composing: boolean) => void;
   readonly onBlur: () => void;
   readonly onSelection?: (selection: TextSelection) => void;
+  /** A primary caret click in this physical, focused, current editor; not a focus/selection mutation. */
+  readonly onOrdinaryClick?: (snapshot: InlineSnapshot, titleFocus?: OrdinaryTitleFocusClick) => void;
   readonly label?: string;
   readonly describedBy?: string;
   /** Test hook id for the mounted surface; the isolated leaf keeps its own when this is absent. */

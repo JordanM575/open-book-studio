@@ -6,7 +6,7 @@ import { normalizeBody } from "@ai-book-studio/core/markdown";
 import type { Chapter, ChapterConflict } from "@ai-book-studio/core/schema";
 import type { EditorHandle, SaveStatus } from "@ai-book-studio/app/components/ManuscriptEditor";
 import type { InlineEditor } from "../../../packages/app/src/components/inline-editor/editor";
-import type { InlineSource } from "../../../packages/app/src/components/inline-editor/contracts";
+import type { InlineSnapshot, InlineSource } from "../../../packages/app/src/components/inline-editor/contracts";
 
 let testing!: typeof import("@testing-library/react/pure");
 let ManuscriptEditor!: typeof import("@ai-book-studio/app/components/ManuscriptEditor").ManuscriptEditor;
@@ -359,6 +359,234 @@ describe("mounted editor surface", () => {
     const next = mount();
     expect(mountedHandle(next).readLocalDictationIdle?.()).toBe(true);
     expect(handle.readLocalDictationIdle?.()).toBe(false);
+  });
+
+  test("requests focused writing only on a current primary caret click", async () => {
+    const request = mock((_editor: InlineEditor, _snapshot: InlineSnapshot) => {});
+    const mounted = mount({ onManuscriptFocusRequest: request });
+    const surface = mounted.surface();
+    const editor = mounted.editor();
+    const pointer = (target: Element = surface, pointerId = 7, x = 10) =>
+      testing.fireEvent.pointerDown(target, { button: 0, isPrimary: true, pointerId, clientX: x, clientY: 10 });
+    const release = (target: Element = surface, pointerId = 7, x = 10) =>
+      testing.fireEvent.pointerUp(target, { button: 0, isPrimary: true, pointerId, clientX: x, clientY: 10 });
+    const click = (x = 10, shiftKey = false) =>
+      testing.fireEvent.click(surface, { button: 0, detail: 1, clientX: x, clientY: 10, shiftKey });
+    await testing.act(async () => { surface.focus(); });
+    expect(document.activeElement === surface).toBe(true);
+    const scroller = surface.closest(".cm-scroller");
+    if (!scroller) throw new Error("expected the actual non-content scroller");
+    click(); // Programmatic or keyboard activation with no preceding primary pointer is not a caret click.
+    pointer();
+    click(); // A missing matching release cannot qualify.
+    pointer(scroller);
+    release();
+    click(); // A start outside the physical editor content cannot qualify.
+    pointer();
+    release(surface, 8);
+    click(); // A foreign release cannot qualify.
+    pointer();
+    release(surface, 7, 30);
+    click(30); // A drag or moved gesture is not a request.
+    pointer();
+    release();
+    click(10, true); // A selection modifier is not a request.
+    pointer();
+    release();
+    testing.fireEvent.pointerCancel(surface, { isPrimary: true, pointerId: 7 });
+    click(); // A canceled receipt never qualifies.
+    pointer();
+    release();
+    pointer(document.body, 8);
+    click(); // A different physical gesture retires a completed receipt.
+    pointer();
+    release();
+    testing.fireEvent.click(document.body, { button: 0, detail: 1, clientX: 10, clientY: 10 });
+    click(); // An intervening foreign click consumes the receipt.
+    pointer();
+    release();
+    const mic = testing.within(document.body).getByRole("button", { name: "Start dictation" });
+    await testing.act(async () => { mic.focus(); surface.focus(); });
+    click(); // Losing the physical editor focus retires even a completed receipt.
+    pointer();
+    release();
+    editor.syncSource();
+    click(); // An invalidated editor source retires the receipt.
+    expect(editor.setSelection({ anchor: 0, head: 4 })).toBe(true);
+    pointer();
+    release();
+    click();
+    expect(request).not.toHaveBeenCalled();
+    expect(editor.setSelection({ anchor: 4, head: 4 })).toBe(true);
+    pointer();
+    release();
+    click();
+    expect(request).toHaveBeenCalledTimes(1);
+    const call = request.mock.calls[0];
+    expect(call?.[0] === editor).toBe(true);
+    expect(call?.[1].selection).toEqual({ anchor: 4, head: 4 });
+    expect(call?.[1].body).toBe(CHAPTER.content);
+    expect(mounted.surface() === surface).toBe(true);
+    expect(mounted.save).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { name: "ack before pointer release", phase: "before-release", expectFocus: true },
+    { name: "ack between release and click", phase: "before-click", expectFocus: true },
+    { name: "ack after checked click", phase: "after-click", expectFocus: true },
+    { name: "failed acknowledgement", phase: "failure", expectFocus: false },
+    { name: "conflicting acknowledgement", phase: "conflict", expectFocus: false },
+    { name: "new title focus and edit", phase: "new-title", expectFocus: false },
+    { name: "caret ABA during acknowledgement", phase: "caret-aba", expectFocus: false },
+    { name: "new source invalidation", phase: "source-change", expectFocus: false },
+    { name: "current review activated during acknowledgement", phase: "review", expectFocus: false },
+    { name: "composition during acknowledgement", phase: "composition", expectFocus: false }
+  ] as const)("title blur and one physical body gesture: $name", async ({ phase, expectFocus }) => {
+    const request = mock((_editor: InlineEditor, _snapshot: InlineSnapshot) => {});
+    const onSaved = mock((_chapter: Chapter) => {});
+    const mounted = mount({ onManuscriptFocusRequest: request, onSaved });
+    const editor = mounted.editor();
+    const surface = mounted.surface();
+    const scope = testing.within(document.body);
+    const title = scope.getByRole("textbox", { name: "Chapter title" });
+    if (!(title instanceof HTMLInputElement)) throw new Error("expected native title input");
+    const mic = scope.getByRole("button", { name: "Start dictation" });
+    const authoredTitle = "Synthetic checked focus title";
+    const saved = { ...CHAPTER, title: authoredTitle, version: CHAPTER.version + 1, hash: "b".repeat(64) };
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof window.studio.chapters.updateMeta>>>();
+    const updateMeta = mock((...args: Parameters<typeof window.studio.chapters.updateMeta>) => {
+      expect(args).toEqual([BOOK, CHAPTER_ID, { title: authoredTitle }, { baseVersion: CHAPTER.version, baseHash: HASH }]);
+      return pending.promise;
+    });
+    window.studio.chapters.updateMeta = updateMeta;
+    await testing.act(async () => { title.focus(); });
+    testing.fireEvent.change(title, { target: { value: authoredTitle } });
+    const pre = editor.getSnapshot();
+    testing.fireEvent.pointerDown(surface, { button: 0, isPrimary: true, pointerId: 7, clientX: 10, clientY: 10 });
+    // Happy DOM has no physical caret hit/automatic pointer focus. Model the browser's native
+    // focus transfer and exact logical selection separately; actual hit/rotation remains browser QA.
+    await testing.act(async () => {
+      surface.focus();
+      expect(editor.setSelection({ anchor: 4, head: 4 })).toBe(true);
+    });
+    expect(updateMeta).toHaveBeenCalledTimes(1);
+    expect(title.hidden).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+    const acknowledge = async () => {
+      await testing.act(async () => { pending.resolve({ ok: true, data: { status: "saved", chapter: saved } }); });
+      await testing.waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
+    };
+    if (phase === "before-release") await acknowledge();
+    testing.fireEvent.pointerUp(surface, { button: 0, isPrimary: true, pointerId: 7, clientX: 10, clientY: 10 });
+    if (phase === "before-click") await acknowledge();
+    testing.fireEvent.click(surface, { button: 0, detail: 1, clientX: 10, clientY: 10 });
+    if (phase !== "before-release" && phase !== "before-click") expect(request).not.toHaveBeenCalled();
+    if (phase === "new-title") {
+      await testing.act(async () => { title.focus(); });
+      testing.fireEvent.change(title, { target: { value: "Synthetic newer unsaved title" } });
+    }
+    if (phase === "caret-aba") {
+      await testing.act(async () => {
+        expect(editor.setSelection({ anchor: 5, head: 5 })).toBe(true);
+        expect(editor.setSelection({ anchor: 4, head: 4 })).toBe(true);
+      });
+    }
+    if (phase === "source-change") editor.syncSource();
+    if (phase === "review") {
+      const evidence = await reviewRequest(editor.getSnapshot());
+      mounted.rerender({ reviewRequest: evidence, onManuscriptFocusRequest: request, onSaved });
+      await testing.waitFor(() => expect(document.querySelectorAll(".inline-review-mark").length).toBe(2));
+      expect(scope.getByRole("complementary", { name: "Review findings" })).toBeTruthy();
+    }
+    if (phase === "composition") testing.fireEvent.compositionStart(surface);
+    if (phase === "failure") {
+      await testing.act(async () => { pending.resolve({ ok: false, error: { code: "io", message: "Synthetic refusal" } }); });
+      await testing.waitFor(() => expect(mounted.statuses.at(-1)?.kind).toBe("error"));
+    } else if (phase === "conflict") {
+      const conflict: ChapterConflict = {
+        bookId: BOOK, chapterId: CHAPTER_ID, chapterTitle: CHAPTER.title,
+        savedAs: "books/book_mount001/conflicts/0001-one.conflict-external-edit.md",
+        reason: "external-edit", diskVersion: 4, localVersion: 4
+      };
+      await testing.act(async () => { pending.resolve({ ok: true, data: { status: "conflict", conflict } }); });
+      await testing.waitFor(() => expect(mounted.statuses.at(-1)?.kind).toBe("conflict"));
+    } else if (phase !== "before-release" && phase !== "before-click") await acknowledge();
+    if (phase === "composition") testing.fireEvent.compositionEnd(surface);
+
+    if (expectFocus) {
+      expect(request).toHaveBeenCalledTimes(1);
+      const call = request.mock.calls[0];
+      expect(call?.[0] === editor).toBe(true);
+      expect(call?.[1].selection).toEqual({ anchor: 4, head: 4 });
+      expect(call?.[1].body).toBe(CHAPTER.content);
+      expect(call?.[1].version).toBe(saved.version);
+      expect(call?.[1].rawHash).toBe(saved.hash);
+      expect(call?.[1].viewGeneration).toBe(pre.viewGeneration);
+      mounted.rerender({ focusPresentation: true, onManuscriptFocusRequest: request, onSaved });
+      expect(title.hidden).toBe(true);
+      expect(document.activeElement === surface).toBe(true);
+    } else {
+      expect(request).not.toHaveBeenCalled();
+      expect(title.hidden).toBe(false);
+    }
+    expect(title.isConnected).toBe(true);
+    expect(mounted.surface() === surface).toBe(true);
+    expect(scope.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+    expect(editorText()).toBe(CHAPTER.content);
+    expect(updateMeta).toHaveBeenCalledTimes(1);
+    expect(mounted.save).not.toHaveBeenCalled();
+  });
+
+  test("focused writing keeps physical title and voice controls, refusing to hide an unacknowledged title", async () => {
+    const mounted = mount();
+    const scope = testing.within(document.body);
+    const title = scope.getByRole("textbox", { name: "Chapter title" });
+    if (!(title instanceof HTMLInputElement)) throw new Error("expected native title input");
+    const counts = scope.getByTestId("manuscript-chapter-counts");
+    const mic = scope.getByRole("button", { name: "Start dictation" });
+    const surface = mounted.surface();
+    const editor = mounted.editor();
+    mounted.rerender({ focusPresentation: true });
+    expect(title.hidden).toBe(true);
+    expect(title.isConnected).toBe(true);
+    expect(counts.classList.contains("sr-only")).toBe(true);
+    expect(scope.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+    expect(mounted.surface() === surface).toBe(true);
+    await testing.act(async () => { expect(editor.setSelection({ anchor: 0, head: 4 })).toBe(true); });
+    const replace = scope.getByRole("button", { name: "Replace selection" });
+    testing.fireEvent.click(replace);
+    expect(replace.getAttribute("aria-pressed")).toBe("true");
+    mounted.rerender({ focusPresentation: false });
+    expect(title.hidden).toBe(false);
+    expect(counts.classList.contains("sr-only")).toBe(false);
+    expect(scope.getByRole("button", { name: "Replace selection" }) === replace).toBe(true);
+    expect(replace.getAttribute("aria-pressed")).toBe("true");
+    await testing.act(async () => { title.focus(); });
+    mounted.rerender({ focusPresentation: true });
+    expect(title.hidden).toBe(false);
+    expect(document.activeElement === title).toBe(true);
+    const authoredTitle = "Synthetic unacknowledged title";
+    const saved = { ...CHAPTER, title: authoredTitle, version: CHAPTER.version + 1, hash: "b".repeat(64) };
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof window.studio.chapters.updateMeta>>>();
+    const updateMeta = mock((...args: Parameters<typeof window.studio.chapters.updateMeta>) => {
+      expect(args).toEqual([BOOK, CHAPTER_ID, { title: authoredTitle }, { baseVersion: CHAPTER.version, baseHash: HASH }]);
+      return pending.promise;
+    });
+    window.studio.chapters.updateMeta = updateMeta;
+    testing.fireEvent.change(title, { target: { value: authoredTitle } });
+    await testing.act(async () => { surface.focus(); });
+    expect(updateMeta).toHaveBeenCalledTimes(1);
+    expect(title.hidden).toBe(false);
+    expect(title.value).toBe(authoredTitle);
+    await testing.act(async () => { pending.resolve({ ok: true, data: { status: "saved", chapter: saved } }); });
+    await testing.waitFor(() => expect(title.hidden).toBe(true));
+    mounted.rerender({ focusPresentation: false });
+    expect(scope.getByRole("textbox", { name: "Chapter title" }) === title).toBe(true);
+    expect(title.value).toBe(authoredTitle);
+    expect(scope.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+    expect(mounted.surface() === surface).toBe(true);
+    expect(editorText()).toBe(CHAPTER.content);
+    expect(mounted.save).not.toHaveBeenCalled();
   });
 
   test("keeps Replace selection contextual without remounting the mic or editor", async () => {

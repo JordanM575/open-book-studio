@@ -48,6 +48,8 @@ import {
   type EditorSelection,
   type SaveStatus
 } from "../components/ManuscriptEditor";
+import type { InlineEditor } from "../components/inline-editor/editor";
+import type { InlineSnapshot } from "../components/inline-editor/contracts";
 import { RecoveryPanel } from "../components/RecoveryPanel";
 import { RetainedConflictSummary } from "../components/RetainedConflictSummary";
 import { ReviewGateDialog, type ReviewGateView } from "../components/ReviewGateDialog";
@@ -515,7 +517,9 @@ export function WorkspaceView({
   const chapterHandledLive = useRef(onChapterRequestHandled);
   chapterHandledLive.current = onChapterRequestHandled;
   const [ordinaryEditorReadyEpoch, setOrdinaryEditorReadyEpoch] = useState(0);
-  const noteOrdinaryEditorReady = useCallback((editor: unknown) => {
+  const ordinaryEditorOwner = useRef<InlineEditor | null>(null);
+  const noteOrdinaryEditorReady = useCallback((editor: InlineEditor | null) => {
+    ordinaryEditorOwner.current = editor;
     if (editor) setOrdinaryEditorReadyEpoch((epoch) => epoch + 1);
   }, []);
   const requestWorkspaceVisit = useRef<object | null>(null);
@@ -598,6 +602,7 @@ export function WorkspaceView({
   const landscapeSafetyReader = useRef<{ identity: string; chapterId: string | null; read: () => boolean } | null>(null);
   const [landscapeSafetyEpoch, setLandscapeSafetyEpoch] = useState(0);
   const landscapeSafetyLast = useRef(false);
+  const writingPresentationSafetyLast = useRef(false);
   const landscapeOrientation = useRef<{ width: number; orientation: string | null; eligible: boolean } | null>(null);
   const isShortLandscapeActive = useCallback(() => shortLandscapeCurrent.current && shortLandscapeWorkspace(), []);
   const [landscapeMenuOpen, setLandscapeMenuOpen] = useState(false);
@@ -846,14 +851,15 @@ export function WorkspaceView({
     emptyCheckedBook: !!detail && detailIdentity.current === identity && detail.chapters.length === 0 });
   landscapeSafetyScope.current = { identity, chapterId: ambientMoreChapterId, bookId, busy, chatOpen,
     emptyCheckedBook: !!detail && detailIdentity.current === identity && detail.chapters.length === 0 };
-  const readLandscapeModalSafety = useCallback(() => {
+  const readWorkspacePresentationSafety = useCallback((keepCurrentComposition: boolean) => {
     const current = landscapeSafetyReader.current, scope = landscapeSafetyScope.current;
     const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]');
     if (!current || !workspace?.isConnected || current.identity !== renderedIdentity.current || current.identity !== scope.identity ||
         current.chapterId !== scope.chapterId || detailIdentity.current !== scope.identity || scope.busy || scope.chatOpen) return false;
     // This is a current presentation gate, not a global/background Agent settlement.
     // The writing Chat panel must not be open, and a current editor's actual source
-    // must be positively readable, unheld and non-composing. Do not infer from its absence.
+    // must be positively readable and unheld. Only an already-current writing presentation
+    // may keep ordinary composition; every new modal checks with keepCurrentComposition=false.
     const chat = workspace.querySelector<HTMLElement>('[data-testid="chat-panel"]');
     if (chat?.isConnected && isRendered(chat)) return false;
     try {
@@ -863,17 +869,20 @@ export function WorkspaceView({
         const live = editor.getReviewSnapshot();
         const save = editor.getStatus().kind;
         if (!live || live.identity.bookId !== scope.bookId || live.identity.chapterId !== scope.chapterId ||
-            live.composing || live.held || save === "conflict" || save === "error") return false;
+            (!keepCurrentComposition && live.composing) || live.held || save === "conflict" || save === "error") return false;
       } else if (!scope.emptyCheckedBook || editor) return false;
       return current.read() === true;
     } catch { return false; }
   }, []);
+  const readLandscapeModalSafety = useCallback(() => readWorkspacePresentationSafety(false), [readWorkspacePresentationSafety]);
   const notifyLandscapeSafety = useCallback(() => {
     const next = readLandscapeModalSafety();
-    if (next === landscapeSafetyLast.current) return;
+    const writingSafe = readWorkspacePresentationSafety(true);
+    if (next === landscapeSafetyLast.current && writingSafe === writingPresentationSafetyLast.current) return;
     landscapeSafetyLast.current = next;
+    writingPresentationSafetyLast.current = writingSafe;
     setLandscapeSafetyEpoch(epoch => epoch + 1);
-  }, [readLandscapeModalSafety]);
+  }, [readLandscapeModalSafety, readWorkspacePresentationSafety]);
   const registerLandscapeModalSafety = useCallback((read: () => boolean) => {
     const { identity: scopeIdentity, chapterId } = landscapeSafetyScope.current;
     const registration = { identity: scopeIdentity, chapterId, read };
@@ -3748,6 +3757,94 @@ export function WorkspaceView({
     }
   }, [noteHistoryTransition]);
 
+  type WritingFocusTicket = { readonly visit: object; readonly key: string; readonly identity: string;
+    readonly editor: InlineEditor; readonly handle: EditorHandle; readonly viewGeneration: string };
+  const [writingFocus, setWritingFocus] = useState<WritingFocusTicket | null>(null);
+  const writingFocusExit = useRef<HTMLButtonElement>(null);
+  const focusRouteBlocked = busy || recovering || !!externalChange || !!deletedDraftCurrent || !!pendingStructuralCommit ||
+    !!pendingOrdinarySwitch || !!pendingDelete || !!chapterActions?.open || railOpen || landscapeMenuOpen || moreOpen ||
+    !!toolWindow || chatOpen || searchOpen || modelOpen || previewOpen || bibleOpen || illustrationOpen || agentOpen ||
+    readerReviewOpen || historyOpen || settingsOpen || formatOpen || reviewOpen || !!suggestionDialog || exporting || exportAttemptActive;
+  const visibleCompetingDialog = () => [...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"]')].some(node =>
+    node.isConnected && !node.closest("[hidden],[inert]") && isRendered(node));
+  const readWritingFocusOwner = (ticket: WritingFocusTicket): InlineSnapshot | null => {
+    if (ticket.identity !== renderedIdentity.current || ticket.key !== renderedSuggestionVisit.current ||
+        ticket.visit !== requestWorkspaceVisit.current || ticket.editor !== ordinaryEditorOwner.current ||
+        ticket.handle !== editorRef.current || !selected || selected.id !== selectedId) return null;
+    try {
+      const inline = ticket.editor.getSnapshot();
+      const live = ticket.handle.getReviewSnapshot();
+      if (!live || inline.destroyed || !inline.available || inline.held || inline.viewGeneration !== ticket.viewGeneration ||
+          inline.libraryId !== libraryRoot || inline.bookId !== bookId || inline.chapterId !== selected.id ||
+          live.identity.bookId !== inline.bookId || live.identity.chapterId !== inline.chapterId ||
+          live.identity.version !== inline.version || live.identity.hash !== inline.rawHash ||
+          live.viewGeneration !== inline.viewGeneration || live.sourceEpoch !== inline.sourceEpoch ||
+          live.revision !== inline.revision || live.body !== inline.body || live.composing !== inline.composing || live.held !== inline.held) return null;
+      return inline;
+    } catch { return null; }
+  };
+  const currentWritingContent = (): HTMLElement | null => {
+    const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const nodes = workspace?.querySelectorAll<HTMLElement>('[data-testid="manuscript-editor"] [data-testid="manuscript-text"]');
+    return nodes?.length === 1 && nodes[0]?.isConnected ? nodes[0] : null;
+  };
+  const requestWritingFocus = (editor: InlineEditor, offered: InlineSnapshot) => {
+    const visit = requestWorkspaceVisit.current, handle = editorRef.current, content = currentWritingContent();
+    if (!visit || !handle || !content || !content.contains(content.ownerDocument.activeElement) ||
+        focusRouteBlocked || visibleCompetingDialog() || !readWorkspacePresentationSafety(false)) return;
+    const ticket: WritingFocusTicket = { visit, handle, editor, key: suggestionVisit, identity, viewGeneration: offered.viewGeneration };
+    const now = readWritingFocusOwner(ticket);
+    if (!now || offered.destroyed || !offered.available || offered.composing || offered.held || offered.pending || now.pending ||
+        now.composing || now.selection.anchor !== now.selection.head || offered.selection.anchor !== now.selection.anchor ||
+        offered.selection.head !== now.selection.head || offered.revision !== now.revision || offered.sourceEpoch !== now.sourceEpoch ||
+        offered.version !== now.version || offered.rawHash !== now.rawHash || offered.body !== now.body ||
+        offered.libraryId !== now.libraryId || offered.bookId !== now.bookId || offered.chapterId !== now.chapterId) return;
+    setWritingFocus(current => current?.editor === editor && current.visit === visit ? current : ticket);
+  };
+  const focusPresentation = !!writingFocus && writingFocus.key === suggestionVisit && writingFocus.identity === identity;
+  const exitWritingFocus = (target: EventTarget | null, keyboard: boolean) => {
+    const ticket = writingFocus;
+    if (!ticket || !focusPresentation || visibleCompetingDialog()) return false;
+    const content = currentWritingContent(), snapshot = readWritingFocusOwner(ticket);
+    const launcher = writingFocusExit.current;
+    const fromExit = target === launcher && launcher?.isConnected === true;
+    if (fromExit) {
+      const active = launcher.ownerDocument.activeElement;
+      if (keyboard && active !== launcher) return false;
+      // Escape from the presentation itself is always available on this exact current button,
+      // even if the editor became unqualified. Only a positive current editor may receive focus.
+      setWritingFocus(null);
+      // An ordinary button may blur the editor and admit its existing checked save. No new save,
+      // selection change or asynchronous focus restoration is requested here.
+      if (content && snapshot && !snapshot.composing && (active === launcher || active === launcher.ownerDocument.body)) ticket.editor.focus();
+      return true;
+    }
+    if (!keyboard || !content || !snapshot || snapshot.composing || !(target instanceof Node) ||
+        !content.contains(target) || !content.contains(content.ownerDocument.activeElement)) return false;
+    setWritingFocus(null);
+    return true;
+  };
+  // Commit-time current-owner checks restore routes on retirement. A composing current editor
+  // stays mounted and keeps its presentation through ordinary IME; a changed safety owner still revokes.
+  useLayoutEffect(() => {
+    if (!writingFocus) return;
+    const competing = focusRouteBlocked || visibleCompetingDialog();
+    const current = readWritingFocusOwner(writingFocus);
+    const doc = workspaceHeader.current?.ownerDocument;
+    if (doc && focusPresentation && !competing && current && readWorkspacePresentationSafety(true)) {
+      // Ordinary Escape bubbles from the actual current editor/Exit. The noninteractive
+      // workspace shell does not become a keyboard control, and other windows keep their key.
+      const onEscape = (event: KeyboardEvent) => {
+        if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+        if (exitWritingFocus(event.target, true)) { event.preventDefault(); event.stopPropagation(); }
+      };
+      doc.addEventListener("keydown", onEscape);
+      return () => doc.removeEventListener("keydown", onEscape);
+    }
+    const launcher = writingFocusExit.current;
+    if (!competing && current && !current.composing && launcher?.ownerDocument.activeElement === launcher) writingFocus.editor.focus();
+    setWritingFocus(null);
+  });
   const displayedReportLifetime = reportLifetime.current;
   const wordTotal = detail?.chapters.reduce((total, chapter) => total + chapter.wordCount, 0) ?? 0;
   const conflict = status.kind === "conflict" ? status.conflict : null;
@@ -3762,6 +3859,7 @@ export function WorkspaceView({
     <div
       className="window-wash flex h-full flex-col"
       data-testid="workspace-view"
+      data-writing-focus={focusPresentation ? "true" : "false"}
       data-history-view={historyViewId}
       {...(historyOpen && selected ? { "data-history-revision": historyRevision.current.value } : {})}
       ref={(node) => {
@@ -3772,9 +3870,14 @@ export function WorkspaceView({
         ref={workspaceHeader}
         tabIndex={-1}
         data-testid="workspace-header"
-        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 ${shortLandscape ? "" : "min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-2 min-[700px]:pr-4"} ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
+        className={`titlebar-drag flex ${focusPresentation ? "h-11" : "h-14"} shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 ${shortLandscape || focusPresentation ? "" : "min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-2 min-[700px]:pr-4"} ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
       >
-        <div className={shortLandscape ? "flex min-w-0 flex-1 items-center gap-1.5" : "flex min-w-0 items-center gap-1.5 min-[700px]:min-w-44 min-[700px]:flex-1 min-[700px]:gap-2"}>
+        <div className={shortLandscape || focusPresentation ? "flex min-w-0 flex-1 items-center gap-1.5" : "flex min-w-0 items-center gap-1.5 min-[700px]:min-w-44 min-[700px]:flex-1 min-[700px]:gap-2"}>
+          {focusPresentation ? <Button ref={writingFocusExit} type="button" variant="ghost" size="icon"
+            className="titlebar-no-drag min-h-11 min-w-11 shrink-0" aria-label="Exit writing focus" title="Exit writing focus"
+            data-testid="exit-writing-focus" onClick={event => { exitWritingFocus(event.currentTarget, false); }}>
+            <ChevronLeft size={18} aria-hidden="true" />
+          </Button> : <>
           <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="shrink-0">
             <ChevronLeft size={18} />
           </Button>
@@ -3788,9 +3891,10 @@ export function WorkspaceView({
               {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
             </p>
           </div>
+          </>}
         </div>
 
-        <div className={shortLandscape ? "titlebar-no-drag flex shrink-0 items-center gap-2" : "titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[1000px]:contents"}>
+        <div className={shortLandscape || focusPresentation ? "titlebar-no-drag flex shrink-0 items-center gap-2" : "titlebar-no-drag flex shrink-0 items-center gap-2 min-[700px]:max-w-full min-[700px]:flex-wrap min-[700px]:max-[1000px]:contents"}>
           <span
             className="titlebar-no-drag flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"
@@ -3823,8 +3927,8 @@ export function WorkspaceView({
           </span>
 
           <div
-            data-testid="workspace-tool-strip" hidden={shortLandscape}
-            className={shortLandscape ? "hidden" : "titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[1000px]:basis-full min-[700px]:max-[1000px]:gap-0! min-[700px]:max-[1000px]:[&>button]:shrink-0 min-[700px]:max-[1000px]:[&>button]:min-h-[var(--touch-target)] min-[700px]:max-[1000px]:[&>button]:min-w-[var(--touch-target)]"}
+            data-testid="workspace-tool-strip" hidden={shortLandscape || focusPresentation}
+            className={shortLandscape || focusPresentation ? "hidden" : "titlebar-no-drag hidden min-w-0 flex-wrap items-center gap-2 min-[700px]:flex min-[700px]:max-[1000px]:basis-full min-[700px]:max-[1000px]:gap-0! min-[700px]:max-[1000px]:[&>button]:shrink-0 min-[700px]:max-[1000px]:[&>button]:min-h-[var(--touch-target)] min-[700px]:max-[1000px]:[&>button]:min-w-[var(--touch-target)]"}
           >
             <Button
               variant="ghost"
@@ -4052,7 +4156,7 @@ export function WorkspaceView({
       ) : null}
 
       <main className="workspace-main relative flex min-h-0 flex-1 gap-3 px-3 pb-3 min-[700px]:gap-4 min-[700px]:px-4 min-[700px]:pb-4">
-        <div hidden={shortLandscape} className={shortLandscape ? "hidden" : "hidden min-[700px]:flex"}>
+        <div hidden={shortLandscape || focusPresentation} className={shortLandscape || focusPresentation ? "hidden" : "hidden min-[700px]:flex"}>
           <ChapterRail
             chapters={detail?.chapters ?? []}
             selectedId={selectedId}
@@ -4209,6 +4313,8 @@ export function WorkspaceView({
               ordinal={ordinal}
               onSaved={onSaved}
               onEditorReady={noteOrdinaryEditorReady}
+              focusPresentation={focusPresentation}
+              onManuscriptFocusRequest={requestWritingFocus}
               onLocalDictationIdleChange={notifyLandscapeSafety}
               onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
@@ -4280,7 +4386,7 @@ export function WorkspaceView({
         onNotice={onNotice}
       />
 
-      {!shortLandscape ? <nav
+      {!shortLandscape && !focusPresentation ? <nav
         className="workspace-mobile-actions glass mx-3 mb-3 flex items-center justify-around gap-2 rounded-[var(--corner-xl)] px-1.5 py-1.5 min-[700px]:hidden"
         aria-label="Workspace actions"
       >

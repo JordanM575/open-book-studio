@@ -12,13 +12,14 @@ import { countWords, formatCount, formatWords, pluralize, savedTime } from "../l
 import { VoiceButton, type LocalDictationIdleRegistration } from "./VoiceButton";
 import { InlineReviewControls, InlineTextSurface } from "./inline-editor/InlineTextSurface";
 import type { InlineEditor } from "./inline-editor/editor";
-import { isExactCurrent } from "./inline-editor/contracts";
+import { isExactCurrent, sameInlineSource } from "./inline-editor/contracts";
 import type {
   InlineChange,
   InlineEditorOptions,
   InlineInspection,
   InlineSnapshot,
   InlineSource,
+  OrdinaryTitleFocusClick,
   ReviewApplyExpectation,
   ReviewLiveSnapshot,
   TextSelection,
@@ -115,6 +116,9 @@ interface Props {
   libraryId?: string;
   /** The mounted plain-text leaf, for the editor mount's parity tests. */
   onEditorReady?: (editor: InlineEditor | null) => void;
+  /** Optional presentation owned by the workspace; never a source or editor-lifetime change. */
+  focusPresentation?: boolean;
+  onManuscriptFocusRequest?: (editor: InlineEditor, snapshot: InlineSnapshot) => void;
   /**
    * A host-supplied, untrusted review request. This slice wires no provider and saves no report:
    * production passes nothing, so no request, mark or finding exists until a later host owns one.
@@ -131,6 +135,16 @@ interface Base {
   hash: string;
   content: string;
   title: string;
+}
+
+interface TitleFocusOperation {
+  readonly token: object;
+  readonly editor: InlineEditor;
+  readonly input: HTMLInputElement;
+  readonly base: Base;
+  readonly previous: InlineSource;
+  readonly submittedTitle: string;
+  completed?: object;
 }
 
 interface ReviewPresentation {
@@ -165,6 +179,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     onLocalDictationIdleChange,
     libraryId = "studio-local",
     onEditorReady,
+    focusPresentation = false,
+    onManuscriptFocusRequest,
     reviewRequest,
     reviewLabel,
     evidencePort
@@ -173,6 +189,20 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 ) {
   const [content, setContent] = useState(chapter.content);
   const [title, setTitle] = useState(chapter.title);
+  const titleInput = useRef<HTMLInputElement | null>(null);
+  const [titleFocused, setTitleFocused] = useState(false);
+  const pendingTitleSaves = useRef(0);
+  const [titleSavesInFlight, setTitleSavesInFlight] = useState(0);
+  const titleFocusOperation = useRef<TitleFocusOperation | null>(null);
+  const focusRequest = useRef(onManuscriptFocusRequest);
+  focusRequest.current = onManuscriptFocusRequest;
+  const retireTitleFocusOperation = (): void => {
+    const operation = titleFocusOperation.current;
+    titleFocusOperation.current = null;
+    if (operation) {
+      try { operation.editor.cancelOrdinaryTitleFocus(operation.token); } catch { /* Presentation only. */ }
+    }
+  };
   const [status, setStatus] = useState<SaveStatus>({ kind: "saved", at: Date.now() });
   const [voiceError, setVoiceError] = useState<{ message: string; occurrence: number } | null>(null);
   const voiceErrorOccurrence = useRef(0);
@@ -184,6 +214,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const [replaceControlFocused, setReplaceControlFocused] = useState(false);
   const [editor, setEditor] = useState<InlineEditor | null>(null);
   const [review, setReview] = useState<ReviewPresentation | null>(null);
+  const reviewFocusCurrent = useRef({ review, request: reviewRequest });
+  reviewFocusCurrent.current = { review, request: reviewRequest };
   const reviewLabelRef = useRef(reviewLabel);
   reviewLabelRef.current = reviewLabel;
   const [active, setActive] = useState<InlineSpan | null>(null);
@@ -679,6 +711,30 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     setSelectionEmpty(selection.anchor === selection.head);
   };
 
+  const onOrdinaryClickRef = useRef<(snapshot: InlineSnapshot, titleFocus?: OrdinaryTitleFocusClick) => void>(() => {});
+  onOrdinaryClickRef.current = (snapshot, titleFocus) => {
+    const current = editorRef.current;
+    const input = titleInput.current;
+    if (!focusRequest.current || !current || !input?.isConnected ||
+        input.ownerDocument.activeElement === input || statusRef.current.kind === "conflict" ||
+        statusRef.current.kind === "error" || reviewFocusCurrent.current.review !== null ||
+        (reviewFocusCurrent.current.request !== null && reviewFocusCurrent.current.request !== undefined)) return;
+    const live = current.getSnapshot();
+    if (!live.available || live.destroyed || live.composing || live.held ||
+        !sameInlineSource(live, snapshot) || live.revision !== snapshot.revision ||
+        live.body !== snapshot.body || live.selection.anchor !== snapshot.selection.anchor ||
+        live.selection.head !== snapshot.selection.head || live.selection.anchor !== live.selection.head) return;
+    if (pendingTitleSaves.current !== 0) {
+      const operation = titleFocusOperation.current;
+      if (pendingTitleSaves.current === 1 && operation && titleFocus?.operation === operation.token &&
+          operation.editor === current && operation.input === input && operation.base === base.current &&
+          input.value === operation.submittedTitle && sameInlineSource(live, operation.previous))
+        operation.completed = titleFocus.receipt;
+      return;
+    }
+    if (input.value === base.current.title) focusRequest.current(current, live);
+  };
+
   const optionsRef = useRef<InlineEditorOptions | null>(null);
   if (!optionsRef.current) {
     optionsRef.current = {
@@ -690,6 +746,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       onInspect: (inspection) => handleInspectionRef.current(inspection),
       onReviewStatus: (next) => handleReviewStatusRef.current(next),
       onSelection: (selection) => onSelectionRef.current(selection),
+      onOrdinaryClick: (snapshot, titleFocus) => onOrdinaryClickRef.current(snapshot, titleFocus),
       onComposition: (composing) => { if (!composing) settleSavedNewline(); },
       onBlur: () => void saveRef.current(latest.current),
       label: "Chapter text",
@@ -809,11 +866,29 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   };
 
   const commitTitle = async (): Promise<void> => {
+    retireTitleFocusOperation();
     const next = title.trim();
     if (!next || next === base.current.title) {
       setTitle(base.current.title);
       return;
     }
+    let operation: TitleFocusOperation | null = null;
+    let focusWitness: object | null = null;
+    let focusAcknowledged: InlineSource | null = null;
+    try {
+      const operationEditor = editorRef.current;
+      const operationInput = titleInput.current;
+      const operationSource = readSourceRef.current();
+      const token = Object.freeze({});
+      if (focusRequest.current && pendingTitleSaves.current === 0 && operationEditor && operationInput?.isConnected &&
+          operationInput.value === next && operationEditor.bindOrdinaryTitleFocus(token, operationSource)) {
+        operation = { token, editor: operationEditor, input: operationInput, base: base.current,
+          previous: Object.freeze({ ...operationSource }), submittedTitle: next };
+        titleFocusOperation.current = operation;
+      }
+    } catch { /* Presentation only; ordinary title commit still proceeds. */ }
+    pendingTitleSaves.current += 1;
+    setTitleSavesInFlight(pendingTitleSaves.current);
     try {
       const result = await window.studio.chapters.updateMeta(
         bookId,
@@ -831,13 +906,44 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       }
       const saved = result.data.chapter;
       const previous = readSourceRef.current();
+      if (operation && titleFocusOperation.current === operation && pendingTitleSaves.current === 1 &&
+          operation.editor === editorRef.current && operation.input === titleInput.current &&
+          operation.input.isConnected && operation.input.value === operation.submittedTitle &&
+          operation.base === base.current && sameInlineSource(previous, operation.previous) &&
+          reviewFocusCurrent.current.review === null && (reviewFocusCurrent.current.request === null || reviewFocusCurrent.current.request === undefined) &&
+          saved.id === chapter.id && saved.title === operation.submittedTitle &&
+          saved.version === operation.previous.version + 1 && saved.hash !== operation.previous.rawHash &&
+          /^[a-f0-9]{64}$/.test(saved.hash) && saved.content === operation.previous.savedBody) {
+        try { focusWitness = operation.editor.prepareOrdinaryTitleFocusRebase(operation.token, previous, operation.completed); }
+        catch { /* Presentation only; apply the checked metadata result normally. */ }
+      }
       base.current = { version: saved.version, hash: saved.hash, content: saved.content, title: saved.title };
       touchSource();
       editorRef.current?.rebase(previous);
       onSaved(saved);
       updateStatus({ kind: "saved", at: Date.now() });
+      if (focusWitness) {
+        try { focusAcknowledged = readSourceRef.current(); } catch { /* Presentation only. */ }
+      }
     } catch (error) {
       updateStatus({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      pendingTitleSaves.current -= 1;
+      setTitleSavesInFlight(pendingTitleSaves.current);
+      if (operation && titleFocusOperation.current === operation) {
+        titleFocusOperation.current = null;
+        try {
+          if (focusWitness && focusAcknowledged && pendingTitleSaves.current === 0 &&
+              operation.editor === editorRef.current && operation.input === titleInput.current &&
+              operation.input.isConnected && operation.input.value === base.current.title &&
+              operation.input.ownerDocument.activeElement !== operation.input && statusRef.current.kind === "saved" &&
+              reviewFocusCurrent.current.review === null && (reviewFocusCurrent.current.request === null || reviewFocusCurrent.current.request === undefined)) {
+            const live = operation.editor.finishOrdinaryTitleFocusRebase(focusWitness, focusAcknowledged);
+            if (live) focusRequest.current?.(operation.editor, live);
+          }
+        } catch { /* Presentation only; the ordinary checked title save already owns its result. */ }
+        try { operation.editor.cancelOrdinaryTitleFocus(operation.token); } catch { /* Presentation only. */ }
+      }
     }
   };
 
@@ -845,6 +951,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const lines = content.split("\n").filter((line) => line.trim().length > 0).length;
   const visibleReview =
     review?.editor === editor && review.request === reviewRequest && review.scope === reviewScope ? review : null;
+  // The title stays physically mounted. A focused, edited, unacknowledged or failed title
+  // cannot be tucked away, even if the workspace asks for a focused presentation.
+  const hideChrome = focusPresentation && !titleFocused && title === base.current.title &&
+    titleSavesInFlight === 0 && status.kind !== "conflict" && status.kind !== "error" && visibleReview === null;
 
   const sheet = (
     <div
@@ -853,7 +963,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     >
       <div className="manuscript-page rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-4 pt-3 pb-16 shadow-[var(--elevation-2)] min-[700px]:pt-6 min-[700px]:pb-24 lg:pt-8" style={{ paddingInline: "clamp(var(--space-4), calc(8% - var(--space-2)), 56px)" }}>
         <div className="manuscript-meta tabular mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-(length:--text-caption-size) text-muted-foreground min-[700px]:mb-2 min-[700px]:gap-x-3">
-          <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 min-[700px]:gap-x-2" data-testid="manuscript-chapter-counts">
+          <span className={hideChrome ? "sr-only" : "inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 min-[700px]:gap-x-2"} data-testid="manuscript-chapter-counts">
             <span className="whitespace-nowrap">{chapter.isPrologue ? "Prologue" : `Chapter ${ordinal}`}</span>
             <span className="opacity-50" aria-hidden="true">·</span>
             <span className="whitespace-nowrap">{formatWords(words)}</span>
@@ -862,7 +972,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
               {formatCount(lines)} {pluralize(lines, "line")}
             </span>
           </span>
-          <span className="ml-auto inline-flex max-w-full flex-wrap items-center gap-2">
+          <span className={`${hideChrome ? "" : "ml-auto "}inline-flex max-w-full flex-wrap items-center gap-2`}>
             {/* Keep an armed or focused action available; a background selection change must
                 neither silently disarm a replacement nor strand keyboard focus. */}
             {!selectionEmpty || replaceArmed || replaceControlFocused ? (
@@ -896,9 +1006,21 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         </p>
 
         <input
+          ref={titleInput}
+          hidden={hideChrome}
           value={title}
-          onChange={(event) => setTitle(event.target.value)}
-          onBlur={() => void commitTitle()}
+          onFocus={() => {
+            retireTitleFocusOperation();
+            setTitleFocused(true);
+          }}
+          onChange={(event) => {
+            retireTitleFocusOperation();
+            setTitle(event.target.value);
+          }}
+          onBlur={() => {
+            setTitleFocused(false);
+            void commitTitle();
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
               event.preventDefault();
