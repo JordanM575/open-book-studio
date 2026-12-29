@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -461,6 +461,19 @@ describe("coverage failure diagnostics", () => {
 
   test("CLI diagnostic mode reports only fixed reasons when the failed identity cannot be verified", () => {
     const complete = failedOutput([failed(name)]);
+    function committedFingerprint(path: string): string {
+      const result = spawnSync("git", ["rev-parse", `HEAD:${path}`], {
+        cwd: root, env: gitEnvironment, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"]
+      });
+      expect(result.status).toBe(0);
+      const blob = result.stdout.trim();
+      expect(blob).toMatch(/^[a-f0-9]{40}$/);
+      return blob;
+    }
+    const sourceBlob = committedFingerprint(file);
+    const suggestionBlob = committedFingerprint(suggestionFile);
+    const blobLine = (blobs: string[]) =>
+      `[coverage] committed source blob fingerprints (not failed test identities): ${[...blobs].sort().join(" ")}`;
     const cases = [
       { stderr: complete.slice(0, complete.lastIndexOf("Ran ")), reason: "footer-unavailable" },
       { stderr: complete.replace("% Lines", "% Stmts"), reason: "table-unavailable" },
@@ -471,24 +484,32 @@ describe("coverage failure diagnostics", () => {
       { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable",
         counts: "[coverage] attribution counts: safeCandidates=1 sourcesRead=0 sourcesUnavailable=1 nonliteralCandidates=0" },
       { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable",
-        counts: "[coverage] attribution counts: safeCandidates=1 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=1" },
+        counts: "[coverage] attribution counts: safeCandidates=1 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=1",
+        sourceBlobs: blobLine([sourceBlob]) },
       { stderr: failedOutput([failed("synthetic arbitrary child text"), failed("synthetic another child title"), `${untracked}:`, failed(name)], 3),
         reason: "committed-identity-unavailable",
-        counts: "[coverage] attribution counts: safeCandidates=3 sourcesRead=1 sourcesUnavailable=1 nonliteralCandidates=2" },
+        counts: "[coverage] attribution counts: safeCandidates=3 sourcesRead=1 sourcesUnavailable=1 nonliteralCandidates=2",
+        sourceBlobs: blobLine([sourceBlob]) },
       { stderr: failedOutput(Array.from({ length: 6 }, (_, i) => failed(`synthetic unregistered title ${i}`))),
         reason: "committed-identity-unavailable",
-        counts: "[coverage] attribution counts: safeCandidates=5 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=5" },
+        counts: "[coverage] attribution counts: safeCandidates=5 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=5",
+        sourceBlobs: blobLine([sourceBlob]) },
+      { stderr: failedOutput([failed("synthetic first runtime-only title"), `${suggestionFile}:`, failed("synthetic second runtime-only title")], 2),
+        reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=2 sourcesRead=2 sourcesUnavailable=0 nonliteralCandidates=2",
+        sourceBlobs: blobLine([sourceBlob, suggestionBlob]) },
       { stdout: complete, stderr: "", reason: "stderr-unavailable" },
       { stderr: complete, error: new Error(secretName), reason: "child-capture-error" },
       { stderr: complete, signal: "SIGTERM", reason: "child-signal" },
       { stderr: complete, status: 2, reason: "child-exit" }
     ];
-    for (const { reason, counts, ...run } of cases) {
+    for (const { reason, counts, sourceBlobs, ...run } of cases) {
       const metadata = `[coverage] child: status=${run.status ?? 1} signal=${run.signal ?? "none"} error=${run.error ? "other" : "none"} stdoutBytes=${Buffer.byteLength(run.stdout ?? "", "utf8")} stderrBytes=${Buffer.byteLength(run.stderr ?? "", "utf8")}`;
       const messages: ReturnType<CoverageCheck["judge"]>["messages"] = [
         ...generic.messages, ["error", `[coverage] failure diagnostic: ${reason}`], ["error", metadata]
       ];
       if (counts) messages.push(["error", counts]);
+      if (sourceBlobs) messages.push(["error", sourceBlobs]);
       expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({ code: 1, messages });
     }
     expect(check.judge({ status: 1, stderr: complete }, root, { diagnostics: true })).toEqual({
@@ -501,6 +522,19 @@ describe("coverage failure diagnostics", () => {
       code: 1,
       messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
     });
+    // A changed working-tree file cannot become the committed-source fingerprint.
+    const committedFixture = readFileSync(join(root, file));
+    const dynamic = failedOutput([failed("synthetic working-only test")]);
+    try {
+      writeFileSync(join(root, file), 'test("synthetic working-only test", () => {});\n');
+      expect(check.judge({ status: 1, stderr: dynamic }, root, { diagnostics: true }).messages).toEqual([
+        ...generic.messages,
+        ["error", "[coverage] failure diagnostic: committed-identity-unavailable"],
+        ["error", `[coverage] child: status=1 signal=none error=none stdoutBytes=0 stderrBytes=${Buffer.byteLength(dynamic, "utf8")}`],
+        ["error", "[coverage] attribution counts: safeCandidates=1 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=1"],
+        ["error", blobLine([sourceBlob])]
+      ]);
+    } finally { writeFileSync(join(root, file), committedFixture); }
   });
 
   test("a count mismatch reports only bounded counts and never a candidate identity", () => {

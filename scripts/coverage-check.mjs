@@ -12,6 +12,7 @@
  * Bun's coverage does not fail a run by itself, so this reads the table it prints and decides.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { devNull, homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -312,6 +313,7 @@ function failedTests(stderr, root) {
 
   const sources = new Map();
   const unavailableSources = new Set();
+  const committedSourceBlobs = new Set();
   let nonliteralCandidates = 0;
   let suggestionPhase = null;
   const identities = candidates.flatMap(({ file, label, name }) => {
@@ -328,12 +330,18 @@ function failedTests(stderr, root) {
           GIT_NO_LAZY_FETCH: "1",
           GIT_NO_REPLACE_OBJECTS: "1"
         },
-        encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         maxBuffer: 256 * 1024
       });
       if (source.status !== 0 || source.error) unavailableSources.add(file);
-      sources.set(file, source.status === 0 && !source.error ? source.stdout : "");
+      const readable = source.status === 0 && !source.error;
+      const raw = source.stdout;
+      // Preserve the existing UTF-8 declaration matching; the fingerprint uses only
+      // successful bounded raw bytes from Git's committed blob, never stderr text.
+      sources.set(file, readable ? raw.toString("utf8") : "");
+      if (readable && Buffer.isBuffer(raw) && raw.length <= 256 * 1024) {
+        committedSourceBlobs.add(createHash("sha1").update(`blob ${raw.length}\0`).update(raw).digest("hex"));
+      }
     }
     const declarations = sources.get(file).matchAll(
       /^[ \t]*(?:test|it)(?:\.(?:concurrent|serial|failing))?\([ \t]*(?:"([^"\\\r\n]+)"|'([^'\\\r\n]+)')[ \t]*,/gm
@@ -356,7 +364,10 @@ function failedTests(stderr, root) {
   const counts = identities.length === 0
     ? `[coverage] attribution counts: safeCandidates=${candidates.length} sourcesRead=${sources.size - unavailableSources.size} sourcesUnavailable=${unavailableSources.size} nonliteralCandidates=${nonliteralCandidates}`
     : undefined;
-  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null, suggestionPhase, counts };
+  const sourceBlobs = identities.length === 0 && nonliteralCandidates > 0 && committedSourceBlobs.size > 0
+    ? `[coverage] committed source blob fingerprints (not failed test identities): ${[...committedSourceBlobs].sort().join(" ")}`
+    : undefined;
+  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null, suggestionPhase, counts, sourceBlobs };
 }
 
 // The child result is process metadata, not its output. Only fixed known values may be printed.
@@ -388,12 +399,14 @@ export function judge(run, root, { raise = false, floor = FLOOR, diagnostics = f
     let reason = run.error ? "child-capture-error" : run.signal ? "child-signal" :
       run.status !== 1 ? "child-exit" : "stderr-unavailable";
     let counts;
+    let sourceBlobs;
     if (run.status === 1 && !run.error && !run.signal && run.stderr) {
       const failure = failedTests(run.stderr, root);
       for (const identity of failure.identities) messages.push(["error", identity]);
       if (diagnostics && failure.suggestionPhase) messages.push(["error", `[coverage] saved suggestion phase: ${failure.suggestionPhase}`]);
       reason = failure.reason;
       counts = failure.counts;
+      sourceBlobs = failure.sourceBlobs;
     }
     // A fixed reason is useful when a trustworthy committed identity cannot be recovered.
     // Never print raw child output, error messages, unverified test names or paths.
@@ -401,6 +414,7 @@ export function judge(run, root, { raise = false, floor = FLOOR, diagnostics = f
       messages.push(["error", `[coverage] failure diagnostic: ${reason}`]);
       messages.push(["error", childExecutionMetadata(run)]);
       if (counts) messages.push(["error", counts]);
+      if (sourceBlobs) messages.push(["error", sourceBlobs]);
     }
     return { code: 1, messages };
   }
