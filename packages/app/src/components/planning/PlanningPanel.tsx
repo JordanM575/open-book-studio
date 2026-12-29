@@ -36,6 +36,14 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  // Search is a local presentation filter; it never changes planning.json or the active draft.
+  const [referenceSearch, setReferenceSearch] = useState({ bookId, query: "" });
+  const referenceQuery = referenceSearch.bookId === bookId ? referenceSearch.query : "";
+  const searchNeedle = referenceQuery.trim().toLocaleLowerCase();
+  const matchesReference = (record: { name: string; category: string; description: string; notes: string }) =>
+    !searchNeedle || [record.name, record.category, record.description, record.notes]
+      .some((value) => value.toLocaleLowerCase().includes(searchNeedle));
+  const matchingReferences = planning?.worldbuilding.filter(matchesReference).length ?? 0;
   // API identity is part of the mounted workspace lifetime. The shell resolves navigation first.
   const readProgress = useCallback((id: string) => {
     if (!api) throw new Error("Planning is unavailable on this host.");
@@ -103,19 +111,30 @@ export function PlanningPanel({ bookId, bookTitle, api, navigation, sourceGenera
     {expanded && <div className="space-y-2">
       <h2 className="font-semibold">Story planning · {bookTitle}</h2>
       {error ? <p role="alert">{error}</p> : !loaded ? <p>Reading saved planning…</p> : <>
+        <section aria-label="Reference and journal entries" className="space-y-2">
         <h3 className="font-medium">World details</h3>
-        {!planning?.worldbuilding.some((record) => !record.archived) && <p>No world details yet. Add a place, custom or other detail.</p>}
-        <ul>{planning?.worldbuilding.map((record, index) => record.archived ? null : <li key={record.id} className="min-w-0 break-words">
+        <p className="text-muted-foreground">Keep long-form references, research, journal entries, places and other project notes here. People and fiction are optional. These are separate from the short context hints in Notebook.</p>
+        <div>
+          <label htmlFor={`${identityPrefix}-reference-search`} className="block">Find references and journal entries</label>
+          <input id={`${identityPrefix}-reference-search`} type="search" value={referenceQuery}
+            onChange={(event) => setReferenceSearch({ bookId, query: event.target.value })}
+            className="min-h-11 w-full min-w-0 rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] px-3 text-(length:--text-body-size)" />
+        </div>
+        {searchNeedle && <p role="status" className="text-muted-foreground">{matchingReferences} matching {matchingReferences === 1 ? "entry" : "entries"}, including archived.</p>}
+        {!planning?.worldbuilding.some((record) => !record.archived) && <p>No active references or journal entries yet. Add a detail for any writing project.</p>}
+        <ul>{planning?.worldbuilding.map((record, index) => record.archived || !matchesReference(record) ? null : <li key={record.id} className="min-w-0 break-words">
           <p id={`${identityPrefix}-${record.id}`} className="break-all text-muted-foreground">Identity: <code>{record.id}</code></p>
           <Button variant="ghost" aria-label={label(record, index, "Edit")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={(event) => open({ kind: "world", recordId: record.id }, event.currentTarget)}>{record.name}</Button>
           <Button variant="ghost" aria-label={label(record, index, "Archive")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={(event) => open({ kind: "archive-worldbuilding", recordId: record.id, archived: true }, event.currentTarget)}>Archive {record.name}</Button>
         </li>)}</ul>
         <Button variant="secondary" onClick={(event) => open({ kind: "world" }, event.currentTarget)}>New world detail</Button>
-        {planning?.worldbuilding.map((record, index) => !record.archived ? null : <div key={record.id} className="min-w-0 break-words">
+        <p className="text-muted-foreground">Archive removes an entry from the active list but keeps all its text. Archived entries can be restored.</p>
+        {planning?.worldbuilding.map((record, index) => !record.archived || !matchesReference(record) ? null : <div key={record.id} className="min-w-0 break-words">
           <span>{record.name} · archived</span>
           <p id={`${identityPrefix}-${record.id}`} className="break-all text-muted-foreground">Identity: <code>{record.id}</code></p>
           <Button variant="ghost" aria-label={label(record, index, "Restore")} aria-describedby={`${identityPrefix}-${record.id}`} onClick={(event) => open({ kind: "archive-worldbuilding", recordId: record.id, archived: false }, event.currentTarget)}>Restore {record.name}</Button>
         </div>)}
+        </section>
         {(["timeline", "beat"] as const).map((kind) => {
           const order = (kind === "timeline" ? planning?.timelineOrder : planning?.beatOrder) ?? [];
           const records = (kind === "timeline" ? planning?.timeline : planning?.beats) ?? [];

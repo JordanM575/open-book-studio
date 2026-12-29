@@ -1,0 +1,315 @@
+import { placeFloatingVoiceAvatar, type FloatingVoiceAvatarPlacementResult, type VoicePlacementProtectedRole,
+  type VoicePlacementRect } from "./floating-voice-placement";
+import { checkedAmbientExposedTarget } from "./ambient-idle-more";
+
+export interface AmbientAvatarGeometry {
+  readonly header: HTMLElement;
+  /** Exact physical region and geometry dependencies; never a reconstructed editor visit. */
+  readonly region: HTMLElement;
+  readonly sourceNodes: readonly HTMLElement[];
+  readonly portalTarget: HTMLElement;
+  readonly placement: Extract<FloatingVoiceAvatarPlacementResult, { kind: "placed" }>;
+  readonly signature: string;
+}
+
+const controlSelector = "button,a[href],input,select,textarea,[role=button],[role=menuitem],[role=tab],[tabindex]";
+const roles: readonly VoicePlacementProtectedRole[] = [
+  "header", "composer", "approval", "nav", "caret", "selection", "prose", "notice",
+  "editorControls", "focus", "stop", "modal", "transcript"
+];
+const px = (value: string): number | null => /^\d+(?:\.\d+)?px$/.test(value.trim()) ? Number.parseFloat(value) : null;
+function rect(value: DOMRect | DOMRectReadOnly): VoicePlacementRect {
+  return { x: value.x, y: value.y, width: value.width, height: value.height };
+}
+function intersects(a: VoicePlacementRect, b: VoicePlacementRect): boolean {
+  return a.x <= b.x + b.width && a.x + a.width >= b.x && a.y <= b.y + b.height && a.y + a.height >= b.y;
+}
+function visibleRect(element: Element, view: Window): VoicePlacementRect | null {
+  const style = view.getComputedStyle(element);
+  if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+      element.getClientRects().length === 0) return null;
+  const measured = rect(element.getBoundingClientRect());
+  return measured.width > 0 && measured.height > 0 ? measured : null;
+}
+function points(box: VoicePlacementRect): ReadonlyArray<readonly [number, number]> {
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  return [[x, y], [x + 12, y], [x - 12, y], [x, y + 12], [x, y - 12]];
+}
+
+interface CompactRegion {
+  readonly region: HTMLElement;
+  readonly page: HTMLElement;
+  readonly title: HTMLInputElement;
+  readonly body: HTMLElement;
+  readonly inner: HTMLElement;
+  readonly outer: HTMLElement;
+  readonly text: HTMLElement;
+  readonly available: VoicePlacementRect;
+  readonly sourceNodes: readonly HTMLElement[];
+}
+const clipping = new Set(["auto", "scroll", "hidden", "clip", "overlay"]);
+function clientBox(node: HTMLElement): VoicePlacementRect | null {
+  const box = node.getBoundingClientRect();
+  const x = box.x + node.clientLeft, y = box.y + node.clientTop;
+  const width = node.clientWidth, height = node.clientHeight;
+  return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+function clippedRegion(box: VoicePlacementRect, node: HTMLElement, view: Window): VoicePlacementRect | null {
+  let { x, y, width, height } = box;
+  // The floating portal is not a child of the manuscript scrollport. Admit only geometry
+  // that is actually visible through every clipping ancestor, not a scrolled-off page.
+  for (let current: HTMLElement | null = node; current; current = current.parentElement) {
+    const style = view.getComputedStyle(current);
+    if ((style.transform && style.transform !== "none") || (style.clipPath && style.clipPath !== "none") ||
+        (style.maskImage && style.maskImage !== "none") || style.display === "none" || style.visibility === "hidden" ||
+        style.visibility === "collapse" || (style.opacity && Number(style.opacity) === 0)) return null;
+    const clipX = clipping.has(style.overflowX || style.overflow), clipY = clipping.has(style.overflowY || style.overflow);
+    if (!clipX && !clipY) continue;
+    const clip = clientBox(current);
+    if (!clip) return null;
+    if (clipX) { const right = Math.min(x + width, clip.x + clip.width); x = Math.max(x, clip.x); width = right - x; }
+    if (clipY) { const bottom = Math.min(y + height, clip.y + clip.height); y = Math.max(y, clip.y); height = bottom - y; }
+    if (width <= 0 || height <= 0) return null;
+  }
+  return [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0 ? { x, y, width, height } : null;
+}
+function only<T extends Element>(parent: ParentNode, selector: string): T | null {
+  const nodes = parent.querySelectorAll<T>(selector);
+  return nodes.length === 1 ? nodes[0]! : null;
+}
+function compactRegion(workspace: HTMLElement, header: HTMLElement, view: Window): CompactRegion | null {
+  const viewport = view.visualViewport;
+  if (!viewport || viewport.width >= 700 || typeof view.matchMedia !== "function" ||
+      view.matchMedia("(min-width: 700px)").matches) return null;
+  const main = only<HTMLElement>(workspace, ":scope > main.workspace-main");
+  const editor = main && only<HTMLElement>(main, '[data-testid="manuscript-editor"]');
+  const outer = editor?.closest<HTMLElement>("main.workspace-main > section.thin-scroll");
+  const page = editor && only<HTMLElement>(editor, ":scope > .manuscript-page");
+  const region = page && only<HTMLElement>(page, ":scope > .manuscript-meta");
+  const title = page && only<HTMLInputElement>(page, ':scope > input[aria-label="Chapter title"]');
+  const body = page && only<HTMLElement>(page, ":scope > .manuscript-body");
+  const inner = body && only<HTMLElement>(body, ".cm-scroller");
+  const text = body && only<HTMLElement>(body, '[data-testid="manuscript-text"]');
+  if (!main || !editor || !outer || outer.parentElement !== main || !page || !region || !title || !body || !inner || !text ||
+      !inner.contains(text) || !outer.contains(editor) || !clientBox(outer) || !clientBox(inner) ||
+      region.closest('[inert],[aria-hidden="true"]')) return null;
+  const pageBox = visibleRect(page, view), metaBox = visibleRect(region, view), titleBox = visibleRect(title, view);
+  const bodyBox = visibleRect(body, view), innerBox = visibleRect(inner, view);
+  if (!pageBox || !metaBox || !titleBox || !bodyBox || !innerBox ||
+      metaBox.x < pageBox.x || metaBox.x + metaBox.width > pageBox.x + pageBox.width ||
+      metaBox.y < pageBox.y || metaBox.y + metaBox.height > titleBox.y ||
+      titleBox.y > pageBox.y + pageBox.height || bodyBox.y < titleBox.y || innerBox.y < titleBox.y) return null;
+  // Only the existing metadata/header whitespace above the actual full-width title input.
+  // The line may wrap at 320px; never extend into the title, body or a different panel.
+  const available = clippedRegion({ x: metaBox.x, y: pageBox.y, width: metaBox.width,
+    height: titleBox.y - pageBox.y }, region, view);
+  if (!available) return null;
+  return { region, page, title, body, inner, outer, text, available,
+    sourceNodes: [header, editor, page, region, title, body, outer, inner, text] };
+}
+type SlotResult =
+  | { kind: "placed"; geometry: AmbientAvatarGeometry }
+  | { kind: "no-fit" }
+  | { kind: "unqualified" };
+
+/** Measure a conservative unused titlebar slot, never an assumed lower-right corner. The
+ * workspace and its safe-area padded root must be the actual current DOM ancestors. All
+ * geometry stays local; unknown viewport/paint/measurement leaves the existing launcher. */
+export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLElement | null): AmbientAvatarGeometry | null {
+  const doc = anchor.ownerDocument;
+  const view = doc.defaultView;
+  const workspace = anchor.closest<HTMLElement>('[data-testid="workspace-view"]');
+  const root = doc.getElementById("root");
+  const headers = workspace?.querySelectorAll<HTMLElement>('[data-testid="workspace-header"]');
+  const header = headers?.length === 1 ? headers[0] : null;
+  if (!view || !workspace || !root || !header || !anchor.isConnected || header.parentElement !== workspace ||
+      !root.contains(workspace) || !doc.body?.isConnected || !doc.elementFromPoint) return null;
+  // The actual browser bridge reports "web". Electron titlebars reserve native controls/drag
+  // regions not represented in DOM hit testing (Mac traffic lights are in the wide 92px inset).
+  // Until a host adapter qualifies native chrome and OS pointer reachability, do not float there.
+  const platform = (view as Window & { studio?: { platform?: unknown } }).studio?.platform;
+  if (platform !== "web") return null;
+  const viewport = view.visualViewport;
+  // At zoom or panned viewport offsets, eligibility is unknown until a coordinate adapter
+  // qualifies the native host. Never position a fixed control using guessed offsets.
+  if (!viewport || viewport.scale !== 1 || viewport.offsetLeft !== 0 || viewport.offsetTop !== 0 ||
+      viewport.width <= 0 || viewport.height <= 0) return null;
+  const rootStyle = view.getComputedStyle(root);
+  const top = px(rootStyle.paddingTop), right = px(rootStyle.paddingRight);
+  const bottom = px(rootStyle.paddingBottom), left = px(rootStyle.paddingLeft);
+  const target = px(rootStyle.getPropertyValue("--touch-target"));
+  const clearance = px(rootStyle.getPropertyValue("--space-1"));
+  if (top === null || right === null || bottom === null || left === null ||
+      target === null || target < 44 || clearance === null) return null;
+  const headerRect = visibleRect(header, view);
+  if (!headerRect) return null;
+
+  // Every actual visible dialog is a competing presentation owner, not just a rectangle that
+  // might be avoided. Do not float into its z-order or use it as a hiding place.
+  for (const modal of doc.querySelectorAll('[role="dialog"],[role="alertdialog"]')) {
+    if (visibleRect(modal, view)) return null;
+  }
+  const selection = doc.getSelection();
+  if (selection && selection.rangeCount > 8) return null;
+
+  function slot(available: VoicePlacementRect, region: HTMLElement, compact: CompactRegion | null,
+    slotClearance = clearance!): SlotResult {
+    const protectedRects: Record<VoicePlacementProtectedRole, VoicePlacementRect[]> = {
+      header: [], composer: [], approval: [], nav: [], caret: [], selection: [], prose: [], notice: [],
+      editorControls: [], focus: [], stop: [], modal: [], transcript: []
+    };
+    const add = (role: VoicePlacementProtectedRole, box: VoicePlacementRect | null) => {
+      if (!box || !intersects(box, available)) return;
+      // Retain the intersection (including a zero-width caret or touching edge) rather than
+      // invalidate an otherwise identical slot for unrelated geometry elsewhere.
+      const x = Math.max(box.x, available.x), y = Math.max(box.y, available.y);
+      protectedRects[role].push({ x, y, width: Math.min(box.x + box.width, available.x + available.width) - x,
+        height: Math.min(box.y + box.height, available.y + available.height) - y });
+    };
+    const collect = (role: VoicePlacementProtectedRole, selector: string, within: ParentNode = workspace!) => {
+      for (const element of within.querySelectorAll(selector)) {
+        if (portalHost?.contains(element)) continue;
+        add(role, visibleRect(element, view!));
+      }
+    };
+    const isControl = (element: Element, container: HTMLElement) => {
+      const control = element.closest(controlSelector);
+      return !!control && control !== container && container.contains(control);
+    };
+    const collectText = (container: HTMLElement, role: VoicePlacementProtectedRole): boolean => {
+      const walker = doc.createTreeWalker(container, 4); // NodeFilter.SHOW_TEXT
+      let node = walker.nextNode(), count = 0;
+      while (node) {
+        // The titlebar and the compact metadata row are bounded chrome, not manuscript text.
+        if (++count > 256) return false;
+        const parent = node.parentElement;
+        if (parent && !isControl(parent, container) && node.textContent?.trim() && visibleRect(parent, view!)) {
+          const range = doc.createRange();
+          range.selectNodeContents(node);
+          for (const fragment of range.getClientRects()) add(role, rect(fragment));
+        }
+        node = walker.nextNode();
+      }
+      return true;
+    };
+    collect("header", controlSelector, header!);
+    if (!collectText(header!, "header")) return { kind: "unqualified" };
+    collect("composer", ".chat-sheet-composer");
+    collect("approval", '[data-testid="agent-approval"]');
+    collect("nav", 'nav[aria-label="Workspace actions"],[data-testid="chapter-rail"]');
+    if (compact) {
+      // Only permit this precise pre-title chrome region. Every actual editable/reading
+      // surface remains protected, including the full title input and inner manuscript clip.
+      add("editorControls", visibleRect(compact.title, view!));
+      add("prose", visibleRect(compact.body, view!));
+      add("prose", visibleRect(compact.inner, view!));
+      add("prose", visibleRect(compact.text, view!));
+      if (!collectText(compact.region, "editorControls")) return { kind: "unqualified" };
+      // The fixed portal must not cover even a corner of an actual document-level control.
+      // Five point hits alone cannot establish complete non-overlap. The collector retains
+      // the existing exact portal exclusion, intersection and bounded deduplication.
+      collect("editorControls", controlSelector, doc);
+      // An additional presentation inserted above the title is never assumed blank.
+      for (const child of compact.page.children) {
+        if (child === compact.title) break;
+        if (child !== compact.region) add("editorControls", visibleRect(child, view!));
+      }
+    } else collect("prose", "main");
+    collect("notice", '[role="alert"],[role="status"]', doc);
+    collect("editorControls", `main :is(${controlSelector})`);
+    collect("stop", '[data-testid="chat-stop"],[data-testid="hands-free-stop"],[data-testid="hands-free-stop-turn"]');
+    collect("transcript", '[data-testid="chat-panel"]');
+    const focus = doc.activeElement;
+    if (focus && focus !== doc.body && focus !== doc.documentElement && focus !== root && focus !== workspace &&
+        !portalHost?.contains(focus)) add("focus", visibleRect(focus, view!));
+    if (selection) {
+      for (let index = 0; index < selection.rangeCount; index++) {
+        for (const fragment of selection.getRangeAt(index).getClientRects()) {
+          add(selection.isCollapsed ? "caret" : "selection", rect(fragment));
+        }
+      }
+    }
+    // Deduplicate exact rectangles; never drop an obstacle to force a fit.
+    for (const role of roles) {
+      protectedRects[role] = [...new Map(protectedRects[role].map((box) => [JSON.stringify(box), box])).values()];
+    }
+    if (roles.reduce((count, role) => count + protectedRects[role].length, 0) > 32) return { kind: "unqualified" };
+    const avatar = { x: 0, y: 0, width: target!, height: target! };
+    const visualViewport = { x: 0, y: 0, width: viewport!.width, height: viewport!.height };
+    const safeInsets = { top: top!, right: right!, bottom: bottom!, left: left! };
+    const measurement = {
+      available, visualViewport, safeInsets, protectedRects, overlay: { width: target!, height: target! },
+      layout: { content: avatar, avatar, statuses: [], stops: [] }, clearance: slotClearance, preferredCorner: "top-right" as const
+    };
+    const placement = placeFloatingVoiceAvatar(measurement);
+    if (placement.kind !== "placed") return placement.reason === "protected-space" || placement.reason === "insufficient-space"
+      ? { kind: "no-fit" } : { kind: "unqualified" };
+    // The exact proposed slot must hit real background, never foreign controls or prose.
+    // Preserve the established titlebar samples; require the full cardinal-edge samples
+    // when using the compact metadata whitespace, as well as the post-paint full44 gate.
+    const box = placement.rect, cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+    const samples = compact ? [[cx, cy], [box.x + 2, cy], [box.x + box.width - 2, cy],
+      [cx, box.y + 2], [cx, box.y + box.height - 2]] as const : points(box);
+    let obstructed = false;
+    for (const [x, y] of samples) {
+      let hit = doc.elementFromPoint(x, y);
+      if (!hit) return { kind: "unqualified" };
+      if (portalHost?.contains(hit)) {
+        if (!compact) continue; // Preserve the existing titlebar remeasurement contract.
+        // A painted portal can otherwise conceal a newly inserted underlying control.
+        // Recheck the real background beneath it, not the old avatar itself.
+        if (typeof doc.elementsFromPoint !== "function") return { kind: "unqualified" };
+        hit = doc.elementsFromPoint(x, y).find(element => !portalHost.contains(element)) ?? null;
+        if (!hit) return { kind: "unqualified" };
+      }
+      const background = compact ? hit === compact.page ||
+        (region.contains(hit) && (hit === region || hit.tagName === "DIV" || hit.tagName === "SPAN") && !isControl(hit, region))
+        : header!.contains(hit) && (hit === header || hit.tagName === "DIV" || hit.tagName === "SPAN") && !isControl(hit, header!);
+      if (!background) obstructed = true;
+    }
+    if (obstructed) return { kind: "no-fit" };
+    return { kind: "placed", geometry: { header: header!, region,
+      sourceNodes: compact?.sourceNodes ?? [header!], portalTarget: doc.body, placement,
+      signature: compact ? JSON.stringify({ region: "compact-manuscript-meta", measurement }) : JSON.stringify(measurement) } };
+  }
+
+  const primary = slot(headerRect, header, null);
+  // Never license another placement from unknown titlebar/native geometry.
+  if (primary.kind === "unqualified") return null;
+  // A short landscape FAB should be visually detached from the titlebar. Prefer the
+  // existing precisely measured pre-title slot, with the wider spacing token, only
+  // when it can honestly keep an 8px margin around its 44px target and all obstacles.
+  const shortLandscape = viewport.width < 700 && viewport.height <= 480 && viewport.width > viewport.height;
+  const detachedClearance = px(rootStyle.getPropertyValue("--space-2"));
+  if (shortLandscape && detachedClearance !== null && detachedClearance >= 8) {
+    const detached = compactRegion(workspace, header, view);
+    if (detached) {
+      const margin = Math.max(clearance, detachedClearance);
+      const result = slot(detached.available, detached.region, detached, margin);
+      if (result.kind === "placed" &&
+          result.geometry.placement.rect.y >= headerRect.y + headerRect.height + margin) return result.geometry;
+    }
+  }
+  // A safe header fallback is still reachable but is not detached-FAB visual evidence.
+  if (primary.kind === "placed") return primary.geometry;
+  // Preserve the existing compact safety fallback when a wider detached fit is impossible.
+  const secondary = compactRegion(workspace, header, view);
+  if (!secondary) return null;
+  const result = slot(secondary.available, secondary.region, secondary);
+  return result.kind === "placed" ? result.geometry : null;
+}
+
+/** After the actual avatar has mounted, qualify its current painted shape and center/cardinal
+ * hit targets. No CSS-token or preflight-only claim can suppress the ordinary launcher. */
+export function verifyAmbientIdleAvatarPaint(host: HTMLElement, geometry: AmbientAvatarGeometry): HTMLButtonElement | null {
+  const button = host.querySelector<HTMLButtonElement>('[data-testid="floating-voice-avatar-open"]');
+  const doc = host.ownerDocument;
+  const view = doc.defaultView;
+  if (!button || !view || !host.isConnected || !geometry.header.isConnected || !geometry.region.isConnected ||
+      geometry.sourceNodes.some(node => !node.isConnected)) return null;
+  const actual = checkedAmbientExposedTarget(button);
+  const wanted = geometry.placement.rect;
+  if (!actual || Math.abs(actual.x - wanted.x) > 0.5 || Math.abs(actual.y - wanted.y) > 0.5 ||
+      Math.abs(actual.width - wanted.width) > 0.5 || Math.abs(actual.height - wanted.height) > 0.5) return null;
+  return button;
+}

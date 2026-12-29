@@ -17,6 +17,7 @@ import { devNull, homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { redactLine } from "./failure-artifacts.mjs";
+import { TEST_TIMEOUT_MS } from "./verify-gates.mjs";
 
 /**
  * The floor, kept a little under the current numbers so a refactor does not fail for noise.
@@ -25,6 +26,9 @@ import { redactLine } from "./failure-artifacts.mjs";
  * to 86.0/93.0. The floor moves up with the numbers, which is the whole point of having one.
  */
 export const FLOOR = { functions: 85, lines: 92 };
+
+// Coverage and regular Verify run the same tests with the same bounded per-test deadline.
+export const COVERAGE_TEST_ARGS = Object.freeze(["test", "--coverage", "--timeout", String(TEST_TIMEOUT_MS)]);
 
 /**
  * Owned scratch root for the coverage run's fixtures. Some hosts put the process temporary
@@ -151,6 +155,102 @@ const MAX_TEST_NAME = 120;
 const MAX_TEST_PATH = 160;
 const TEST_PATH = /^(?:apps|packages)\/[\w-]+\/tests\/(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const BUN_FOOTER = /\r?\n[ ]*([1-9]\d*) fail\r?\n(?:[ ]*\d+ (?:errors?|expect\(\) calls?|snapshots?, \d+ expect\(\) calls?)\r?\n)*Ran \d+ tests? across \d+ files?\. \[\d+(?:\.\d+)?(?:ms|s)\]\r?\n$/;
+const FAILURE_RECORD = /^\(fail\) (.+) \[\d+(?:\.\d+)?(?:ms|s)\]$/;
+const ROOT_TEST_PATH = /^tests\/(?:[\w-]+\/)*[\w.-]+\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+// Bun on GitHub Actions frames primary test results in raw workflow-command groups, and
+// can repeat the same complete failed records in a final count-prefixed recap outside
+// every group. The recap is not a second assertion or a source of file identity.
+function groupedFailureRecords(lines, footerFail) {
+  if (!lines.some((line) => line.startsWith("::group::") || line.startsWith("::endgroup::"))) return null;
+  if (!Number.isSafeInteger(footerFail) || footerFail < 1 || footerFail > 1_000_000) return false;
+  const primary = [];
+  const groups = new Set();
+  const primaryLines = new Set();
+  const primaryLabels = new Map();
+  const recapLines = new Set();
+  let file = null;
+  let recapRemaining = null;
+  let primaryAmbiguous = false;
+  for (const line of lines) {
+    if (recapRemaining !== null && recapRemaining > 0) {
+      if (!FAILURE_RECORD.test(line) || recapLines.has(line)) return false;
+      recapLines.add(line);
+      recapRemaining -= 1;
+      continue;
+    }
+    if (line.startsWith("::group::")) {
+      const header = /^::group::(.+):$/.exec(line);
+      if (file !== null || recapRemaining !== null || !header || header[1].length > MAX_TEST_PATH ||
+          (!TEST_PATH.test(header[1]) && !ROOT_TEST_PATH.test(header[1])) || groups.has(header[1])) return false;
+      file = header[1];
+      groups.add(file);
+      primaryLabels.set(file, new Set());
+      continue;
+    }
+    if (line.startsWith("::endgroup::")) {
+      if (line !== "::endgroup::" || file === null || recapRemaining !== null) return false;
+      file = null;
+      continue;
+    }
+    const recap = /^([1-9]\d*) tests? failed:$/.exec(line);
+    if (recap) {
+      if (file !== null || recapRemaining !== null || Number(recap[1]) !== footerFail ||
+          primary.length !== footerFail || primaryAmbiguous) return false;
+      recapRemaining = footerFail;
+      continue;
+    }
+    if (!line.startsWith("(fail)")) continue;
+    const failure = FAILURE_RECORD.exec(line);
+    if (file === null || recapRemaining !== null || !failure || primary.length >= footerFail) return false;
+    const labels = primaryLabels.get(file);
+    if (!labels || labels.has(failure[1])) return false;
+    labels.add(failure[1]);
+    if (primaryLines.has(line)) primaryAmbiguous = true;
+    primaryLines.add(line);
+    primary.push({ file, label: failure[1] });
+  }
+  if (file !== null || primary.length !== footerFail) return false;
+  if (recapRemaining !== null && (recapRemaining !== 0 || recapLines.size !== primaryLines.size ||
+      ![...recapLines].every((line) => primaryLines.has(line)))) return false;
+  return primary;
+}
+
+// This one bounded test-owned breadcrumb is never a raw child line or failure authority.
+// Only its allowlisted phase may be displayed, after the exact primary/committed identity.
+const SUGGESTION_FILE = "apps/desktop/tests/saved-suggestion-apply.test.tsx";
+const SUGGESTION_NAME = "previews exact text and applies one replacement through the ordinary checked save";
+const SUGGESTION_LABEL = "mounted suggestion preview and apply > " + SUGGESTION_NAME;
+const SUGGESTION_PHASE_PREFIX = "studio-saved-suggestion-phase:";
+const SUGGESTION_PHASES = new Set(["fixture", "editor-ready", "open-review", "preview", "apply",
+  "chapter-readback", "report-readback", "receipt-close", "review-close", "editor-focus", "caret", "notices"]);
+
+function savedSuggestionPhase(lines, grouped, records) {
+  if (records.filter(({ file, label }) => file === SUGGESTION_FILE && label === SUGGESTION_LABEL).length !== 1) return null;
+  let file = "";
+  let phase = null;
+  let matched = false;
+  let markerCount = 0;
+  for (const line of lines) {
+    const header = grouped ? /^::group::(.+):$/.exec(line) : /^(.+\.[cm]?[jt]sx?):$/.exec(line);
+    if (header || (grouped && line === "::endgroup::")) {
+      if (phase && !matched) return null;
+      file = header?.[1] ?? "";
+      continue;
+    }
+    if (line.startsWith(SUGGESTION_PHASE_PREFIX)) {
+      markerCount += 1;
+      const candidate = line.slice(SUGGESTION_PHASE_PREFIX.length);
+      if (markerCount !== 1 || file !== SUGGESTION_FILE || !SUGGESTION_PHASES.has(candidate)) return null;
+      phase = candidate;
+      continue;
+    }
+    if (!phase || matched || !/^\((?:pass|fail|skip|todo)\)/.test(line)) continue;
+    if (file !== SUGGESTION_FILE || FAILURE_RECORD.exec(line)?.[1] !== SUGGESTION_LABEL) return null;
+    matched = true;
+  }
+  return markerCount === 1 && matched ? phase : null;
+}
 
 function failedTests(stderr, root) {
   const footer = BUN_FOOTER.exec(stderr);
@@ -161,21 +261,28 @@ function failedTests(stderr, root) {
     return { identities: [], reason: "table-unavailable" };
   }
 
+  const lines = stderr.slice(0, footer.index).split(/\r?\n/);
+  const grouped = groupedFailureRecords(lines, Number(footer[1]));
+  if (grouped === false) return { identities: [], reason: "grouped-results-unverified" };
+  const records = grouped ?? [];
+  if (grouped === null) {
+    let file = "";
+    for (const line of lines) {
+      const header = /^(.+\.[cm]?[jt]sx?):$/.exec(line);
+      if (header) file = header[1];
+      if (!line.startsWith("(fail)")) continue;
+      const failure = FAILURE_RECORD.exec(line);
+      if (!failure) return { identities: [], reason: "result-unreadable" };
+      records.push({ file, label: failure[1] });
+    }
+  }
   const candidates = [];
   const recordLabels = new Map();
   let repeatedRecords = 0;
   let anonymousRecords = 0;
   let outOfScopeRecords = 0;
-  let file = "";
-  let count = 0;
-  for (const line of stderr.slice(0, footer.index).split(/\r?\n/)) {
-    const header = /^(.+\.[cm]?[jt]sx?):$/.exec(line);
-    if (header) file = header[1];
-    if (!line.startsWith("(fail)")) continue;
-    const failure = /^\(fail\) (.+) \[\d+(?:\.\d+)?(?:ms|s)\]$/.exec(line);
-    if (!failure) return { identities: [], reason: "result-unreadable" };
-    count += 1;
-    const label = failure[1];
+  const count = records.length;
+  for (const { file, label } of records) {
     // Scope/duplication are aggregate diagnostics, not evidence that any record is authentic.
     let labels = recordLabels.get(file);
     if (!labels) {
@@ -188,7 +295,7 @@ function failedTests(stderr, root) {
     if (file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) outOfScopeRecords += 1;
     if (candidates.length === MAX_FAILURES || file.length > MAX_TEST_PATH || !TEST_PATH.test(file)) continue;
     if (/[\p{C}\p{Zl}\p{Zp}]/u.test(label) || redactLine(label) !== label || redactLine(file) !== file) continue;
-    candidates.push({ file, name: label.split(" > ").at(-1) });
+    candidates.push({ file, label, name: label.split(" > ").at(-1) });
   }
   // An assertion or console write can look exactly like a result on stderr.
   if (count !== Number(footer[1])) {
@@ -204,7 +311,10 @@ function failedTests(stderr, root) {
   if (candidates.length === 0) return { identities: [], reason: "safe-candidates-unavailable" };
 
   const sources = new Map();
-  const identities = candidates.flatMap(({ file, name }) => {
+  const unavailableSources = new Set();
+  let nonliteralCandidates = 0;
+  let suggestionPhase = null;
+  const identities = candidates.flatMap(({ file, label, name }) => {
     // Use a committed test declaration as the output source. A plausible stderr line or a
     // test-created file alone cannot authorize printing its text.
     if (!sources.has(file)) {
@@ -222,6 +332,7 @@ function failedTests(stderr, root) {
         stdio: ["ignore", "pipe", "ignore"],
         maxBuffer: 256 * 1024
       });
+      if (source.status !== 0 || source.error) unavailableSources.add(file);
       sources.set(file, source.status === 0 && !source.error ? source.stdout : "");
     }
     const declarations = sources.get(file).matchAll(
@@ -230,13 +341,22 @@ function failedTests(stderr, root) {
     for (const declaration of declarations) {
       const title = declaration[1] ?? declaration[2];
       if (title !== name) continue;
+      if (file === SUGGESTION_FILE && label === SUGGESTION_LABEL && title === SUGGESTION_NAME) {
+        suggestionPhase = savedSuggestionPhase(lines, grouped !== null, records);
+      }
       const characters = [...title];
       const displayed = characters.length > MAX_TEST_NAME ? `${characters.slice(0, MAX_TEST_NAME - 1).join("")}…` : title;
       return [`[coverage] failed test in ${file} · ${displayed}`];
     }
+    if (!unavailableSources.has(file)) nonliteralCandidates += 1;
     return [];
   });
-  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null };
+  // Only bounded aggregate counts for this diagnostic branch; no child labels or paths.
+  // All counters are limited by MAX_FAILURES, including the unique source sets.
+  const counts = identities.length === 0
+    ? `[coverage] attribution counts: safeCandidates=${candidates.length} sourcesRead=${sources.size - unavailableSources.size} sourcesUnavailable=${unavailableSources.size} nonliteralCandidates=${nonliteralCandidates}`
+    : undefined;
+  return { identities, reason: identities.length === 0 ? "committed-identity-unavailable" : null, suggestionPhase, counts };
 }
 
 // The child result is process metadata, not its output. Only fixed known values may be printed.
@@ -271,6 +391,7 @@ export function judge(run, root, { raise = false, floor = FLOOR, diagnostics = f
     if (run.status === 1 && !run.error && !run.signal && run.stderr) {
       const failure = failedTests(run.stderr, root);
       for (const identity of failure.identities) messages.push(["error", identity]);
+      if (diagnostics && failure.suggestionPhase) messages.push(["error", `[coverage] saved suggestion phase: ${failure.suggestionPhase}`]);
       reason = failure.reason;
       counts = failure.counts;
     }
@@ -372,7 +493,7 @@ function main() {
 
   let run;
   try {
-    run = spawnSync("bun", ["test", "--coverage"], {
+    run = spawnSync("bun", COVERAGE_TEST_ARGS, {
       cwd: root,
       encoding: "utf8",
       env: coverageScratchEnv(scratchDir)

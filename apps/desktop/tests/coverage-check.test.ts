@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { TEST_TIMEOUT_MS } from "../../../scripts/verify-gates.mjs";
 
 /*
  * The coverage ratchet reads bun's per-file table and averages only the repository's own files.
@@ -25,6 +26,7 @@ interface Measured extends Numbers {
 
 interface CoverageCheck {
   FLOOR: Numbers;
+  COVERAGE_TEST_ARGS: readonly string[];
   coverageTempRoot(base?: string): string;
   coverageScratchEnv(
     scratchDir: string | null,
@@ -206,6 +208,10 @@ describe("coverage ratchet", () => {
 describe("coverage failure diagnostics", () => {
   const file = "apps/desktop/tests/rectangle.test.ts";
   const untracked = "apps/desktop/tests/generated.test.ts";
+  const suggestionFile = "apps/desktop/tests/saved-suggestion-apply.test.tsx";
+  const suggestionName = "previews exact text and applies one replacement through the ordinary checked save";
+  const suggestionFailure = `(fail) mounted suggestion preview and apply > ${suggestionName} [0.51ms]`;
+  const suggestionMarker = "studio-saved-suggestion-phase:";
   const name = "reports a mismatched area";
   const longName = `${"checks the dimensions of a rectangle ".repeat(5)}using a synthetic input`;
   const secretName = `${longName} ${["sk", "or", "SYNTHETIC", "MARKER"].join("-")}`;
@@ -229,9 +235,10 @@ describe("coverage failure diagnostics", () => {
       [name, secretName, ...cases].map((title) => `test(${JSON.stringify(title)}, () => {});`).join("\n")
     );
     writeFileSync(join(root, untracked), `test(${JSON.stringify(name)}, () => {});\n`);
+    writeFileSync(join(root, suggestionFile), `test(${JSON.stringify(suggestionName)}, () => {});\n`);
     for (const args of [
       ["init", "--quiet", "--template="],
-      ["add", "--", file],
+      ["add", "--", file, suggestionFile],
       ["-c", "commit.gpgsign=false", "-c", "user.name=Coverage Test", "-c", "user.email=coverage@example.invalid",
         "commit", "--quiet", "-m", "Synthetic test declarations"]
     ]) {
@@ -266,6 +273,108 @@ describe("coverage failure diagnostics", () => {
   }
 
   const failed = (title: string) => `(fail) rectangle > ${title} [0.51ms]`;
+
+  function groupedOutput(primary: string[], recap: string[], count: number, path = file): string {
+    const records = [`::group::${path}:`, ...primary, "::endgroup::", "", ...recap, ""];
+    return failedOutput([], count).replace(`${file}:\n`, records.join("\n") + "\n");
+  }
+
+  test("identifies primary GitHub Actions grouped failures only after exact final recap reconciliation", () => {
+    const first = failed(name);
+    const second = failed(cases[1]!);
+    for (const [records, summary, count] of [
+      [[first], ["1 test failed:", first], 1],
+      [[first, second], ["2 tests failed:", first, second], 2],
+      [[first, second], ["2 tests failed:", second, first], 2],
+      [[first], [], 1]
+    ] as const) {
+      const stderr = groupedOutput([...records], [...summary], count);
+      const titles = count === 1 ? [name] : [name, cases[1]!];
+      expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [...generic.messages, ...titles.map((title): ["error", string] =>
+          ["error", `[coverage] failed test in ${file} · ${title}`])]
+      });
+    }
+  });
+
+  test("unverified grouped recaps or ambiguous records never expose a candidate identity", () => {
+    const record = failed(name);
+    const other = failed("synthetic arbitrary child text");
+    const valid = groupedOutput([record], ["1 test failed:", record], 1);
+    for (const stderr of [
+      groupedOutput([record], ["2 tests failed:", record], 1),
+      groupedOutput([record], ["1 test failed:", other], 1),
+      groupedOutput([record], ["1 test failed:", record.replace("0.51ms", "0.52ms")], 1),
+      groupedOutput([record], ["1 test failed:"], 1),
+      groupedOutput([record], ["1 test failed:", record, record], 1),
+      groupedOutput([record], [record], 1),
+      groupedOutput([record, record], ["2 tests failed:", record, record], 2),
+      groupedOutput([record, record], [], 2),
+      groupedOutput([record, record.replace("0.51ms", "0.52ms")], [], 2),
+      groupedOutput([record, record.replace("0.51ms", "0.52ms")], ["2 tests failed:", record, record.replace("0.51ms", "0.52ms")], 2),
+      groupedOutput([record, other], ["1 test failed:", record], 1),
+      valid.replace("::endgroup::", ""),
+      valid.replace("::endgroup::", "::endgroup::synthetic"),
+      valid.replace("::endgroup::", `::group::${file}:\n::endgroup::`),
+      valid.replace("1 test failed:", `1 test failed:\n::group::${file}:`),
+      groupedOutput([record], ["1 test failed:", record], 1, "../" + file)
+    ]) {
+      expect(check.judge({ status: 1, stderr }, root)).toEqual(generic);
+      expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [...generic.messages, ["error", "[coverage] failure diagnostic: grouped-results-unverified"],
+          ["error", `[coverage] child: status=1 signal=none error=none stdoutBytes=0 stderrBytes=${Buffer.byteLength(stderr, "utf8")}`]]
+      });
+    }
+  });
+
+  test("reports only one allowlisted saved-suggestion phase after the exact verified primary failure", () => {
+    const marker = suggestionMarker + "editor-ready";
+    const identity = `[coverage] failed test in ${suggestionFile} · ${suggestionName}`;
+    for (const stderr of [
+      failedOutput([marker, "synthetic private assertion", suggestionFailure], 1, suggestionFile),
+      groupedOutput([marker, "synthetic private assertion", suggestionFailure], ["1 test failed:", suggestionFailure], 1, suggestionFile)
+    ]) {
+      expect(check.judge({ status: 1, stderr }, root, { diagnostics: true })).toEqual({
+        code: 1,
+        messages: [...generic.messages, ["error", identity], ["error", "[coverage] saved suggestion phase: editor-ready"]]
+      });
+      expect(check.judge({ status: 1, stderr }, root)).toEqual({
+        code: 1, messages: [...generic.messages, ["error", identity]]
+      });
+    }
+  });
+
+  test("wrong, duplicate, unverified and malformed suggestion breadcrumbs never become phase diagnostics", () => {
+    const marker = suggestionMarker + "editor-ready";
+    const complete = groupedOutput([marker, suggestionFailure], ["1 test failed:", suggestionFailure], 1, suggestionFile);
+    const validFailure = failedOutput([suggestionFailure], 1, suggestionFile);
+    const secret = "synthetic assertion detail must not escape";
+    for (const stderr of [
+      validFailure,
+      failedOutput([marker, failed(name)], 1),
+      failedOutput([marker, suggestionFailure], 1, untracked),
+      failedOutput([marker, suggestionFailure.replace("mounted suggestion preview and apply", "wrong suite")], 1, suggestionFile),
+      failedOutput([marker, marker, suggestionFailure], 1, suggestionFile),
+      failedOutput([marker, suggestionMarker + "caret", suggestionFailure], 1, suggestionFile),
+      failedOutput([suggestionMarker + secret, suggestionFailure], 1, suggestionFile),
+      failedOutput([marker, "(pass) unrelated [0.50ms]", suggestionFailure], 1, suggestionFile),
+      failedOutput([suggestionFailure, marker], 1, suggestionFile),
+      failedOutput([marker, suggestionFailure, suggestionFailure], 2, suggestionFile),
+      complete.replace("::endgroup::", ""),
+      complete.replace("1 test failed:", "2 tests failed:"),
+      complete.replace("1 test failed:", marker + "\n1 test failed:"),
+      complete.replace(marker, suggestionMarker + secret),
+      complete.replace(" 1 fail", " 2 fail"),
+      complete.replace(marker, "").replace("::endgroup::", "::endgroup::\n" + marker)
+    ]) {
+      const verdict = check.judge({ status: 1, stderr }, root, { diagnostics: true });
+      expect(verdict.code).toBe(1);
+      expect(verdict.messages.some(([, message]) => message.includes("saved suggestion phase:"))).toBe(false);
+      expect(verdict.messages.some(([, message]) => message.includes(secret) || message.includes(suggestionMarker))).toBe(false);
+    }
+  });
 
   test("prints the declared test identity with its relative path and no assertion details", () => {
     const stderr = failedOutput([
@@ -359,8 +468,16 @@ describe("coverage failure diagnostics", () => {
       { stderr: failedOutput([failed("synthetic lookalike"), failed(name)], 1), reason: "result-count-mismatch",
         counts: "[coverage] result counts: footerFail=1 stderrFail=2 footerErrors=none repeatedRecords=0 anonymousRecords=0 outOfScopeRecords=0" },
       { stderr: failedOutput([failed(secretName)]), reason: "safe-candidates-unavailable" },
-      { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable" },
-      { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable" },
+      { stderr: failedOutput([failed(name)], 1, untracked), reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=1 sourcesRead=0 sourcesUnavailable=1 nonliteralCandidates=0" },
+      { stderr: failedOutput([failed("synthetic arbitrary child text")]), reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=1 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=1" },
+      { stderr: failedOutput([failed("synthetic arbitrary child text"), failed("synthetic another child title"), `${untracked}:`, failed(name)], 3),
+        reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=3 sourcesRead=1 sourcesUnavailable=1 nonliteralCandidates=2" },
+      { stderr: failedOutput(Array.from({ length: 6 }, (_, i) => failed(`synthetic unregistered title ${i}`))),
+        reason: "committed-identity-unavailable",
+        counts: "[coverage] attribution counts: safeCandidates=5 sourcesRead=1 sourcesUnavailable=0 nonliteralCandidates=5" },
       { stdout: complete, stderr: "", reason: "stderr-unavailable" },
       { stderr: complete, error: new Error(secretName), reason: "child-capture-error" },
       { stderr: complete, signal: "SIGTERM", reason: "child-signal" },
@@ -375,6 +492,12 @@ describe("coverage failure diagnostics", () => {
       expect(check.judge({ status: 1, ...run }, root, { diagnostics: true })).toEqual({ code: 1, messages });
     }
     expect(check.judge({ status: 1, stderr: complete }, root, { diagnostics: true })).toEqual({
+      code: 1,
+      messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
+    });
+    // A trustworthy committed identity still wins; never add unresolved aggregate counts.
+    const mixed = failedOutput([failed("synthetic arbitrary child text"), failed(name)]);
+    expect(check.judge({ status: 1, stderr: mixed }, root, { diagnostics: true })).toEqual({
       code: 1,
       messages: [...generic.messages, ["error", `[coverage] failed test in ${file} · ${name}`]]
     });
@@ -443,6 +566,13 @@ describe("coverage failure diagnostics", () => {
  * fails with EDQUOT even though the assertions are sound, so the runner gives it an owned local
  * scratch. These cover the pure path and env plumbing, not the filesystem Creation itself.
  */
+describe("coverage test command", () => {
+  test("runs full coverage with the existing bounded Verify per-test timeout", () => {
+    expect(TEST_TIMEOUT_MS).toBe(60_000);
+    expect([...check.COVERAGE_TEST_ARGS]).toEqual(["test", "--coverage", "--timeout", String(TEST_TIMEOUT_MS)]);
+  });
+});
+
 describe("coverage scratch directory", () => {
   test("names a stable root under an owned base", () => {
     expect(check.coverageTempRoot("/home/author")).toBe("/home/author/.open-book-studio/coverage-tmp");

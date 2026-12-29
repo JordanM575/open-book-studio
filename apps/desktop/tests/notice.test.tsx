@@ -5,10 +5,12 @@ import { mountDom, unmountDom } from "./support/dom";
 
 let testing!: typeof import("@testing-library/react/pure");
 let Notice!: typeof import("@ai-book-studio/ui/notice").Notice;
+let NoticeOutsideDialog!: typeof import("@ai-book-studio/ui/notice").NoticeOutsideDialog;
+let NoticePresentationProvider!: typeof import("@ai-book-studio/ui/notice").NoticePresentationProvider;
 
 beforeAll(async () => {
   testing = await mountDom();
-  ({ Notice } = await import("@ai-book-studio/ui/notice"));
+  ({ Notice, NoticeOutsideDialog, NoticePresentationProvider } = await import("@ai-book-studio/ui/notice"));
 });
 
 afterAll(async () => {
@@ -45,6 +47,17 @@ const severities = [
   { severity: "danger", icon: "Danger", role: "alert" }
 ] as const;
 
+function WorkspaceNoticeFixture({ message }: { message: string }) {
+  const [notice, setNotice] = React.useState<string | null>(message);
+  return <NoticePresentationProvider message={notice} onDismiss={() => setNotice(null)}>
+    <main data-testid="workspace-fixture">
+      <textarea aria-label="Manuscript" defaultValue="Keep these words." />
+      <NoticeOutsideDialog placement="workspace" />
+      <nav aria-label="Workspace actions"><button type="button">More</button></nav>
+    </main>
+  </NoticePresentationProvider>;
+}
+
 describe("Notice", () => {
   test("positions the card itself and inherits the surrounding pointer policy", () => {
     const view = renderNotice({ message: "Choose a model first.", onDismiss: () => {} });
@@ -54,6 +67,69 @@ describe("Notice", () => {
     expect(card.classList.contains("fixed!")).toBe(true);
     expect(card.classList.contains("max-w-[560px]")).toBe(true);
     expect(card.className).not.toContain("pointer-events-");
+  });
+
+  test("compact workspace refusal stays in flow without moving focus or changing other notice owners", async () => {
+    const original = window.matchMedia;
+    let wide = false;
+    const listeners = new Set<() => void>();
+    window.matchMedia = ((query: string) => {
+      if (query !== "(min-width: 700px)") return original.call(window, query);
+      return {
+        get matches() { return wide; },
+        media: query,
+        addEventListener: (_type: string, listener: () => void) => { listeners.add(listener); },
+        removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); }
+      } as unknown as MediaQueryList;
+    }) as typeof window.matchMedia;
+    const message = "Markdown export is available in the desktop app. Export the library archive instead.";
+    try {
+      const view = testing.render(<WorkspaceNoticeFixture message={message} />);
+      const card = view.getByRole("alert");
+      const manuscript = view.getByRole("textbox", { name: "Manuscript" }) as HTMLTextAreaElement;
+      const more = view.getByRole("button", { name: "More" });
+      const dismiss = view.getByRole("button", { name: "Dismiss" });
+      const body = card.querySelector("section");
+      expect(card.parentElement === view.getByTestId("workspace-fixture")).toBe(true);
+      expect(card.nextElementSibling?.tagName).toBe("NAV");
+      expect(card.textContent).toContain(message);
+      expect(card.classList.contains("fixed!")).toBe(false);
+      expect(card.classList.contains("shrink-0")).toBe(true);
+      expect(dismiss.classList.contains("size-11")).toBe(true);
+      expect(body?.tabIndex).toBe(0);
+      expect(body?.classList.contains("overflow-y-auto")).toBe(true);
+      more.focus();
+      await testing.act(async () => { wide = true; for (const listener of listeners) listener(); });
+      expect(view.getByRole("alert") === card).toBe(true);
+      expect(card.classList.contains("fixed!")).toBe(true);
+      expect(document.activeElement === more).toBe(true);
+      await testing.act(async () => { wide = false; for (const listener of listeners) listener(); });
+      expect(view.getByRole("alert") === card).toBe(true);
+      expect(card.classList.contains("fixed!")).toBe(false);
+      expect(document.activeElement === more).toBe(true);
+      testing.fireEvent.click(dismiss);
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(view.getByRole("textbox", { name: "Manuscript" }) === manuscript).toBe(true);
+      expect(manuscript.value).toBe("Keep these words.");
+      expect(view.getByRole("button", { name: "More" }) === more).toBe(true);
+      view.unmount();
+      expect(listeners.size).toBe(0);
+
+      const library = testing.render(<NoticePresentationProvider message={message} onDismiss={() => {}}>
+        <NoticeOutsideDialog />
+      </NoticePresentationProvider>);
+      expect(library.getByRole("alert").classList.contains("fixed!")).toBe(true);
+      expect(listeners.size).toBe(0);
+      library.unmount();
+      const chat = testing.render(<NoticePresentationProvider message={message} onDismiss={() => {}}>
+        <NoticeOutsideDialog placement="inline" />
+      </NoticePresentationProvider>);
+      expect(chat.getByRole("alert").classList.contains("fixed!")).toBe(false);
+      expect(listeners.size).toBe(0);
+    } finally {
+      testing.cleanup();
+      window.matchMedia = original;
+    }
   });
 
   for (const { severity, icon, role } of severities) {

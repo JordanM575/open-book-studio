@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import { FloatingVoiceAvatarIndicator } from "./FloatingVoiceAvatarIndicator";
+import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerProbeReceipt, type FloatingVoiceLayerRefusal, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
+import type { AmbientConversationGeometryDiagnostic, AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
+import { useAmbientIdleAvatar } from "../hooks/use-ambient-idle-avatar";
+import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
+import type { AmbientIdleMoreAccess } from "../lib/ambient-idle-more";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
 import { Button } from "@ai-book-studio/ui/button";
@@ -19,12 +26,60 @@ interface Props {
   chapterContent: string;
   /** Changes when Settings has saved a voice choice or changed a connection. */
   voiceStatusRevision?: number;
+  /** The actual Workspace More owner may supply a checked idle-only fallback. */
+  moreAccess?: AmbientIdleMoreAccess | undefined;
+  /** Read-only current local owner admission for a new workspace navigation modal. */
+  registerLandscapeModalSafety?: ((read: () => boolean) => () => void) | undefined;
+  onLandscapeModalSafetyChange?: (() => void) | undefined;
+  /** Actual parent current-editor observation; unknown cannot permit intentional overlap. */
+  readEditorComposing?: (() => boolean | null) | undefined;
   /** The next chapter, when there is one. */
   onNextChapter: () => void;
   /** One of this strip's turns, or its undo, may have changed chapters, so the workspace reloads them. */
   onChanged?: (() => Promise<void> | void) | undefined;
   /** Something went wrong. */
   onNotice: (error: unknown) => void;
+}
+
+const unavailableVoiceMessage = "Your selected computer voice is no longer available locally. Your choice is kept. Choose an available local voice or Device default before using a computer voice.";
+
+const ambientActionIds: ReadonlySet<string> = new Set([
+  "read_aloud", "keep_going", "stop", "next_chapter", "undo", "where_am_i"
+]);
+
+// The transport is typed, but an absent/malformed result is not an idle receipt. Do not
+// adopt its text or actions. A different chapter may be the host's fallback, not this view.
+function checkedAmbientStatus(value: unknown, bookId: string, chapterId: string | null): AmbientStatus | null {
+  const record = (candidate: unknown): candidate is Record<string, unknown> =>
+    !!candidate && typeof candidate === "object" && !Array.isArray(candidate);
+  const text = (candidate: unknown): candidate is string => typeof candidate === "string";
+  const nonempty = (candidate: unknown): candidate is string => text(candidate) && candidate.trim().length > 0;
+  const count = (candidate: unknown): candidate is number =>
+    typeof candidate === "number" && Number.isSafeInteger(candidate) && candidate >= 0;
+  try {
+    if (!record(value) || !record(value.book) || value.book.id !== bookId || !nonempty(value.book.id) ||
+        !text(value.book.title) || !text(value.book.stage)) return null;
+    const chapter = value.chapter;
+    if (chapter !== null && (!record(chapter) || !nonempty(chapter.id) || !text(chapter.title) ||
+        !count(chapter.order) || !count(chapter.wordCount))) return null;
+    if (chapterId !== null && (!record(chapter) || chapter.id !== chapterId)) return null;
+    if (!record(value.progress) || !count(value.progress.chapters) || !count(value.progress.words) ||
+        !count(value.progress.lastOrder) || typeof value.working !== "boolean" || !nonempty(value.say)) return null;
+    if (value.lastChange !== null && (!record(value.lastChange) || !text(value.lastChange.what) ||
+        !text(value.lastChange.at))) return null;
+    if (value.lastSaid !== null && !text(value.lastSaid)) return null;
+    if (!Array.isArray(value.actions) || value.actions.length === 0 || value.actions.length > ambientActionIds.size) return null;
+    const seen = new Set<string>();
+    for (const action of value.actions) {
+      if (!record(action) || !text(action.id) || !ambientActionIds.has(action.id) || seen.has(action.id) ||
+          !nonempty(action.label) || !nonempty(action.spoken) || typeof action.available !== "boolean" ||
+          (action.why !== undefined && !text(action.why))) return null;
+      seen.add(action.id);
+    }
+    return value as unknown as AmbientStatus;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -47,18 +102,100 @@ export function AmbientPanel({
   chapterTitle,
   chapterContent,
   voiceStatusRevision,
+  moreAccess,
+  registerLandscapeModalSafety,
+  onLandscapeModalSafetyChange,
+  readEditorComposing,
   onNextChapter,
   onChanged,
   onNotice
 }: Props) {
   const [status, setStatus] = useState<AmbientStatus | null>(null);
   const [expanded, setExpanded] = useState(false);
+  // Compaction is a presentation of this never-used local owner, not a host admission receipt.
+  // Once an operation has been attempted, keep the ordinary strip and its retained evidence.
+  const [hasActed, setHasActed] = useState(false);
+  const landscapeAttempted = useRef(false);
+  const landscapeSafetyNotify = useRef(onLandscapeModalSafetyChange);
+  landscapeSafetyNotify.current = onLandscapeModalSafetyChange;
+  const markLandscapeAttempt = useCallback(() => {
+    landscapeAttempted.current = true;
+    setHasActed(true);
+    landscapeSafetyNotify.current?.();
+  }, []);
+  const [startUnconfirmed, setStartUnconfirmed] = useState(false);
+  type FloatingSession = { readonly owner: object; readonly visit: object; readonly bookId: string; readonly chapterId: string | null;
+    readonly scopeEpoch: object; readonly intent: object; readonly open: boolean };
+  const [floatingSession, setFloatingSession] = useState<FloatingSession | null>(null);
+  const floatingSessionRef = useRef<FloatingSession | null>(null);
+  const commitFloatingSession = useCallback((next: FloatingSession) => {
+    floatingSessionRef.current = next;
+    setFloatingSession(next);
+  }, []);
+  const [floatingMessages, setFloatingMessages] = useState<FloatingVoiceMessage[]>([]);
+  const [floatingSettled, setFloatingSettled] = useState(true);
+  const floatingSequence = useRef(0);
+  const floatingTurn = useRef<{ sessionVisit: object; human: string; assistant: string; turnId: string | null } | null>(null);
+  const floatingDictation = useRef<{ visit: object; scopeEpoch: object; bookId: string; chapterId: string | null } | null>(null);
+  const localFloatingOps = useRef(new Set<object>());
+  const [floatingLocalPending, setFloatingLocalPending] = useState(0);
+  const beginFloatingLocal = useCallback(() => {
+    if (!floatingSessionRef.current?.open) return () => {};
+    const ticket = {};
+    localFloatingOps.current.add(ticket);
+    setFloatingLocalPending(localFloatingOps.current.size);
+    return () => {
+      if (localFloatingOps.current.delete(ticket)) setFloatingLocalPending(localFloatingOps.current.size);
+    };
+  }, []);
+  const [floatingAvatarButton, setFloatingAvatarButton] = useState<HTMLButtonElement | null>(null);
+  const floatingFallbackRef = useRef<HTMLElement>(null);
+  const openingFocus = useRef<{ intent: object; source: HTMLButtonElement } | null>(null);
+  const closingFocus = useRef<{ visit: object; anchor: HTMLElement } | null>(null);
+  const attachFloatingFallback = useCallback((node: HTMLElement | null) => {
+    floatingFallbackRef.current = node;
+    const request = openingFocus.current;
+    const session = floatingSessionRef.current;
+    if (!node || !request || !session || request.intent !== session.intent) return;
+    openingFocus.current = null;
+    const doc = node.ownerDocument;
+    if (doc.activeElement === request.source || doc.activeElement === doc.body) node.focus({ preventScroll: true });
+  }, []);
+  const floatingComposerRef = useRef<HTMLInputElement>(null);
+  const retainedCaret = useRef<{ visit: object; text: string; start: number; end: number } | null>(null);
+  const [floatingLayerReceipt, setFloatingLayerReceipt] = useState<Extract<AmbientConversationLayerPlacement, { kind: "placed" }> | null>(null);
+  const receiveFloatingLayer = useCallback((receipt: Extract<AmbientConversationLayerPlacement, { kind: "placed" }> | null) => {
+    if (receipt) openingFocus.current = null;
+    setFloatingLayerReceipt(receipt);
+  }, []);
+  const [unconfirmedPrompt, setUnconfirmedPrompt] = useState<string | null>(null);
+  const [idleReceipt, setIdleReceipt] = useState<{ bookId: string; chapterId: string | null; read: number } | null>(null);
+  const statusRead = useRef(0);
+  const lastStatus = useRef<{ bookId: string; chapterId: string | null; value: AmbientStatus } | null>(null);
+  const committedScope = useRef({ bookId, chapterId });
+  const landscapeIdleBridge = useRef<{ scope: typeof committedScope.current; bridge: typeof window.studio; read: number } | null>(null);
+  const landscapeBridgeOwner = useRef<{ bridge: typeof window.studio; retired: boolean } | null>(null);
+  const floatingScopeEpoch = useRef<object>(Object.freeze({}));
+  // Bind each read to the exact committed chapter before the new view can act.
+  useLayoutEffect(() => {
+    committedScope.current = { bookId, chapterId };
+    floatingScopeEpoch.current = Object.freeze({});
+    lastStatus.current = null;
+    landscapeIdleBridge.current = null;
+    statusRead.current++;
+    return () => { statusRead.current++; landscapeIdleBridge.current = null; };
+  }, [bookId, chapterId]);
+  const startUnconfirmedRef = useRef(false);
   const [reply, setReply] = useState<string | null>(null);
   const [note, setNote] = useState("");
   // Keep the settled facts visible even if a later speech/status operation fails.
   const [outcomeNote, setOutcomeNote] = useState("");
   const [input, setInput] = useState("");
+  const draftScope = useRef<object | null>(null);
+  const priorDraft = useCallback(() => draftScope.current !== null && draftScope.current !== floatingScopeEpoch.current, []);
+  const retainedPriorDraft = priorDraft();
   const [running, setRunning] = useState(false);
+  const [turnAcknowledged, setTurnAcknowledged] = useState(false);
   const [stopping, setStopping] = useState(false);
   const busyRef = useRef(false);
   const stoppingRef = useRef(false);
@@ -72,27 +209,47 @@ export function AmbientPanel({
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
   const speech = useSpeech(voiceStatusRevision);
+  const voiceAvailabilityId = useId();
+  const unavailableDeviceVoice = speech.deviceVoiceURI !== null &&
+    !speech.deviceVoices.some((voice) => voice.uri === speech.deviceVoiceURI) ? speech.deviceVoiceURI : null;
   const showReadingControl = speech.speaking || speech.paused;
   const whereButton = useRef<HTMLButtonElement>(null);
   const actionsToggle = useRef<HTMLButtonElement>(null);
-  const removedWithFocus = useRef<HTMLButtonElement | null>(null);
+  const ambientAnchor = useRef<HTMLElement>(null);
+  const removedWithFocus = useRef<{ button: HTMLButtonElement; scopeEpoch: object; visit: object | null; intent: object | null } | null>(null);
   const readingControlRef = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
+    const scopeEpoch = floatingScopeEpoch.current;
+    const session = floatingSessionRef.current;
+    const visit = session?.visit ?? null, intent = session?.intent ?? null;
     return () => {
       // Ref cleanup runs before removal, while the browser can still identify the focused button.
-      removedWithFocus.current = button.ownerDocument.activeElement === button ? button : null;
+      removedWithFocus.current = button.ownerDocument.activeElement === button ? { button, scopeEpoch, visit, intent } : null;
     };
   }, []);
   useLayoutEffect(() => {
     const removed = removedWithFocus.current;
     removedWithFocus.current = null;
-    if (showReadingControl || !removed || removed.isConnected) return;
-    const ownerDocument = removed.ownerDocument;
+    if (showReadingControl || !removed || removed.button.isConnected || removed.scopeEpoch !== floatingScopeEpoch.current) return;
+    const session = floatingSessionRef.current;
+    if (removed.visit !== (session?.visit ?? null) || removed.intent !== (session?.intent ?? null)) return;
+    const ownerDocument = removed.button.ownerDocument;
     if (ownerDocument.activeElement !== ownerDocument.body) return;
+    if (session?.open) {
+      const field = floatingComposerRef.current;
+      const receipt = floatingLayerReceipt;
+      const fallback = floatingFallbackRef.current;
+      if (session.scopeEpoch === removed.scopeEpoch && field?.isConnected && field.ownerDocument === ownerDocument &&
+          !field.closest("[hidden],[inert],[aria-hidden=true]") &&
+          ((!!receipt && receipt.owner === session.owner && receipt.expandedIntent === session.intent && receipt.card.isConnected &&
+            receipt.card.getAttribute("data-paint-qualified") === "true" && receipt.card.contains(field)) ||
+            (!!fallback?.isConnected && !fallback.closest("[hidden],[inert],[aria-hidden=true]") && fallback.contains(field)))) field.focus({ preventScroll: true });
+      return;
+    }
     const where = whereButton.current;
-    const destination = where && !where.disabled ? where : actionsToggle.current;
-    destination?.focus();
-  }, [showReadingControl]);
+    const destination = where && !where.disabled && !where.closest("[hidden]") ? where : actionsToggle.current;
+    if (destination?.isConnected && !destination.closest("[hidden]")) destination.focus();
+  }, [showReadingControl, floatingLayerReceipt]);
   const [heard, setHeard] = useState<string | null>(null);
 
   useEffect(() => {
@@ -109,27 +266,76 @@ export function AmbientPanel({
   const dictation = useDictation({
     onText: (text) => {
       setHeard(text);
+      const captured = floatingDictation.current;
+      if (captured) {
+        // This explicit floating session keeps recognized words as a draft. It never auto-sends.
+        floatingDictation.current = null;
+        if (floatingSessionRef.current?.visit === captured.visit && floatingScopeEpoch.current === captured.scopeEpoch &&
+            bookId === captured.bookId && chapterId === captured.chapterId) {
+          draftScope.current = captured.scopeEpoch;
+          setInput(text);
+        } else {
+          setNote("The recognized words belong to the original conversation and were not sent.");
+        }
+        return;
+      }
+      if (startUnconfirmedRef.current || priorDraft()) return;
+      draftScope.current = null;
       setInput("");
       void ask(text, { spoken: true });
     },
     onError: (error) => {
+      floatingDictation.current = null;
       setNote(error.message);
     }
   });
+  useEffect(() => {
+    if (dictation.state === "idle") floatingDictation.current = null;
+  }, [dictation.state]);
 
-  const refresh = useCallback(async (): Promise<AmbientStatus | null> => {
+  const refresh = useCallback(async () => {
+    const scope = committedScope.current;
+    if (scope.bookId !== bookId || scope.chapterId !== chapterId) {
+      return { kind: "superseded" as const, read: statusRead.current };
+    }
+    const bridge = window.studio;
+    const landscapeOwner = landscapeBridgeOwner.current;
+    if (landscapeOwner && landscapeOwner.bridge !== bridge) landscapeOwner.retired = true;
+    const read = ++statusRead.current;
+    landscapeIdleBridge.current = null;
+    setIdleReceipt(null);
+    landscapeSafetyNotify.current?.();
     try {
-      const next = await must(window.studio.agent.ambient(bookId, chapterId));
-      setStatus(next);
-      return next;
+      const next = await must(bridge.agent.ambient(bookId, chapterId));
+      if (landscapeOwner && landscapeBridgeOwner.current === landscapeOwner && window.studio !== bridge) landscapeOwner.retired = true;
+      if (read !== statusRead.current || committedScope.current !== scope) return { kind: "superseded" as const, read };
+      const checked = checkedAmbientStatus(next, bookId, chapterId);
+      setStatus(checked);
+      lastStatus.current = checked ? { bookId, chapterId, value: checked } : null;
+      // These two history fields come from the book's saved checkpoint/thread, not this
+      // mounted owner's captured words, Stop receipt or pending work. Keep the history in
+      // checked status for explicit details; local never-used/retained/active guards still
+      // decide whether the idle launcher can replace the static strip.
+      if (checked?.working === false) {
+        setIdleReceipt({ bookId, chapterId, read });
+        // The ordinary visual receipt is unchanged. Only navigation additionally binds
+        // the exact bridge that actually supplied this read, never the one present later.
+        if (window.studio === bridge && (!landscapeOwner || !landscapeOwner.retired)) {
+          landscapeIdleBridge.current = { scope, bridge, read };
+        } else if (landscapeOwner && landscapeBridgeOwner.current === landscapeOwner) landscapeOwner.retired = true;
+      }
+      return { kind: "current" as const, read, value: checked };
     } catch (error) {
+      if (landscapeOwner && landscapeBridgeOwner.current === landscapeOwner && window.studio !== bridge) landscapeOwner.retired = true;
+      if (read !== statusRead.current || committedScope.current !== scope) return { kind: "superseded" as const, read };
       onNotice(error);
-      return null;
+      return { kind: "refused" as const, read };
     }
   }, [bookId, chapterId, onNotice]);
 
   useEffect(() => {
     void refresh();
+    return () => { statusRead.current++; };
   }, [refresh]);
 
   // A saved change to the open chapter moves its word count, so the line follows it a moment later.
@@ -147,7 +353,13 @@ export function AmbientPanel({
     const unsubscribe = window.studio.agent.onEvent((event: AgentEvent) => {
       // A turn from the chat can change the book too, so the line catches up when any turn ends.
       if (event.turnId !== turnRef.current) {
-        if (event.type === "done") void refresh();
+        // An older idle read cannot conceal an operation announced by another agent owner.
+        statusRead.current++;
+        lastStatus.current = null;
+        landscapeIdleBridge.current = null;
+        setIdleReceipt(null);
+        landscapeSafetyNotify.current?.();
+        if (event.type === "done" || event.type === "stopped" || event.type === "error") void refresh();
         return;
       }
       if (event.type === "stopping") {
@@ -158,6 +370,11 @@ export function AmbientPanel({
       } else if (event.type === "text") {
         replyRef.current += event.delta;
         setReply(replyRef.current);
+        const attempt = floatingTurn.current;
+        const answer = replyRef.current;
+        if (attempt?.turnId === event.turnId && floatingSessionRef.current?.visit === attempt.sessionVisit && answer.trim()) setFloatingMessages((previous) => previous.some((row) => row.id === attempt.assistant)
+          ? previous.map((row) => row.id === attempt.assistant ? { ...row, text: answer, receipt: "streaming-answer" } : row)
+          : [...previous, { id: attempt.assistant, role: "assistant", text: answer, receipt: "streaming-answer" }]);
       } else if (event.type === "done" || event.type === "stopped" || event.type === "error") {
         // Only the matching terminal releases ownership. Late events and Stop replies cannot
         // change this outcome or a later turn, including before React has rendered again.
@@ -167,6 +384,7 @@ export function AmbientPanel({
         stopConfirmedRef.current = false;
         setStopping(false);
         setRunning(false);
+        setTurnAcknowledged(false);
         setStatus((current) => (current ? { ...current, working: false } : current));
         const summary = terminalNote(event);
         setOutcomeNote(summary);
@@ -174,6 +392,15 @@ export function AmbientPanel({
         if (event.type === "done") {
           replyRef.current = event.text ?? replyRef.current;
           setReply(replyRef.current);
+        }
+        const attempt = floatingTurn.current;
+        if (attempt?.turnId === event.turnId && floatingSessionRef.current?.visit === attempt.sessionVisit) {
+          floatingTurn.current = null;
+          const answer = replyRef.current;
+          if (answer.trim()) setFloatingMessages((previous) => previous.some((row) => row.id === attempt.assistant)
+            ? previous.map((row) => row.id === attempt.assistant ? { ...row, text: answer, receipt: "received-answer" } : row)
+            : [...previous, { id: attempt.assistant, role: "assistant", text: answer, receipt: "received-answer" }]);
+          setFloatingSettled((event.type === "done" || event.type === "stopped") && !event.persistenceError && (!event.changed || event.undoAvailable === true));
         }
         void refresh();
         if (event.type !== "error" || event.changed) void changedRef.current?.();
@@ -195,9 +422,22 @@ export function AmbientPanel({
 
   const ask = useCallback(
     async (prompt: string, options: { spoken?: boolean } = {}) => {
-      if (busyRef.current) return;
+      if (busyRef.current || startUnconfirmedRef.current || priorDraft() || (floatingSessionRef.current?.open && floatingDictation.current)) return;
+      markLandscapeAttempt();
+      setExpanded(true);
+      const session = floatingSessionRef.current;
+      const sequence = ++floatingSequence.current;
+      const floatingAttempt = session?.open && session.bookId === bookId && session.chapterId === chapterId &&
+        session.scopeEpoch === floatingScopeEpoch.current
+        ? { sessionVisit: session.visit, human: `local-human-${sequence}`, assistant: `local-assistant-${sequence}`, turnId: null as string | null } : null;
+      floatingTurn.current = floatingAttempt;
+      if (floatingAttempt) {
+        setFloatingSettled(false);
+        setFloatingMessages((previous) => [...previous, { id: floatingAttempt.human, role: "human", text: prompt, receipt: "pending-request" }]);
+      }
       busyRef.current = true;
       setRunning(true);
+      setTurnAcknowledged(false);
       stoppingRef.current = false;
       stopConfirmedRef.current = false;
       setStopping(false);
@@ -210,40 +450,73 @@ export function AmbientPanel({
         if (!started.ok) {
           throw Object.assign(new Error(started.error.message), { code: started.error.code });
         }
-        turnRef.current = started.data.turnId;
+        const turnId = started.data?.turnId;
+        // A successful envelope is not an acknowledgement without a usable turn identity.
+        // Stored agent messages admit IDs of 1–80 characters. Keep the exact ID, never a coerced one.
+        if (typeof turnId !== "string" || turnId.trim().length === 0 || turnId.trim() !== turnId || turnId.length > 80) {
+          throw new Error("The writing agent returned no usable turn identity.");
+        }
+        turnRef.current = turnId;
+        if (floatingAttempt && floatingTurn.current === floatingAttempt && floatingSessionRef.current?.visit === floatingAttempt.sessionVisit) {
+          floatingAttempt.turnId = turnId;
+          setFloatingMessages((previous) => previous.map((row) => row.id === floatingAttempt.human
+            ? { ...row, receipt: "acknowledged-request" } : row));
+        }
+        setTurnAcknowledged(true);
         // Only a turn that actually started can be spoken back, so the flag is set once it has.
         spokenRef.current = options.spoken === true;
         setStatus((current) => (current ? { ...current, working: true } : current));
       } catch (error) {
         busyRef.current = false;
         setRunning(false);
+        // A generic start failure does not establish that no host admission occurred.
+        startUnconfirmedRef.current = true;
+        setStartUnconfirmed(true);
+        if (floatingAttempt && floatingTurn.current === floatingAttempt && floatingSessionRef.current?.visit === floatingAttempt.sessionVisit) {
+          setFloatingMessages((previous) => previous.map((row) => row.id === floatingAttempt.human
+            ? { ...row, receipt: "unconfirmed-request" } : row));
+        }
+        if (options.spoken !== true) setUnconfirmedPrompt(prompt);
         setNote(error instanceof Error ? error.message : String(error));
         onNotice(error);
       }
     },
-    [bookId, onNotice]
+    [bookId, chapterId, onNotice, priorDraft, markLandscapeAttempt]
   );
 
   const readAloud = useCallback(() => {
+    markLandscapeAttempt();
     const text = chapterContent.trim();
     if (!text) {
       setNote("There is nothing to read in this chapter yet.");
       return;
     }
     setNote("");
-    void speech.speak(`${chapterTitle}. ${text}`, chapterTitle);
-  }, [chapterContent, chapterTitle, speech]);
+    const finish = beginFloatingLocal();
+    void speech.speak(`${chapterTitle}. ${text}`, chapterTitle).finally(finish);
+  }, [chapterContent, chapterTitle, speech, beginFloatingLocal, markLandscapeAttempt]);
 
   // Asked out loud, the answer is read fresh, so it is never a line from before the last change.
   const whereAmI = useCallback(async () => {
+    markLandscapeAttempt();
     setNote("");
-    const fresh = (await refresh()) ?? status;
-    if (!fresh) return;
-    void speech.speak(fresh.say);
-  }, [refresh, status, speech]);
+    const finish = beginFloatingLocal();
+    try {
+      const observed = await refresh();
+      if (observed.kind === "superseded" || observed.read !== statusRead.current) return;
+      const previous = lastStatus.current;
+      const currentRefusalFallback = previous?.bookId === bookId && previous.chapterId === chapterId
+        ? previous.value : null;
+      const fresh = observed.kind === "current" ? observed.value : currentRefusalFallback;
+      if (!fresh) return;
+      await speech.speak(fresh.say);
+    } finally { finish(); }
+  }, [bookId, chapterId, refresh, speech, beginFloatingLocal, markLandscapeAttempt]);
 
   const undo = useCallback(async () => {
-    if (busyRef.current) return;
+    if (busyRef.current || startUnconfirmedRef.current) return;
+    markLandscapeAttempt();
+    const finish = beginFloatingLocal();
     try {
       // The strip names no turn: it undoes the book's newest change on purpose, whoever made it.
       const result = await must(window.studio.agent.undoLast(bookId));
@@ -261,8 +534,8 @@ export function AmbientPanel({
       await refresh();
     } catch (error) {
       onNotice(error);
-    }
-  }, [bookId, onNotice, refresh]);
+    } finally { finish(); }
+  }, [bookId, onNotice, refresh, beginFloatingLocal, markLandscapeAttempt]);
 
   const stop = useCallback(async () => {
     const turnId = turnRef.current;
@@ -287,12 +560,19 @@ export function AmbientPanel({
 
   const send = useCallback(() => {
     const text = input.trim();
-    if (!text || busyRef.current) return;
+    if (!text || busyRef.current || startUnconfirmedRef.current || priorDraft() ||
+        (floatingSessionRef.current?.open && (floatingDictation.current || dictation.state !== "idle"))) return;
+    draftScope.current = null;
     setInput("");
     void ask(text);
-  }, [ask, input]);
+  }, [ask, input, dictation.state, priorDraft]);
 
-  const actions = status?.actions ?? [];
+  const reportedActions = status?.actions ?? [];
+  // The local acknowledged turn owns Stop, even if a later status read is unavailable.
+  // This is not permission to stop any turn named by an unrelated status response.
+  const actions: AmbientStatus["actions"] = running && !reportedActions.some((action) => action.id === "stop")
+    ? [...reportedActions, { id: "stop", label: "Stop", spoken: "stop", available: true }]
+    : reportedActions;
   const dictating = dictation.state === "recording";
   const transcribing = dictation.state === "transcribing" || dictation.state === "cancelling";
   // The voice receipt is its own line, never folded into the agent note: a stop is not a failure,
@@ -306,14 +586,191 @@ export function AmbientPanel({
   const synthesising = speech.phase === "synthesizing" || speech.phase === "cancelling";
   const speaking = synthesising || speech.phase === "playing" || speech.phase === "paused";
 
-  return (
-    <section
-      className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
-      aria-label="The writing agent, in brief"
-      data-testid="ambient-panel"
-    >
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
+  const holdActions = running || stopping || startUnconfirmed || dictation.state !== "idle" || input.trim().length > 0;
+  const showActions = expanded || holdActions;
+  const scopeIdle = idleReceipt?.bookId === bookId && idleReceipt.chapterId === chapterId && status?.working === false;
+  const floatingCurrent = floatingSession?.bookId === bookId && floatingSession.chapterId === chapterId &&
+    floatingSession.scopeEpoch === floatingScopeEpoch.current;
+  const floatingOpenCurrent = !!floatingCurrent && floatingSession?.open === true;
+  const voiceReceiptsSettled = [speech.receipt, dictation.receipt].every((receipt) => !receipt ||
+    (receipt.status === "success" && (receipt.charge.state === "reported" || receipt.charge.state === "none")));
+  const floatingActive = running || stopping || startUnconfirmed || dictation.state !== "idle";
+  // A purely local unsent draft is not active work. Explicit collapse retains it and its caret.
+  const safeFloatingCollapse = !!scopeIdle && !floatingActive && floatingLocalPending === 0 &&
+    !busyRef.current && !startUnconfirmedRef.current &&
+    !speech.error && unavailableDeviceVoice === null && speech.phase === "idle" && !speech.speaking && !speech.paused &&
+    dictation.state === "idle" && !unconfirmedPrompt && voiceReceiptsSettled && !note && floatingSettled;
+  const legacyCompact = !showActions && !hasActed && scopeIdle && !reply && !heard &&
+    !note && !outcomeNote && !voiceReceipt && unavailableDeviceVoice === null && !speech.error && speech.phase === "idle" &&
+    !speech.speaking && !speech.paused && dictation.state === "idle";
+  const compact = !!legacyCompact || (!!floatingCurrent && !floatingOpenCurrent && safeFloatingCollapse);
+  // A current mounted local idle receipt is a navigation-only observation. Neither an
+  // absent DOM control nor historical host activity can attest that obscuring this owner
+  // is safe. No new conversation, voice operation, or host turn is admitted here.
+  const landscapeSafetyProof = useRef<{ scope: typeof committedScope.current; anchor: HTMLElement; bridge: typeof window.studio; read: number } | null>(null);
+  const currentLandscapeRead = useRef<(() => boolean) | null>(null);
+  const landscapeLastPublished = useRef(false);
+  useLayoutEffect(() => {
+    const anchor = ambientAnchor.current;
+    const checked = lastStatus.current;
+    const currentScope = committedScope.current;
+    const bridgeRead = landscapeIdleBridge.current;
+    landscapeSafetyProof.current = anchor?.isConnected && safeFloatingCollapse && !floatingOpenCurrent &&
+      !landscapeAttempted.current && !expanded && !retainedPriorDraft && !input.trim() && !reply && !heard &&
+      !note && !outcomeNote && !unconfirmedPrompt && !voiceReceipt && floatingMessages.length === 0 &&
+      !!idleReceipt && idleReceipt.read === statusRead.current && currentScope.bookId === bookId && currentScope.chapterId === chapterId &&
+      !!bridgeRead && bridgeRead.scope === currentScope && bridgeRead.read === idleReceipt.read && bridgeRead.bridge === window.studio &&
+      !!checked && checked.bookId === bookId && checked.chapterId === chapterId && checked.value.working === false
+      ? { scope: currentScope, anchor, bridge: bridgeRead.bridge, read: idleReceipt.read } : null;
+    const next = currentLandscapeRead.current?.() === true;
+    if (next !== landscapeLastPublished.current) {
+      landscapeLastPublished.current = next;
+      landscapeSafetyNotify.current?.();
+    }
+  });
+  useLayoutEffect(() => {
+    const anchor = ambientAnchor.current;
+    const scope = committedScope.current;
+    const bridge = window.studio;
+    if (!registerLandscapeModalSafety || !anchor?.isConnected || scope.bookId !== bookId || scope.chapterId !== chapterId) return;
+    const bridgeOwner = { bridge, retired: false };
+    landscapeBridgeOwner.current = bridgeOwner;
+    let live = true;
+    const read = () => {
+      const proof = landscapeSafetyProof.current;
+      if (live && window.studio !== bridge) {
+        // Once this owner observes another bridge, a later restoration cannot re-use its idle receipt.
+        bridgeOwner.retired = true;
+        landscapeIdleBridge.current = null;
+        landscapeSafetyProof.current = null;
+        return false;
+      }
+      const bridgeRead = landscapeIdleBridge.current;
+      return live && landscapeBridgeOwner.current === bridgeOwner && !bridgeOwner.retired &&
+        !!proof && !!bridgeRead && bridgeRead.scope === scope && bridgeRead.bridge === bridge &&
+        bridgeRead.read === proof.read && proof.scope === scope && committedScope.current === scope && proof.anchor === anchor &&
+        ambientAnchor.current === anchor && anchor.isConnected && !anchor.contains(anchor.ownerDocument.activeElement) &&
+        proof.bridge === bridge && window.studio === bridge &&
+        proof.read === statusRead.current && !landscapeAttempted.current && !floatingSessionRef.current?.open &&
+        !busyRef.current && !stoppingRef.current && !startUnconfirmedRef.current && !turnRef.current &&
+        !floatingTurn.current && !localFloatingOps.current.size && !floatingDictation.current &&
+        !draftScope.current && !retainedCaret.current && !replyRef.current;
+    };
+    currentLandscapeRead.current = read;
+    const retire = registerLandscapeModalSafety(read);
+    const notifyFocus = () => {
+      queueMicrotask(() => { if (live && currentLandscapeRead.current === read) landscapeSafetyNotify.current?.(); });
+    };
+    anchor.ownerDocument.addEventListener("focusin", notifyFocus);
+    anchor.ownerDocument.addEventListener("focusout", notifyFocus);
+    return () => {
+      live = false;
+      anchor.ownerDocument.removeEventListener("focusin", notifyFocus);
+      anchor.ownerDocument.removeEventListener("focusout", notifyFocus);
+      if (currentLandscapeRead.current === read) currentLandscapeRead.current = null;
+      if (landscapeBridgeOwner.current === bridgeOwner) landscapeBridgeOwner.current = null;
+      retire();
+    };
+  }, [bookId, chapterId, registerLandscapeModalSafety]);
+  // The independently reachable 44px launcher stays measured while its explicitly opened
+  // bubble layer is active; it is not proof that listening/turn work is idle.
+  const avatar = useAmbientIdleAvatar({ eligible: compact || floatingOpenCurrent, bookId, chapterId, anchor: ambientAnchor, localToggle: actionsToggle });
+  const openFloatingDetails = useCallback((source?: HTMLButtonElement) => {
+    const previous = floatingSessionRef.current;
+    if (priorDraft()) return;
+    const same = previous?.bookId === bookId && previous.chapterId === chapterId &&
+      previous.scopeEpoch === floatingScopeEpoch.current;
+    if (!same && previous && (!floatingSettled || busyRef.current || startUnconfirmedRef.current || input.trim())) {
+      // A new A→B→A visit cannot silently rebind earlier unresolved work or unsent words.
+      setNote("The earlier floating conversation belongs to its original visit. Its retained words are not a new request.");
+      return;
+    }
+    if (!same) {
+      retainedCaret.current = null;
+      setFloatingMessages([]);
+      setFloatingSettled(true);
+    }
+    const intent = Object.freeze({});
+    openingFocus.current = source && source.ownerDocument.activeElement === source ? { intent, source } : null;
+    commitFloatingSession({ owner: same ? previous.owner : avatar.owner, visit: same ? previous.visit : Object.freeze({}),
+      bookId, chapterId, scopeEpoch: floatingScopeEpoch.current, intent, open: true });
+    setExpanded(true);
+    if (registerLandscapeModalSafety) landscapeIdleBridge.current = null;
+    landscapeSafetyNotify.current?.();
+  }, [bookId, chapterId, avatar.owner, commitFloatingSession, floatingSettled, input, priorDraft, registerLandscapeModalSafety]);
+  const more = useAmbientIdleMore({ eligible: compact && avatar.fallbackRequired, owner: avatar.owner,
+    bookId, chapterId, anchor: ambientAnchor, localToggle: actionsToggle, access: moreAccess, openDetails: openFloatingDetails });
+  const moreHidden = more.hideLauncher;
+  const hideIdleLauncher = (compact && (avatar.hideLauncher || moreHidden)) || floatingOpenCurrent;
+  const floating = avatar.candidate;
+  useLayoutEffect(() => {
+    const button = floating && avatar.hideLauncher ? avatar.readExposedButton(avatar.owner, floating.measurement) : null;
+    setFloatingAvatarButton(button);
+  }, [floating, avatar.hideLauncher, avatar.owner, avatar.readExposedButton]);
+  useLayoutEffect(() => {
+    const retained = retainedCaret.current;
+    const session = floatingSessionRef.current;
+    const field = floatingComposerRef.current;
+    if (!floatingOpenCurrent || !floatingLayerReceipt || !retained || !session || retained.visit !== session.visit ||
+        retained.text !== input || !field?.isConnected) return;
+    const doc = field.ownerDocument;
+    const focus = doc.activeElement;
+    if (focus === floatingAvatarButton || (focus instanceof Element &&
+        focus.closest('[data-testid="floating-voice-conversation-card"]') && focus.getAttribute("data-testid") === "floating-voice-conversation-card")) {
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(retained.start, retained.end);
+    }
+    retainedCaret.current = null;
+  }, [floatingOpenCurrent, floatingLayerReceipt, input, floatingAvatarButton]);
+  useLayoutEffect(() => {
+    const request = closingFocus.current;
+    const session = floatingSessionRef.current;
+    if (!request || !session || session.open || !floatingCurrent) return;
+    if (request.visit !== session.visit || request.anchor !== ambientAnchor.current) {
+      closingFocus.current = null;
+      return;
+    }
+    const doc = request.anchor.ownerDocument;
+    if (doc.activeElement !== doc.body) { closingFocus.current = null; return; }
+    const button = floating && avatar.hideLauncher ? avatar.readExposedButton(avatar.owner, floating.measurement) :
+      moreHidden ? more.readLauncher() : !hideIdleLauncher ? actionsToggle.current : null;
+    if (button?.isConnected) { closingFocus.current = null; button.focus({ preventScroll: true }); }
+  }, [floatingCurrent, floating, avatar.hideLauncher, avatar.owner, avatar.readExposedButton, moreHidden, more.readLauncher, hideIdleLauncher]);
+  const collapseFloating = () => {
+    const session = floatingSessionRef.current;
+    if (!session || session !== floatingSession || !floatingOpenCurrent || !safeFloatingCollapse ||
+        busyRef.current || stoppingRef.current || startUnconfirmedRef.current || localFloatingOps.current.size ||
+        floatingDictation.current) return;
+    const field = floatingComposerRef.current;
+    if (input.trim() && field && field.selectionStart !== null && field.selectionEnd !== null) {
+      retainedCaret.current = { visit: session.visit, text: input, start: field.selectionStart, end: field.selectionEnd };
+    }
+    const button = floating ? avatar.readExposedButton(avatar.owner, floating.measurement) : null;
+    if (button) button.focus({ preventScroll: true });
+    else if (ambientAnchor.current) closingFocus.current = { visit: session.visit, anchor: ambientAnchor.current };
+    openingFocus.current = null;
+    commitFloatingSession({ ...session, open: false });
+    setExpanded(false);
+    if (registerLandscapeModalSafety && !landscapeAttempted.current) void refresh();
+  };
+  const activeTurnRole: AmbientConversationTargetRole | null = running && turnAcknowledged
+    ? stopping ? "pending-turn-stop" : note.startsWith("Stop could not be confirmed:") ? "retry-turn-stop" : "turn-stop" : null;
+  const listeningRole: AmbientConversationTargetRole | null = dictation.state === "cancelling"
+    ? "pending-listening-stop" : dictating || transcribing ? "listening-stop" : null;
+  const floatingSendEnabled = !running && !startUnconfirmed && dictation.state === "idle" && !!input.trim();
+  const requiredLayerTargets = useMemo<readonly AmbientConversationTargetRole[]>(() => [
+    "status", "move", "composer", "menu-toggle", safeFloatingCollapse ? "close" : "collapse-blocked",
+    ...(showReadingControl ? ["reading-toggle" as const] : []),
+    ...(speaking && speech.phase !== "cancelling" ? ["reading-stop" as const] : []),
+    ...(activeTurnRole ? [activeTurnRole] : []), ...(listeningRole ? [listeningRole] : []),
+    ...(floatingSendEnabled ? ["send" as const] : [])
+  ], [safeFloatingCollapse, showReadingControl, speaking, speech.phase, activeTurnRole, listeningRole, floatingSendEnabled]);
+  const floatingProtected = !safeFloatingCollapse && (holdActions || floatingLocalPending > 0 || speaking || !!note || !!voiceReceipt || !!unconfirmedPrompt ||
+    unavailableDeviceVoice !== null || !floatingSettled);
+  const toggleBlocked = holdActions && !(floatingCurrent && !floatingOpenCurrent && safeFloatingCollapse);
+
+  const statusContent = (
+<div className={compact ? "sr-only" : "min-w-0 flex-1"}>
           <p
             className="text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground"
             data-testid="ambient-line"
@@ -328,7 +785,7 @@ export function AmbientPanel({
           >
             {speech.readingChapterTitle === null ? null : `Reading from “${speech.readingChapterTitle}”`}
           </p>
-          {reply ? (
+          {reply && !floatingOpenCurrent ? (
             <p
               className="mt-1 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)]"
               data-testid="ambient-reply"
@@ -336,7 +793,12 @@ export function AmbientPanel({
               {reply}
             </p>
           ) : null}
-          {heard ? (
+          {floatingOpenCurrent && heard && input.trim() === heard.trim() ? (
+            <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" data-testid="ambient-heard">
+              Heard: “{heard}” · Draft, not sent.
+            </p>
+          ) : null}
+          {heard && !floatingOpenCurrent ? (
             <p
               className="mt-1 text-(length:--text-caption-size) text-muted-foreground"
               data-testid="ambient-heard"
@@ -349,15 +811,45 @@ export function AmbientPanel({
               {[outcomeNote, note].filter(Boolean).join(" · ")}
             </p>
           ) : null}
+          {floatingOpenCurrent && floatingLocalPending > 0 ? (
+            <p role="status" className="mt-1 text-(length:--text-caption-size) text-muted-foreground">Finishing the current reading action.</p>
+          ) : null}
+          {floatingOpenCurrent && stopping ? (
+            <p role="status" data-voice-layer-target="pending-turn-stop" className="mt-1 text-(length:--text-caption-size) text-muted-foreground">
+              Stopping the acknowledged turn…
+            </p>
+          ) : null}
+          {running && !turnAcknowledged ? (
+            <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-start-pending">
+              Starting… Waiting for the turn identity before Stop is available.
+            </p>
+          ) : null}
+          {startUnconfirmed ? (
+            <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-start-unconfirmed">
+              A previous start could not be confirmed. Its turn identity and outcome are not known here.
+              New writing requests and Undo are unavailable in this panel while that outcome is unknown.
+            </p>
+          ) : null}
+          {unconfirmedPrompt ? (
+            <p className="mt-1 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground" data-testid="ambient-unconfirmed-prompt">
+              Unconfirmed request: {unconfirmedPrompt}
+            </p>
+          ) : null}
+          {(!showActions || floatingOpenCurrent) && unavailableDeviceVoice !== null ? (
+            <p id={voiceAvailabilityId} role="status" data-testid="ambient-reading-voice-status"
+              className="mt-1 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">
+              {unavailableVoiceMessage}
+            </p>
+          ) : null}
           {voiceReceiptText ? (
             <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-voice-receipt">
               {voiceReceiptText}
             </p>
           ) : null}
         </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {showReadingControl ? (
+  );
+  const readingSafetyControls = (<>
+{showReadingControl ? (
             <Button
               ref={readingControlRef}
               variant="ghost"
@@ -368,6 +860,8 @@ export function AmbientPanel({
               }}
               aria-label={speech.paused ? "Resume reading" : "Pause reading"}
               title={speech.paused ? "Resume reading" : "Pause reading"}
+              className={floatingOpenCurrent ? "min-h-11 min-w-11" : undefined}
+              data-voice-layer-target={floatingOpenCurrent ? "reading-toggle" : undefined}
               data-testid="ambient-pause"
             >
               {speech.paused ? <Play size={16} /> : <Pause size={16} />}
@@ -381,13 +875,19 @@ export function AmbientPanel({
               aria-label="Stop speaking"
               title={synthesising ? "Stop the speaking request" : "Stop playback"}
               disabled={speech.phase === "cancelling"}
+              className={floatingOpenCurrent ? "min-h-11 min-w-11" : undefined}
+              data-voice-layer-target={floatingOpenCurrent && speech.phase !== "cancelling" ? "reading-stop" : undefined}
               data-testid="ambient-stop-speaking"
             >
               <Square size={16} />
             </Button>
           ) : null}
+  </>);
+  const locationControl = (
           <Button
             ref={whereButton}
+            onFocus={() => setHasActed(true)}
+            className={compact ? "hidden" : floatingOpenCurrent ? "min-h-11 min-w-11" : undefined}
             variant="ghost"
             size="icon"
             onClick={whereAmI}
@@ -398,33 +898,58 @@ export function AmbientPanel({
           >
             <Volume2 size={16} />
           </Button>
-          <Button
+  );
+  const readingControls = <>{readingSafetyControls}{locationControl}</>;
+  const localToggle = (
+<Button
             ref={actionsToggle}
             variant="ghost"
             size="icon"
-            onClick={() => setExpanded((open) => !open)}
-            aria-expanded={expanded}
-            aria-label={expanded ? "Hide the agent's actions" : "Show the agent's actions"}
-            title={expanded ? "Hide the agent's actions" : "Show the agent's actions"}
+            className={compact ? "min-h-11 min-w-11 px-3 w-auto gap-1.5" : "min-h-11 min-w-11"}
+            onClick={(event) => {
+              if (toggleBlocked) return;
+              if (floatingCurrent && !floatingOpenCurrent) openFloatingDetails(event.currentTarget);
+              else {
+                // Keep the original visual toggle. This read-only navigation proof
+                // retires during local expansion and refreshes only on ordinary close.
+                if (registerLandscapeModalSafety) {
+                  landscapeIdleBridge.current = null;
+                  landscapeSafetyNotify.current?.();
+                }
+                setExpanded((open) => !open);
+                if (expanded && registerLandscapeModalSafety && !landscapeAttempted.current) void refresh();
+              }
+            }}
+            aria-disabled={toggleBlocked || undefined}
+            aria-expanded={floatingCurrent ? floatingOpenCurrent : showActions}
+            aria-label={floatingCurrent && !floatingOpenCurrent ? input.trim() ? "Open conversation, draft retained" : "Open conversation" :
+              toggleBlocked ? "Agent actions retained" : showActions ? "Hide the agent's actions" : "Show the agent's actions"}
+            title={toggleBlocked ? "Actions remain visible while work, an unconfirmed start, or a draft is retained" :
+              floatingCurrent && !floatingOpenCurrent ? "Open conversation" : showActions ? "Hide the agent's actions" : "Show the agent's actions"}
             data-testid="ambient-toggle"
           >
-            {expanded ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
+            {compact ? <><Mic size={16} /><span>{floatingCurrent ? input.trim() ? "Conversation · draft retained" : "Open conversation" : "Show the agent's actions"}</span></> :
+              showActions ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
           </Button>
-        </div>
-      </div>
-
-      {expanded ? (
-        <div className="mt-3 border-t border-border pt-3">
-          <div className="flex flex-wrap gap-2">
-            {actions.map((action) => (
+  );
+  const renderQuickActions = (visibleActions: ReadonlyArray<AmbientStatus["actions"][number]>) => (
+<div className="flex flex-wrap gap-2">
+            {visibleActions.map((action) => (
               <Button
                 key={action.id}
                 variant={action.id === "read_aloud" ? "primary" : "secondary"}
                 size="sm"
-                disabled={action.id === "stop" ? !running || stopping : !action.available || running}
+                className={floatingOpenCurrent ? "min-h-11" : undefined}
+                data-voice-layer-target={floatingOpenCurrent && action.id === "stop" && running && turnAcknowledged && !stopping ?
+                  note.startsWith("Stop could not be confirmed:") ? "retry-turn-stop" : "turn-stop" : undefined}
+                disabled={action.id === "stop" ? !running || !turnAcknowledged || stopping :
+                !action.available || running || (floatingOpenCurrent && dictation.state !== "idle" && action.id === "keep_going") ||
+                ((startUnconfirmed || retainedPriorDraft) && (action.id === "undo" || action.id === "keep_going" || action.id === "next_chapter"))}
                 title={action.id === "stop" && running ? "Stop this turn" : action.available ? action.spoken : action.why}
                 data-testid={`ambient-action-${action.id}`}
                 onClick={() => {
+                  if (priorDraft() && (action.id === "undo" || action.id === "keep_going" || action.id === "next_chapter")) return;
+                  markLandscapeAttempt();
                   if (action.id === "read_aloud") readAloud();
                   else if (action.id === "where_am_i") void whereAmI();
                   else if (action.id === "next_chapter") onNextChapter();
@@ -433,29 +958,43 @@ export function AmbientPanel({
                   else if (action.id === "keep_going") void ask("Carry on with the next scene, in the author's voice.");
                 }}
               >
-                {action.label}
+                {floatingOpenCurrent && action.id === "stop" && running && turnAcknowledged && !stopping && note.startsWith("Stop could not be confirmed:")
+                  ? "Retry Stop" : action.label}
               </Button>
             ))}
           </div>
-
-          <div className="mt-3 flex items-center gap-2">
+  );
+  const quickActions = renderQuickActions(actions);
+  // Ordinary reading/writing verbs belong to the explicit scrollable disclosure, not the
+  // permanent footer. The independently acknowledged Stop is never moved into that disclosure.
+  const floatingSafetyActions = running ? renderQuickActions(actions.filter((action) => action.id === "stop")) : null;
+  const floatingOrdinaryActions = renderQuickActions(actions.filter((action) => action.id !== "stop" &&
+    (action.id !== "where_am_i" || action.available)));
+  const conversationComposer = (<>
+<div className={floatingOpenCurrent ? "flex items-center gap-2" : "mt-3 flex items-center gap-2"}>
             <Button
               variant={dictating ? "primary" : "secondary"}
               size="icon"
               onClick={() => {
+                markLandscapeAttempt();
                 if (dictating) {
                   dictation.stop();
                 } else if (transcribing) {
                   dictation.cancel();
                 } else {
+                  if (startUnconfirmedRef.current || priorDraft()) return;
                   setHeard(null);
+                  floatingDictation.current = floatingOpenCurrent && floatingSession ? {
+                    visit: floatingSession.visit, scopeEpoch: floatingSession.scopeEpoch, bookId: floatingSession.bookId, chapterId: floatingSession.chapterId
+                  } : null;
                   void dictation.start();
                 }
               }}
               // Disabled only before the request can be cancelled; mid-transcription the same
               // press asks the host to stop the request without sending anything further.
-              disabled={(dictation.state === "requesting" || dictation.state === "cancelling") || running}
-              aria-label={dictating ? "Stop and send what you said" : transcribing ? "Stop transcription" : "Speak to the agent"}
+              disabled={(dictation.state === "requesting" || dictation.state === "cancelling") ||
+                (running && (!floatingOpenCurrent || dictation.state === "idle")) || ((startUnconfirmed || retainedPriorDraft) && dictation.state === "idle")}
+              aria-label={dictating ? floatingOpenCurrent ? "Stop and keep draft" : "Stop and send what you said" : transcribing ? "Stop transcription" : "Speak to the agent"}
               aria-pressed={dictating}
               title={
                 dictation.state === "requesting"
@@ -463,18 +1002,29 @@ export function AmbientPanel({
                   : transcribing
                     ? "Stop the transcription request"
                     : dictating
-                      ? "Stop and send"
+                      ? floatingOpenCurrent ? "Stop and keep draft" : "Stop and send"
                       : "Speak to the agent"
               }
+              className={floatingOpenCurrent ? "min-h-11 min-w-11" : undefined}
+              data-voice-layer-target={floatingOpenCurrent && dictation.state !== "cancelling" && (dictating || transcribing) ?
+                "listening-stop" : undefined}
               data-testid="ambient-mic"
             >
               {dictating ? <MicOff size={14} /> : transcribing ? <Square size={14} /> : <Mic size={14} />}
             </Button>
             <input
-              className="min-w-0 flex-1 rounded-[var(--corner-md)] border border-border bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size) outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
+              ref={floatingOpenCurrent ? floatingComposerRef : undefined}
+              className={`min-w-0 flex-1 rounded-[var(--corner-md)] border border-border bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size) outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${floatingOpenCurrent ? "min-h-11" : ""}`}
+              data-voice-layer-target={floatingOpenCurrent ? "composer" : undefined}
               placeholder="Type what you want"
               value={input}
-              onChange={(event) => setInput(event.target.value)}
+              readOnly={retainedPriorDraft}
+              onChange={(event) => {
+                if (priorDraft()) return;
+                markLandscapeAttempt();
+                draftScope.current = event.target.value.trim() && floatingOpenCurrent ? floatingScopeEpoch.current : null;
+                setInput(event.target.value);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
@@ -488,15 +1038,30 @@ export function AmbientPanel({
               variant="secondary"
               size="sm"
               onClick={send}
-              disabled={running || !input.trim()}
+              disabled={retainedPriorDraft || (floatingOpenCurrent ? !floatingSendEnabled : running || startUnconfirmed || !input.trim())}
+              className={floatingOpenCurrent ? "min-h-11" : undefined}
+              data-voice-layer-target={floatingOpenCurrent && floatingSendEnabled ? "send" : undefined}
               data-testid="ambient-send"
             >
               <Mic size={14} />
-              Tell it
+              {floatingOpenCurrent ? "Send" : "Tell it"}
             </Button>
           </div>
+          {retainedPriorDraft ? <div role="status" data-testid="ambient-prior-draft" className="mt-2 text-xs text-muted-foreground">
+            This draft belongs to the earlier conversation. It will not be sent in this visit.
+            <Button variant="secondary" size="sm" className="min-h-11" data-testid="ambient-clear-prior-draft"
+              disabled={running || stopping || startUnconfirmed || dictation.state !== "idle" || !floatingSettled}
+              onClick={() => {
+                if (!priorDraft() || busyRef.current || stoppingRef.current || startUnconfirmedRef.current ||
+                    dictation.state !== "idle" || floatingDictation.current || !floatingSettled) return;
+                draftScope.current = null;
+                retainedCaret.current = null;
+                setInput("");
+              }}>Clear earlier draft</Button>
+          </div> : null}
           {dictation.state !== "idle" ? (
-            <p className="mt-2 text-(length:--text-caption-size) text-muted-foreground" data-testid="ambient-dictation">
+            <p className="mt-2 text-(length:--text-caption-size) text-muted-foreground" data-testid="ambient-dictation"
+              data-voice-layer-target={floatingOpenCurrent && dictation.state === "cancelling" ? "pending-listening-stop" : undefined}>
               {dictation.state === "requesting"
                 ? "Waiting for the microphone…"
                 : dictation.state === "transcribing"
@@ -506,7 +1071,9 @@ export function AmbientPanel({
                     : `Listening… ${(dictation.elapsedMs / 1000).toFixed(1)}s`}
             </p>
           ) : null}
-          <div className="mt-3 space-y-2" data-testid="ambient-reading-options">
+  </>);
+  const readingOptions = (<>
+<div className="mt-3 space-y-2" data-testid="ambient-reading-options">
             <p className="text-(length:--text-caption-size) font-medium text-muted-foreground">Read-aloud options</p>
             <label className="flex items-center gap-2 text-(length:--text-caption-size)">
               <span>Speed</span>
@@ -523,17 +1090,26 @@ export function AmbientPanel({
               />
               <span>{speech.speed}×</span>
             </label>
-            {speech.deviceVoices.length > 0 ? (
+            {speech.deviceVoices.length > 0 || unavailableDeviceVoice !== null ? (
               <label className="flex items-center gap-2 text-(length:--text-caption-size)">
                 <span>Computer voice</span>
                 <NativeSelect
                   value={speech.deviceVoiceURI ?? ""}
-                  onChange={(event) => speech.setDeviceVoiceURI(event.target.value || null)}
+                  onChange={(event) => {
+                    const uri = event.target.value;
+                    if (uri === "" || speech.deviceVoices.some((voice) => voice.uri === uri)) {
+                      speech.setDeviceVoiceURI(uri || null);
+                    }
+                  }}
                   aria-label="Computer voice for reading"
+                  aria-describedby={unavailableDeviceVoice !== null ? voiceAvailabilityId : undefined}
                   data-testid="ambient-reading-voice"
                   className="min-w-0 flex-1"
                 >
                   <NativeSelectOption value="">Device default</NativeSelectOption>
+                  {unavailableDeviceVoice !== null ? (
+                    <NativeSelectOption value={unavailableDeviceVoice} disabled>Selected voice unavailable</NativeSelectOption>
+                  ) : null}
                   {speech.deviceVoices.map((voice) => (
                     <NativeSelectOption key={voice.uri} value={voice.uri}>
                       {voice.name}
@@ -542,6 +1118,16 @@ export function AmbientPanel({
                 </NativeSelect>
               </label>
             ) : null}
+            {!floatingOpenCurrent ? <p
+              id={voiceAvailabilityId}
+              role="status"
+              data-testid="ambient-reading-voice-status"
+              className={unavailableDeviceVoice !== null ? "text-(length:--text-caption-size) text-muted-foreground" : "sr-only"}
+            >
+              {unavailableDeviceVoice !== null
+                ? unavailableVoiceMessage
+                : ""}
+            </p> : null}
             <p className="text-(length:--text-caption-size) text-muted-foreground">
               Speed applies to read-aloud and spoken replies. The computer voice applies when no
               speaking service is selected; a provider voice is chosen in Settings. These choices
@@ -558,9 +1144,90 @@ export function AmbientPanel({
               {speech.statusMessage}
             </p>
           ) : null}
-        </div>
-      ) : null}
+  </>);
+  // A missing qualified nonmodal slot leaves this exact same owner's existing controls
+  // reachable. The parent must qualify a separate dedicated window before replacing this
+  // honest fallback; no modal or new conversation is opened by an observer.
+  const fallback = (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage,
+    diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt) => (
+    <section ref={attachFloatingFallback} tabIndex={-1} className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
+      aria-label="Reading and writing conversation, current fallback" data-testid="ambient-floating-conversation-fallback"
+      data-voice-layer-refusal={reason} data-voice-layer-refusal-stage={stage}
+      data-voice-layer-diagnostic={diagnostic ? JSON.stringify(diagnostic) : undefined}
+      data-voice-layer-probe={probe?.name} data-voice-layer-probe-count={probe?.count}>
+      <p role="status" className="text-xs text-muted-foreground" data-testid="ambient-floating-conversation-refusal">
+        No checked floating slot is available. Reading and writing controls remain here.
+      </p>
+      <div className="flex items-start gap-3">{statusContent}{readingControls}
+        {safeFloatingCollapse ? <Button variant="ghost" className="min-h-11 min-w-11" aria-label="Collapse conversation"
+          data-testid="ambient-floating-conversation-collapse" onClick={collapseFloating}>Collapse</Button> : null}
+      </div>
+      <div className="mt-3 min-w-0 space-y-2">
+        <FloatingVoiceConversationBubbles messages={floatingMessages} />
+        {quickActions}{conversationComposer}{readingOptions}
+      </div>
     </section>
+  );
+
+  return (
+    <>
+      {/* Same physical local anchor and launcher stay mounted, but contribute zero layout
+          while a checked avatar/More or explicitly requested floating window owns presentation. */}
+      <section ref={ambientAnchor} hidden={hideIdleLauncher}
+        className={hideIdleLauncher ? "hidden" : compact ? "ambient-panel mx-3 mb-2 flex justify-end" :
+          "ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"}
+        data-ambient-presentation={floatingOpenCurrent ? (floatingLayerReceipt ? "floating-conversation" : "floating-conversation-fallback") :
+          avatar.hideLauncher ? "floating-avatar" : moreHidden ? "more-fallback" : compact ? "launcher" : "strip"}
+        aria-label="The writing agent, in brief" data-testid="ambient-panel">
+        <div className="flex items-start gap-3">
+          {!floatingOpenCurrent ? statusContent : null}
+          <div className="flex shrink-0 items-center gap-1">
+            {!floatingOpenCurrent ? readingControls : null}
+            {localToggle}
+          </div>
+        </div>
+        {!floatingOpenCurrent && showActions ? (
+          <div className="mt-3 border-t border-border pt-3">
+            {floatingSession && !floatingCurrent && floatingMessages.length ? <>
+              <p role="status" className="text-xs text-muted-foreground">Earlier floating conversation, original visit. These retained messages are not a new request.</p>
+              <FloatingVoiceConversationBubbles messages={floatingMessages} />
+            </> : null}
+            {quickActions}{conversationComposer}{readingOptions}
+          </div>
+        ) : null}
+      </section>
+      {floating ? createPortal(
+        <div ref={avatar.portalRef} className="contents titlebar-no-drag" data-testid="ambient-idle-avatar-portal">
+          <FloatingVoiceAvatarIndicator mode="legacy-reading-actions"
+            state={{ kind: "idle", owner: floating.measurement.owner, layoutRevision: floating.measurement.layoutRevision }}
+            measurement={floating.measurement} detailsOpen={false} externalLayerOpen={floatingOpenCurrent}
+            retainedDraft={!!floatingCurrent && !floatingOpenCurrent && !!input.trim()}
+            onOpenDetails={(owner) => {
+              if (!avatar.owns(owner, floating.measurement)) return;
+              if (compact) openFloatingDetails(avatar.readExposedButton(owner, floating.measurement) ?? undefined);
+              else if (floatingOpenCurrent && floatingLayerReceipt?.owner === owner) {
+                const cards = ambientAnchor.current?.ownerDocument.querySelectorAll<HTMLElement>('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]');
+                if (cards?.length === 1) cards[0]?.focus({ preventScroll: true });
+              } else if (floatingOpenCurrent && floatingFallbackRef.current?.isConnected) {
+                floatingFallbackRef.current.focus({ preventScroll: true });
+              }
+            }}
+            checkedDetails={<></>} checkedFallback={<></>}
+          />
+        </div>, floating.geometry.portalTarget
+      ) : null}
+      {floatingOpenCurrent && floatingSession ? (
+        <FloatingVoiceConversationLayer mode="legacy-reading-actions" owner={floatingSession.owner}
+          layoutRevision={floatingSession.intent} expandedIntent={floatingSession.intent} allowInactiveProseOverlap={true}
+          readEditorComposing={readEditorComposing}
+          anchor={ambientAnchor.current} avatar={floatingAvatarButton} open={true} protectedOwner={floatingProtected}
+          collapseAllowed={safeFloatingCollapse} onCollapse={collapseFloating} messages={floatingMessages}
+          status={statusContent} actions={<>{readingSafetyControls}{floatingSafetyActions}</>} composer={conversationComposer}
+          details={<><div className="flex flex-wrap items-center gap-2">{actions.some((action) => action.id === "where_am_i" && action.available) ? null : locationControl}{floatingOrdinaryActions}</div>{readingOptions}</>}
+          required={requiredLayerTargets} checkedFallback={fallback}
+          onPresentation={receiveFloatingLayer} />
+      ) : null}
+    </>
   );
 }
 

@@ -3,7 +3,7 @@ import {
   accountDispatchTotals, createAccountDispatchJournal, observeAccountCommit, openPersistedAccountJournal,
   prepareAccountMutation, type AccountGrant, type CommitReadback, type DispatchFence, type DurableDispatchState,
   type JournalCommand, type OperationBinding, type OperationReceipt, type ReservationRequest
-} from "../../src/authoring/durable-dispatch";
+} from "../../../packages/core/src/authoring/durable-dispatch";
 
 const hash = (c: string) => c.repeat(64);
 const grant: AccountGrant = {

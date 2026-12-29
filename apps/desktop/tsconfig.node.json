@@ -37,6 +37,7 @@
   "exclude": [
     "tests/inline-editor.test.tsx",
     "tests/editor-mount.test.tsx",
+    "tests/manuscript-dictation-title-integration.test.tsx",
     "tests/inline-editor-native-fixture.tsx",
     "tests/planning-dialogs.test.tsx",
     "tests/manual-planning.test.tsx",
@@ -59,6 +60,9 @@
     "tests/read-aloud-options.test.tsx",
     "tests/dictation-hook.test.ts",
     "tests/ambient-panel.test.ts",
+    "tests/ambient-conversation-placement.test.ts",
+    "tests/floating-hands-free-surface.test.tsx",
+    "tests/floating-voice-avatar.test.tsx",
     "tests/notice.test.tsx",
     "tests/error-boundary.test.tsx",
     "tests/manuscript-import-preview.test.tsx",

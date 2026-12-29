@@ -9,7 +9,7 @@ import { isWellFormedScalarText } from "@ai-book-studio/core/unicode";
 import { Button } from "@ai-book-studio/ui/button";
 import { pushHistory, redoHistory, undoHistory } from "../lib/editor-history";
 import { countWords, formatCount, formatWords, pluralize, savedTime } from "../lib/utils";
-import { VoiceButton } from "./VoiceButton";
+import { VoiceButton, type LocalDictationIdleRegistration } from "./VoiceButton";
 import { InlineReviewControls, InlineTextSurface } from "./inline-editor/InlineTextSurface";
 import type { InlineEditor } from "./inline-editor/editor";
 import { isExactCurrent } from "./inline-editor/contracts";
@@ -45,6 +45,8 @@ export interface EditorHandle {
   flush: () => Promise<SaveStatus>;
   /** The live buffer status, without waiting for the mirrored React state to land. */
   getStatus: () => SaveStatus;
+  /** Positive current local native microphone idle only; absence is not an idle receipt. */
+  readLocalDictationIdle?: () => boolean;
   /** Monotonic text-only transitions for this mounted editor visit. */
   getTextEditGeneration: () => number;
   /** The hash of the chapter file this editor last loaded or saved. */
@@ -108,6 +110,7 @@ interface Props {
   retryDelaysMs?: readonly number[];
   /** Changes when a voice selection or connection is saved in Settings. */
   voiceStatusRevision?: number;
+  onLocalDictationIdleChange?: (() => void) | undefined;
   /** Opaque library identity for the review source facts; one studio library unless a host says otherwise. */
   libraryId?: string;
   /** The mounted plain-text leaf, for the editor mount's parity tests. */
@@ -159,6 +162,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     selection,
     retryDelaysMs = SAVE_RETRY_DELAYS_MS,
     voiceStatusRevision = 0,
+    onLocalDictationIdleChange,
     libraryId = "studio-local",
     onEditorReady,
     reviewRequest,
@@ -197,6 +201,11 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   /** The armed replace is read at transcript time. useDictation keeps the onText it saw at start. */
   const replaceArmRef = useRef<{ revision: number; anchor: number; head: number } | null>(null);
   const surface = useRef<HTMLDivElement | null>(null);
+  const localDictationIdle = useRef<LocalDictationIdleRegistration | null>(null);
+  const registerLocalDictationIdle = useCallback((registration: LocalDictationIdleRegistration) => {
+    localDictationIdle.current = registration;
+    return () => { if (localDictationIdle.current === registration) localDictationIdle.current = null; };
+  }, []);
   const rowRefs = useRef(new Map<string, HTMLElement>());
   /** The words the last conflicted save kept as a copy, the base it was checked against, and its status. */
   const kept = useRef<{ text: string; hash: string; status: SaveStatus } | null>(null);
@@ -422,6 +431,28 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     () => ({
       flush: () => saveRef.current(latest.current),
       getStatus: () => statusRef.current,
+      readLocalDictationIdle: () => {
+        const registration = localDictationIdle.current;
+        if (!registration) return false;
+        const root = surface.current?.closest<HTMLElement>('[data-testid="manuscript-editor"]');
+        if (!root?.isConnected || !registration.button.isConnected ||
+            registration.button.closest('[data-testid="manuscript-editor"]') !== root ||
+            !registration.button.closest(".manuscript-meta")) {
+          // Observed physical owner loss cannot become current again by restoring the old DOM.
+          if (localDictationIdle.current === registration) localDictationIdle.current = null;
+          return false;
+        }
+        if (!editorRef.current) return false;
+        try {
+          if (registration.read() !== true) return false;
+          const controls = root.querySelectorAll<HTMLButtonElement>('button[aria-label="Start dictation"]');
+          if (controls.length !== 1 || controls[0] !== registration.button) {
+            if (localDictationIdle.current === registration) localDictationIdle.current = null;
+            return false;
+          }
+          return localDictationIdle.current === registration;
+        } catch { return false; }
+      },
       getTextEditGeneration: () => textEditGeneration.current,
       getBaseHash: () => base.current.hash,
       getEvidenceSnapshot: evidenceSnapshot,
@@ -783,12 +814,14 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       setTitle(base.current.title);
       return;
     }
+    const submittedBase = base.current;
+    const submittedEditGeneration = textEditGeneration.current;
     try {
       const result = await window.studio.chapters.updateMeta(
         bookId,
         chapter.id,
         { title: next },
-        { baseVersion: base.current.version, baseHash: base.current.hash }
+        { baseVersion: submittedBase.version, baseHash: submittedBase.hash }
       );
       if (!result.ok) {
         updateStatus({ kind: "error", message: result.error.message });
@@ -799,12 +832,33 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         return;
       }
       const saved = result.data.chapter;
+      // A title reply can arrive after a later body acknowledgement. Never regress that base.
+      if (base.current !== submittedBase) return;
       const previous = readSourceRef.current();
-      base.current = { version: saved.version, hash: saved.hash, content: saved.content, title: saved.title };
+      const savedBase = { version: saved.version, hash: saved.hash, content: saved.content, title: saved.title };
+      base.current = savedBase;
+      const pending = pendingSavedNewline.current;
+      if (pending?.savedBase === submittedBase && pending.editor === editorRef.current && pending.submitted === latest.current &&
+          saved.content === submittedBase.content) {
+        pendingSavedNewline.current = { ...pending, savedBase };
+      }
+      // The old-base body save already kept these words separately against this very title
+      // revision. Retire only its old hash, not the retained conflict or the author's text.
+      const copy = kept.current;
+      if (copy?.hash === submittedBase.hash && copy.status.kind === "conflict" &&
+          copy.status.conflict.reason === "newer-version" && copy.status.conflict.bookId === bookId &&
+          copy.status.conflict.chapterId === chapter.id && copy.status.conflict.diskVersion === saved.version &&
+          copy.status.conflict.localVersion === submittedBase.version + 1 &&
+          saved.version === submittedBase.version + 1 && saved.content === submittedBase.content) {
+        kept.current = { ...copy, hash: saved.hash };
+      }
       touchSource();
       editorRef.current?.rebase(previous);
       onSaved(saved);
-      updateStatus({ kind: "saved", at: Date.now() });
+      // A metadata acknowledgement proves only its saved body. A later edit, in-flight save,
+      // or retained conflict still owns the manuscript's status; never announce Saved for it.
+      if (textEditGeneration.current === submittedEditGeneration && latest.current === saved.content &&
+          savesInFlight.current === 0 && !draftPresent.current) updateStatus({ kind: "saved", at: Date.now() });
     } catch (error) {
       updateStatus({ kind: "error", message: error instanceof Error ? error.message : String(error) });
     }
@@ -820,14 +874,14 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       className={visibleReview ? "min-w-0 flex-1" : "w-full"}
       data-testid="manuscript-editor"
     >
-      <div className="manuscript-page rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-4 pt-4 pb-16 shadow-[var(--elevation-2)] min-[700px]:pt-6 min-[700px]:pb-24 lg:pt-8" style={{ paddingInline: "clamp(var(--space-4), calc(8% - var(--space-2)), 56px)" }}>
-        <div className="manuscript-meta tabular mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-(length:--text-caption-size) text-muted-foreground">
-          <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <div className="manuscript-page rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-4 pt-3 pb-16 shadow-[var(--elevation-2)] min-[700px]:pt-6 min-[700px]:pb-24 lg:pt-8" style={{ paddingInline: "clamp(var(--space-4), calc(8% - var(--space-2)), 56px)" }}>
+        <div className="manuscript-meta tabular mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-(length:--text-caption-size) text-muted-foreground min-[700px]:mb-2 min-[700px]:gap-x-3">
+          <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 min-[700px]:gap-x-2" data-testid="manuscript-chapter-counts">
             <span className="whitespace-nowrap">{chapter.isPrologue ? "Prologue" : `Chapter ${ordinal}`}</span>
             <span className="opacity-50" aria-hidden="true">·</span>
             <span className="whitespace-nowrap">{formatWords(words)}</span>
-            <span className="opacity-50" aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">
+            <span className="hidden opacity-50 min-[700px]:inline" aria-hidden="true">·</span>
+            <span className="sr-only min-[700px]:not-sr-only min-[700px]:whitespace-nowrap" data-testid="manuscript-line-count">
               {formatCount(lines)} {pluralize(lines, "line")}
             </span>
           </span>
@@ -855,6 +909,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
               onError={(error) => showVoiceError(error.message)}
               onAttempt={() => setVoiceError(null)}
               voiceStatusRevision={voiceStatusRevision}
+              registerLocalDictationIdle={registerLocalDictationIdle}
+              onLocalDictationIdleChange={onLocalDictationIdleChange}
             />
           </span>
         </div>
@@ -879,7 +935,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           className="chapter-title w-full bg-transparent px-0 tracking-[-0.2px] focus-visible:-outline-offset-2 placeholder:text-muted-foreground/60"
         />
 
-        <div ref={surface} className="manuscript-body manuscript thin-scroll mt-4 min-[700px]:mt-5">
+        <div ref={surface} className="manuscript-body manuscript thin-scroll mt-3 min-[700px]:mt-5">
           <InlineTextSurface options={options} onReady={onReady} />
         </div>
 

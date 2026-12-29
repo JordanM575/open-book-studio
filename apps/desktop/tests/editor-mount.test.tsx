@@ -340,12 +340,50 @@ describe("mounted editor surface", () => {
     });
   });
 
+  test("local dictation idle reader retires when its actual mounted microphone leaves the manuscript owner", () => {
+    const mounted = mount();
+    const handle = mountedHandle(mounted);
+    const scope = testing.within(document.body);
+    const mic = scope.getByRole("button", { name: "Start dictation" });
+    expect(handle.readLocalDictationIdle?.()).toBe(true);
+    const parent = mic.parentNode;
+    if (!parent) throw new Error("missing actual microphone parent");
+    const sibling = mic.nextSibling;
+    document.body.append(mic);
+    expect(handle.readLocalDictationIdle?.()).toBe(false);
+    parent.insertBefore(mic, sibling);
+    expect(handle.readLocalDictationIdle?.()).toBe(false);
+    expect(mounted.save).not.toHaveBeenCalled();
+    testing.cleanup();
+    expect(handle.readLocalDictationIdle?.()).toBe(false);
+    const next = mount();
+    expect(mountedHandle(next).readLocalDictationIdle?.()).toBe(true);
+    expect(handle.readLocalDictationIdle?.()).toBe(false);
+  });
+
   test("keeps Replace selection contextual without remounting the mic or editor", async () => {
     const mounted = mount();
     const scope = testing.within(document.body);
     const editor = mounted.editor();
     const surface = mounted.surface();
     const mic = scope.getByRole("button", { name: "Start dictation" });
+    const counts = scope.getByTestId("manuscript-chapter-counts");
+    const lineCount = scope.getByTestId("manuscript-line-count");
+    const meta = counts.closest(".manuscript-meta");
+    const page = meta?.closest(".manuscript-page");
+    const title = scope.getByRole("textbox", { name: "Chapter title" });
+    expect(counts.textContent).toContain("Chapter 1");
+    expect(counts.textContent).toContain("15 words");
+    expect(lineCount.textContent?.trim()).toBe("3 lines");
+    expect(lineCount.classList.contains("sr-only")).toBe(true);
+    expect(lineCount.classList.contains("min-[700px]:not-sr-only")).toBe(true);
+    expect(meta?.contains(mic)).toBe(true);
+    expect(mic.classList.contains("size-11")).toBe(true);
+    expect(meta?.classList.contains("mb-1")).toBe(true);
+    expect(meta?.classList.contains("min-[700px]:mb-2")).toBe(true);
+    expect(page?.classList.contains("pt-3")).toBe(true);
+    expect(page?.querySelector(".manuscript-body")?.classList.contains("mt-3")).toBe(true);
+    expect(meta?.parentElement === page && title.parentElement === page).toBe(true);
     const start = CHAPTER.content.indexOf(PASSAGE);
     const selected = { anchor: start, head: start + PASSAGE.length };
     const collapsed = { anchor: start, head: start };
@@ -356,6 +394,8 @@ describe("mounted editor surface", () => {
     expect(replace().getAttribute("aria-pressed")).toBe("false");
     expect(replace().getAttribute("aria-disabled")).toBeNull();
     expect(scope.getByRole("button", { name: "Start dictation" })).toBe(mic);
+    expect(meta?.contains(replace())).toBe(true);
+    expect(replace().classList.contains("h-11")).toBe(true);
 
     const focused = replace();
     await testing.act(async () => { focused.focus(); });
