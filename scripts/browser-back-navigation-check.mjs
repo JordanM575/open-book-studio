@@ -1,0 +1,362 @@
+#!/usr/bin/env node
+/** Standalone actual browser Back qualification: hold a real checked save ACK, never fake it.
+ * Synthetic isolated profiles; not registered in E2E. No provider, mic, native or user data.
+ */
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { lstat, open, readFile, readdir, realpath } from "node:fs/promises";
+import { extname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { chromium } from "playwright";
+
+const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
+const dist=resolve(root,"apps/web/dist");
+const SCRIPT="scripts/browser-back-navigation-check.mjs";
+const sha256=bytes=>createHash("sha256").update(bytes).digest("hex");
+const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
+const TYPES={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8"};
+const TITLE="Synthetic Back Journey", CHAPTER="Synthetic first chapter";
+const BEFORE="A fictional lantern stood beside the harbor.\n";
+const AFTER=BEFORE+"A new fictional ferry arrived.\n";
+const sizes=[{name:"direct",width:1440,height:900},{name:"compact",width:568,height:320}];
+const stages=["admission","open","seed","held-ack","back","rapid-reopen","release","cold","custody","cleanup"];
+let stage="admission",failureStage=null,cell=null;
+class Assertion extends Error {}
+const need=(value,code)=>{if(!value)throw new Assertion(code);};
+const hex=s=>typeof s==="string"&&/^[a-f0-9]{64}$/.test(s);
+const same=isDeepStrictEqual;
+
+async function readCaptureFile(file, info, maximum) {
+  if (typeof constants.O_NOFOLLOW !== "number" || typeof constants.O_NONBLOCK !== "number" ||
+      !info.isFile() || info.size < 0n || info.size > BigInt(maximum)) {
+    throw new Error("unexpected capture file");
+  }
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const same = (s) => s.isFile() && s.dev === info.dev && s.ino === info.ino &&
+      s.size === info.size && s.mtimeNs === info.mtimeNs && s.ctimeNs === info.ctimeNs;
+    if (!same(await handle.stat({ bigint: true }))) throw new Error("capture file changed");
+    const bytes = Buffer.alloc(Number(info.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error("capture file changed");
+      offset += bytesRead;
+    }
+    if (!same(await handle.stat({ bigint: true }))) throw new Error("capture file changed");
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+// Snapshot a bounded, regular-file-only build. Serve this exact byte image from memory.
+async function captureBuild() {
+  const base = await realpath(dist);
+  if (base !== dist || !(await lstat(base)).isDirectory()) throw new Error("unexpected web build path");
+  const assets = new Map();
+  let total = 0;
+  let visited = 0;
+  async function walk(dir) {
+    for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      if (++visited > 1024) throw new Error("web artifact entry limit");
+      const file = join(dir, entry.name);
+      const info = await lstat(file, { bigint: true });
+      if (info.isSymbolicLink() || !file.startsWith(base + sep) || await realpath(file) !== file) {
+        throw new Error("unexpected web artifact path");
+      }
+      if (info.isDirectory()) { await walk(file); continue; }
+      if (!info.isFile() || assets.size >= 512 || info.size > BigInt(32 * 1024 * 1024) || info.size > BigInt(64 * 1024 * 1024 - total)) {
+        throw new Error("web artifact byte limit");
+      }
+      const bytes = await readCaptureFile(file, info, Math.min(32 * 1024 * 1024, 64 * 1024 * 1024 - total));
+      total += bytes.length;
+      assets.set(relative(base, file).split(sep).join("/"), bytes);
+    }
+  }
+  await walk(base);
+  if (!assets.has("index.html")) throw new Error("missing web build");
+  const files = [...assets].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: sha256(bytes) }));
+  return { assets, files, digest: sha256(JSON.stringify(files)) };
+}
+
+function serveCapture(assets) {
+  return createServer((request, response) => {
+    let path;
+    try { path = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname); }
+    catch { response.writeHead(400).end(); return; }
+    const key = path === "/" ? "index.html" : path.slice(1);
+    if (!["GET", "HEAD"].includes(request.method) || !assets.has(key)) {
+      response.writeHead(404).end();
+      return;
+    }
+    const bytes = assets.get(key);
+    response.writeHead(200, {
+      "content-type": TYPES[extname(key)] ?? "application/octet-stream",
+      "content-length": bytes.length
+    });
+    response.end(request.method === "HEAD" ? undefined : bytes);
+  });
+}
+
+async function buildIdentity(page,commit){
+  return page.evaluate(async expected=>{
+    const result=await window.studio?.app?.info?.();
+    return window.studio?.platform==="web"&&result?.ok===true&&result.data.target==="web"&&result.data.platform==="web"&&
+      (result.data.commit===expected||result.data.commit===expected.slice(0,12))?
+      {target:"web",platform:"web",commit:result.data.commit}:null;
+  },commit);
+}
+
+
+async function waitRead(page,read,args,code){
+  const end=performance.now()+10000;
+  while(performance.now()<end){
+    const remaining=end-performance.now();if(remaining<=0)break;
+    let timer;
+    const value=await Promise.race([
+      page.evaluate(read,args),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve(null),remaining);})
+    ]).finally(()=>clearTimeout(timer));
+    if(value===null)break;
+    if(value===true&&performance.now()<=end)return;
+    const pause=Math.min(100,end-performance.now());
+    if(pause>0)await new Promise(resolve=>setTimeout(resolve,pause));
+  }
+  need(false,code);
+}
+async function activate(locator){
+  await locator.waitFor({state:"visible"});
+  need(await locator.count()===1&&await locator.isEnabled(),"control");
+  await locator.click();
+}
+async function openSurface(browser,origin,commit,viewport){
+  const ctx=await browser.newContext({viewport,locale:"en-US",serviceWorkers:"block",acceptDownloads:false});
+  let page,unsafe=false,pageError=false,audioAttempts=0;
+  const safe=()=>need(!unsafe&&!pageError&&audioAttempts===0,"browser-violation");
+  try{
+    await ctx.exposeBinding("backTrialAudioAttempt",()=>{unsafe=true;audioAttempts++;});
+    await ctx.addInitScript(expected=>{
+      if(location.origin!==expected)return;
+      const report=()=>{void window.backTrialAudioAttempt().catch(()=>{});};
+      const media=navigator.mediaDevices,speech=window.speechSynthesis;
+      const denyMedia=()=>{report();return Promise.reject(new DOMException("Synthetic audio denied","NotAllowedError"));};
+      const denySpeech=()=>{report();throw new DOMException("Synthetic audio denied","NotAllowedError");};
+      if(media)Object.defineProperty(media,"getUserMedia",{value:denyMedia,configurable:false,writable:false});
+      if(speech)Object.defineProperty(speech,"speak",{value:denySpeech,configurable:false,writable:false});
+      Object.defineProperty(window,"backTrialAudioDenied",{value:(!media||media.getUserMedia===denyMedia)&&(!speech||speech.speak===denySpeech),configurable:false,writable:false});
+    },origin);
+    await ctx.route("**/*",async route=>{
+      const req=route.request(),u=new URL(req.url());
+      if(u.origin===origin&&u.protocol==="http:"&&["GET","HEAD"].includes(req.method()))await route.continue();
+      else{unsafe=true;await route.abort();}
+    });
+    await ctx.routeWebSocket("**/*",socket=>{unsafe=true;socket.close();});
+    page=await ctx.newPage();page.setDefaultTimeout(15000);
+    ctx.on("page",p=>{if(p!==page){unsafe=true;void p.close().catch(()=>{});}});
+    page.on("dialog",d=>{unsafe=true;void d.dismiss().catch(()=>{});});
+    page.on("download",d=>{unsafe=true;void d.cancel().catch(()=>{});});
+    page.on("pageerror",()=>{pageError=true;});
+    await page.goto(origin+"/",{waitUntil:"domcontentloaded"});
+    await page.getByTestId("web-welcome").waitFor({state:"visible"});
+    need(await page.evaluate(()=>window.backTrialAudioDenied===true),"audio-denial");
+    need(await buildIdentity(page,commit),"build-identity");
+    await activate(page.getByTestId("use-browser-storage"));
+    await page.getByTestId("library-view").waitFor({state:"visible"});
+    safe();return {ctx,page,safe};
+  }catch(error){await ctx.close().catch(()=>{});throw error;}
+}
+async function authority(page,id=null){
+  return page.evaluate(async selected=>{
+    const a=await window.studio.library.current(),b=await window.studio.books.listWithIssues(),z=await window.studio.connections.list();
+    if(window.studio.platform!=="web"||!a.ok||!a.data||a.data.storage?.tier!=="browser"||
+      a.data.storage.permission!=="granted"||typeof a.data.root!=="string"||!a.data.root.startsWith("browser://")||
+      typeof a.data.deviceId!=="string"||!a.data.deviceId||!b.ok||b.data.bookReadIssues.length||!z.ok||z.data.length)throw Error("authority");
+    const library={root:a.data.root,deviceId:a.data.deviceId};
+    if(selected===null)return {library,books:b.data.books};
+    const c=await window.studio.books.open(selected),d=await window.studio.conflicts.list(selected);
+    if(!c.ok||!d.ok||d.data.length||c.data.chapterReadIssues.length||c.data.book.id!==selected||b.data.books.length!==1||
+      b.data.books[0].id!==selected||c.data.chapters.length!==1)throw Error("book authority");
+    return {library,books:b.data.books,detail:c.data,conflicts:d.data};
+  },id);
+}
+async function seed(page){
+  return page.evaluate(async ({title,chapter,body})=>{
+    const a=await window.studio.books.create({title});if(!a.ok)throw Error("seed book");
+    const b=await window.studio.chapters.create(a.data.id,{title:chapter,content:body});
+    if(!b.ok||b.data.content!==body||b.data.title!==chapter)throw Error("seed chapter");
+    return {bookId:a.data.id,chapterId:b.data.id};
+  },{title:TITLE,chapter:CHAPTER,body:BEFORE});
+}
+async function openCard(page){
+  const cards=page.getByTestId("book-card");
+  const card=cards.filter({has:page.getByRole("heading",{name:TITLE,exact:true})});
+  await card.waitFor({state:"visible"});need(await cards.count()===1&&await card.count()===1,"library-card");
+  need(await page.getByRole("dialog").count()===0,"library-dialog-trap");
+  await activate(card);await page.getByTestId("workspace-view").waitFor({state:"visible"});
+}
+async function exactEditor(page,expected,chapter,title,code){
+  await waitRead(page,({expected,chapter,title})=>{
+    const editors=document.querySelectorAll('[data-testid="manuscript-text"]');
+    const owners=document.querySelectorAll('[data-testid="workspace-view"]');
+    const titles=document.querySelectorAll('input[aria-label="Chapter title"]');
+    const selected=Array.from(document.querySelectorAll('[data-testid="chapter-row"][aria-current="page"]'));
+    // The closed compact rail need not be mounted; if mounted, selection cannot disagree.
+    return owners.length===1&&editors.length===1&&editors[0].getClientRects().length>0&&
+      Reflect.get(editors[0],"value")===expected&&titles.length===1&&titles[0].value===title&&
+      selected.every(n=>n.getAttribute("data-chapter-id")===chapter);
+  },{expected,chapter,title},code);
+}
+async function installHeldAck(page,bookId,prior,body){
+  const installed=await page.evaluate(({bookId,prior,body})=>{
+    const port=window.studio.chapters,original=port.save,desc=Object.getOwnPropertyDescriptor(port,"save");
+    if(typeof original!=="function"||!desc||!("value" in desc)||desc.value!==original||!desc.configurable||!desc.writable||
+      Object.hasOwn(window,"backTrialAck"))return false;
+    let calls=0,ready=false,released=false,delivered=0,violation=false,receipt=null,resolveGate;
+    const hold=new Promise(resolve=>{resolveGate=resolve;});
+    const wrapper=async function(input){
+      calls++;
+      if(calls!==1||input.bookId!==bookId||input.chapterId!==prior.id||input.baseVersion!==prior.version||
+        input.baseHash!==prior.hash||input.content!==body){
+        violation=true;throw Error("unexpected synthetic save");
+      }
+      const actual=await Reflect.apply(original,port,[input]);
+      if(!actual.ok||actual.data.status!=="saved"||actual.data.chapter.id!==prior.id||
+        actual.data.chapter.content!==body||actual.data.chapter.version!==prior.version+1||
+        actual.data.chapter.hash===prior.hash||!/^[a-f0-9]{64}$/.test(actual.data.chapter.hash)){
+        violation=true;throw Error("checked save not exact");
+      }
+      receipt={id:actual.data.chapter.id,version:actual.data.chapter.version,hash:actual.data.chapter.hash};
+      ready=true;
+      await hold;
+      delivered++;return actual;
+    };
+    const state=Object.freeze({
+      read:()=>({calls,ready,released,delivered,violation,receipt,integrity:port.save===wrapper}),
+      release:()=>{if(!ready||released||violation||port.save!==wrapper)return false;released=true;resolveGate();return true;}
+    });
+    Object.defineProperty(port,"save",{...desc,value:wrapper});
+    Object.defineProperty(window,"backTrialAck",{value:state,configurable:false,writable:false});
+    return port.save===wrapper&&window.backTrialAck===state;
+  },{bookId,prior:{id:prior.id,version:prior.version,hash:prior.hash},body});
+  need(installed,"held-ack-admission");
+}
+async function goBack(page,name){
+  if(name==="direct"){
+    await activate(page.getByTestId("workspace-header").getByRole("button",{name:"Back to library",exact:true}));
+  }else{
+    await activate(page.getByTestId("mobile-workspace-menu"));
+    const menu=page.locator('[data-testid="landscape-workspace-menu"][data-landscape-menu-qualified="true"]');
+    const more=menu.getByTestId("landscape-menu-more");
+    // Only observe the actual current menu while its paint receipt matures.
+    // No repeated launch or destination clicks, including on failure.
+    let ready=false;
+    for(let attempt=0;attempt<40;attempt++){
+      ready=await page.evaluate(()=>{
+        const menus=document.querySelectorAll('[data-testid="landscape-workspace-menu"][data-landscape-menu-qualified="true"]');
+        if(menus.length!==1)return false;
+        const targets=menus[0].querySelectorAll('[data-testid="landscape-menu-more"]');
+        if(targets.length!==1)return false;
+        const n=targets[0];
+        return n instanceof HTMLButtonElement&&n.isConnected&&!n.disabled&&n.getAttribute("aria-disabled")!=="true"&&
+          !n.closest("[inert]")&&menus[0].getClientRects().length>0&&n.getClientRects().length>0;
+      });
+      if(ready===true)break;
+      if(attempt<39)await new Promise(resolve=>setTimeout(resolve,25));
+    }
+    need(ready===true,"landscape-menu-not-qualified");
+    await activate(more);
+    await activate(page.getByTestId("more-back"));
+  }
+  await page.getByTestId("library-view").waitFor({state:"visible"});
+  need(await page.getByTestId("workspace-view").count()===0,"workspace-retained");
+  need(await page.getByRole("dialog").count()===0,"back-modal-trap");
+  await page.keyboard.press("Tab");
+  need(await page.evaluate(()=>{const n=document.activeElement;return n instanceof HTMLElement&&!!n.closest('[data-testid="library-view"]')&&n.getClientRects().length>0&&!n.closest('[inert]');}),"back-keyboard-focus");
+}
+async function runCell(browser,origin,commit,size){
+  cell=size.name;stage="open";
+  const {ctx,page,safe}=await openSurface(browser,origin,commit,{width:size.width,height:size.height});
+  let physical=null;
+  try{
+    const empty=await authority(page);need(empty.books.length===0,"nonempty-profile");
+    stage="seed";const ids=await seed(page);
+    await page.reload();await page.getByTestId("library-view").waitFor({state:"visible"});
+    const initial=await authority(page,ids.bookId),prior=initial.detail.chapters[0];
+    need(same(initial.library,empty.library)&&initial.detail.book.title===TITLE&&prior.id===ids.chapterId&&prior.title===CHAPTER&&
+      prior.content===BEFORE&&Number.isSafeInteger(prior.version)&&prior.version>=1&&hex(prior.hash),"seed-shape");
+    await openCard(page);await exactEditor(page,BEFORE,ids.chapterId,CHAPTER,"initial-editor");
+    const editor=page.getByTestId("manuscript-text");physical=await editor.elementHandle();need(physical,"editor-owner");
+    stage="held-ack";await installHeldAck(page,ids.bookId,prior,AFTER);
+    await activate(editor.locator(".cm-line").first());await page.keyboard.press("Control+End");
+    await page.keyboard.insertText(AFTER.slice(BEFORE.length));
+    await page.waitForFunction(({node,body})=>node.isConnected&&document.querySelector('[data-testid="manuscript-text"]')===node&&
+      Reflect.get(node,"value")===body&&document.querySelector('[data-testid="save-status"]')?.getAttribute("aria-label")==="Unsaved changes",
+      {node:physical,body:AFTER});
+    await page.keyboard.press("Control+s");
+    await waitRead(page,()=>{const a=window.backTrialAck?.read();return a?.integrity===true&&!a.violation&&a.calls===1&&a.ready===true&&
+      !a.released&&a.delivered===0&&document.querySelector('[data-testid="save-status"]')?.getAttribute("aria-label")==="Saving…";},null,"held-real-ack");
+    const held=await page.evaluate(()=>window.backTrialAck.read());
+    const persisted=await authority(page,ids.bookId),saved=persisted.detail.chapters[0];
+    const stableChapter=c=>Object.fromEntries(Object.entries(c).filter(([k])=>!["content","version","hash","wordCount","updatedAt"].includes(k)));
+    need(saved.id===prior.id&&saved.content===AFTER&&saved.version===prior.version+1&&saved.hash===held.receipt.hash&&hex(saved.hash)&&
+      saved.hash!==prior.hash&&same(stableChapter(saved),stableChapter(prior))&&same(persisted.library,initial.library)&&
+      same(persisted.detail.book,initial.detail.book)&&saved.wordCount===AFTER.trim().split(/\s+/u).length&&
+      same(persisted.books,[{...initial.books[0],wordCount:saved.wordCount}]),"held-real-persisted");
+    stage="back";await goBack(page,size.name);
+    need(await physical.evaluate(n=>!n.isConnected),"old-editor-connected");
+    stage="rapid-reopen";await openCard(page);await exactEditor(page,AFTER,ids.chapterId,CHAPTER,"rapid-reopen-editor");
+    need(await page.evaluate(()=>{const a=window.backTrialAck.read();return a.calls===1&&a.ready&&!a.released&&a.delivered===0&&!a.violation&&a.integrity;}),"rapid-reopen-before-release");
+    stage="release";need(await page.evaluate(()=>window.backTrialAck.release()===true),"release");
+    await waitRead(page,()=>{const a=window.backTrialAck?.read();return a?.integrity===true&&a.calls===1&&a.ready&&a.released&&a.delivered===1&&!a.violation;},null,"delivered-real-ack");
+    await exactEditor(page,AFTER,ids.chapterId,CHAPTER,"reopened-editor-after-ack");
+    need(same(await authority(page,ids.bookId),persisted),"after-ack-persistence");
+    await goBack(page,size.name);
+    need(await page.evaluate(()=>{const a=window.backTrialAck.read();return a.calls===1&&a.delivered===1&&!a.violation&&a.integrity;}),"duplicate-save");
+    stage="cold";await page.reload();await page.getByTestId("library-view").waitFor({state:"visible"});
+    need(await buildIdentity(page,commit)&&await page.evaluate(()=>window.backTrialAudioDenied===true),"cold-admission");
+    need(same(await authority(page,ids.bookId),persisted),"cold-persistence");
+    await openCard(page);await exactEditor(page,AFTER,ids.chapterId,CHAPTER,"cold-editor");
+    safe();
+    return {cell:size.name,width:size.width,height:size.height,route:size.name,heldRealCheckedAck:true,rapidReopen:true,cold:true,
+      beforeVersion:prior.version,afterVersion:saved.version,beforeHash:prior.hash,afterHash:saved.hash,chapterIdDigest:sha256(saved.id)};
+  }finally{
+    // No fake release upon failure; closing the isolated context retires its held promise.
+    if(physical)await physical.dispose().catch(()=>{});
+    await ctx.close();safe();
+  }
+}
+async function main(){
+  need(process.argv.length===2,"arguments");
+  const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}"),clean=()=>git("status","--porcelain","--untracked-files=no")==="";
+  need(/^[a-f0-9]{40}$/.test(commit)&&/^[a-f0-9]{40}$/.test(tree)&&clean(),"source");
+  const code=await readFile(join(root,SCRIPT)),blob=createHash("sha1").update("blob "+code.length+"\0").update(code).digest("hex");
+  need(blob===git("rev-parse","HEAD:"+SCRIPT),"script");
+  const lock=sha256(await readFile(join(root,"bun.lock"))),build=await captureBuild(),server=serveCapture(build.assets);
+  let browser,deadline,timedOut=false,receipt;
+  try{
+    await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+    const origin="http://127.0.0.1:"+server.address().port;
+    browser=await chromium.launch({args:["--disable-background-networking"],timeout:30000});
+    deadline=setTimeout(()=>{timedOut=true;void browser.close().catch(()=>{});},180000);deadline.unref();
+    const cells=[];
+    for(const size of sizes)cells.push(await runCell(browser,origin,commit,size));
+    stage="custody";need(cells.length===2&&!timedOut&&clean()&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&
+      sha256(await readFile(join(root,"bun.lock")))===lock&&sha256(await readFile(join(root,SCRIPT)))===sha256(code)&&
+      (await captureBuild()).digest===build.digest,"source-changed");
+    receipt={status:"passed",commit,tree,lockSha256:lock,buildSha256:build.digest,browserVersion:browser.version(),cells,
+      notRun:["Real storage refusal or loss before host commit","Native device","Provider or audio","Actual geometry screenshots"]};
+  }catch(error){failureStage=stage;throw error;}
+  finally{stage="cleanup";if(deadline)clearTimeout(deadline);try{await browser?.close();}finally{if(server.listening)await new Promise(resolve=>server.close(resolve));}}
+  need(receipt&&!timedOut,"receipt");console.log("[browser-back-navigation] "+JSON.stringify(receipt));
+}
+main().catch(error=>{
+  const where=stages.includes(failureStage)?failureStage:stages.includes(stage)?stage:"admission";
+  const reason=error instanceof Assertion&&/^[a-z0-9-]{1,64}$/.test(error.message)?error.message:"unknown";
+  console.error("[browser-back-navigation] failed cell="+(["direct","compact"].includes(cell)?cell:"none")+" stage="+where+" reason="+reason);
+  process.exitCode=1;
+});
