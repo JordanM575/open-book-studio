@@ -98,9 +98,10 @@ interface Harness {
   stop: () => void;
   cancel: () => void;
   receipt: VoiceOperationView | null;
+  readLocalIdle: () => boolean;
 }
 
-let harness: Harness = { state: "idle", elapsedMs: 0, start: async () => {}, stop: () => {}, cancel: () => {}, receipt: null };
+let harness: Harness = { state: "idle", elapsedMs: 0, start: async () => {}, stop: () => {}, cancel: () => {}, receipt: null, readLocalIdle: () => false };
 let texts: string[] = [];
 let errors: string[] = [];
 
@@ -168,10 +169,11 @@ function configuredVoice(transcribe: (input: unknown) => Promise<unknown> = asyn
   return stub;
 }
 
-function Probe({ maxMs }: { maxMs?: number }) {
+function Probe({ maxMs, onActivity }: { maxMs?: number; onActivity?: () => void }) {
   const dictation = useDictation({
     onText: (text) => texts.push(text),
     onError: (error) => errors.push(error.message),
+    onLocalActivityChange: onActivity,
     ...(maxMs ? { maxMs } : {})
   });
   harness = dictation as Harness;
@@ -230,7 +232,7 @@ beforeEach(() => {
   FakeRecorder.instances = [];
   texts = [];
   errors = [];
-  harness = { state: "idle", elapsedMs: 0, start: async () => {}, stop: () => {}, cancel: () => {}, receipt: null };
+  harness = { state: "idle", elapsedMs: 0, start: async () => {}, stop: () => {}, cancel: () => {}, receipt: null, readLocalIdle: () => false };
   (window as { studio?: unknown }).studio = { voice: configuredVoice() };
 });
 
@@ -285,9 +287,14 @@ describe("asking for the microphone", () => {
   test("records once permission is given", async () => {
     const { stream } = withMicrophone();
     mount();
+    const read = harness.readLocalIdle;
+    expect(read()).toBe(true);
     await testing.act(async () => {
-      await harness.start();
+      const start = harness.start();
+      expect(read()).toBe(false); // synchronous attempt latch precedes rendered requesting
+      await start;
     });
+    expect(read()).toBe(false);
     expect(harness.state).toBe("recording");
     const recorder = FakeRecorder.instances.at(-1);
     expect(recorder?.stream).toBe(stream);
@@ -507,13 +514,18 @@ describe("cancelling", () => {
       value: { getUserMedia },
       configurable: true
     });
-    mount();
+    const mounted = mount();
+    const read = harness.readLocalIdle;
+    expect(read()).toBe(true);
     const starting = harness.start();
+    expect(read()).toBe(false);
     await testing.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
     // The author changes their mind while the permission prompt is still up.
     await testing.act(async () => {
       harness.cancel();
     });
+    expect(harness.state).toBe("idle");
+    expect(read()).toBe(false); // canceled UI is not positive while old permission is unresolved
     slow.resolve(late.stream);
     await testing.act(async () => {
       await starting;
@@ -521,6 +533,35 @@ describe("cancelling", () => {
     // Nothing is recording, and the stream that arrived late was released rather than left live.
     expect(FakeRecorder.instances).toHaveLength(0);
     expect(late.stopped).toEqual(["first", "second"]);
+    expect(read()).toBe(true);
+    mounted.unmount();
+    expect(read()).toBe(false);
+    mount();
+    expect(harness.readLocalIdle()).toBe(true);
+    expect(read()).toBe(false); // old physical hook cannot ABA into the new mount
+  });
+
+  test("a late canceled permission cannot notify a retired local presentation owner", async () => {
+    withMicrophone();
+    const late = fakeStream();
+    const slow = deferred();
+    const getUserMedia = mock(() => slow.promise);
+    Object.defineProperty(navigator, "mediaDevices", { value: { getUserMedia }, configurable: true });
+    const onActivity = mock(() => {});
+    const view = testing.render(React.createElement(Probe, { onActivity }));
+    const read = harness.readLocalIdle;
+    const starting = harness.start();
+    await testing.waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1));
+    expect(read()).toBe(false);
+    view.unmount();
+    const notices = onActivity.mock.calls.length;
+    await testing.act(async () => {
+      slow.resolve(late.stream);
+      await starting;
+    });
+    expect(late.stopped).toEqual(["first", "second"]);
+    expect(read()).toBe(false);
+    expect(onActivity).toHaveBeenCalledTimes(notices);
   });
 
   test("a cancel during the settings check never opens the microphone", async () => {
@@ -650,6 +691,7 @@ describe("stopping a host-minted transcription", () => {
       voice.emit(operationView({ operationId: VIEW_ID, phase: "starting" }));
     });
     expect(harness.state).toBe("transcribing");
+    expect(harness.readLocalIdle()).toBe(false);
 
     await testing.act(async () => {
       harness.cancel();
@@ -657,6 +699,7 @@ describe("stopping a host-minted transcription", () => {
     expect(voice.cancel).toHaveBeenCalledTimes(1);
     expect(voice.cancel).toHaveBeenCalledWith({ operationId: VIEW_ID });
     expect(harness.state).toBe("cancelling");
+    expect(harness.readLocalIdle()).toBe(false);
 
     // The late reply arrives after the stop: nothing is inserted, nothing is reported as an error.
     const late = successOutcome("Late words.", operationView({ viewRevision: 3, phase: "settled", status: "success", charge: { state: "reported", usd: 0.5 }, settledChunks: 1, dispatchedChunks: 1 }));
@@ -666,6 +709,7 @@ describe("stopping a host-minted transcription", () => {
     });
     expect(texts).toEqual([]);
     expect(errors).toEqual([]);
+    expect(harness.readLocalIdle()).toBe(false);
     // The settle event closes the operation; the receipt is kept for the line under the button.
     await testing.act(async () => {
       voice.emit(operationView({ viewRevision: 3, phase: "settled", status: "cancellation", cancelled: true, charge: { state: "unknown" }, dispatchedChunks: 1, settledChunks: 1 }));
@@ -673,6 +717,8 @@ describe("stopping a host-minted transcription", () => {
     expect(harness.state).toBe("idle");
     expect(harness.receipt?.status).toBe("cancellation");
     expect(harness.receipt?.charge).toEqual({ state: "unknown" });
+    // Local lifecycle idle does not certify the retained provider charge.
+    expect(harness.readLocalIdle()).toBe(true);
     void transcribe;
   });
 

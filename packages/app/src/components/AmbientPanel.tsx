@@ -28,6 +28,9 @@ interface Props {
   voiceStatusRevision?: number;
   /** The actual Workspace More owner may supply a checked idle-only fallback. */
   moreAccess?: AmbientIdleMoreAccess | undefined;
+  /** Read-only current local owner admission for a new workspace navigation modal. */
+  registerLandscapeModalSafety?: ((read: () => boolean) => () => void) | undefined;
+  onLandscapeModalSafetyChange?: (() => void) | undefined;
   /** Actual parent current-editor observation; unknown cannot permit intentional overlap. */
   readEditorComposing?: (() => boolean | null) | undefined;
   /** The next chapter, when there is one. */
@@ -100,6 +103,8 @@ export function AmbientPanel({
   chapterContent,
   voiceStatusRevision,
   moreAccess,
+  registerLandscapeModalSafety,
+  onLandscapeModalSafetyChange,
   readEditorComposing,
   onNextChapter,
   onChanged,
@@ -110,6 +115,14 @@ export function AmbientPanel({
   // Compaction is a presentation of this never-used local owner, not a host admission receipt.
   // Once an operation has been attempted, keep the ordinary strip and its retained evidence.
   const [hasActed, setHasActed] = useState(false);
+  const landscapeAttempted = useRef(false);
+  const landscapeSafetyNotify = useRef(onLandscapeModalSafetyChange);
+  landscapeSafetyNotify.current = onLandscapeModalSafetyChange;
+  const markLandscapeAttempt = useCallback(() => {
+    landscapeAttempted.current = true;
+    setHasActed(true);
+    landscapeSafetyNotify.current?.();
+  }, []);
   const [startUnconfirmed, setStartUnconfirmed] = useState(false);
   type FloatingSession = { readonly owner: object; readonly visit: object; readonly bookId: string; readonly chapterId: string | null;
     readonly scopeEpoch: object; readonly intent: object; readonly open: boolean };
@@ -156,18 +169,21 @@ export function AmbientPanel({
     setFloatingLayerReceipt(receipt);
   }, []);
   const [unconfirmedPrompt, setUnconfirmedPrompt] = useState<string | null>(null);
-  const [idleReceipt, setIdleReceipt] = useState<{ bookId: string; chapterId: string | null } | null>(null);
+  const [idleReceipt, setIdleReceipt] = useState<{ bookId: string; chapterId: string | null; read: number } | null>(null);
   const statusRead = useRef(0);
   const lastStatus = useRef<{ bookId: string; chapterId: string | null; value: AmbientStatus } | null>(null);
   const committedScope = useRef({ bookId, chapterId });
+  const landscapeIdleBridge = useRef<{ scope: typeof committedScope.current; bridge: typeof window.studio; read: number } | null>(null);
+  const landscapeBridgeOwner = useRef<{ bridge: typeof window.studio; retired: boolean } | null>(null);
   const floatingScopeEpoch = useRef<object>(Object.freeze({}));
   // Bind each read to the exact committed chapter before the new view can act.
   useLayoutEffect(() => {
     committedScope.current = { bookId, chapterId };
     floatingScopeEpoch.current = Object.freeze({});
     lastStatus.current = null;
+    landscapeIdleBridge.current = null;
     statusRead.current++;
-    return () => { statusRead.current++; };
+    return () => { statusRead.current++; landscapeIdleBridge.current = null; };
   }, [bookId, chapterId]);
   const startUnconfirmedRef = useRef(false);
   const [reply, setReply] = useState<string | null>(null);
@@ -282,10 +298,16 @@ export function AmbientPanel({
     if (scope.bookId !== bookId || scope.chapterId !== chapterId) {
       return { kind: "superseded" as const, read: statusRead.current };
     }
+    const bridge = window.studio;
+    const landscapeOwner = landscapeBridgeOwner.current;
+    if (landscapeOwner && landscapeOwner.bridge !== bridge) landscapeOwner.retired = true;
     const read = ++statusRead.current;
+    landscapeIdleBridge.current = null;
     setIdleReceipt(null);
+    landscapeSafetyNotify.current?.();
     try {
-      const next = await must(window.studio.agent.ambient(bookId, chapterId));
+      const next = await must(bridge.agent.ambient(bookId, chapterId));
+      if (landscapeOwner && landscapeBridgeOwner.current === landscapeOwner && window.studio !== bridge) landscapeOwner.retired = true;
       if (read !== statusRead.current || committedScope.current !== scope) return { kind: "superseded" as const, read };
       const checked = checkedAmbientStatus(next, bookId, chapterId);
       setStatus(checked);
@@ -295,10 +317,16 @@ export function AmbientPanel({
       // checked status for explicit details; local never-used/retained/active guards still
       // decide whether the idle launcher can replace the static strip.
       if (checked?.working === false) {
-        setIdleReceipt({ bookId, chapterId });
+        setIdleReceipt({ bookId, chapterId, read });
+        // The ordinary visual receipt is unchanged. Only navigation additionally binds
+        // the exact bridge that actually supplied this read, never the one present later.
+        if (window.studio === bridge && (!landscapeOwner || !landscapeOwner.retired)) {
+          landscapeIdleBridge.current = { scope, bridge, read };
+        } else if (landscapeOwner && landscapeBridgeOwner.current === landscapeOwner) landscapeOwner.retired = true;
       }
       return { kind: "current" as const, read, value: checked };
     } catch (error) {
+      if (landscapeOwner && landscapeBridgeOwner.current === landscapeOwner && window.studio !== bridge) landscapeOwner.retired = true;
       if (read !== statusRead.current || committedScope.current !== scope) return { kind: "superseded" as const, read };
       onNotice(error);
       return { kind: "refused" as const, read };
@@ -328,7 +356,9 @@ export function AmbientPanel({
         // An older idle read cannot conceal an operation announced by another agent owner.
         statusRead.current++;
         lastStatus.current = null;
+        landscapeIdleBridge.current = null;
         setIdleReceipt(null);
+        landscapeSafetyNotify.current?.();
         if (event.type === "done" || event.type === "stopped" || event.type === "error") void refresh();
         return;
       }
@@ -393,7 +423,7 @@ export function AmbientPanel({
   const ask = useCallback(
     async (prompt: string, options: { spoken?: boolean } = {}) => {
       if (busyRef.current || startUnconfirmedRef.current || priorDraft() || (floatingSessionRef.current?.open && floatingDictation.current)) return;
-      setHasActed(true);
+      markLandscapeAttempt();
       setExpanded(true);
       const session = floatingSessionRef.current;
       const sequence = ++floatingSequence.current;
@@ -451,11 +481,11 @@ export function AmbientPanel({
         onNotice(error);
       }
     },
-    [bookId, chapterId, onNotice, priorDraft]
+    [bookId, chapterId, onNotice, priorDraft, markLandscapeAttempt]
   );
 
   const readAloud = useCallback(() => {
-    setHasActed(true);
+    markLandscapeAttempt();
     const text = chapterContent.trim();
     if (!text) {
       setNote("There is nothing to read in this chapter yet.");
@@ -464,11 +494,11 @@ export function AmbientPanel({
     setNote("");
     const finish = beginFloatingLocal();
     void speech.speak(`${chapterTitle}. ${text}`, chapterTitle).finally(finish);
-  }, [chapterContent, chapterTitle, speech, beginFloatingLocal]);
+  }, [chapterContent, chapterTitle, speech, beginFloatingLocal, markLandscapeAttempt]);
 
   // Asked out loud, the answer is read fresh, so it is never a line from before the last change.
   const whereAmI = useCallback(async () => {
-    setHasActed(true);
+    markLandscapeAttempt();
     setNote("");
     const finish = beginFloatingLocal();
     try {
@@ -481,11 +511,11 @@ export function AmbientPanel({
       if (!fresh) return;
       await speech.speak(fresh.say);
     } finally { finish(); }
-  }, [bookId, chapterId, refresh, speech, beginFloatingLocal]);
+  }, [bookId, chapterId, refresh, speech, beginFloatingLocal, markLandscapeAttempt]);
 
   const undo = useCallback(async () => {
     if (busyRef.current || startUnconfirmedRef.current) return;
-    setHasActed(true);
+    markLandscapeAttempt();
     const finish = beginFloatingLocal();
     try {
       // The strip names no turn: it undoes the book's newest change on purpose, whoever made it.
@@ -505,7 +535,7 @@ export function AmbientPanel({
     } catch (error) {
       onNotice(error);
     } finally { finish(); }
-  }, [bookId, onNotice, refresh, beginFloatingLocal]);
+  }, [bookId, onNotice, refresh, beginFloatingLocal, markLandscapeAttempt]);
 
   const stop = useCallback(async () => {
     const turnId = turnRef.current;
@@ -574,6 +604,74 @@ export function AmbientPanel({
     !note && !outcomeNote && !voiceReceipt && unavailableDeviceVoice === null && !speech.error && speech.phase === "idle" &&
     !speech.speaking && !speech.paused && dictation.state === "idle";
   const compact = !!legacyCompact || (!!floatingCurrent && !floatingOpenCurrent && safeFloatingCollapse);
+  // A current mounted local idle receipt is a navigation-only observation. Neither an
+  // absent DOM control nor historical host activity can attest that obscuring this owner
+  // is safe. No new conversation, voice operation, or host turn is admitted here.
+  const landscapeSafetyProof = useRef<{ scope: typeof committedScope.current; anchor: HTMLElement; bridge: typeof window.studio; read: number } | null>(null);
+  const currentLandscapeRead = useRef<(() => boolean) | null>(null);
+  const landscapeLastPublished = useRef(false);
+  useLayoutEffect(() => {
+    const anchor = ambientAnchor.current;
+    const checked = lastStatus.current;
+    const currentScope = committedScope.current;
+    const bridgeRead = landscapeIdleBridge.current;
+    landscapeSafetyProof.current = anchor?.isConnected && safeFloatingCollapse && !floatingOpenCurrent &&
+      !landscapeAttempted.current && !expanded && !retainedPriorDraft && !input.trim() && !reply && !heard &&
+      !note && !outcomeNote && !unconfirmedPrompt && !voiceReceipt && floatingMessages.length === 0 &&
+      !!idleReceipt && idleReceipt.read === statusRead.current && currentScope.bookId === bookId && currentScope.chapterId === chapterId &&
+      !!bridgeRead && bridgeRead.scope === currentScope && bridgeRead.read === idleReceipt.read && bridgeRead.bridge === window.studio &&
+      !!checked && checked.bookId === bookId && checked.chapterId === chapterId && checked.value.working === false
+      ? { scope: currentScope, anchor, bridge: bridgeRead.bridge, read: idleReceipt.read } : null;
+    const next = currentLandscapeRead.current?.() === true;
+    if (next !== landscapeLastPublished.current) {
+      landscapeLastPublished.current = next;
+      landscapeSafetyNotify.current?.();
+    }
+  });
+  useLayoutEffect(() => {
+    const anchor = ambientAnchor.current;
+    const scope = committedScope.current;
+    const bridge = window.studio;
+    if (!registerLandscapeModalSafety || !anchor?.isConnected || scope.bookId !== bookId || scope.chapterId !== chapterId) return;
+    const bridgeOwner = { bridge, retired: false };
+    landscapeBridgeOwner.current = bridgeOwner;
+    let live = true;
+    const read = () => {
+      const proof = landscapeSafetyProof.current;
+      if (live && window.studio !== bridge) {
+        // Once this owner observes another bridge, a later restoration cannot re-use its idle receipt.
+        bridgeOwner.retired = true;
+        landscapeIdleBridge.current = null;
+        landscapeSafetyProof.current = null;
+        return false;
+      }
+      const bridgeRead = landscapeIdleBridge.current;
+      return live && landscapeBridgeOwner.current === bridgeOwner && !bridgeOwner.retired &&
+        !!proof && !!bridgeRead && bridgeRead.scope === scope && bridgeRead.bridge === bridge &&
+        bridgeRead.read === proof.read && proof.scope === scope && committedScope.current === scope && proof.anchor === anchor &&
+        ambientAnchor.current === anchor && anchor.isConnected && !anchor.contains(anchor.ownerDocument.activeElement) &&
+        proof.bridge === bridge && window.studio === bridge &&
+        proof.read === statusRead.current && !landscapeAttempted.current && !floatingSessionRef.current?.open &&
+        !busyRef.current && !stoppingRef.current && !startUnconfirmedRef.current && !turnRef.current &&
+        !floatingTurn.current && !localFloatingOps.current.size && !floatingDictation.current &&
+        !draftScope.current && !retainedCaret.current && !replyRef.current;
+    };
+    currentLandscapeRead.current = read;
+    const retire = registerLandscapeModalSafety(read);
+    const notifyFocus = () => {
+      queueMicrotask(() => { if (live && currentLandscapeRead.current === read) landscapeSafetyNotify.current?.(); });
+    };
+    anchor.ownerDocument.addEventListener("focusin", notifyFocus);
+    anchor.ownerDocument.addEventListener("focusout", notifyFocus);
+    return () => {
+      live = false;
+      anchor.ownerDocument.removeEventListener("focusin", notifyFocus);
+      anchor.ownerDocument.removeEventListener("focusout", notifyFocus);
+      if (currentLandscapeRead.current === read) currentLandscapeRead.current = null;
+      if (landscapeBridgeOwner.current === bridgeOwner) landscapeBridgeOwner.current = null;
+      retire();
+    };
+  }, [bookId, chapterId, registerLandscapeModalSafety]);
   // The independently reachable 44px launcher stays measured while its explicitly opened
   // bubble layer is active; it is not proof that listening/turn work is idle.
   const avatar = useAmbientIdleAvatar({ eligible: compact || floatingOpenCurrent, bookId, chapterId, anchor: ambientAnchor, localToggle: actionsToggle });
@@ -597,7 +695,9 @@ export function AmbientPanel({
     commitFloatingSession({ owner: same ? previous.owner : avatar.owner, visit: same ? previous.visit : Object.freeze({}),
       bookId, chapterId, scopeEpoch: floatingScopeEpoch.current, intent, open: true });
     setExpanded(true);
-  }, [bookId, chapterId, avatar.owner, commitFloatingSession, floatingSettled, input, priorDraft]);
+    if (registerLandscapeModalSafety) landscapeIdleBridge.current = null;
+    landscapeSafetyNotify.current?.();
+  }, [bookId, chapterId, avatar.owner, commitFloatingSession, floatingSettled, input, priorDraft, registerLandscapeModalSafety]);
   const more = useAmbientIdleMore({ eligible: compact && avatar.fallbackRequired, owner: avatar.owner,
     bookId, chapterId, anchor: ambientAnchor, localToggle: actionsToggle, access: moreAccess, openDetails: openFloatingDetails });
   const moreHidden = more.hideLauncher;
@@ -651,6 +751,7 @@ export function AmbientPanel({
     openingFocus.current = null;
     commitFloatingSession({ ...session, open: false });
     setExpanded(false);
+    if (registerLandscapeModalSafety && !landscapeAttempted.current) void refresh();
   };
   const activeTurnRole: AmbientConversationTargetRole | null = running && turnAcknowledged
     ? stopping ? "pending-turn-stop" : note.startsWith("Stop could not be confirmed:") ? "retry-turn-stop" : "turn-stop" : null;
@@ -808,7 +909,16 @@ export function AmbientPanel({
             onClick={(event) => {
               if (toggleBlocked) return;
               if (floatingCurrent && !floatingOpenCurrent) openFloatingDetails(event.currentTarget);
-              else setExpanded((open) => !open);
+              else {
+                // Keep the original visual toggle. This read-only navigation proof
+                // retires during local expansion and refreshes only on ordinary close.
+                if (registerLandscapeModalSafety) {
+                  landscapeIdleBridge.current = null;
+                  landscapeSafetyNotify.current?.();
+                }
+                setExpanded((open) => !open);
+                if (expanded && registerLandscapeModalSafety && !landscapeAttempted.current) void refresh();
+              }
             }}
             aria-disabled={toggleBlocked || undefined}
             aria-expanded={floatingCurrent ? floatingOpenCurrent : showActions}
@@ -839,7 +949,7 @@ export function AmbientPanel({
                 data-testid={`ambient-action-${action.id}`}
                 onClick={() => {
                   if (priorDraft() && (action.id === "undo" || action.id === "keep_going" || action.id === "next_chapter")) return;
-                  setHasActed(true);
+                  markLandscapeAttempt();
                   if (action.id === "read_aloud") readAloud();
                   else if (action.id === "where_am_i") void whereAmI();
                   else if (action.id === "next_chapter") onNextChapter();
@@ -866,7 +976,7 @@ export function AmbientPanel({
               variant={dictating ? "primary" : "secondary"}
               size="icon"
               onClick={() => {
-                setHasActed(true);
+                markLandscapeAttempt();
                 if (dictating) {
                   dictation.stop();
                 } else if (transcribing) {
@@ -911,7 +1021,7 @@ export function AmbientPanel({
               readOnly={retainedPriorDraft}
               onChange={(event) => {
                 if (priorDraft()) return;
-                setHasActed(true);
+                markLandscapeAttempt();
                 draftScope.current = event.target.value.trim() && floatingOpenCurrent ? floatingScopeEpoch.current : null;
                 setInput(event.target.value);
               }}
