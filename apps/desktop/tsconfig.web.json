@@ -27,6 +27,7 @@
     "src/preload/index.d.ts",
     "tests/manuscript-editor.test.ts",
     "tests/editor-mount.test.tsx",
+    "tests/manuscript-dictation-title-integration.test.tsx",
     "tests/inline-editor.test.tsx",
     "tests/inline-editor-native-fixture.tsx",
     "tests/review-gate.test.tsx",
