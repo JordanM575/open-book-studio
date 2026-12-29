@@ -245,18 +245,48 @@ async function installHeldAck(page,bookId,prior,body){
   },{bookId,prior:{id:prior.id,version:prior.version,hash:prior.hash},body});
   need(installed,"held-ack-admission");
 }
+// Preserve all action/wait gates while reporting only a fixed failing action name.
+async function checkedBackStep(code,action){
+  try{return await action();}
+  catch(error){if(error instanceof Assertion)throw error;throw new Assertion(code);}
+}
+async function checkedMoreBack(page){
+  try{
+    await activate(page.getByRole("dialog",{name:"More",exact:true}).getByTestId("more-back"));
+  }catch(error){
+    if(error instanceof Assertion)throw error;
+    // One terminal read only, no new wait or click. Never retain text, geometry or errors.
+    let reason="back-more-destination-action";
+    try{
+      reason=await page.evaluate(()=>{
+        const open=document.querySelectorAll('[data-slot="dialog-content"][data-state="open"]');
+        const more=document.querySelectorAll('[data-slot="dialog-content"][data-state="open"][data-more-menu-epoch]');
+        if(more.length===1){
+          const targets=more[0].querySelectorAll('[data-testid="more-back"]');
+          return targets.length===1?"back-more-present-action-failed":"back-more-target-not-unique";
+        }
+        if(more.length>1)return "back-more-dialog-not-unique";
+        if(document.querySelector('[data-testid="landscape-workspace-menu"][data-state="open"]'))return "back-landscape-menu-still-open";
+        if(open.length)return "back-other-dialog-open";
+        if(!document.querySelector('[data-testid="workspace-view"]'))return "back-workspace-no-longer-present";
+        return document.querySelector('[data-testid="app-notice"]')?"back-more-absent-notice-present":"back-more-absent";
+      });
+    }catch{}
+    throw new Assertion(reason);
+  }
+}
 async function goBack(page,name){
   if(name==="direct"){
-    await activate(page.getByTestId("workspace-header").getByRole("button",{name:"Back to library",exact:true}));
+    await checkedBackStep("back-direct-action",()=>activate(page.getByTestId("workspace-header").getByRole("button",{name:"Back to library",exact:true})));
   }else{
-    await activate(page.getByTestId("mobile-workspace-menu"));
+    await checkedBackStep("back-menu-launcher-action",()=>activate(page.getByTestId("mobile-workspace-menu")));
     const menu=page.locator('[data-testid="landscape-workspace-menu"][data-landscape-menu-qualified="true"]');
     const more=menu.getByTestId("landscape-menu-more");
     // Only observe the actual current menu while its paint receipt matures.
     // No repeated launch or destination clicks, including on failure.
     let ready=false;
     for(let attempt=0;attempt<40;attempt++){
-      ready=await page.evaluate(()=>{
+      ready=await checkedBackStep("back-menu-read",()=>page.evaluate(()=>{
         const menus=document.querySelectorAll('[data-testid="landscape-workspace-menu"][data-landscape-menu-qualified="true"]');
         if(menus.length!==1)return false;
         const targets=menus[0].querySelectorAll('[data-testid="landscape-menu-more"]');
@@ -264,19 +294,19 @@ async function goBack(page,name){
         const n=targets[0];
         return n instanceof HTMLButtonElement&&n.isConnected&&!n.disabled&&n.getAttribute("aria-disabled")!=="true"&&
           !n.closest("[inert]")&&menus[0].getClientRects().length>0&&n.getClientRects().length>0;
-      });
+      }));
       if(ready===true)break;
       if(attempt<39)await new Promise(resolve=>setTimeout(resolve,25));
     }
     need(ready===true,"landscape-menu-not-qualified");
-    await activate(more);
-    await activate(page.getByTestId("more-back"));
+    await checkedBackStep("back-menu-more-action",()=>activate(more));
+    await checkedMoreBack(page);
   }
-  await page.getByTestId("library-view").waitFor({state:"visible"});
-  need(await page.getByTestId("workspace-view").count()===0,"workspace-retained");
-  need(await page.getByRole("dialog").count()===0,"back-modal-trap");
-  await page.keyboard.press("Tab");
-  need(await page.evaluate(()=>{const n=document.activeElement;return n instanceof HTMLElement&&!!n.closest('[data-testid="library-view"]')&&n.getClientRects().length>0&&!n.closest('[inert]');}),"back-keyboard-focus");
+  await checkedBackStep("back-library-visibility",()=>page.getByTestId("library-view").waitFor({state:"visible"}));
+  need(await checkedBackStep("back-workspace-count",()=>page.getByTestId("workspace-view").count())===0,"workspace-retained");
+  need(await checkedBackStep("back-dialog-count",()=>page.getByRole("dialog").count())===0,"back-modal-trap");
+  await checkedBackStep("back-tab-action",()=>page.keyboard.press("Tab"));
+  need(await checkedBackStep("back-focus-read",()=>page.evaluate(()=>{const n=document.activeElement;return n instanceof HTMLElement&&!!n.closest('[data-testid="library-view"]')&&n.getClientRects().length>0&&!n.closest('[inert]');})),"back-keyboard-focus");
 }
 async function runCell(browser,origin,commit,size){
   cell=size.name;stage="open";
