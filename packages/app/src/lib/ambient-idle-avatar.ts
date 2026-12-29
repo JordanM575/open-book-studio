@@ -152,7 +152,8 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
   const selection = doc.getSelection();
   if (selection && selection.rangeCount > 8) return null;
 
-  function slot(available: VoicePlacementRect, region: HTMLElement, compact: CompactRegion | null): SlotResult {
+  function slot(available: VoicePlacementRect, region: HTMLElement, compact: CompactRegion | null,
+    slotClearance = clearance!): SlotResult {
     const protectedRects: Record<VoicePlacementProtectedRole, VoicePlacementRect[]> = {
       header: [], composer: [], approval: [], nav: [], caret: [], selection: [], prose: [], notice: [],
       editorControls: [], focus: [], stop: [], modal: [], transcript: []
@@ -238,7 +239,7 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
     const safeInsets = { top: top!, right: right!, bottom: bottom!, left: left! };
     const measurement = {
       available, visualViewport, safeInsets, protectedRects, overlay: { width: target!, height: target! },
-      layout: { content: avatar, avatar, statuses: [], stops: [] }, clearance: clearance!, preferredCorner: "top-right" as const
+      layout: { content: avatar, avatar, statuses: [], stops: [] }, clearance: slotClearance, preferredCorner: "top-right" as const
     };
     const placement = placeFloatingVoiceAvatar(measurement);
     if (placement.kind !== "placed") return placement.reason === "protected-space" || placement.reason === "insufficient-space"
@@ -273,10 +274,25 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
   }
 
   const primary = slot(headerRect, header, null);
+  // Never license another placement from unknown titlebar/native geometry.
+  if (primary.kind === "unqualified") return null;
+  // A short landscape FAB should be visually detached from the titlebar. Prefer the
+  // existing precisely measured pre-title slot, with the wider spacing token, only
+  // when it can honestly keep an 8px margin around its 44px target and all obstacles.
+  const shortLandscape = viewport.width < 700 && viewport.height <= 480 && viewport.width > viewport.height;
+  const detachedClearance = px(rootStyle.getPropertyValue("--space-2"));
+  if (shortLandscape && detachedClearance !== null && detachedClearance >= 8) {
+    const detached = compactRegion(workspace, header, view);
+    if (detached) {
+      const margin = Math.max(clearance, detachedClearance);
+      const result = slot(detached.available, detached.region, detached, margin);
+      if (result.kind === "placed" &&
+          result.geometry.placement.rect.y >= headerRect.y + headerRect.height + margin) return result.geometry;
+    }
+  }
+  // A safe header fallback is still reachable but is not detached-FAB visual evidence.
   if (primary.kind === "placed") return primary.geometry;
-  // An unknown titlebar, native geometry, missing hit or unsafe control never licenses
-  // another placement. Only an actual measured no-fit may try the existing compact gap.
-  if (primary.kind !== "no-fit") return null;
+  // Preserve the existing compact safety fallback when a wider detached fit is impossible.
   const secondary = compactRegion(workspace, header, view);
   if (!secondary) return null;
   const result = slot(secondary.available, secondary.region, secondary);
