@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = 556417cfd1c9e039c6699d0f10225b0ebea20adf
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = 4d8e63436265c7e08cbf736f85b32578a92bda18
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = bf61d6747c473f141bb5e83ca92854a1d9f12e23
@@ -92,7 +92,7 @@ jobs:
           const integer = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max;
           const root = process.cwd(), output = join(root,"floating-agent-overlay-capture-output");
           const scripts = [
-            ["scripts/floating-agent-overlay-capture.mjs",73114,"556417cfd1c9e039c6699d0f10225b0ebea20adf"],
+            ["scripts/floating-agent-overlay-capture.mjs",81359,"4d8e63436265c7e08cbf736f85b32578a92bda18"],
             ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
@@ -193,6 +193,15 @@ jobs:
             "explicit-send-viewport","explicit-send-center-hit","explicit-send-edge-hit","explicit-send-action-failed","explicit-send-proof-unknown","actual-stop-target","actual-stop-ambiguous",
             "explicit-move-target","explicit-move-ambiguous","explicit-final-close-target","explicit-final-close-ambiguous"
           ];
+          const sendErrorKinds=["timeout","other","unknown"];
+          const sendActionability=["stable","visible","enabled","viewport","intercepted","detached","unknown"];
+          const sendPostProofs=["ready","explicit-send-owner-replaced","explicit-send-paint-unqualified","explicit-send-semantic",
+            "explicit-send-hidden","explicit-send-size","explicit-send-viewport","explicit-send-center-hit","explicit-send-edge-hit","unknown"];
+          const sendStarts=["zero","one","other","unknown"];
+          const sendObservationValid=v=>!!v&&sendErrorKinds.includes(v.errorKind)&&sendActionability.includes(v.actionability)&&
+            sendPostProofs.includes(v.postProof)&&sendStarts.includes(v.start)&&
+            (v.flags==="unknown"&&v.down===-1&&v.up===-1&&v.click===-1&&v.samples===0||
+              typeof v.flags==="string"&&/^[01]{6}$/.test(v.flags)&&[v.down,v.up,v.click].every(n=>integer(n,0,8))&&integer(v.samples,1,768));
           let validationStage="source-admission",validationCell="none",producerAbort=null,producerMissing=false;
           function read(path,limit) {
             need(realpathSync(path) === path);
@@ -220,10 +229,13 @@ jobs:
             validationStage="producer-admission";
             const passed = process.env.CAPTURE_EXIT === "0";
             const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
-            const aborted=/^\[floating-overlay-abort\] ([a-z0-9-]+) ([a-z0-9-]+) ([a-z0-9-]+)\n$/.exec(log);
+            const aborted=/^\[floating-overlay-abort\] ([a-z0-9-]+) ([a-z0-9-]+) ([a-z0-9-]+)\n(?:\[floating-overlay-send\] ([a-z-]+) ([a-z-]+) ([a-z-]+) ([a-z-]+) ([01]{6}|unknown) (-1|[0-8]) (-1|[0-8]) (-1|[0-8]) (0|[1-9]\d{0,2})\n)?$/.exec(log);
             if (!passed && aborted && abortCells.includes(aborted[1]) &&
                 abortStages.includes(aborted[2]) && abortReasons.includes(aborted[3])) {
-              producerAbort={cell:aborted[1],stage:aborted[2],reason:aborted[3]};
+              const observation=aborted[4]===undefined?null:{errorKind:aborted[4],actionability:aborted[5],postProof:aborted[6],
+                start:aborted[7],flags:aborted[8],down:Number(aborted[9]),up:Number(aborted[10]),click:Number(aborted[11]),samples:Number(aborted[12])};
+              need(aborted[3]==="explicit-send-action-failed"?sendObservationValid(observation):observation===null);
+              producerAbort={cell:aborted[1],stage:aborted[2],reason:aborted[3],observation};
               need(false);
             }
             need(passed || process.env.CAPTURE_EXIT === "1");
@@ -392,8 +404,14 @@ jobs:
             const { appendFileSync } = await import("node:fs");
             appendFileSync(process.env.GITHUB_OUTPUT,"kind="+(passed?"qualified":"diagnostic")+"\n");
           } catch {
-            if (producerAbort) console.error("Floating overlay producer aborted:",producerAbort.cell,producerAbort.stage,producerAbort.reason);
-            else if (producerMissing) console.error("Floating overlay producer missing expected manifest.");
+            if (producerAbort) {
+              console.error("Floating overlay producer aborted:",producerAbort.cell,producerAbort.stage,producerAbort.reason);
+              const v=producerAbort.observation;
+              if(v) console.error("Floating overlay Send observation:", "error="+v.errorKind,"last-actionability="+v.actionability,
+                "post-proof="+v.postProof,"synthetic-start="+v.start,
+                "flags(detached,paint-lost,rect-changed,scroll-changed,unknown-sample,bound)="+v.flags,
+                "trusted-down="+v.down,"trusted-up="+v.up,"trusted-click="+v.click,"samples="+v.samples);
+            } else if (producerMissing) console.error("Floating overlay producer missing expected manifest.");
             else console.error("Floating overlay independent validator refused:",validationStage,validationCell);
             process.exitCode=1;
           }
