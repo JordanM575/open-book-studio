@@ -2846,6 +2846,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   root.style.padding = "0px";
   root.style.setProperty("--touch-target", "44px");
   root.style.setProperty("--space-1", "4px");
+  root.style.setProperty("--space-2", "8px");
   const workspace = doc.createElement("div");
   workspace.dataset.testid = "workspace-view";
   const header = doc.createElement("header");
@@ -2903,7 +2904,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   // re-read rather than allowing the existing avatar to conceal an unqualified obstruction.
   const foreign = doc.createElement("button");
   foreign.textContent = "Foreign control";
-  let occupied = false, shortClip = false, foreignUnderlay = false;
+  let occupied = false, shortClip = false, foreignUnderlay = false, shortLandscape = false, overlappingHeader = false;
   let foreignRect: DOMRect | null = null;
   const restore: Array<() => void> = [];
   function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
@@ -2913,6 +2914,18 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   }
   const fixtureRect = (node: HTMLElement): DOMRect => {
     if (!node.isConnected) return new DOMRect(0, 0, 0, 0);
+    if (shortLandscape) {
+      if (node === doc.body || node === doc.documentElement || node === root || node === workspace) return new DOMRect(0, 0, 568, 320);
+      if (node === header) return new DOMRect(0, 0, 568, overlappingHeader ? 84 : 56);
+      if (node === back) return new DOMRect(0, 0, 400, 56);
+      if (node === main || node === outer) return new DOMRect(12, 56, 544, 197);
+      if (node === editor || node === page) return new DOMRect(12, 56, 544, 900);
+      if (node === meta) return new DOMRect(48, 64, 472, 44);
+      if (node === counts) return new DOMRect(48, 79, 137, 14);
+      if (node === actions || node === mic) return new DOMRect(476, 64, 44, 44);
+      if (node === title) return new DOMRect(48, 124, 472, 44);
+      if (node === body || node === inner || node === text) return new DOMRect(48, 171, 472, 82);
+    }
     if (node === doc.body || node === doc.documentElement || node === root || node === workspace) return new DOMRect(0, 0, 393, 852);
     if (node === header || node === back) return new DOMRect(0, 0, 393, 56);
     if (node === main || node === outer) return new DOMRect(12, 56, 369, shortClip ? 32 : 704);
@@ -2987,6 +3000,43 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   try {
     expect(measureAmbientIdleAvatar(container, null)).toBeNull();
     window.studio.platform = "web";
+    // Same actual physical workspace at a short landscape size, with a legal header slot.
+    // The detached pre-title slot must win, using the wider measured token; no text or mic
+    // is moved and a blocked detached slot retains the independently checked header fallback.
+    shortLandscape = true;
+    override(window, "innerWidth", { value: 568 });
+    override(window, "innerHeight", { value: 320 });
+    override(window, "visualViewport", { value: { width: 568, height: 320, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} } });
+    const detached = measureAmbientIdleAvatar(container, null);
+    if (!detached) throw new Error("Expected checked short landscape detached candidate");
+    expect(detached.region === meta).toBe(true);
+    const detachedBox = detached.placement.rect;
+    expect(detachedBox.width).toBe(44);
+    expect(detachedBox.height).toBe(44);
+    expect(detachedBox.y >= fixtureRect(header).bottom + 8).toBe(true);
+    expect(detachedBox.y + detachedBox.height <= fixtureRect(title).top - 8).toBe(true);
+    expect(detachedBox.x >= fixtureRect(counts).right + 8).toBe(true);
+    expect(detachedBox.x + detachedBox.width <= fixtureRect(mic).left - 8).toBe(true);
+    // An offset/overlapping header can leave the same text/control gap but does not
+    // establish the requested visual separation from the entire physical header.
+    overlappingHeader = true;
+    expect(measureAmbientIdleAvatar(container, null)?.region === header).toBe(true);
+    overlappingHeader = false;
+    foreignRect = new DOMRect(185, 56, 291, 68);
+    foreignUnderlay = true;
+    meta.append(foreign);
+    const fallback = measureAmbientIdleAvatar(container, null);
+    expect(fallback?.region === header).toBe(true);
+    foreignUnderlay = false;
+    foreign.remove();
+    foreignRect = null;
+    shortLandscape = false;
+    override(window, "innerWidth", { value: 393 });
+    override(window, "innerHeight", { value: 852 });
+    override(window, "visualViewport", { value: { width: 393, height: 852, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} } });
+
     const measured = measureAmbientIdleAvatar(container, null);
     if (!measured) throw new Error("Expected checked compact metadata whitespace");
     expect(measured.header === header && measured.region === meta).toBe(true);

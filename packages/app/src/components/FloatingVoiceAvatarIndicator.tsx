@@ -51,7 +51,7 @@ interface Props {
   checkedFallback: ReactElement;
 }
 
-const avatarTarget = "titlebar-no-drag glass-strong pointer-events-auto h-[var(--touch-target)] w-[var(--touch-target)] min-h-11 min-w-11 shrink-0 rounded-[var(--corner-full)] border border-[var(--glass-outline)] p-0 shadow-[var(--elevation-2)]";
+const avatarTarget = "titlebar-no-drag pointer-events-auto h-[var(--touch-target)] w-[var(--touch-target)] min-h-11 min-w-11 shrink-0 rounded-[var(--corner-full)] border border-[var(--primary)] p-0 shadow-[var(--elevation-2)]";
 const stopTarget = "pointer-events-auto min-h-11 min-w-11 h-auto whitespace-normal py-2";
 
 function usableRect(measurement: VoiceAvatarMeasurement | null, state: Extract<VoiceAvatarState, { kind: "idle" | "active" }>) {
@@ -117,12 +117,12 @@ export function FloatingVoiceAvatarIndicator({
       data-voice-presentation={externalLayerOpen ? "conversation-launcher" : state.kind}
       className="pointer-events-none z-30 flex items-start gap-[var(--space-2)]"
       style={{ position: "fixed", zIndex: 30, left: rect.x, top: rect.y, width: rect.width, height: rect.height }}>
-      <Button type="button" variant="ghost" className={`${avatarTarget} relative`} aria-expanded={externalLayerOpen === true}
+      <Button type="button" variant="primary" className={`${avatarTarget} relative`} aria-expanded={externalLayerOpen === true}
         aria-describedby={active ? statusId : undefined} aria-label={label} title={label}
         onClick={open} data-testid="floating-voice-avatar-open">
         <Bot size={21} aria-hidden="true" />
         {retainedDraft && !externalLayerOpen ? <span aria-hidden="true" data-testid="floating-voice-avatar-draft"
-          className="absolute end-1 top-1 size-2 rounded-full bg-[var(--primary)]" /> : null}
+          className="absolute end-1 top-1 size-2 rounded-full border border-[var(--primary)] bg-[var(--primary-foreground)]" /> : null}
       </Button>
       {active ? (
         <div className="glass-strong flex min-w-0 flex-1 flex-wrap items-center gap-[var(--space-2)] rounded-[var(--corner-xl)] border border-[var(--glass-outline)] p-[var(--space-2)] shadow-[var(--elevation-2)]">
