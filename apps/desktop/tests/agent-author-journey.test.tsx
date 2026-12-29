@@ -1,5 +1,5 @@
 /// <reference types="bun" />
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, opendir, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -1458,11 +1458,19 @@ test("confirmed Hands-free Discuss revokes a changed saved source before dispatc
     let captureOpen = false;
     let captureStarts = 0;
     let transcriptions = 0;
+    let observedCurrentScope = false;
     const port: HandsFreePort = {
       qualification: "synthetic-in-process-v1",
       currentRevision: () => facts.hostRevision,
       onFactsChanged(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-      snapshot: async () => facts,
+      snapshot: async (scope) => {
+        // Passive fixture readiness only: the real mounted HandsFree owner receives the
+        // selected thread after ChatPanel's asynchronous saved-thread read commits.
+        if (scope.bookId === bookId && scope.chapterId === chapterId && scope.threadId === threadId && scope.mode === "discuss") {
+          observedCurrentScope = true;
+        }
+        return facts;
+      },
       now: () => 1_000,
       admit(input, start) {
         if (input.revision !== facts.hostRevision || !facts.available || !facts.visible || !facts.unlocked ||
@@ -1512,6 +1520,7 @@ test("confirmed Hands-free Discuss revokes a changed saved source before dispatc
       emit: () => segment?.({ segmentId: 1 }),
       late: () => retiredSegment?.({ segmentId: 2 }),
       counts: () => ({ captureStarts, transcriptions }),
+      observedCurrentScope: () => observedCurrentScope,
       open: () => captureOpen,
       publishCheckedSource(next: Chapter) {
         captureOpen = false; // The synthetic host independently closes on its own fact loss.
@@ -1562,6 +1571,9 @@ test("confirmed Hands-free Discuss revokes a changed saved source before dispatc
 
   async function begin(view: View, owner: ReturnType<typeof host>, text: string) {
     await testing.act(async () => {});
+    // Do not manufacture a stale Turn options handoff while the saved-thread read is
+    // still binding the real selected conversation. The actual dialog path remains required.
+    await testing.waitFor(() => expect(owner.observedCurrentScope()).toBe(true));
     const launcher = view.getByTestId("agent-turn-options");
     launcher.focus();
     await testing.act(async () => { testing.fireEvent.click(launcher); });
@@ -1698,3 +1710,164 @@ test("confirmed Hands-free Discuss revokes a changed saved source before dispatc
     else console.warn("[test] Retaining unresolved synthetic hands-free fixture.");
   }
 }, 20_000);
+
+// Hold only the real pinned Radix FocusScope close event on this exact dialog node.
+// The original mounted listener is delivered once after the explicit saved-thread barrier.
+function holdHandsFreeOptionsClose(dialog: HTMLElement) {
+  const eventName = "focusScope.autoFocusOnUnmount";
+  const target: Pick<EventTarget, "addEventListener" | "removeEventListener" | "dispatchEvent"> = dialog;
+  const add = target.addEventListener.bind(target), remove = target.removeEventListener.bind(target), dispatch = target.dispatchEvent.bind(target);
+  let listener: EventListenerOrEventListenerObject | null = null;
+  let held = false;
+  const addSpy = spyOn(target, "addEventListener").mockImplementation((type, callback, options) => {
+    if (type === eventName) listener = callback;
+    add(type, callback, options);
+  });
+  try {
+    const dispatchSpy = spyOn(target, "dispatchEvent").mockImplementation(event => {
+      if (event.type === eventName) {
+        held = true;
+        event.preventDefault();
+        return false;
+      }
+      return dispatch(event);
+    });
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      dispatchSpy.mockRestore(); addSpy.mockRestore();
+    };
+    return {
+      ready: () => held && listener !== null,
+      replay: () => {
+        const callback = listener;
+        if (!held || !callback) throw new Error("Missing held options close");
+        cleanup();
+        listener = null;
+        add(eventName, callback);
+        try { return dispatch(new window.Event(eventName, { cancelable: true })); }
+        finally { remove(eventName, callback); }
+      },
+      cleanup
+    };
+  } catch (error) {
+    addSpy.mockRestore();
+    throw error;
+  }
+}
+
+test.each(["read-before-click", "read-after-close"] as const)("real saved-thread handoff ordering: %s", async (order) => {
+  const journey = await createJourney(() => [replyStream("Unused synthetic response.")]);
+  const { bookId, chapterId } = journey;
+  let close: (() => void) | null = null;
+  let gate: ReturnType<typeof holdHandsFreeOptionsClose> | null = null;
+  let releaseRead = () => {};
+  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
+  let readReturned = false, observedThread = false, dispatchedRead = false;
+  let captureCalls = 0, admissionCalls = 0, sttCalls = 0, voiceCalls = 0;
+  try {
+    // Read the actual disposable saved thread through the same runtime bridge. Only
+    // delivery of its completed result is held; no thread, scope or owner is fabricated.
+    const thread = await journey.library.threads.create(bookId, "Synthetic ordering thread");
+    const port: HandsFreePort = {
+      qualification: "synthetic-in-process-v1",
+      currentRevision: () => 1,
+      onFactsChanged: () => () => {},
+      snapshot: async scope => {
+        if (scope.bookId === bookId && scope.chapterId === chapterId && scope.threadId === thread.id && scope.mode === "discuss") {
+          observedThread = true;
+        }
+        return null; // Deliberately no host capability, permission or audio.
+      },
+      admit() { admissionCalls++; return { admitted: false }; },
+      async startCapture() { captureCalls++; return { ok: false }; },
+      async stopCapture() { return { ok: false }; },
+      async transcribeSegment() { sttCalls++; return { ok: false, reason: "Synthetic disabled" }; },
+      async startAgent() { voiceCalls++; return { ok: false, error: { code: "synthetic", message: "Synthetic disabled" } }; },
+      onSegment: () => () => {}
+    };
+    const actualRead = journey.agent.threads.read;
+    const agent = { ...journey.agent, threads: { ...journey.agent.threads, read: async (book: string, id: string) => {
+      expect([book, id]).toEqual([bookId, thread.id]);
+      const result = await actualRead(book, id);
+      readReturned = true;
+      await readGate;
+      dispatchedRead = true;
+      return result;
+    } } };
+    (window as unknown as { studio: unknown }).studio = { platform: "linux", agent };
+    const rendered = testing.render(React.createElement(ChatPanel, {
+      bookId, chapterId, openThreadId: thread.id, handsFreePort: port,
+      onClose: () => {}, onBeforeSend: async () => {}, onChanged: () => {}, onReconnect: () => {},
+      onChooseModel: () => {}, onChooseTurnModel: () => {}, onTurnModelUsed: () => {}, onNotice: () => {}
+    }));
+    close = rendered.unmount;
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(readReturned).toBe(true));
+    expect(dispatchedRead).toBe(false);
+    expect(observedThread).toBe(false);
+    const bindSavedThread = async () => {
+      await testing.act(async () => { releaseRead(); });
+      await testing.waitFor(() => expect(observedThread).toBe(true));
+      expect(dispatchedRead).toBe(true);
+    };
+    if (order === "read-before-click") await bindSavedThread();
+    const launcher = view.getByTestId("agent-turn-options");
+    const openOptions = async () => {
+      launcher.focus();
+      await testing.act(async () => { testing.fireEvent.click(launcher); });
+      return view.findByRole("dialog", { name: "Turn options" });
+    };
+    const options = await openOptions();
+    expect(observedThread).toBe(order === "read-before-click");
+    gate = holdHandsFreeOptionsClose(options);
+    await testing.act(async () => { testing.fireEvent.click(testing.within(options).getByTestId("open-hands-free")); });
+    await testing.waitFor(() => expect(!options.isConnected && gate?.ready() === true).toBe(true));
+    expect(view.queryByRole("dialog", { name: "Hands-free Discuss" }) === null).toBe(true);
+    expect(observedThread).toBe(order === "read-before-click");
+    if (order === "read-after-close") await bindSavedThread();
+    // The actual retained Radix listener sees current scope at its real deferred handoff.
+    // A zero-delay task barrier drains the already scheduled restore, not an extended retry.
+    const heldGate = gate;
+    let restoreScheduled = 0, restoreDelivered = false;
+    await testing.act(async () => {
+      // The actual browser method has a numeric handle; do not ask Bun to mock the
+      // global Node overload merged onto typeof window by the test type environment.
+      const timerTarget: Pick<Window, "setTimeout"> = window;
+      const originalTimeout = timerTarget.setTimeout.bind(window);
+      // Observe only zero-delay calls synchronously scheduled by this one retained
+      // autofocus listener; keep their actual timing and original callback intact.
+      const timer = spyOn(timerTarget, "setTimeout").mockImplementation((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+        if (delay === 0 && typeof handler === "function" && args.length === 0) {
+          restoreScheduled++;
+          return originalTimeout(() => { handler(); restoreDelivered = true; }, delay);
+        }
+        return originalTimeout(handler, delay, ...args);
+      });
+      try { expect(heldGate.replay()).toBe(false); }
+      finally { timer.mockRestore(); }
+      expect(restoreScheduled).toBe(1);
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+    });
+    expect(restoreDelivered).toBe(true);
+    if (order === "read-after-close") {
+      expect(view.queryByRole("dialog", { name: "Hands-free Discuss" }) === null).toBe(true);
+      // The old visit is refused, but an explicit new action on the current scope works.
+      const fresh = await openOptions();
+      await testing.act(async () => { testing.fireEvent.click(testing.within(fresh).getByTestId("open-hands-free")); });
+    }
+    await view.findByRole("dialog", { name: "Hands-free Discuss" });
+    expect([captureCalls, admissionCalls, sttCalls, voiceCalls]).toEqual([0, 0, 0, 0]);
+    expect(journey.starts).toEqual([]);
+    expect(journey.factoryCalls()).toBe(0);
+    expect(journey.model.doStreamCalls).toHaveLength(0);
+    expect((await storedThread(journey.library, bookId, thread.id)).messages).toEqual([]);
+  } finally {
+    releaseRead();
+    gate?.cleanup();
+    close?.();
+    await journey.runtime.stopBook(bookId);
+    await journey.cleanup();
+  }
+});
