@@ -7,6 +7,8 @@ export interface AmbientAvatarGeometry {
   /** Exact physical region and geometry dependencies; never a reconstructed editor visit. */
   readonly region: HTMLElement;
   readonly sourceNodes: readonly HTMLElement[];
+  /** Sole live checked nonmodal obstacle, observed independently of the physical avatar slot. */
+  readonly checkedMenu?: HTMLElement;
   readonly portalTarget: HTMLElement;
   readonly placement: Extract<FloatingVoiceAvatarPlacementResult, { kind: "placed" }>;
   readonly signature: string;
@@ -115,7 +117,8 @@ type SlotResult =
 /** Measure a conservative unused titlebar slot, never an assumed lower-right corner. The
  * workspace and its safe-area padded root must be the actual current DOM ancestors. All
  * geometry stays local; unknown viewport/paint/measurement leaves the existing launcher. */
-export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLElement | null): AmbientAvatarGeometry | null {
+export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLElement | null,
+  readCheckedLandscapeMenu?: () => HTMLElement | null): AmbientAvatarGeometry | null {
   const doc = anchor.ownerDocument;
   const view = doc.defaultView;
   const workspace = anchor.closest<HTMLElement>('[data-testid="workspace-view"]');
@@ -144,10 +147,23 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
   const headerRect = visibleRect(header, view);
   if (!headerRect) return null;
 
-  // Every actual visible dialog is a competing presentation owner, not just a rectangle that
-  // might be avoided. Do not float into its z-order or use it as a hiding place.
-  for (const modal of doc.querySelectorAll('[role="dialog"],[role="alertdialog"]')) {
-    if (visibleRect(modal, view)) return null;
+  // A competing dialog ordinarily revokes the avatar. The sole exception is continued
+  // paint alongside the exact current Workspace nonmodal navigation owner. It must remain
+  // a full physical obstacle and cannot authorize a new or repositioned avatar.
+  let checkedMenu: HTMLElement | undefined;
+  let checkedMenuBox: VoicePlacementRect | undefined;
+  for (const modal of doc.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"]')) {
+    const measured = visibleRect(modal, view);
+    if (!measured) continue;
+    if (checkedMenu || !portalHost?.isConnected || !readCheckedLandscapeMenu ||
+        modal.getAttribute("role") !== "dialog" ||
+        (modal.hasAttribute("aria-modal") && modal.getAttribute("aria-modal") !== "false") ||
+        modal.getAttribute("data-testid") !== "landscape-workspace-menu" || modal.getAttribute("data-state") !== "open" ||
+        modal.closest("[hidden],[inert],[aria-hidden=true]") ||
+        ![measured.x, measured.y, measured.width, measured.height].every(Number.isFinite)) return null;
+    try { if (readCheckedLandscapeMenu() !== modal) return null; } catch { return null; }
+    checkedMenu = modal;
+    checkedMenuBox = measured;
   }
   const selection = doc.getSelection();
   if (selection && selection.rangeCount > 8) return null;
@@ -194,6 +210,10 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
     };
     collect("header", controlSelector, header!);
     if (!collectText(header!, "header")) return { kind: "unqualified" };
+    if (checkedMenuBox && checkedMenu) {
+      add("modal", checkedMenuBox);
+      collect("modal", controlSelector, checkedMenu);
+    }
     collect("composer", ".chat-sheet-composer");
     collect("approval", '[data-testid="agent-approval"]');
     collect("nav", 'nav[aria-label="Workspace actions"],[data-testid="chapter-rail"]');
@@ -268,9 +288,17 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
       if (!background) obstructed = true;
     }
     if (obstructed) return { kind: "no-fit" };
-    return { kind: "placed", geometry: { header: header!, region,
-      sourceNodes: compact?.sourceNodes ?? [header!], portalTarget: doc.body, placement,
-      signature: compact ? JSON.stringify({ region: "compact-manuscript-meta", measurement }) : JSON.stringify(measurement) } };
+    const geometry: AmbientAvatarGeometry = { header: header!, region,
+      sourceNodes: compact?.sourceNodes ?? [header!], ...(checkedMenu ? { checkedMenu } : {}), portalTarget: doc.body, placement,
+      signature: compact ? JSON.stringify({ region: "compact-manuscript-meta", measurement }) : JSON.stringify(measurement) };
+    if (checkedMenu && checkedMenuBox) {
+      // Protect the full drawer, including its edge just outside this candidate region.
+      // Only the existing physical portal may remain, with exact measured placement and real hits.
+      const expanded = { x: checkedMenuBox.x - slotClearance, y: checkedMenuBox.y - slotClearance,
+        width: checkedMenuBox.width + 2 * slotClearance, height: checkedMenuBox.height + 2 * slotClearance };
+      if (intersects(box, expanded) || !portalHost || !verifyAmbientIdleAvatarPaint(portalHost, geometry)) return { kind: "no-fit" };
+    }
+    return { kind: "placed", geometry };
   }
 
   const primary = slot(headerRect, header, null);

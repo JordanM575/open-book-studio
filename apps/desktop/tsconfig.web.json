@@ -33,6 +33,7 @@
     "tests/review-gate.test.tsx",
     "tests/review-report.test.tsx",
     "tests/review-worker.test.ts",
+    "tests/review-editorial-worker.test.ts",
     "tests/support/review-normalization.worker.ts",
     "tests/reader-review.test.tsx",
     "tests/reader-review-host.test.tsx",

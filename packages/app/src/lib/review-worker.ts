@@ -1,7 +1,11 @@
 import type { ReviewCoverageAnalysis, ReviewSourceSnapshot, ReviewWorkResult } from "@ai-book-studio/core/review";
+import type { EditorialMetricsBundle, EditorialMetricsRequest } from "@ai-book-studio/core/review/editorial-metrics";
+import { NAMED_WORD_FREQUENCY_LIMITS } from "@ai-book-studio/core/review/word-frequency";
+import { PARAGRAPH_LENGTH_LIMITS } from "@ai-book-studio/core/review/paragraph-length";
 import type { RepetitionEvidenceCheck } from "@ai-book-studio/core/review/repetition";
 import type { ReviewWorkerReply, ReviewWorkerRequest } from "./review-worker-protocol";
 import { asReviewAnalysis, validReviewAnalysis } from "./review-worker-validation";
+import { validEditorialMetrics } from "./review-editorial-worker-validation";
 
 export type ReviewWorker = Pick<Worker, "addEventListener" | "removeEventListener" | "terminate"> & {
   postMessage: (message: ReviewWorkerRequest) => void;
@@ -28,6 +32,57 @@ export async function analyzeReviewInWorker(
     reply?.kind === "complete" && await validReviewAnalysis(reply.analysis, source, signal)
       ? asReviewAnalysis(reply.analysis) : undefined, options);
   return result.status === "complete" ? result : { ...result, scope: source.scope, requestedAt: source.capturedAt };
+}
+
+/** Separate opt-in operation; no inline scanner or ordinary repetition fallback. */
+export async function analyzeEditorialMetricsInWorker(
+  source: ReviewSourceSnapshot,
+  request: EditorialMetricsRequest,
+  signal: AbortSignal,
+  options: ReviewWorkerOptions = {}
+): Promise<ReviewWorkResult<EditorialMetricsBundle>> {
+  const scope = Object.freeze({ kind: source.scope.kind, bookId: source.scope.bookId });
+  const requestedAt = source.capturedAt;
+  if (signal.aborted) return { status: "cancelled", scope, requestedAt };
+  // The sent and validated snapshot is the same immutable explicit projection, captured
+  // before worker startup. Only string references are copied, never analyzed here.
+  // Refuse oversized inputs at admission instead of allocating an unbounded clone.
+  const failed = (): ReviewWorkResult<EditorialMetricsBundle> => ({ status: "failed", scope, requestedAt,
+    message: "The local editorial review source could not be admitted. Your saved manuscript was not changed." });
+  const chapterLimit = Math.min(NAMED_WORD_FREQUENCY_LIMITS.chapters, PARAGRAPH_LENGTH_LIMITS.chapters);
+  const unitLimit = Math.min(NAMED_WORD_FREQUENCY_LIMITS.sourceUnits, PARAGRAPH_LENGTH_LIMITS.sourceUnits);
+  let captured: ReviewSourceSnapshot;
+  let checkedRequest: EditorialMetricsRequest;
+  try {
+    if (source.chapters.length > chapterLimit) return failed();
+    const chapters: ReviewSourceSnapshot["chapters"][number][] = [];
+    let units = 0;
+    for (const chapter of source.chapters) {
+      if (chapters.length >= chapterLimit) return failed();
+      if (chapter.status === "saved") {
+        const body = chapter.body;
+        units += body.length;
+        if (units > unitLimit) return failed();
+        chapters.push(Object.freeze({ status: "saved", chapterId: chapter.chapterId, title: chapter.title, order: chapter.order,
+          version: chapter.version, hash: chapter.hash, body }));
+      } else {
+        chapters.push(Object.freeze({ status: "skipped", fileName: chapter.fileName, order: chapter.order, reason: chapter.reason }));
+      }
+    }
+    captured = Object.freeze({ scope, capturedAt: requestedAt, chapters: Object.freeze(chapters) });
+    // An overlong query can never be valid. Normalize only its refusal representation,
+    // not its tokens or source; avoid sending arbitrarily large invalid input.
+    const namedWord = request.namedWord;
+    checkedRequest = Object.freeze({ namedWord: namedWord !== null && namedWord.length > NAMED_WORD_FREQUENCY_LIMITS.queryUnits
+      ? "" : namedWord, paragraphLengths: request.paragraphLengths });
+  } catch { return failed(); }
+  if (signal.aborted) return { status: "cancelled", scope, requestedAt };
+  const result = await runReviewWorker({ kind: "analyze-editorial-metrics-v1", source: captured, request: checkedRequest }, signal, async (reply) =>
+    reply?.kind === "complete-editorial-metrics-v1" && Object.keys(reply).length === 2 &&
+      Object.hasOwn(reply, "kind") && Object.hasOwn(reply, "bundle") &&
+      await validEditorialMetrics(reply.bundle, captured, checkedRequest, signal)
+      ? reply.bundle : undefined, options);
+  return result.status === "complete" ? result : { ...result, scope, requestedAt };
 }
 
 /** Verify only the selected claim off-thread; it grants no source freshness or editor authority. */
