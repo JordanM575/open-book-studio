@@ -1,6 +1,6 @@
 /// <reference types="bun" />
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, opendir, readFile, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import React from "react";
 import { simulateReadableStream } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import type { AgentEvent, AgentTurnInput } from "@ai-book-studio/core/agent";
+import type { HandsFreePort, HandsFreeSnapshot } from "@ai-book-studio/app/lib/hands-free";
 import type { DraftInput, SaveChapterInput } from "@ai-book-studio/core/ipc";
 import type { Chapter } from "@ai-book-studio/core/schema";
 import { DraftBuffer } from "../src/main/drafts";
@@ -1417,5 +1418,283 @@ test("ordinary Edit Stop and explicit Discuss Retry retain exact attempts throug
       await journey.runtime.stopBook(journey.bookId);
       console.warn("[test] Retaining unresolved synthetic ordinary Agent journey fixture.");
     }
+  }
+}, 20_000);
+
+
+/** JMC189: a synthetic capture/STT port with real disposable Library/AgentRuntime receipts.
+ * No native authority: the fixture alone publishes checked source changes to its in-process facts.
+ */
+test("confirmed Hands-free Discuss revokes a changed saved source before dispatch and cold-reopens only a fresh exact turn", async () => {
+  const rejectedWords = "Synthetic words from the old saved source.";
+  const confirmedWords = "Describe the current synthetic lantern.";
+  const reply = "Synthetic current-source response.";
+  const journey = await createJourney(() => [replyStream(reply)]);
+  const { library, bookId, chapterId } = journey;
+  const voiceStarts: AgentTurnInput[] = [];
+  const voiceTurns: string[] = [];
+  let close: (() => void) | null = null;
+  let releaseFlush: () => void = () => {};
+  const flush = new Promise<void>((resolve) => { releaseFlush = resolve; });
+  let flushes = 0;
+  let completed = false;
+  const libraryId = createHash("sha256").update(journey.root, "utf8").digest("hex");
+  const sourceDigest = (chapter: Chapter) =>
+    createHash("sha256").update(JSON.stringify([libraryId, bookId, chapter.id, chapter.version, chapter.hash]), "utf8").digest("hex");
+
+  function host(threadId: string, chapter: Chapter, text: string, generation: number) {
+    const identity = { hostId: "synthetic-host", windowId: "synthetic-window", frameId: "synthetic-frame",
+      origin: "file://", libraryId };
+    const grant = { grantId: `synthetic-grant-${generation}`, sessionId: `synthetic-session-${generation}`,
+      generation, hostId: identity.hostId, windowId: identity.windowId, frameId: identity.frameId,
+      origin: identity.origin, active: true, audioOnly: true, expiresAt: 60_000 };
+    const route = { connectionId: "conn_synthetic", provider: "openrouter", model: "synthetic-model",
+      destination: "synthetic", voice: null, revision: 1 };
+    let facts: HandsFreeSnapshot = { hostRevision: 1, identity, routes: { stt: route, tts: null, agent: route },
+      grant, sourceDigest: sourceDigest(chapter), available: true, visible: true, unlocked: true };
+    const listeners = new Set<(revision: number) => void>();
+    let segment: ((event: { segmentId: number }) => void) | null = null;
+    let retiredSegment: ((event: { segmentId: number }) => void) | null = null;
+    let captureOpen = false;
+    let captureStarts = 0;
+    let transcriptions = 0;
+    const port: HandsFreePort = {
+      qualification: "synthetic-in-process-v1",
+      currentRevision: () => facts.hostRevision,
+      onFactsChanged(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+      snapshot: async () => facts,
+      now: () => 1_000,
+      admit(input, start) {
+        if (input.revision !== facts.hostRevision || !facts.available || !facts.visible || !facts.unlocked ||
+            facts.identity !== identity || facts.grant !== grant || !facts.sourceDigest ||
+            input.scope.bookId !== bookId || input.scope.chapterId !== chapterId ||
+            input.scope.threadId !== threadId || input.scope.mode !== "discuss") return { admitted: false };
+        return { admitted: true, value: start() };
+      },
+      async startCapture(token) {
+        if (captureOpen || token.sessionId !== grant.sessionId || token.generation !== generation) {
+          return { ok: false, reason: "Synthetic capture owner mismatch" };
+        }
+        captureOpen = true;
+        captureStarts++;
+        return { ok: true };
+      },
+      async stopCapture(token) {
+        if (token.sessionId !== grant.sessionId || token.generation !== generation) {
+          return { ok: false, reason: "Synthetic capture owner mismatch" };
+        }
+        captureOpen = false;
+        return { ok: true };
+      },
+      async transcribeSegment() {
+        if (captureOpen) return { ok: false, reason: "Synthetic capture is still open" };
+        transcriptions++;
+        return { ok: true, text };
+      },
+      async startAgent(request) {
+        voiceStarts.push(structuredClone(request));
+        if (request.bookId !== bookId || request.chapterId !== chapterId || request.threadId !== threadId ||
+            request.mode !== "discuss" || request.plan || request.planProposal || request.prompt !== text) {
+          return { ok: false, error: { code: "synthetic-scope", message: "Unexpected synthetic voice request" } };
+        }
+        const outcome = await wrap(() => journey.runtime.start(request));
+        if (outcome.ok) voiceTurns.push(outcome.data.turnId);
+        return outcome;
+      },
+      onSegment(listener) {
+        segment = listener;
+        retiredSegment = listener;
+        return () => { if (segment === listener) segment = null; };
+      }
+    };
+    return {
+      port,
+      emit: () => segment?.({ segmentId: 1 }),
+      late: () => retiredSegment?.({ segmentId: 2 }),
+      counts: () => ({ captureStarts, transcriptions }),
+      open: () => captureOpen,
+      publishCheckedSource(next: Chapter) {
+        captureOpen = false; // The synthetic host independently closes on its own fact loss.
+        facts = { ...facts, hostRevision: facts.hostRevision + 1, sourceDigest: sourceDigest(next) };
+        for (const listener of [...listeners]) listener(facts.hostRevision);
+      }
+    };
+  }
+
+  function mounted(threadId: string, port: HandsFreePort, before: () => Promise<void>) {
+    (window as unknown as { studio: unknown }).studio = { platform: "linux", agent: journey.agent };
+    const render = testing.render(React.createElement(ChatPanel, {
+      bookId, chapterId, openThreadId: threadId, handsFreePort: port,
+      onClose: () => {}, onBeforeSend: before, onChanged: () => {}, onReconnect: () => {},
+      onChooseModel: () => {}, onChooseTurnModel: () => {}, onTurnModelUsed: () => {}, onNotice: () => {}
+    }));
+    return { view: testing.within(document.body), unmount: render.unmount };
+  }
+
+  // Public indexes cannot prove that raw invalid records were not written. Count only bounded
+  // disposable fixture entries, distinguishing absence from an empty directory.
+  async function directoryCount(path: string): Promise<number | null> {
+    let directory: Awaited<ReturnType<typeof opendir>>;
+    try {
+      directory = await opendir(path);
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null;
+      throw error;
+    }
+    try {
+      let count = 0;
+      while (await directory.read()) {
+        if (++count > 64) throw new Error("Unexpected synthetic fixture directory inventory");
+      }
+      return count;
+    } finally {
+      await directory.close();
+    }
+  }
+
+  async function sourceArtifactInventory() {
+    return {
+      checkpoints: await directoryCount(join(journey.root, "books", bookId, ".studio", "checkpoints")),
+      bookConflicts: await directoryCount(join(journey.root, "books", bookId, "conflicts")),
+      rootConflicts: await directoryCount(join(journey.root, "conflicts"))
+    };
+  }
+
+  async function begin(view: View, owner: ReturnType<typeof host>, text: string) {
+    await testing.act(async () => {});
+    const launcher = view.getByTestId("agent-turn-options");
+    launcher.focus();
+    await testing.act(async () => { testing.fireEvent.click(launcher); });
+    const options = testing.within(await view.findByRole("dialog", { name: "Turn options" }));
+    await testing.act(async () => { testing.fireEvent.click(options.getByTestId("open-hands-free")); });
+    await view.findByRole("dialog", { name: "Hands-free Discuss" });
+    await testing.waitFor(() => expect((view.getByTestId("hands-free-start") as HTMLButtonElement).disabled).toBe(false));
+    await testing.act(async () => { testing.fireEvent.click(view.getByTestId("hands-free-start")); });
+    await testing.waitFor(() => expect(view.getByTestId("hands-free-status").textContent).toContain("Listening"));
+    await testing.act(async () => owner.emit());
+    await testing.waitFor(() => expect((view.getByTestId("hands-free-draft") as HTMLTextAreaElement).value).toBe(text));
+    expect(owner.counts()).toEqual({ captureStarts: 1, transcriptions: 1 });
+    expect(voiceStarts).toEqual([]);
+  }
+
+  try {
+    const original = await library.readChapter(bookId, chapterId);
+    const neighbor = await library.createChapter(bookId, { title: "Neighbor", content: "Untouched synthetic neighbor.\n" });
+    const rawArtifacts = await sourceArtifactInventory();
+    expect(Object.values(rawArtifacts).every((count) => count === null || count === 0)).toBe(true);
+    const threadsDirectory = join(journey.root, "books", bookId, "threads");
+    const initialThreadCount = await directoryCount(threadsDirectory);
+    expect(initialThreadCount === null || initialThreadCount === 0).toBe(true);
+    expect(await library.threads.list(bookId)).toEqual([]);
+    const oldThread = await library.threads.create(bookId, "Old source conversation");
+    const oldThreadCount = await directoryCount(threadsDirectory);
+    expect(oldThreadCount).toBe(1);
+    expect((await library.threads.list(bookId)).map((thread) => thread.id)).toEqual([oldThread.id]);
+    const first = host(oldThread.id, original, rejectedWords, 1);
+    const a = mounted(oldThread.id, first.port, async () => { flushes++; await flush; });
+    close = a.unmount;
+    await begin(a.view, first, rejectedWords);
+    await testing.act(async () => { testing.fireEvent.click(a.view.getByTestId("hands-free-confirm")); });
+    await testing.waitFor(() => expect(flushes).toBe(1));
+    expect(voiceStarts).toEqual([]);
+    const external = await Library.open(journey.root);
+    const edited = await external.saveChapter(bookId, chapterId, "The author updated the synthetic source.\n",
+      { baseVersion: original.version, baseHash: original.hash });
+    if (edited.status !== "saved") throw new Error("Missing independent checked source revision");
+    expect(edited.chapter.version).toBe(original.version + 1);
+    expect(edited.chapter.hash).not.toBe(original.hash);
+    await testing.act(async () => { first.publishCheckedSource(edited.chapter); releaseFlush(); });
+    await testing.waitFor(() => {
+      expect(a.view.queryByTestId("hands-free-confirm") === null).toBe(true);
+      expect(a.view.queryByTestId("agent-retry-request") === null).toBe(true);
+      expect(a.view.queryAllByText(rejectedWords).length > 0).toBe(true);
+      expect(a.view.queryAllByText("The voice session ended before dispatch. Nothing was sent.").length > 0).toBe(true);
+    });
+    expect(voiceStarts).toEqual([]);
+    expect(journey.starts).toEqual([]);
+    expect(journey.factoryCalls()).toBe(0);
+    expect(journey.model.doStreamCalls).toHaveLength(0);
+    expect((await storedThread(library, bookId, oldThread.id)).messages).toEqual([]);
+    expect((await library.threads.list(bookId)).map((thread) => thread.id)).toEqual([oldThread.id]);
+    expect(await directoryCount(threadsDirectory)).toBe(oldThreadCount);
+    expect(await sourceArtifactInventory()).toEqual(rawArtifacts);
+    expect(first.open()).toBe(false);
+    a.unmount();
+    close = null;
+    await testing.act(async () => first.late());
+    expect(voiceStarts).toEqual([]);
+
+    const current = await library.readChapter(bookId, chapterId);
+    expect(current).toEqual(edited.chapter);
+    const currentBytes = await chapterBytes(journey, current);
+    const neighborBytes = await chapterBytes(journey, neighbor);
+    const bookPath = join(journey.root, "books", bookId, "book.json");
+    const bookBytes = await readFile(bookPath);
+    const newThread = await library.threads.create(bookId, "Fresh source conversation");
+    expect(newThread.id).not.toBe(oldThread.id);
+    const expectedThreadIds = [oldThread.id, newThread.id].sort();
+    expect((await library.threads.list(bookId)).map((thread) => thread.id).sort()).toEqual(expectedThreadIds);
+    expect(await directoryCount(threadsDirectory)).toBe(2);
+    const second = host(newThread.id, current, confirmedWords, 2);
+    const b = mounted(newThread.id, second.port, async () => { flushes++; });
+    close = b.unmount;
+    await begin(b.view, second, confirmedWords);
+    await testing.act(async () => { first.late(); testing.fireEvent.click(b.view.getByTestId("hands-free-confirm")); });
+    await testing.waitFor(() => {
+      const turn = voiceTurns[0];
+      expect(typeof turn === "string" && journey.delivered.some((event) => event.turnId === turn && event.type === "done")).toBe(true);
+      expect(b.view.queryAllByText(reply).length > 0).toBe(true);
+      expect(b.view.queryByTestId("hands-free-stop-turn") === null).toBe(true);
+    }, { timeout: 5_000 });
+    expect(flushes).toBe(2);
+    expect(voiceStarts).toHaveLength(1);
+    expect(voiceStarts[0]).toMatchObject({ bookId, chapterId, threadId: newThread.id, mode: "discuss", prompt: confirmedWords });
+    expect(voiceStarts[0]).not.toHaveProperty("plan");
+    expect(voiceStarts[0]).not.toHaveProperty("planProposal");
+    expect(voiceTurns).toHaveLength(1);
+    expect(journey.starts).toEqual([]);
+    expect(journey.factoryCalls()).toBe(1);
+    expect(journey.model.doStreamCalls).toHaveLength(1);
+    expect(journey.model.doStreamCalls[0]?.tools?.map((tool) => tool.name).sort()).toEqual([...READ_TOOL_NAMES].sort());
+    expect(journey.delivered.filter((event) => event.type === "done" || event.type === "error" || event.type === "stopped"))
+      .toEqual([expect.objectContaining({ type: "done", turnId: voiceTurns[0], changed: 0 })]);
+    expect(journey.delivered.some((event) => event.type === "approval")).toBe(false);
+    await testing.act(async () => { testing.fireEvent.click(b.view.getByTestId("hands-free-stop")); });
+    await testing.waitFor(() => expect(b.view.getByTestId("hands-free-status").textContent).toBe("Stopped."));
+    expect(second.open()).toBe(false);
+    b.unmount();
+    close = null;
+    await testing.act(async () => { first.late(); second.late(); });
+    expect(voiceStarts).toHaveLength(1);
+
+    const reopened = await Library.open(journey.root);
+    expect((await reopened.threads.list(bookId)).map((thread) => thread.id).sort()).toEqual(expectedThreadIds);
+    expect(await directoryCount(threadsDirectory)).toBe(2);
+    const oldCold = await storedThread(reopened, bookId, oldThread.id);
+    const freshCold = await storedThread(reopened, bookId, newThread.id);
+    expect(oldCold.messages).toEqual([]);
+    expect(oldCold.checkpointTurns).toEqual([]);
+    expect(freshCold.messages.map((message) => [message.role, message.mode])).toEqual([["user", "discuss"], ["assistant", "discuss"]]);
+    expect(freshCold.messages[0]?.parts).toContainEqual({ type: "text", text: confirmedWords });
+    expect(freshCold.messages[1]).toMatchObject({ turnId: voiceTurns[0] });
+    expect(freshCold.messages[1]?.parts).toContainEqual({ type: "text", text: reply });
+    expect(freshCold.checkpointTurns).toEqual([]);
+    expect(freshCold.plans).toEqual([]);
+    expect(await reopened.readChapter(bookId, chapterId)).toEqual(current);
+    expect(await reopened.readChapter(bookId, neighbor.id)).toEqual(neighbor);
+    expect(await chapterBytes(journey, current)).toEqual(currentBytes);
+    expect(await chapterBytes(journey, neighbor)).toEqual(neighborBytes);
+    expect(await readFile(bookPath)).toEqual(bookBytes);
+    expect(await reopened.listConflicts(bookId)).toEqual([]);
+    expect(await sourceArtifactInventory()).toEqual(rawArtifacts);
+    expect(voiceStarts).toHaveLength(1);
+    expect(journey.factoryCalls()).toBe(1);
+    completed = true;
+  } finally {
+    releaseFlush();
+    close?.();
+    await journey.runtime.stopBook(bookId);
+    if (completed) await journey.cleanup();
+    else console.warn("[test] Retaining unresolved synthetic hands-free fixture.");
   }
 }, 20_000);
