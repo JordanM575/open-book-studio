@@ -6,14 +6,15 @@ export const NAMED_WORD_FREQUENCY_DEFINITION: ReviewMetricDefinition = {
   id: NAMED_WORD_FREQUENCY_VERSION,
   label: "Named lexical word frequency",
   definition:
-    "Count one explicitly selected lexical token in every readable saved chapter. Tokens contain Unicode letters, numbers and combining marks, with straight or curly apostrophes only internally. Compare NFC-normalized, locale-independent lowercase tokens with curly apostrophes folded to straight. Punctuation separates tokens. Report occurrences and total lexical tokens per chapter and across the selected book; this denominator is not the Studio whitespace word count. Retain up to 64 exact occurrences in reading order. Frequency does not establish overuse, genre norms or writing quality."
+    "Count one explicitly selected lexical token in every readable saved chapter. Tokens contain Unicode letters, numbers and combining marks, with straight or curly apostrophes only internally. Compare NFC-normalized, locale-independent lowercase tokens with curly apostrophes folded to straight. Punctuation separates tokens. Report occurrences and total lexical tokens per chapter and across the selected book; this denominator is not the Studio whitespace word count. Retain up to 64 exact occurrences of at most 160 UTF-16 code units in reading order; larger occurrences are counted but not retained. Frequency does not establish overuse, genre norms or writing quality."
 };
 
 export const NAMED_WORD_FREQUENCY_LIMITS = {
   queryUnits: 128,
   sourceUnits: 4_000_000,
   chapters: 2_048,
-  evidence: 64
+  evidence: 64,
+  excerptUnits: 160
 } as const;
 
 type FrequencyChapter = {
@@ -99,7 +100,8 @@ export function scanNamedWordFrequency(source: ReviewSourceSnapshot, word: strin
       if (normalize(match[0]) !== normalizedWord) continue;
       chapterOccurrences += 1;
       const start = match.index;
-      if (evidence.length < NAMED_WORD_FREQUENCY_LIMITS.evidence && start !== undefined) {
+      if (evidence.length < NAMED_WORD_FREQUENCY_LIMITS.evidence &&
+          match[0].length <= NAMED_WORD_FREQUENCY_LIMITS.excerptUnits && start !== undefined) {
         evidence.push({
           chapterId: chapter.chapterId, title: chapter.title, order: chapter.order,
           sourceVersion: chapter.version, sourceHash: chapter.hash, startOffset: start,

@@ -21,6 +21,9 @@ import type { AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/
 let testing!: typeof import("@testing-library/react/pure");
 let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientPanel;
 let FloatingVoiceConversationLayer!: typeof import("@ai-book-studio/app/components/FloatingVoiceConversationLayer").FloatingVoiceConversationLayer;
+let useAmbientIdleAvatar!: typeof import("@ai-book-studio/app/hooks/use-ambient-idle-avatar").useAmbientIdleAvatar;
+let FloatingVoiceAvatarIndicator!: typeof import("@ai-book-studio/app/components/FloatingVoiceAvatarIndicator").FloatingVoiceAvatarIndicator;
+let createPortal!: typeof import("react-dom").createPortal;
 
 /** The globals this file replaces, so the next file finds the ones this file found. */
 const realGlobals = {
@@ -33,6 +36,9 @@ beforeAll(async () => {
   testing = await mountDom();
   ({ AmbientPanel } = await import("@ai-book-studio/app/components/AmbientPanel"));
   ({ FloatingVoiceConversationLayer } = await import("@ai-book-studio/app/components/FloatingVoiceConversationLayer"));
+  ({ useAmbientIdleAvatar } = await import("@ai-book-studio/app/hooks/use-ambient-idle-avatar"));
+  ({ FloatingVoiceAvatarIndicator } = await import("@ai-book-studio/app/components/FloatingVoiceAvatarIndicator"));
+  ({ createPortal } = await import("react-dom"));
 });
 afterAll(async () => {
   await unmountDom();
@@ -41,6 +47,38 @@ afterAll(async () => {
 
 
 const BOOK = "book_amb000001";
+
+interface PendingAvatarHarnessProps {
+  readCurrentDialog: () => HTMLElement | null;
+  observeAnchor: (element: HTMLElement) => void;
+  onPortalMounted: (anchor: HTMLElement | null) => void;
+}
+
+/** Stable test component; each fixture supplies its own physical observer and current drawer. */
+function PendingAvatarHarness({ readCurrentDialog, observeAnchor, onPortalMounted }: PendingAvatarHarnessProps) {
+  const anchor = React.useRef<HTMLElement | null>(null);
+  const localToggle = React.useRef<HTMLButtonElement | null>(null);
+  const avatar = useAmbientIdleAvatar({ eligible: true, bookId: BOOK, chapterId: "ch_amb00000001",
+    anchor, localToggle, readCheckedLandscapeMenu: readCurrentDialog });
+  const ownAnchor = React.useCallback((element: HTMLElement | null) => {
+    anchor.current = element;
+    if (element) observeAnchor(element);
+  }, [observeAnchor]);
+  const attachPortal = React.useCallback((node: HTMLDivElement | null) => {
+    if (node) onPortalMounted(anchor.current);
+    return avatar.portalRef(node);
+  }, [avatar.portalRef, onPortalMounted]);
+  const candidate = avatar.candidate;
+  return React.createElement(React.Fragment, null,
+    React.createElement("section", { ref: ownAnchor, hidden: avatar.hideLauncher, "data-testid": "pending-avatar-anchor" },
+      React.createElement("button", { ref: localToggle, type: "button" }, "Reading actions")),
+    candidate ? createPortal(React.createElement("div", { ref: attachPortal, className: "contents" },
+      React.createElement(FloatingVoiceAvatarIndicator, { mode: "legacy-reading-actions",
+        state: { kind: "idle", owner: candidate.measurement.owner, layoutRevision: candidate.measurement.layoutRevision },
+        measurement: candidate.measurement, detailsOpen: false, onOpenDetails: () => {},
+        checkedDetails: React.createElement(React.Fragment), checkedFallback: React.createElement(React.Fragment) })),
+      candidate.geometry.portalTarget) : null);
+}
 
 const status: AmbientStatus = {
   book: { id: BOOK, title: "The Salt Road", stage: "drafting" },
@@ -3371,46 +3409,27 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     // Use the actual hook and indicator to insert the real DOM obstacle on the first
     // portal ref commit, before the candidate's first hidden-launcher acknowledgement.
     // A connected, hittable candidate is not the previous committed hidden receipt.
-    const { useAmbientIdleAvatar } = await import("@ai-book-studio/app/hooks/use-ambient-idle-avatar");
-    const { FloatingVoiceAvatarIndicator } = await import("@ai-book-studio/app/components/FloatingVoiceAvatarIndicator");
-    const { createPortal } = await import("react-dom");
     let pendingPortalMounted = false;
     let pendingWasHidden = false;
     const pendingTransitions: MutationRecord[] = [];
     const pendingMonitor = new window.MutationObserver(records => { pendingTransitions.push(...records); });
     const readCurrentDialog = () => currentDialog;
-    function PendingAvatarHarness() {
-      const anchor = React.useRef<HTMLElement | null>(null);
-      const localToggle = React.useRef<HTMLButtonElement | null>(null);
-      const avatar = useAmbientIdleAvatar({ eligible: true, bookId: BOOK, chapterId: "ch_amb00000001",
-        anchor, localToggle, readCheckedLandscapeMenu: readCurrentDialog });
-      const ownAnchor = React.useCallback((element: HTMLElement | null) => {
-        anchor.current = element;
-        if (element) pendingMonitor.observe(element, { attributes: true, attributeOldValue: true, attributeFilter: ["hidden"] });
-      }, []);
-      const attachPortal = React.useCallback((node: HTMLDivElement | null) => {
-        if (node && !pendingPortalMounted) {
-          pendingPortalMounted = true;
-          pendingWasHidden = anchor.current?.hidden ?? true;
-          currentDialog = checkedDialog;
-          doc.body.append(checkedDialog);
-        }
-        return avatar.portalRef(node);
-      }, [avatar.portalRef]);
-      const candidate = avatar.candidate;
-      return React.createElement(React.Fragment, null,
-        React.createElement("section", { ref: ownAnchor, hidden: avatar.hideLauncher, "data-testid": "pending-avatar-anchor" },
-          React.createElement("button", { ref: localToggle, type: "button" }, "Reading actions")),
-        candidate ? createPortal(React.createElement("div", { ref: attachPortal, className: "contents" },
-          React.createElement(FloatingVoiceAvatarIndicator, { mode: "legacy-reading-actions",
-            state: { kind: "idle", owner: candidate.measurement.owner, layoutRevision: candidate.measurement.layoutRevision },
-            measurement: candidate.measurement, detailsOpen: false, onOpenDetails: () => {},
-            checkedDetails: React.createElement(React.Fragment), checkedFallback: React.createElement(React.Fragment) })),
-          candidate.geometry.portalTarget) : null);
-    }
+    const observeAnchor = (element: HTMLElement) => pendingMonitor.observe(element, {
+      attributes: true, attributeOldValue: true, attributeFilter: ["hidden"]
+    });
+    const onPortalMounted = (anchor: HTMLElement | null) => {
+      if (pendingPortalMounted) return;
+      pendingPortalMounted = true;
+      // Only the exact boolean false proves the ordinary launcher was not hidden.
+      pendingWasHidden = anchor?.hidden !== false;
+      currentDialog = checkedDialog;
+      doc.body.append(checkedDialog);
+    };
     const pendingContainer = doc.createElement("div");
     workspace.append(pendingContainer);
-    const pendingView = testing.render(React.createElement(PendingAvatarHarness), { container: pendingContainer });
+    const pendingView = testing.render(React.createElement(PendingAvatarHarness, {
+      readCurrentDialog, observeAnchor, onPortalMounted
+    }), { container: pendingContainer });
     try {
       await testing.waitFor(() => {
         expect(pendingPortalMounted).toBe(true);
