@@ -2174,7 +2174,8 @@ export function WorkspaceView({
     media.addEventListener?.("change", leaveCompact);
     const landscape = window.matchMedia?.(SHORT_LANDSCAPE_WORKSPACE);
     landscape?.addEventListener?.("change", leaveCompact);
-    leaveCompact();
+    // Requalify on committed route transitions, but skip a stale render's immediate check.
+    if (shortLandscape === shortLandscapeCurrent.current) leaveCompact();
     return () => {
       media.removeEventListener?.("change", leaveCompact);
       landscape?.removeEventListener?.("change", leaveCompact);
