@@ -12,7 +12,7 @@ import { constants } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rmdir, unlink, writeFile } from "node:fs/promises";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium, errors } from "playwright";
 import { PNG } from "pngjs";
 
 import { isDeepStrictEqual } from "node:util";
@@ -67,6 +67,19 @@ const ABORT_REASONS = [
   "explicit-send-viewport","explicit-send-center-hit","explicit-send-edge-hit","explicit-send-action-failed","explicit-send-proof-unknown","actual-stop-target","actual-stop-ambiguous",
   "explicit-move-target","explicit-move-ambiguous","explicit-final-close-target","explicit-final-close-ambiguous"
 ];
+const SEND_ERROR_KINDS=["timeout","other","unknown"];
+const SEND_ACTIONABILITY=["stable","visible","enabled","viewport","intercepted","detached","unknown"];
+const SEND_POST_PROOFS=["ready","explicit-send-owner-replaced","explicit-send-paint-unqualified","explicit-send-semantic",
+  "explicit-send-hidden","explicit-send-size","explicit-send-viewport","explicit-send-center-hit","explicit-send-edge-hit","unknown"];
+const SEND_STARTS=["zero","one","other","unknown"];
+const unknownSendObservation=()=>({errorKind:"unknown",actionability:"unknown",postProof:"unknown",start:"unknown",
+  flags:"unknown",down:-1,up:-1,click:-1,samples:0});
+const validSendObservation=v=>!!v&&SEND_ERROR_KINDS.includes(v.errorKind)&&SEND_ACTIONABILITY.includes(v.actionability)&&
+  SEND_POST_PROOFS.includes(v.postProof)&&SEND_STARTS.includes(v.start)&&
+  (v.flags==="unknown"&&v.down===-1&&v.up===-1&&v.click===-1&&v.samples===0||
+    typeof v.flags==="string"&&/^[01]{6}$/.test(v.flags)&&[v.down,v.up,v.click].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=8)&&
+      Number.isSafeInteger(v.samples)&&v.samples>=1&&v.samples<=768);
+const sendAbortObservations=new Map();
 let producerCell = "none", producerStage = "admission", rejectedScenario = null;
 const finite = (value, all, fallback) => all.includes(value) ? value : fallback;
 const producerAbort = error => {
@@ -76,6 +89,11 @@ const producerAbort = error => {
   const stage = finite(receipt.stage,ABORT_STAGES,"admission");
   const reason = finite(receipt.reason,ABORT_REASONS,"unknown");
   console.error("[floating-overlay-abort] "+cell+" "+stage+" "+reason);
+  if (reason==="explicit-send-action-failed") {
+    const observed=sendAbortObservations.get(cell);
+    const v=validSendObservation(observed)?observed:unknownSendObservation();
+    console.error("[floating-overlay-send] "+[v.errorKind,v.actionability,v.postProof,v.start,v.flags,v.down,v.up,v.click,v.samples].join(" "));
+  }
 };
 // Actual product diagnostic enums only. Never preserve arbitrary DOM attribute or exception text.
 const IDLE_DISPOSITIONS = ["floating-avatar","more-fallback","launcher","strip"];
@@ -406,6 +424,100 @@ async function readExactCardReceipt(page,card,selector) {
   const receipt=await page.evaluate(exactCardReceipt,{card,selector}).catch(()=>null);
   if (receipt?.state==="ready" && (receipt.marker==="true" || receipt.marker==="false")) return receipt.marker;
   throw new CaptureRefusal(ABORT_REASONS.includes(receipt?.state)?receipt.state:"actual-overlap-proof-unknown");
+}
+// Pinned Playwright 1.64.1 (server/dom.ts, server/callLog.ts, injected/injectedScript.ts).
+// Last recognized negative actionability report is evidence, not a claimed cause.
+// Raw error text is read locally only and never returned or emitted.
+function classifySendError(error) {
+  const errorKind=error instanceof errors.TimeoutError?"timeout":error instanceof Error?"other":"unknown";
+  let actionability="unknown";
+  const message=error instanceof Error?error.message:null;
+  if (typeof message!=="string" || message.length>65536) return {errorKind,actionability};
+  const lines=message.split(/\r?\n/);
+  if (/^[Ee]lementHandle\.click: Element is not attached to the DOM$/.test(lines[0]??""))
+    return {errorKind,actionability:"detached"};
+  const start=lines.findIndex(line=>line.trim()==="Call log:");
+  if (start<0) return {errorKind,actionability};
+  for (const line of lines.slice(start+1)) {
+    if (line.length>4096) continue;
+    // The pinned client uses colors.dim around the compressed call log; remove
+    // only those two known SGR wrappers, never preserve the remaining text.
+    const sgrIntroducer=String.fromCharCode(27);
+    const formatted=line.split(sgrIntroducer).map((part,index)=>index===0?part:
+      part.startsWith("[2m")?part.slice(3):part.startsWith("[22m")?part.slice(4):sgrIntroducer+part).join("");
+    const body=/^\s*(?:- |[1-9]\d{0,3} × )(.+)$/.exec(formatted)?.[1];
+    if (body==="element is not stable") actionability="stable";
+    else if (body==="element is not visible") actionability="visible";
+    else if (body==="element is not enabled") actionability="enabled";
+    else if (body==="element is outside of the viewport") actionability="viewport";
+    else if (body?.endsWith(" intercepts pointer events")) actionability="intercepted";
+  }
+  return {errorKind,actionability};
+}
+// Read-only bounded diagnostics around one ordinary physical action. No DOM styles,
+// focus, selection, scroll, events or product state are changed by this observer.
+// Six flags: detached/replaced, paint lost, rect changed, scroll changed, unknown sample, bound reached.
+async function observeExactSendAttempt(page, facts) {
+  return await page.evaluateHandle(({card,button,cardSelector})=>{
+    const doc=card.ownerDocument,view=doc.defaultView;
+    if (!view) return {stop:()=>null};
+    let detached=false,paintLost=false,rectChanged=false,scrollChanged=false,unknown=false,bounded=false;
+    let down=0,up=0,click=0,samples=0,frame=0,timer=0,closed=false;
+    const initialRect=node=>{
+      const r=node?.getBoundingClientRect();
+      return r&&[r.x,r.y,r.width,r.height].every(Number.isFinite)?[r.x,r.y,r.width,r.height]:null;
+    };
+    const one=selector=>{const all=doc.querySelectorAll(selector);return all.length===1?all[0]:null;};
+    const outer=one("main.workspace-main > section.thin-scroll");
+    const inners=outer?.querySelectorAll(".cm-scroller"),inner=inners?.length===1?inners[0]:null;
+    const transcripts=card.querySelectorAll('[data-testid="floating-voice-conversation-transcript"]');
+    const transcript=transcripts.length===1?transcripts[0]:null;
+    const scrolls=()=>{
+      const vv=view?.visualViewport;
+      const values=[view?.scrollX,view?.scrollY,vv?.offsetLeft,vv?.offsetTop,
+        outer?.scrollLeft,outer?.scrollTop,inner?.scrollLeft,inner?.scrollTop,transcript?.scrollLeft,transcript?.scrollTop];
+      return values.every(Number.isFinite)?values:null;
+    };
+    const firstCard=initialRect(card),firstButton=initialRect(button),firstScroll=scrolls();
+    const differs=(a,b)=>a.length!==b.length||a.some((n,i)=>n!==b[i]);
+    const sample=()=>{
+      if (closed) return;
+      if (samples>=768) { bounded=true; return; }
+      samples++;
+      detached ||= !card.isConnected||!button.isConnected||one(cardSelector)!==card||!card.contains(button);
+      paintLost ||= card.getAttribute("data-paint-qualified")!=="true";
+      const c=initialRect(card),b=initialRect(button),scroll=scrolls();
+      if (!firstCard||!firstButton||!c||!b) unknown=true;
+      else rectChanged ||= differs(firstCard,c)||differs(firstButton,b);
+      if (!firstScroll||!scroll||!outer?.isConnected||!inner?.isConnected||!transcript?.isConnected) unknown=true;
+      else scrollChanged ||= differs(firstScroll,scroll);
+    };
+    const count=event=>{
+      if (!event.isTrusted||!event.composedPath().includes(button)) return;
+      if (event.type==="pointerdown") { if(down===8)bounded=true;else down++; }
+      else if (event.type==="pointerup") { if(up===8)bounded=true;else up++; }
+      else if (event.type==="click") { if(click===8)bounded=true;else click++; }
+    };
+    const tick=()=>{sample();if(!closed&&samples<768)frame=view.requestAnimationFrame(tick);else if(samples>=768)bounded=true;};
+    const stop=()=>{
+      if (!closed) {
+        sample(); closed=true; view.cancelAnimationFrame(frame); view.clearTimeout(timer);
+        for(const type of ["pointerdown","pointerup","click"])doc.removeEventListener(type,count,true);
+      }
+      return {flags:[detached,paintLost,rectChanged,scrollChanged,unknown,bounded].map(n=>n?"1":"0").join(""),down,up,click,samples};
+    };
+    for(const type of ["pointerdown","pointerup","click"])doc.addEventListener(type,count,true);
+    sample();frame=view.requestAnimationFrame(tick);timer=view.setTimeout(stop,12000);
+    return {stop};
+  },facts).catch(()=>null);
+}
+async function finishSendObservation(probe) {
+  if (!probe) return null;
+  let timer;
+  try {
+    return await Promise.race([probe.evaluate(observer=>observer.stop()).catch(()=>null),
+      new Promise(resolve=>{timer=setTimeout(()=>resolve(null),1000);})]);
+  } finally { clearTimeout(timer); await probe.dispose().catch(()=>{}); }
 }
 async function editorOccurrence(page) {
   const editor = await page.getByTestId("manuscript-text").elementHandle();
@@ -785,9 +897,26 @@ async function walk(browser, port, size, theme, commit) {
         refuse((await fixtureSnapshot(page)).calls.start===0,"draft-dispatched-without-send");
         const current=await page.evaluate(exactSendProof,{...facts,report:true}).catch(()=>null);
         refuse(current==="ready",ABORT_REASONS.includes(current)?current:"explicit-send-proof-unknown");
-        // Ordinary actionability on the retained physical node; no force or locator retarget.
-        try { await sendNode.click({timeout:10000}); }
-        catch { throw new CaptureRefusal("explicit-send-action-failed"); }
+        // Observe once and retain exactly the same native action; no force, trial, retry or retarget.
+        let observed=await observeExactSendAttempt(page,facts);
+        try {
+          refuse((await fixtureSnapshot(page)).calls.start===0,"draft-dispatched-without-send");
+          const preClick=await page.evaluate(exactSendProof,{...facts,report:true}).catch(()=>null);
+          refuse(preClick==="ready",ABORT_REASONS.includes(preClick)?preClick:"explicit-send-proof-unknown");
+          try { await sendNode.click({timeout:10000}); }
+          catch (error) {
+            const failure=classifySendError(error);
+            const post=await page.evaluate(exactSendProof,{...facts,report:true}).catch(()=>null);
+            const port=await fixtureSnapshot(page).catch(()=>null);
+            const start=port?.exactAmbient===true&&Number.isSafeInteger(port.calls?.start)?
+              port.calls.start===0?"zero":port.calls.start===1?"one":"other":"unknown";
+            const sample=await finishSendObservation(observed); observed=null;
+            const evidence={...unknownSendObservation(),...sample,...failure,
+              postProof:finite(post,SEND_POST_PROOFS,"unknown"),start};
+            sendAbortObservations.set(producerCell,validSendObservation(evidence)?evidence:unknownSendObservation());
+            throw new CaptureRefusal("explicit-send-action-failed");
+          }
+        } finally { await finishSendObservation(observed); }
       } finally { await sendNode?.dispose(); await sendCardNode?.dispose(); }
       await page.waitForFunction(() => window.floatingOverlayFixture?.snapshot().phase === "acknowledged");
       await page.evaluate(() => window.floatingOverlayFixture.advance("stream"));
