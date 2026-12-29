@@ -481,7 +481,7 @@ async function captureView(page,size,theme,commit,view,state,replace,notice,shot
 async function walkHeader(browser,port,size,theme,commit) {
   const origin="http://127.0.0.1:"+port;
   const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
-  let unsafe=false,pageError=false,page;
+  let unsafe=false,pageError=false,page,result;
   const shots=[],views=[];
   try {
     // Safety guard only: genuine browser refusal must occur before this forbidden call.
@@ -592,9 +592,11 @@ async function walkHeader(browser,port,size,theme,commit) {
     const restoredFlow=!!idle&&!!restored&&["meta","title","mic","firstProse","outerScroll"].every(key=>
       isDeepStrictEqual(idle.geometry[key],restored.geometry[key]))&&
       isDeepStrictEqual(idle.combined?.closure,restored.combined?.closure);
-    return {shots,views,buildIdentity,coldBuild,chapterHash:before.chapterHash,version:before.version,
+    result={shots,views,buildIdentity,coldBuild,chapterHash:before.chapterHash,version:before.version,
       unchanged:true,coldUnchanged:true,coldRefusal:true,finalOccurrence,restoredFlow,qualified:restoredFlow&&views.every(v=>v.qualified)};
-  } finally { await context.close(); if(unsafe||pageError)throw new CaptureRefusal("unsafe-header-browser-close"); }
+  } finally { await context.close(); }
+  refuse(!unsafe&&!pageError,"unsafe-header-browser-close");
+  return result;
 }
 async function main(){
   refuse(isDeepStrictEqual(process.argv.slice(2),["--capture-only"]),"explicit-header-capture-only");
