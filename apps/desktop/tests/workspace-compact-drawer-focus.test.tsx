@@ -608,13 +608,21 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       // The actual Ambient event owner invalidates the old checked idle read while
       // the drawer is already open. A previously available destination cannot force a modal.
       menu = await openMenu();
+      const currentAction = testing.within(menu).getByTestId("landscape-menu-chapters");
+      const priorNotices = notice.mock.calls.length;
       await testing.act(async () => {
+        // The Ambient listener clears its actual idle receipt synchronously, before React
+        // commits or the nonmodal drawer's geometry/focus observer can retire this menu.
         for (const listener of agentListeners) listener({ type: "text", turnId: "turn_other_landscape", delta: "Synthetic" });
+        expect(menu.isConnected && currentAction.isConnected && menu.contains(currentAction)).toBe(true);
+        expect(document.querySelector('[data-testid="landscape-workspace-menu"]') === menu).toBe(true);
+        expect(menu.getAttribute("data-landscape-menu-qualified")).toBe("true");
+        testing.fireEvent.click(currentAction);
       });
-      testing.fireEvent.click(testing.within(menu).getByTestId("landscape-menu-chapters"));
       await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
       expect(view.queryByRole("dialog", { name: "Chapters" })).toBeNull();
-      expect(notice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("current hands-free controls") }));
+      expect(notice.mock.calls.slice(priorNotices).some(([error]) =>
+        error instanceof Error && error.message.includes("current hands-free controls"))).toBe(true);
       await testing.act(async () => {
         for (const listener of agentListeners) listener({ type: "stopped", turnId: "turn_other_landscape" });
       });
