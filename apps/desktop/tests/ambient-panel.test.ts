@@ -402,6 +402,133 @@ async function openProviderRead() {
   return { view, openChapter, reply: FakeAudio.instances[0] as FakeAudio };
 }
 
+describe("current read-only landscape navigation safety", () => {
+  test("only the live local owner with a fresh actual checked idle read may admit a new navigation modal", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const firstGate = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
+    let replyGate = firstGate;
+    agent.ambient = mock(() => replyGate.promise);
+    let current: (() => boolean) | null = null;
+    const registered: Array<() => boolean> = [];
+    const registerLandscapeModalSafety = (read: () => boolean) => {
+      current = read;
+      registered.push(read);
+      return () => { if (current === read) current = null; };
+    };
+    const onLandscapeModalSafetyChange = mock(() => {});
+    const props = {
+      bookId: BOOK, chapterId: status.chapter!.id, chapterTitle: "The Light", chapterContent: "The storm came in low.",
+      onNextChapter: () => {}, onNotice: mock(() => {}), registerLandscapeModalSafety, onLandscapeModalSafetyChange
+    };
+    const view = testing.render(React.createElement(AmbientPanel, props));
+    const read = () => current?.() === true;
+    expect(registered).toHaveLength(1);
+    expect(read()).toBe(false);
+    await testing.act(async () => { firstGate.resolve({ ok: true, data: status }); await firstGate.promise; });
+    await testing.waitFor(() => expect(read()).toBe(true));
+    expect(onLandscapeModalSafetyChange).toHaveBeenCalled();
+    const firstRead = registered[0]!;
+    // An unrelated current event revokes the prior read synchronously, before a render.
+    await testing.act(async () => {
+      for (const listener of [...listeners]) listener({ turnId: "turn_other_navigation", type: "text", delta: "Synthetic" });
+      expect(firstRead()).toBe(false);
+    });
+    replyGate = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
+    await testing.act(async () => {
+      for (const listener of [...listeners]) listener({ turnId: "turn_other_navigation", type: "done" });
+      expect(firstRead()).toBe(false);
+    });
+    await testing.act(async () => { replyGate.resolve({ ok: true, data: status }); await replyGate.promise; });
+    await testing.waitFor(() => expect(read()).toBe(true));
+
+    // A harmless local focus/inspection is not a permanently attempted operation.
+    // Opening and closing details retires the old read; ordinary close reads current idle.
+    testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+    expect(read()).toBe(false);
+    view.getByTestId("ambient-where").focus();
+    expect(read()).toBe(false);
+    testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    try {
+      outside.focus();
+      await testing.waitFor(() => expect(read()).toBe(true));
+    } finally { outside.remove(); }
+
+    // Explicit local input is retained evidence even if the text is subsequently cleared.
+    testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+    const input = view.getByTestId("ambient-input");
+    testing.fireEvent.change(input, { target: { value: "Synthetic retained words" } });
+    expect(read()).toBe(false);
+    testing.fireEvent.change(input, { target: { value: "" } });
+    expect(read()).toBe(false);
+    const nextChapter = "ch_amb00000002";
+    const nextStatus: AmbientStatus = { ...status, chapter: { ...status.chapter!, id: nextChapter } };
+    replyGate = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
+    view.rerender(React.createElement(AmbientPanel, { ...props, chapterId: nextChapter }));
+    expect(firstRead()).toBe(false);
+    expect(registered).toHaveLength(2);
+    await testing.act(async () => { replyGate.resolve({ ok: true, data: nextStatus }); await replyGate.promise; });
+    expect(read()).toBe(false);
+    const nextRead = registered[1]!;
+    view.unmount();
+    expect(current).toBeNull();
+    expect(firstRead()).toBe(false);
+    expect(nextRead()).toBe(false);
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(FakeRecorder.instances).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+  });
+});
+
+describe("landscape navigation bridge custody", () => {
+  test("a delayed B status read cannot be adopted by restored A or revive A's observed retired getter", async () => {
+    const original = window.studio;
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    agent.ambient = mock(async () => ({ ok: true, data: status }));
+    const registered: Array<() => boolean> = [];
+    const registerLandscapeModalSafety = (read: () => boolean) => { registered.push(read); return () => {}; };
+    const props = {
+      bookId: BOOK, chapterId: status.chapter!.id, chapterTitle: "The Light", chapterContent: "The storm came in low.",
+      onNextChapter: () => {}, onNotice: mock(() => {}), registerLandscapeModalSafety,
+      onLandscapeModalSafetyChange: mock(() => {})
+    };
+    const view = testing.render(React.createElement(AmbientPanel, props));
+    const read = registered[0]!;
+    await testing.waitFor(() => expect(read()).toBe(true));
+    const gate = Promise.withResolvers<{ ok: true; data: AmbientStatus }>();
+    const foreignAmbient = mock(() => gate.promise);
+    const foreign = { ...original, agent: { ...original.agent, ambient: foreignAmbient } };
+    try {
+      Object.defineProperty(window, "studio", { configurable: true, writable: true, value: foreign });
+      await testing.act(async () => {
+        // The actual existing event listener initiates an ordinary ambient read through B.
+        for (const listener of [...listeners]) listener({ turnId: "turn_other_bridge", type: "stopped" });
+      });
+      expect(foreignAmbient).toHaveBeenCalledTimes(1);
+      expect(read()).toBe(false);
+      Object.defineProperty(window, "studio", { configurable: true, writable: true, value: original });
+      await testing.act(async () => { gate.resolve({ ok: true, data: status }); await gate.promise; });
+      // Ordinary existing visual status remains usable; it is not a navigation receipt.
+      await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toBe(status.say));
+      expect(read()).toBe(false);
+      await testing.act(async () => {
+        for (const listener of [...listeners]) listener({ turnId: "turn_other_bridge", type: "stopped" });
+      });
+      await testing.waitFor(() => expect(agent.ambient).toHaveBeenCalledTimes(2));
+      expect(read()).toBe(false);
+      expect(started).toEqual([]);
+      expect(spoken).toEqual([]);
+      expect(FakeRecorder.instances).toEqual([]);
+    } finally {
+      Object.defineProperty(window, "studio", { configurable: true, writable: true, value: original });
+      view.unmount();
+    }
+    expect(read()).toBe(false);
+  });
+});
+
 describe("confirmed initial Ambient launcher", () => {
   test("retains one owner and opens a 44px launcher only after a current never-used idle receipt", async () => {
     const gate = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
