@@ -26,6 +26,53 @@ const dist = resolve(root, "apps", "web", "dist");
 const OUTPUT = resolve(root, "floating-agent-overlay-capture-output");
 const VIEWS = ["idle-avatar", "open-draft", "streaming", "stop-pending", "settled-pair", "moved-pair", "closed", "reopened-pair"];
 const DIAGNOSTICS = ["idle-fallback", "open-fallback", "active-fallback"];
+// Failure reporting is a finite side channel only. No partial artifact, DOM value,
+// arbitrary exception, prompt or screenshot can become an Actions log message.
+const ABORT_CELLS = [
+  "none","light-320x568","dark-320x568","light-393x852",
+  "dark-393x852","light-568x320","dark-568x320","light-844x390",
+  "dark-844x390","light-744x1133","dark-744x1133","light-1440x900",
+  "dark-1440x900"
+];
+const ABORT_STAGES = [
+  "admission","build","launch","setup",
+  "install-synthetic-port","idle-avatar","open-draft","streaming",
+  "stop-pending","settled-pair","moved-pair","closed",
+  "reopened-pair","cold-readback","source-custody","capture-custody",
+  "diagnostic-admission","publication"
+];
+const ABORT_REASONS = [
+  "unknown","browser-action-failed","unsafe-or-pageerror","no-qualified-or-safe-diagnostic-manifest",
+  "synthetic-author-data-or-refusal-changed","readback-failed","explicit-open-focus-missing","actual-menu-initial-state",
+  "actual-menu-owner-or-visibility","menu-dispatched-without-send","draft-dispatched-without-send","actual-message-owner-receipt",
+  "conversation-placement-unconfirmed","qualified-card-lost","qualified-card-missing","actual-overlap-receipt-invalid",
+  "actual-overlap-receipt-changed-across-screenshot","floating-geometry-or-flow-red","actual-intentional-overlap-receipt-not-qualified","geometry-changed-across-screenshot",
+  "editor-events-changed-across-screenshot","underlying-editor-identity-selection-or-events","workspace-zero-flow-closure","zero-flow-idle-avatar-not-qualified",
+  "checked-dedicated-fallback-not-final-bubble","active-bubble-no-fit","pending-bubble-no-fit","moved-bubble-no-fit",
+  "reopen-bubble-no-fit","no-distinct-move-observed","actual-move-focus-missing","exact-avatar-close-focus",
+  "final-exact-avatar-focus","extra-turn-on-close","reopen-generated-new-turn","single-synthetic-turn-stop-receipt",
+  "synthetic-port-receipt","unqualified-layer-diagnostic-enum","unqualified-layer-diagnostic-json","unqualified-layer-diagnostic-size",
+  "unqualified-layer-probe-count","diagnostic-owner-changed-across-screenshot","ambiguous-diagnostic-owner","unqualified-idle-disposition",
+  "ambiguous-idle-owner","exact-avatar-opener-missing","physical-editor-owner-missing","editor-occurrence-admission",
+  "embedded-web-build-identity","unexpected-real-connection","browser-refusal-or-build-mismatch","book-card-identity",
+  "acknowledged-request","source-build-changed","unexpected-capture-set","capture-bytes-changed",
+  "manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication",
+  "invalid-png","invalid-png-decode","incomplete-png-chunks","unexpected-png-chunk",
+  "tracked-source-bytes","tracked-source-path","avatar-open-target","avatar-open-ambiguous",
+  "reading-actions-open-target","reading-actions-open-ambiguous","reading-actions-close-target","reading-actions-close-ambiguous",
+  "explicit-send-target","explicit-send-ambiguous","actual-stop-target","actual-stop-ambiguous",
+  "explicit-move-target","explicit-move-ambiguous","explicit-final-close-target","explicit-final-close-ambiguous"
+];
+let producerCell = "none", producerStage = "admission", rejectedScenario = null;
+const finite = (value, all, fallback) => all.includes(value) ? value : fallback;
+const producerAbort = error => {
+  const receipt = rejectedScenario ?? { cell: producerCell, stage: producerStage,
+    reason: error instanceof CaptureRefusal ? error.message : "unknown" };
+  const cell = finite(receipt.cell,ABORT_CELLS,"none");
+  const stage = finite(receipt.stage,ABORT_STAGES,"admission");
+  const reason = finite(receipt.reason,ABORT_REASONS,"unknown");
+  console.error("[floating-overlay-abort] "+cell+" "+stage+" "+reason);
+};
 // Actual product diagnostic enums only. Never preserve arbitrary DOM attribute or exception text.
 const IDLE_DISPOSITIONS = ["floating-avatar","more-fallback","launcher","strip"];
 const LAYER_REFUSALS = ["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space",
@@ -501,7 +548,7 @@ async function walk(browser, port, size, theme, commit) {
     buildIdentity = await verifyBuild(page, commit);
     refuse(buildIdentity && await genuineRefusal(page, fixture.bookId) && await noConnections(page), "browser-refusal-or-build-mismatch");
     before = await readSyntheticBook(page, fixture);
-    stage = "install-synthetic-port";
+    stage = "install-synthetic-port"; producerStage = stage;
     await page.evaluate(installFloatingOverlayPort, { ...fixture, seed: SEED });
     const card = page.getByTestId("book-card").filter({ has: page.getByRole("heading", { name: TITLE, exact: true }) });
     await card.waitFor({ state: "visible" });
@@ -576,7 +623,7 @@ async function walk(browser, port, size, theme, commit) {
       return evidence;
     };
 
-    stage = "idle-avatar";
+    stage = "idle-avatar"; producerStage = stage;
     idleDisposition = await waitForAvatar(page);
     if (idleDisposition !== "floating-avatar") {
       await diagnostic("idle-fallback", idleDisposition === "more-fallback" ? "checked-more-fallback-not-final-avatar" : "avatar-unqualified-local-presentation");
@@ -587,7 +634,7 @@ async function walk(browser, port, size, theme, commit) {
     refuse(opener, "exact-avatar-opener-missing");
     try {
       await shot("idle-avatar", "idle-avatar");
-      stage = "open-draft";
+      stage = "open-draft"; producerStage = stage;
       await click44(avatar, "avatar-open");
       if (await cardOutcome(page) !== "card") {
         await diagnostic("open-fallback", "explicit-conversation-no-fit-refusal");
@@ -641,7 +688,7 @@ async function walk(browser, port, size, theme, commit) {
       refuse((await fixtureSnapshot(page)).calls.start === 0, "draft-dispatched-without-send");
       await shot("open-draft", "bubble-open", { send: true });
 
-      stage = "streaming";
+      stage = "streaming"; producerStage = stage;
       await click44(page.locator(CONTRACT.send), "explicit-send");
       await page.waitForFunction(() => window.floatingOverlayFixture?.snapshot().phase === "acknowledged");
       await page.evaluate(() => window.floatingOverlayFixture.advance("stream"));
@@ -657,7 +704,7 @@ async function walk(browser, port, size, theme, commit) {
       await shot("streaming", "active-bubble", { human: true, answer: true, receipt: "streaming-answer",
         collapseAllowed: false, stops: ["turn"] });
 
-      stage = "stop-pending";
+      stage = "stop-pending"; producerStage = stage;
       await click44(page.locator(CONTRACT.turnStop), "actual-stop");
       await page.waitForFunction(() => window.floatingOverlayFixture?.snapshot().phase === "stop-requested");
       if (await cardOutcome(page) !== "card") {
@@ -668,7 +715,7 @@ async function walk(browser, port, size, theme, commit) {
       await shot("stop-pending", "active-bubble", { human: true, answer: true, receipt: "streaming-answer",
         collapseAllowed: false, notes: [STOPPING,"Stopping the acknowledged turn…"] });
 
-      stage = "settled-pair";
+      stage = "settled-pair"; producerStage = stage;
       await page.evaluate(() => window.floatingOverlayFixture.advance("terminal"));
       await page.locator(CONTRACT.bubbleClose).waitFor({ state: "visible" });
       await page.waitForFunction(selector => document.querySelector(selector)?.getAttribute("data-voice-receipt") === "received-answer",
@@ -680,7 +727,7 @@ async function walk(browser, port, size, theme, commit) {
         isDeepStrictEqual(portFacts.requests, [{ bookId: fixture.bookId, mode: "edit", prompt: SEED.prompt, turnId: SEED.turnId }]),
         "single-synthetic-turn-stop-receipt");
 
-      stage = "moved-pair";
+      stage = "moved-pair"; producerStage = stage;
       await click44(page.locator(CONTRACT.bubbleMove), "explicit-move");
       if (await cardOutcome(page) !== "card") throw new CaptureRefusal("moved-bubble-no-fit");
       try {
@@ -695,7 +742,7 @@ async function walk(browser, port, size, theme, commit) {
       refuse(settled.bubble?.box && moved.bubble?.box &&
         (settled.bubble.box.x !== moved.bubble.box.x || settled.bubble.box.y !== moved.bubble.box.y), "no-distinct-move-observed");
 
-      stage = "closed";
+      stage = "closed"; producerStage = stage;
       // Move owns keyboard focus after its actual button press. Escape is the normal close,
       // not a forced click, DOM dismissal, CSS override or detached focus target.
       refuse(await page.locator(CONTRACT.bubbleMove).evaluate(node => document.activeElement === node), "actual-move-focus-missing");
@@ -707,7 +754,7 @@ async function walk(browser, port, size, theme, commit) {
       const closedFacts = await fixtureSnapshot(page);
       refuse(closedFacts.calls.start === 1 && closedFacts.calls.stop === 1, "extra-turn-on-close");
 
-      stage = "reopened-pair";
+      stage = "reopened-pair"; producerStage = stage;
       // Enter acts on the actual original still-focused 44px avatar.
       await page.keyboard.press("Enter");
       refuse(await cardOutcome(page) === "card", "reopen-bubble-no-fit");
@@ -723,6 +770,7 @@ async function walk(browser, port, size, theme, commit) {
     if (unsafe || pageError) throw new CaptureRefusal("unsafe-or-pageerror");
     failures.push({ stage, reason: error instanceof CaptureRefusal ? error.message : "browser-action-failed" });
   } finally {
+    producerStage = "cold-readback";
     try {
       if (page && fixture && before && !unsafe && !pageError) {
         const after = await readSyntheticBook(page, fixture);
@@ -856,6 +904,7 @@ async function main() {
     (!process.env.GITHUB_SHA || process.env.GITHUB_SHA === commit), "exact-clean-commit-required");
   const scripts = await scriptIdentity();
   const lockSha256 = sha256(await readFile(join(root,"bun.lock")));
+  producerStage = "build";
   const build = await captureBuild();
   await mkdir(OUTPUT,{ mode: 0o700 });
   refuse(await realpath(OUTPUT) === OUTPUT,"unexpected-output");
@@ -868,10 +917,14 @@ async function main() {
   const possibleDiagnosticNames = SIZES.flatMap(size => THEMES.flatMap(theme => DIAGNOSTICS.map(view =>
     theme + "-" + size.width + "x" + size.height + "-diagnostic-" + view + ".png")));
   try {
+    producerStage = "launch";
     browser = await chromium.launch({ args: ["--disable-background-networking"] });
     browserVersion = browser.version();
     for (const size of SIZES) for (const theme of THEMES) {
+      producerCell = theme+"-"+size.width+"x"+size.height;
+      producerStage = "setup";
       const result = await walk(browser,server.address().port,size,theme,commit);
+      producerStage = "capture-custody";
       scenarios.push({ size, theme, missing: result.missing, failures: result.failures, saved: result.saved,
         portReceipt: result.portReceipt, idleDisposition: result.idleDisposition, buildIdentity: result.buildIdentity,
         menuReceipt: result.menuReceipt,
@@ -891,9 +944,12 @@ async function main() {
       }
     }
   } finally { try { await browser?.close(); } finally { await new Promise(resolve => server.close(resolve)); } }
+  producerCell = "none";
+  producerStage = "source-custody";
   refuse((await captureBuild()).digest === build.digest && git("rev-parse","HEAD") === commit &&
     git("rev-parse","HEAD^{tree}") === tree && clean() && sha256(await readFile(join(root,"bun.lock"))) === lockSha256 &&
     isDeepStrictEqual(await scriptIdentity(),scripts), "source-build-changed");
+  producerStage = "capture-custody";
   const names = captures.map(item => item.name).sort(), diagnosticNames = diagnosticCaptures.map(item => item.name).sort();
   const allNames = [...names,...diagnosticNames].sort();
   refuse(scenarios.length === SIZES.length * THEMES.length &&
@@ -915,6 +971,17 @@ async function main() {
     expectedSafeDiagnostic(s,captures,diagnosticCaptures));
   // An unqualified/unsafe/custody-incomplete run may retain owner-private PNGs for investigation,
   // but it cannot emit either a qualification receipt or a diagnostic manifest.
+  producerStage = "diagnostic-admission";
+  if (!qualified && !safeDiagnostic) {
+    const first = scenarios.find(s => !s.saved?.unchanged || !s.saved?.coldUnchanged || !s.saved?.coldRefusal ||
+      s.buildIdentity?.commit !== commit || s.saved?.coldBuild?.commit !== commit ||
+      !expectedSafeDiagnostic(s,captures,diagnosticCaptures));
+    if (first) {
+      const failure = first.failures?.find(f => f.stage === "cold-readback") ?? first.failures?.[0];
+      rejectedScenario = { cell:first.theme+"-"+first.size.width+"x"+first.size.height,
+        stage:failure?.stage ?? "diagnostic-admission", reason:failure?.reason ?? "no-qualified-or-safe-diagnostic-manifest" };
+    }
+  }
   refuse(qualified || safeDiagnostic, "no-qualified-or-safe-diagnostic-manifest");
   const manifest = { commit, tree, lockSha256, scripts, artifact:{ digest:build.digest,files:build.files }, browserVersion,
     surface:"Actual web Workspace and actual floating overlay with deterministic explicit synthetic Agent host port (no model, no provider).",
@@ -926,11 +993,12 @@ async function main() {
     notRun:["Native/macOS/iOS, native keyboard safe areas, enlarged text, actual provider/model, actual microphone/audio, trusted Hands-free host, durable conversation history"] };
   // Never publish receipt.json unless all 12 cells/96 images, cold source, exact source/build
   // identity and complete output custody qualified. Geometry red uses diagnostic.json only.
+  producerStage = "publication";
   await publishManifest(qualified ? "receipt.json" : "diagnostic.json",manifest,allNames);
   console.log("[floating-overlay] " + manifest.status + ": " + manifest.qualifiedCaptures + "/" + expectedNames.length + " qualified synthetic PNGs; " + diagnosticNames.length + " diagnostics");
   if (!qualified) process.exitCode = 1;
 }
 main().catch(error => {
-  console.error("[floating-overlay]",error instanceof CaptureRefusal ? error.message : "capture aborted without qualified manifest");
+  producerAbort(error);
   process.exitCode = 1;
 });

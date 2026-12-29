@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = ae0da985886e71bad4de12a388da3300069615ae
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = a442046ef44cd195cf99049d660d5c70d805f632
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = bf61d6747c473f141bb5e83ca92854a1d9f12e23
@@ -92,7 +92,7 @@ jobs:
           const integer = (n,min,max) => Number.isSafeInteger(n) && n >= min && n <= max;
           const root = process.cwd(), output = join(root,"floating-agent-overlay-capture-output");
           const scripts = [
-            ["scripts/floating-agent-overlay-capture.mjs",61568,"ae0da985886e71bad4de12a388da3300069615ae"],
+            ["scripts/floating-agent-overlay-capture.mjs",66449,"a442046ef44cd195cf99049d660d5c70d805f632"],
             ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
@@ -152,6 +152,44 @@ jobs:
               validCoarseDiagnostic(value.layerDiagnostic,value.layerRefusalStage);
           }
           const expected = cells.flatMap(c => views.map(v => c.key+"-"+v+".png")).sort();
+          // Independently permit only the producer's finite failure vocabulary. No
+          // arbitrary captured log text, browser errors, paths or images are emitted.
+          const abortCells = [
+            "none","light-320x568","dark-320x568","light-393x852",
+            "dark-393x852","light-568x320","dark-568x320","light-844x390",
+            "dark-844x390","light-744x1133","dark-744x1133","light-1440x900",
+            "dark-1440x900"
+          ];
+          const abortStages = [
+            "admission","build","launch","setup",
+            "install-synthetic-port","idle-avatar","open-draft","streaming",
+            "stop-pending","settled-pair","moved-pair","closed",
+            "reopened-pair","cold-readback","source-custody","capture-custody",
+            "diagnostic-admission","publication"
+          ];
+          const abortReasons = [
+            "unknown","browser-action-failed","unsafe-or-pageerror","no-qualified-or-safe-diagnostic-manifest",
+            "synthetic-author-data-or-refusal-changed","readback-failed","explicit-open-focus-missing","actual-menu-initial-state",
+            "actual-menu-owner-or-visibility","menu-dispatched-without-send","draft-dispatched-without-send","actual-message-owner-receipt",
+            "conversation-placement-unconfirmed","qualified-card-lost","qualified-card-missing","actual-overlap-receipt-invalid",
+            "actual-overlap-receipt-changed-across-screenshot","floating-geometry-or-flow-red","actual-intentional-overlap-receipt-not-qualified","geometry-changed-across-screenshot",
+            "editor-events-changed-across-screenshot","underlying-editor-identity-selection-or-events","workspace-zero-flow-closure","zero-flow-idle-avatar-not-qualified",
+            "checked-dedicated-fallback-not-final-bubble","active-bubble-no-fit","pending-bubble-no-fit","moved-bubble-no-fit",
+            "reopen-bubble-no-fit","no-distinct-move-observed","actual-move-focus-missing","exact-avatar-close-focus",
+            "final-exact-avatar-focus","extra-turn-on-close","reopen-generated-new-turn","single-synthetic-turn-stop-receipt",
+            "synthetic-port-receipt","unqualified-layer-diagnostic-enum","unqualified-layer-diagnostic-json","unqualified-layer-diagnostic-size",
+            "unqualified-layer-probe-count","diagnostic-owner-changed-across-screenshot","ambiguous-diagnostic-owner","unqualified-idle-disposition",
+            "ambiguous-idle-owner","exact-avatar-opener-missing","physical-editor-owner-missing","editor-occurrence-admission",
+            "embedded-web-build-identity","unexpected-real-connection","browser-refusal-or-build-mismatch","book-card-identity",
+            "acknowledged-request","source-build-changed","unexpected-capture-set","capture-bytes-changed",
+            "manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication",
+            "invalid-png","invalid-png-decode","incomplete-png-chunks","unexpected-png-chunk",
+            "tracked-source-bytes","tracked-source-path","avatar-open-target","avatar-open-ambiguous",
+            "reading-actions-open-target","reading-actions-open-ambiguous","reading-actions-close-target","reading-actions-close-ambiguous",
+            "explicit-send-target","explicit-send-ambiguous","actual-stop-target","actual-stop-ambiguous",
+            "explicit-move-target","explicit-move-ambiguous","explicit-final-close-target","explicit-final-close-ambiguous"
+          ];
+          let validationStage="source-admission",validationCell="none",producerAbort=null,producerMissing=false;
           function read(path,limit) {
             need(realpathSync(path) === path);
             const fd = openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
@@ -175,16 +213,30 @@ jobs:
               process.env.EXPECTED_COMMIT === process.env.GITHUB_SHA &&
               git("rev-parse","HEAD^{tree}") === process.env.EXPECTED_TREE &&
               git("status","--porcelain","--untracked-files=no") === "");
-            need(lstatSync(output).isDirectory() && realpathSync(output) === output);
+            validationStage="producer-admission";
             const passed = process.env.CAPTURE_EXIT === "0";
+            const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
+            const aborted=/^\[floating-overlay-abort\] ([a-z0-9-]+) ([a-z0-9-]+) ([a-z0-9-]+)\n$/.exec(log);
+            if (!passed && aborted && abortCells.includes(aborted[1]) &&
+                abortStages.includes(aborted[2]) && abortReasons.includes(aborted[3])) {
+              producerAbort={cell:aborted[1],stage:aborted[2],reason:aborted[3]};
+              need(false);
+            }
             need(passed || process.env.CAPTURE_EXIT === "1");
             const manifest = passed ? "receipt.json" : "diagnostic.json";
+            try { lstatSync(join(output,manifest)); } catch (error) {
+              if (error?.code==="ENOENT") producerMissing=true;
+              throw error;
+            }
+            validationStage="manifest-admission";
+            need(lstatSync(output).isDirectory() && realpathSync(output) === output);
             const r = JSON.parse(read(join(output,manifest),32*1024*1024));
             need(r.commit===process.env.EXPECTED_COMMIT && r.tree===process.env.EXPECTED_TREE &&
               r.lockSha256===hash(read(join(root,"bun.lock"),16*1024*1024)) &&
               r.expectedCells===12 && r.expected===96 && r.qualified===passed &&
               r.status===(passed?"passed":"not-qualified-diagnostic") && typeof r.browserVersion==="string" &&
               r.browserVersion.length>0 && r.browserVersion.length<=128);
+            validationStage="receipt-source-custody";
             need(Array.isArray(r.scripts) && r.scripts.length===3);
             for (let i=0;i<scripts.length;i++) {
               const [path,bytes,gitBlob]=scripts[i], actual=read(join(root,path),256*1024);
@@ -193,6 +245,7 @@ jobs:
                 same(r.scripts[i],{path,bytes,sha256:hash(actual),gitBlob}));
             }
             // Independently hash every bounded exact artifact file, not only its manifest.
+            validationStage="build-custody";
             const dist=join(root,"apps/web/dist"), files=[];
             let totalBuild=0, visited=0;
             function walk(dir) {
@@ -218,10 +271,12 @@ jobs:
               r.qualifiedCaptures===r.captures.filter(c=>c.qualified===true).length);
             const keyOf = (theme,size) => cells.find(c=>c.theme===theme && c.width===size?.width && c.height===size?.height)?.key;
             const buildOk = b => same(b,{target:"web",platform:"web",commit:r.commit});
+            validationStage="capture-custody";
             const seenCells=new Set(), names=[], qualifiedNames=[];
             let total=0;
             for (const [items,diagnostic] of [[r.captures,false],[r.diagnosticCaptures,true]]) for (const c of items) {
               const key=keyOf(c.theme,c.viewport);
+              validationCell=abortCells.includes(key)?key:"none";
               need(key && (diagnostic?diagnostics:views).includes(c.view) &&
                 c.name===key+"-"+(diagnostic?"diagnostic-":"")+c.view+".png" && !names.includes(c.name) &&
                 integer(c.bytes,57,8*1024*1024) && hex(c.sha256) && hex(c.pixelsSha256) &&
@@ -270,8 +325,10 @@ jobs:
               }
               names.push(c.name);
             }
+            validationStage="scenario-custody"; validationCell="none";
             for (const s of r.scenarios) {
               const key=keyOf(s.theme,s.size), p=s.portReceipt;
+              validationCell=abortCells.includes(key)?key:"none";
               need(key && !seenCells.has(key) && buildOk(s.buildIdentity) && buildOk(s.saved?.coldBuild) &&
                 s.saved.unchanged===true && s.saved.coldUnchanged===true && s.saved.coldRefusal===true &&
                 hex(s.saved.chapterHash) && integer(s.saved.version,1,Number.MAX_SAFE_INTEGER) &&
@@ -310,12 +367,13 @@ jobs:
                   }));
               }
             }
+            validationStage="final-output-custody"; validationCell="none";
             need(seenCells.size===12 && (passed ? same(qualifiedNames.sort(),expected) && r.diagnosticCount===0 :
               r.scenarios.some(s=>!s.qualified)) &&
               same(readdirSync(output).sort(),[...names,manifest].sort()));
             // File existence from a failed process is never authority. The runner emits
             // this exact positive completion summary only after atomic final custody.
-            const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
+            validationStage="completion-summary";
             need(log==="[floating-overlay] "+r.status+": "+r.qualifiedCaptures+"/96 qualified synthetic PNGs; "+r.diagnosticCount+" diagnostics\n");
             if(passed) {
               need(r.qualifiedCaptures===96 && names.length===96);
@@ -326,9 +384,15 @@ jobs:
               console.log("kind=diagnostic");
             }
             // Only a validated fixed value becomes an output; no source or browser log is printed.
+            validationStage="publication";
             const { appendFileSync } = await import("node:fs");
             appendFileSync(process.env.GITHUB_OUTPUT,"kind="+(passed?"qualified":"diagnostic")+"\n");
-          } catch { console.error("Floating overlay capture not admitted: incomplete or unsafe custody."); process.exitCode=1; }
+          } catch {
+            if (producerAbort) console.error("Floating overlay producer aborted:",producerAbort.cell,producerAbort.stage,producerAbort.reason);
+            else if (producerMissing) console.error("Floating overlay producer missing expected manifest.");
+            else console.error("Floating overlay independent validator refused:",validationStage,validationCell);
+            process.exitCode=1;
+          }
           NODE
       - name: Retain the complete qualified synthetic overlay capture
         if: success() && steps.capture.outputs.kind == 'qualified'
