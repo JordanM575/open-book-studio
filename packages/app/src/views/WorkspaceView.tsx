@@ -24,7 +24,7 @@ import { TaskPreviewDialog } from "../components/TaskPreviewDialog";
 import { previewCatalogues, usableConnectionsFor, type PreviewCatalogueCache } from "../lib/task-preview-cache";
 import { IllustrationDialog } from "../components/IllustrationDialog";
 import { AgentDialog } from "../components/AgentDialog";
-import { AmbientPanel } from "../components/AmbientPanel";
+import { AmbientPanel, type AmbientLandscapeIdleFailure, type AmbientLandscapeIdleObservation } from "../components/AmbientPanel";
 import { checkedAmbientExposedTarget, type AmbientIdleMoreOffer, type AmbientShortMoreHandoff } from "../lib/ambient-idle-more";
 import { createWorkspaceAmbientMoreOwner, type WorkspaceAmbientMoreOwner } from "../lib/workspace-ambient-more";
 import { StoryBibleDialog } from "../components/StoryBibleDialog";
@@ -255,7 +255,7 @@ interface LandscapeMenuFrame { readonly x: number; readonly y: number; readonly 
 interface LandscapeSafetyRegistration {
   readonly identity: string;
   readonly chapterId: string | null;
-  readonly read: () => boolean;
+  readonly read: (observation?: AmbientLandscapeIdleObservation) => boolean;
 }
 
 type LandscapeCancelSignal = "explicit-close" | "escape" | "outside-pointer" | "outside-focus";
@@ -305,12 +305,14 @@ interface ShortLandscapeMoreLink extends ShortLandscapeViewport {
   handoff: AmbientShortMoreHandoff;
   menu: HTMLDivElement | null;
   retired: boolean;
+  closingMenu: HTMLDivElement | null;
+  acceptedReadingFocusEpoch: number | null;
 }
 
 type ShortMoreRouteCode = "mint-linked" | "mint-viewport" | "mint-launcher" | "mint-frame-null" | "mint-frame-alternate" |
   "read-missing" | "read-retired" | "read-workspace" | "read-ticket" | "read-scope" | "read-launcher" | "read-epoch" |
   "read-action" | "read-viewport" | "read-menu" | "read-frame-null" | "read-frame-alternate" |
-  "attach-menu" | "attach-replaced" | "detach-menu" | "reading-no-offer" | "reading-no-receipt" | "reading-link" |
+  "attach-menu" | "attach-replaced" | "detach-menu" | "read-own-closing" | "reading-no-offer" | "reading-no-receipt" | "reading-link" |
   "reading-first-return" | "reading-no-short" | "reading-accepted" | "close-no-reading" | "close-link" |
   "return-scope" | "return-link" | "return-dialog" | "return-launcher" | "return-foreign-focus" | "return-focus" |
   "return-no-receipt" | "return-receipt" | "return-open-refused" | "return-opened" |
@@ -345,7 +347,7 @@ type LandscapeActionSafetyFailure =
   "editor-missing" | "dictation-not-idle" | "editor-snapshot-missing" |
   "editor-book" | "editor-chapter" | "editor-composing" | "editor-held" |
   "editor-conflict" | "editor-error" | "empty-book-unchecked" | "unexpected-editor" |
-  "ambient-not-idle" | "reader-error" | "unknown";
+  "ambient-not-idle" | `ambient-${AmbientLandscapeIdleFailure}` | "reader-error" | "unknown";
 type LandscapeActionSafetyObservation = { failure: LandscapeActionSafetyFailure | null };
 /** The first actual failed action guard only, never a new safety read or authority. */
 function recordLandscapeActionSafety(ticket: LandscapeMenuTicket, failure: LandscapeActionSafetyFailure): void {
@@ -1199,7 +1201,8 @@ export function WorkspaceView({
         if (!scope.emptyCheckedBook) return refuse("empty-book-unchecked");
         if (editor) return refuse("unexpected-editor");
       }
-      return current.read() === true ? true : refuse("ambient-not-idle");
+      const ambientObservation: AmbientLandscapeIdleObservation | undefined = observation ? { failure: null } : undefined;
+      return current.read(ambientObservation) === true ? true : refuse(ambientObservation?.failure ? `ambient-${ambientObservation.failure}` : "ambient-not-idle");
     } catch { return refuse("reader-error"); }
   }, []);
   landscapeAdjustmentSafetyRead.current = readLandscapeModalSafety;
@@ -1209,7 +1212,7 @@ export function WorkspaceView({
     landscapeSafetyLast.current = next;
     setLandscapeSafetyEpoch(epoch => epoch + 1);
   }, [readLandscapeModalSafety]);
-  const registerLandscapeModalSafety = useCallback((read: () => boolean) => {
+  const registerLandscapeModalSafety = useCallback((read: (observation?: AmbientLandscapeIdleObservation) => boolean) => {
     const { identity: scopeIdentity, chapterId } = landscapeSafetyScope.current;
     const registration = { identity: scopeIdentity, chapterId, read };
     landscapeSafetyReader.current = registration;
@@ -1319,7 +1322,8 @@ export function WorkspaceView({
         accepted.control !== linked.acceptedControl || accepted.control.getAttribute("data-testid") !== "landscape-menu-more" ||
         !sameLandscapeFrame(accepted.frame, linked.frame)) return refuse("read-action");
     if (!sameShortLandscapeViewport(linked, readShortLandscapeViewport(view))) return refuse("read-viewport");
-    if (linked.menu && currentMenu && linked.menu !== currentMenu) return refuse("read-menu");
+    if (linked.menu && currentMenu && linked.menu !== currentMenu || linked.menu?.isConnected &&
+        linked.menu.getAttribute("data-more-menu-epoch") !== handoff.menuEpoch) return refuse("read-menu");
     // The exact accepted More modal can put aria-hidden on the sibling native
     // microphone while local lifecycle is still known idle. During only this
     // same linked modal/accepted close transition read the physical registration's
@@ -1333,7 +1337,16 @@ export function WorkspaceView({
     // another dialog cannot turn the linked receipt into a closed-route shortcut.
     const frameObservation = newLandscapeFrameObservation();
     frameObservation.skipCollisionCategories = true;
-    const frame = measureLandscapeMenuFrame(workspace, currentMenu, linked.frame, frameObservation, !currentMenu);
+    // React may detach the ref before the exact accepted More dialog leaves the DOM.
+    // Exclude only that pinned closing node as an own obstacle, never a foreign or
+    // replacement dialog. The independent owner cannot mint a launcher while it is connected.
+    const ownClosing = !currentMenu && linked.handoff.phase === "return" && linked.closingMenu === linked.menu &&
+      linked.acceptedReadingFocusEpoch === moreFocusEpoch.current &&
+      linked.menu?.isConnected && linked.menu.getAttribute("data-more-menu-epoch") === handoff.menuEpoch &&
+      linked.menu.getAttribute("role") === "dialog" && linked.menu.getAttribute("data-slot") === "dialog-content" &&
+      linked.menu.ownerDocument === workspace.ownerDocument ? linked.menu : null;
+    if (retire && ownClosing) recordShortMoreRoute(shortMoreTrace.current, moreMenuEpoch.current, "read-own-closing");
+    const frame = measureLandscapeMenuFrame(workspace, currentMenu ?? ownClosing, linked.frame, frameObservation, !currentMenu && !ownClosing);
     if (!sameLandscapeFrame(frame, linked.frame))
       return refuse(`read-frame-${frameObservation.bounds}-${frameObservation.frame}-${frameObservation.fit}`);
     return handoff;
@@ -1349,7 +1362,8 @@ export function WorkspaceView({
       const launcher = shortOrigin || isShortLandscapeActive() ? shortHandoff?.launcher ?? null : wide ? bookToolsLauncher.current
         : workspace?.querySelector<HTMLButtonElement>('button[data-testid="mobile-more"]') ?? null;
       return {
-        workspace, launcher, menu: ambientMoreMenu.current, shortHandoff,
+        workspace, launcher, menu: ambientMoreMenu.current ?? (shortHandoff?.phase === "return" &&
+          shortMoreLink.current?.closingMenu?.isConnected ? shortMoreLink.current.closingMenu : null), shortHandoff,
         menuEpoch: String(moreMenuEpoch.current),
         current: ambientMoreCurrent.current === owner && renderedIdentity.current === identity,
         // Native titlebar hit geometry requires a separate actual platform receipt.
@@ -1461,7 +1475,14 @@ export function WorkspaceView({
     ambientMoreAccess.refresh();
     return () => {
       stop?.();
-      if (ambientMoreMenu.current === node) ambientMoreMenu.current = null;
+      if (ambientMoreMenu.current === node) {
+        if (linked && shortMoreLink.current === linked && linked.menu === node && linked.handoff.phase === "return" &&
+            node?.getAttribute("data-more-menu-epoch") === linked.handoff.menuEpoch &&
+            linked.acceptedReadingFocusEpoch === moreFocusEpoch.current &&
+            linked.handoff.menuEpoch === String(moreMenuEpoch.current) &&
+            ambientMoreCurrent.current === ambientMoreAccess) linked.closingMenu = node;
+        ambientMoreMenu.current = null;
+      }
       if (linked && shortMoreLink.current === linked && linked.menu === node && linked.handoff.phase === "menu") {
         recordShortMoreRoute(shortMoreTrace.current, moreMenuEpoch.current, "detach-menu");
         shortMoreLink.current = null;
@@ -2725,7 +2746,7 @@ export function WorkspaceView({
     ) ?? workspaceHeader.current;
   };
 
-  const beginMore = (linked?: Omit<ShortLandscapeMoreLink, "handoff" | "menu" | "retired">,
+  const beginMore = (linked?: Omit<ShortLandscapeMoreLink, "handoff" | "menu" | "retired" | "closingMenu" | "acceptedReadingFocusEpoch">,
     diagnostic?: { root: HTMLElement | null; code: ShortMoreRouteCode }) => {
     pendingTool.current = null;
     pendingAmbientMore.current = null;
@@ -2749,7 +2770,7 @@ export function WorkspaceView({
       const handoff: AmbientShortMoreHandoff = Object.freeze({ link: Object.freeze({}), phase: "menu",
         launcher: linked.ticket.launcher, menuEpoch: String(moreMenuEpoch.current) });
       shortMoreOriginEpoch.current = moreMenuEpoch.current;
-      shortMoreLink.current = { ...linked, handoff, menu: null, retired: false };
+      shortMoreLink.current = { ...linked, handoff, menu: null, retired: false, closingMenu: null, acceptedReadingFocusEpoch: null };
     }
     setMoreOpen(true);
   };
@@ -2956,6 +2977,10 @@ export function WorkspaceView({
     pendingAmbientMore.current = { owner: ambientMoreAccess, offer, identity,
       menuEpoch: moreMenuEpoch.current, focusEpoch: ++moreFocusEpoch.current };
     moreDialogFocus.current = null;
+    // The accepted menu receipt and the fresh return handoff are different
+    // frozen objects; bind the exact shared link only after both checks passed.
+    if (linked && shortMoreLink.current === linked && linked.handoff.phase === "return" &&
+        receipt.shortHandoff?.link === linked.handoff.link) linked.acceptedReadingFocusEpoch = moreFocusEpoch.current;
     recordShortMoreRoute(shortMoreTrace.current, moreMenuEpoch.current, "reading-accepted");
     setMoreOpen(false);
   };
@@ -2988,7 +3013,7 @@ export function WorkspaceView({
             recordShortMoreRoute(shortMoreTrace.current, reading.menuEpoch, "return-link");
             return;
           }
-          if (document.querySelector('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])')) {
+          if (linked?.menu?.isConnected || document.querySelector('[data-slot="dialog-content"][data-state="open"], [role="dialog"][aria-modal="true"]:not([data-slot="dialog-content"])')) {
             recordShortMoreRoute(shortMoreTrace.current, reading.menuEpoch, "return-dialog");
             return;
           }

@@ -160,7 +160,7 @@ export function createWorkspaceAmbientMoreOwner(
       }
       return checked;
     }
-    if (openDialogs.length !== 0 || !actualTarget(c.launcher) || short && short.phase !== "return") return null;
+    if (openDialogs.length !== 0 || !actualTarget(c.launcher) || short && (short.phase !== "return" || c.menu?.isConnected)) return null;
     return checkedAmbientIdleMoreReceipt(owner, offer, { offer, workspaceOwner, mode: "launcher", launcher: c.launcher, control: c.launcher,
       ...(short ? { shortHandoff: short } : {}) });
   }

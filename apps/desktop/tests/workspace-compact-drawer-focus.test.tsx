@@ -766,6 +766,26 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         obstacle.remove();
         shortReadingReturnObstacle = null;
         current = await openLinkedMore();
+        // The accepted own More teardown is not a license to ignore a different
+        // actual dialog. A current foreign physical obstacle must still refuse.
+        const foreign = document.createElement("div");
+        foreign.id = "landscape-test-modal";
+        foreign.setAttribute("role", "dialog");
+        foreign.setAttribute("aria-label", "Synthetic concurrent dialog");
+        try {
+          current.reading.focus();
+          await testing.act(async () => {
+            testing.fireEvent.click(current.reading);
+            document.body.append(foreign);
+          });
+          await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+          await testing.waitFor(() => expect(panel.hasAttribute("hidden")).toBe(false));
+          expect(view.queryByTestId("ambient-floating-conversation-fallback") === null).toBe(true);
+          expect(foreign.isConnected).toBe(true);
+        } finally {
+          foreign.remove();
+        }
+        current = await openLinkedMore();
         current.reading.focus();
         testing.fireEvent.click(current.reading);
         await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
@@ -1970,7 +1990,14 @@ describe("Workspace Ambient More navigation receipt (synthetic DOM geometry)", (
       shortHandoff = Object.freeze({ link, phase: "return", launcher, menuEpoch: "9" });
       access.refresh();
       expect(access.read(offer)).toBeNull();
+      // Even a visually closed marker cannot authorize while the pinned
+      // physical owner remains connected during ordinary teardown.
+      menu.dataset.state = "closed";
+      hit = launcher;
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
       menu.remove();
+      menu.dataset.state = "open";
       menuNode = null;
       hit = launcher;
       access.refresh();
