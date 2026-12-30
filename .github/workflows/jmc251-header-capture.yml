@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = bc5899b7b33b7e6aabffab96ab829b64a4d73eb2
+          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = 2dd6fd8749a746d52c77e3b933521f86e7bbde5d
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 274c1ada32c0b32e72c9efd3ea0932acb4b0f99a
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = ea07b7ed090e934e19007eef121ba0b09fed0dc8
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
@@ -91,7 +91,7 @@ jobs:
           const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
-            ["scripts/jmc251-header-capture.mjs",76790,"bc5899b7b33b7e6aabffab96ab829b64a4d73eb2"],
+            ["scripts/jmc251-header-capture.mjs",82325,"2dd6fd8749a746d52c77e3b933521f86e7bbde5d"],
             ["scripts/jmc251-header-geometry.mjs",32319,"274c1ada32c0b32e72c9efd3ea0932acb4b0f99a"],
             ["scripts/floating-agent-overlay-geometry.mjs",51847,"43e31813de1d681d8618c6ab71300b5c8720e85d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
@@ -196,8 +196,15 @@ jobs:
             contextControl(p.action,p.dialog,v)&&contextControl(p.close,p.dialog,v)&&!overlap(p.action.box,p.close.box)&&closePaint(p.closePaint,p.close.box)&&
             box(p.actionClient)&&box(p.actionClip)&&inside(p.actionClient,p.action.box)&&arrayBox(p.actionText)&&p.actionText.length>0&&p.actionText.length<=8&&
             p.actionText.every(x=>inside(x,p.action.box)&&inside(x,p.action.clip)&&inside(x,p.actionClient)&&inside(x,p.actionClip));
-          const menuAction=(a,kind,gesture,v)=>a&&same(Object.keys(a).sort(),["after","armed","before","closed","during","finalProof","focused","gesture","kind","proof","quiet"])&&
+          const keyState=x=>x&&same(Object.keys(x).sort(),["enabled","exposed","focused","hint","owner","selection"])&&
+            Object.values(x).every(boolean);
+          const keyProof=x=>x&&same(Object.keys(x).sort(),["atKey","count","currentMenu","dialog","exact","final","initial","initialMenu","overflow","prevented","removed","sameAdded","seen","target","trusted","visible"])&&
+            keyState(x.initial)&&keyState(x.atKey)&&keyState(x.final)&&x.count===1&&x.initialMenu===0&&x.currentMenu===1&&
+            ["dialog","exact","prevented","sameAdded","seen","target","trusted","visible"].every(k=>x[k]===true)&&x.removed===false&&x.overflow===false&&
+            [x.initial,x.atKey,x.final].every(s=>["owner","selection","enabled","exposed"].every(k=>s[k]===true))&&x.atKey.focused===true;
+          const menuAction=(a,kind,gesture,v)=>a&&same(Object.keys(a).sort(),["after","armed","before","closed","during","finalProof","focused","gesture","keyProof","kind","proof","quiet"])&&
             a.kind===kind&&a.gesture===gesture&&a.armed===(kind==="arm")&&a.closed===true&&a.focused===true&&a.quiet===true&&
+            (gesture==="keyboard"?keyProof(a.keyProof):a.keyProof===null)&&
             occurrence(a.before)&&occurrence(a.during)&&occurrence(a.after)&&same(a.before,a.during)&&same(a.before,a.after)&&
             (kind==="arm"?a.before.start===0&&a.before.end===lines[0].length:a.before.start===a.before.end)&&
             contextProof(a.proof,v)&&contextProof(a.finalProof,v)&&same(a.proof,a.finalProof);
