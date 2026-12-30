@@ -34,7 +34,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = 399aaf005a6595c23a64f3aee034c4af6280f246
+          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = fb9c15822a70b8918f4bd776111615755c24f701
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 274c1ada32c0b32e72c9efd3ea0932acb4b0f99a
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = ea07b7ed090e934e19007eef121ba0b09fed0dc8
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
@@ -91,7 +91,7 @@ jobs:
           const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
-            ["scripts/jmc251-header-capture.mjs",84880,"399aaf005a6595c23a64f3aee034c4af6280f246"],
+            ["scripts/jmc251-header-capture.mjs",92554,"fb9c15822a70b8918f4bd776111615755c24f701"],
             ["scripts/jmc251-header-geometry.mjs",32319,"274c1ada32c0b32e72c9efd3ea0932acb4b0f99a"],
             ["scripts/floating-agent-overlay-geometry.mjs",51847,"43e31813de1d681d8618c6ab71300b5c8720e85d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
@@ -202,9 +202,14 @@ jobs:
             keyState(x.initial)&&keyState(x.atKey)&&keyState(x.final)&&x.count===1&&x.initialMenu===0&&x.currentMenu===1&&
             ["dialog","exact","prevented","sameAdded","seen","target","trusted","visible"].every(k=>x[k]===true)&&x.removed===false&&x.overflow===false&&
             [x.initial,x.atKey,x.final].every(s=>["owner","selection","enabled","exposed"].every(k=>s[k]===true))&&x.atKey.focused===true;
-          const menuAction=(a,kind,gesture,v)=>a&&same(Object.keys(a).sort(),["after","armed","before","closed","during","finalProof","focused","gesture","keyProof","kind","proof","quiet"])&&
+          const touchProof=x=>x&&same(Object.keys(x).sort(),["bound","currentMenu","events","focus","initialMenu","initialOwner","initialSelection","overflow","owner","removed","sameAdded","seen","selection","visible"])&&
+            x.initialMenu===0&&x.currentMenu===1&&["initialOwner","initialSelection","bound","seen","sameAdded","visible","owner","selection"].every(k=>x[k]===true)&&
+            x.removed===false&&x.overflow===false&&["n","m","d","b","c","f"].includes(x.focus)&&Array.isArray(x.events)&&x.events.length<=24&&
+            x.events.every(e=>typeof e==="string"&&/^[ioduxnc][nmdbcf][nmdbcf][01]$/.test(e));
+          const menuAction=(a,kind,gesture,v)=>a&&same(Object.keys(a).sort(),["after","armed","before","closed","during","finalProof","focused","gesture","keyProof","kind","proof","quiet","touchProof"])&&
             a.kind===kind&&a.gesture===gesture&&a.armed===(kind==="arm")&&a.closed===true&&a.focused===true&&a.quiet===true&&
             (gesture==="keyboard"?keyProof(a.keyProof):a.keyProof===null)&&
+            (gesture==="touch"?touchProof(a.touchProof):a.touchProof===null)&&
             occurrence(a.before)&&occurrence(a.during)&&occurrence(a.after)&&same(a.before,a.during)&&same(a.before,a.after)&&
             (kind==="arm"?a.before.start===0&&a.before.end===lines[0].length:a.before.start===a.before.end)&&
             contextProof(a.proof,v)&&contextProof(a.finalProof,v)&&same(a.proof,a.finalProof);
@@ -249,13 +254,19 @@ jobs:
             validationStage="producer-admission";
             const passed=process.env.CAPTURE_EXIT==="0";need(passed||process.env.CAPTURE_EXIT==="1");
             const log=read(process.env.CAPTURE_LOG,1024*1024).toString("utf8");
-            const aborted=/^\[jmc251-header-abort\] ([a-z0-9-]+) ([a-z0-9-]+) ([a-z0-9-]+)(?: (key=unavailable|key=[01]{6},(?:[01]{6}|none),[01]{6},[0-2],[0-2]-[0-2],[01]{10}))?\n$/.exec(log);
+            const aborted=/^\[jmc251-header-abort\] ([a-z0-9-]+) ([a-z0-9-]+) ([a-z0-9-]+)(?: scenario=(normal|touch) gesture=(keyboard|mouse|touch))?(?: (key=unavailable|key=[01]{6},(?:[01]{6}|none),[01]{6},[0-2],[0-2]-[0-2],[01]{10}))?(?: (touch=unavailable|touch=[0-2],[0-2],[01]{10},[nmdbcf],(?:none|[ioduxnc][nmdbcf][nmdbcf][01](?:\.[ioduxnc][nmdbcf][nmdbcf][01]){0,23})))?\n$/.exec(log);
             const contextual=aborted&&["armed","focused-collapsed"].includes(aborted[2]);
-            const keyAdmitted=aborted&&(!aborted[4]||contextual&&(["header-context-menu-owner","header-context-menu-geometry"].includes(aborted[3])||
-              contextualAbortReasons.includes(aborted[3])));
-            if(!passed&&aborted&&aborted[0]===log&&abortCells.includes(aborted[1])&&abortStages.includes(aborted[2])&&keyAdmitted&&(abortReasons.includes(aborted[3])||
+            const gestureAdmitted=aborted&&(!aborted[4]||contextual&&
+              (aborted[4]==="normal"?["keyboard","mouse"].includes(aborted[5]):["keyboard","touch"].includes(aborted[5]))||
+              aborted[2]==="selected"&&aborted[4]==="touch"&&aborted[5]==="touch");
+            const contextReason=aborted&&contextual&&(["header-context-menu-owner","header-context-menu-geometry"].includes(aborted[3])||
+              contextualAbortReasons.includes(aborted[3]));
+            const keyAdmitted=aborted&&(!aborted[6]||aborted[5]==="keyboard"&&contextReason);
+            const touchAdmitted=aborted&&(!aborted[7]||aborted[4]==="touch"&&aborted[5]==="touch"&&
+              (contextReason||contextual&&abortReasons.includes(aborted[3])||aborted[2]==="selected"&&(abortReasons.includes(aborted[3])||selectedAbortReasons.includes(aborted[3]))));
+            if(!passed&&aborted&&aborted[0]===log&&abortCells.includes(aborted[1])&&abortStages.includes(aborted[2])&&gestureAdmitted&&keyAdmitted&&touchAdmitted&&(abortReasons.includes(aborted[3])||
               contextual&&contextualAbortReasons.includes(aborted[3])||aborted[2]==="selected"&&selectedAbortReasons.includes(aborted[3]))){
-              producerAbort={cell:aborted[1],stage:aborted[2],reason:aborted[3],keyDetail:aborted[4]??null};
+              producerAbort={cell:aborted[1],stage:aborted[2],reason:aborted[3],scenario:aborted[4]??null,gesture:aborted[5]??null,keyDetail:aborted[6]??null,touchDetail:aborted[7]??null};
               need(false);
             }
             validationStage="manifest-admission";
@@ -385,7 +396,8 @@ jobs:
             console.log(passed?"Qualified independent header capture custody.":"Complete unqualified header diagnostic custody.");
           }catch{
             if(producerAbort)console.error("Header capture producer aborted:",producerAbort.cell,producerAbort.stage,producerAbort.reason,
-              ...(producerAbort.keyDetail?[producerAbort.keyDetail]:[]));
+              ...(producerAbort.scenario?[`scenario=${producerAbort.scenario}`,`gesture=${producerAbort.gesture}`]:[]),
+              ...(producerAbort.keyDetail?[producerAbort.keyDetail]:[]),...(producerAbort.touchDetail?[producerAbort.touchDetail]:[]));
             else console.error("Header capture independent validator refused:",validationStage,validationCell);
             process.exitCode=1;
           }
