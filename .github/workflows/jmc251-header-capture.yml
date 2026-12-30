@@ -40,7 +40,7 @@ jobs:
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
-          test "$(git rev-parse HEAD:packages/app/src/components/ManuscriptEditor.tsx)" = 13dbe81e661f79c1ebbe604a9d50d138325892e8
+          test "$(git rev-parse HEAD:packages/app/src/components/ManuscriptEditor.tsx)" = 9fe532ea19f75d9209acf580aec2df994e572ed5
           test "$(git rev-parse HEAD:packages/app/src/components/VoiceButton.tsx)" = 4f7c70be42b902e0a6dd0d4fbc18e43d84eeec93
           test ! -e jmc251-header-capture-output
       - uses: oven-sh/setup-bun@v2
@@ -97,7 +97,7 @@ jobs:
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
           const productPins=[
-            ["packages/app/src/components/ManuscriptEditor.tsx",67236,"13dbe81e661f79c1ebbe604a9d50d138325892e8"],
+            ["packages/app/src/components/ManuscriptEditor.tsx",67030,"9fe532ea19f75d9209acf580aec2df994e572ed5"],
             ["packages/app/src/components/VoiceButton.tsx",19366,"4f7c70be42b902e0a6dd0d4fbc18e43d84eeec93"]
           ];
           const cells=[[320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900]].flatMap(([width,height])=>

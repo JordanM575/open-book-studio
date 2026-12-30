@@ -1,4 +1,4 @@
-import type { SaveStatus } from "../components/ManuscriptEditor";
+import type { SaveStatus } from "./editor-save-status";
 
 export type ReviewSaveDecision = "save" | "cancel" | undefined;
 
