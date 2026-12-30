@@ -348,6 +348,82 @@ async function contextQuiet(page) {
       [...meta.querySelectorAll('[role="status"],[data-testid="voice-receipt"]')].every(n=>!n.textContent?.trim());
   });
 }
+// Observe the one original native keyboard action without altering focus,
+// selection, event propagation, product state, or menu timing. No raw DOM
+// text, geometry, identifiers or errors leave this synthetic page witness.
+async function observeContextKey(page,mic,before) {
+  return page.evaluateHandle(({mic,start,end})=>{
+    const selection=()=>{
+      const x=window.jmc251Occurrence?.read();
+      return !!x&&x.start===start&&x.end===end;
+    };
+    const owner=()=>mic.isConnected&&window.jmc251Occurrence?.read().sameMic===true&&
+      document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]')===mic;
+    const state=()=>({owner:owner(),selection:selection(),focused:document.activeElement===mic,
+      enabled:mic instanceof HTMLButtonElement&&!mic.disabled&&mic.getAttribute("aria-disabled")!=="true",
+      exposed:!mic.closest('[hidden],[inert],[aria-hidden="true"]'),hint:!!mic.getAttribute("aria-describedby")});
+    const initial=state(),selector='[data-testid="dictation-selection-menu"]';
+    const initialMenu=Math.min(2,document.querySelectorAll(selector).length);
+    let count=0,key=null,atKey=null,addedMenu=null,removed=false,overflow=false,observed=0;
+    const keydown=event=>{
+      if(event.key!=="F10"&&event.key!=="ContextMenu")return;
+      count=Math.min(2,count+1);
+      if(count===1){key=event;atKey=state();}
+    };
+    const menuNodes=node=>node instanceof Element?[...(node.matches(selector)?[node]:[]),...node.querySelectorAll(selector)]:[];
+    const mutations=records=>{
+      for(const record of records){
+        if(++observed>128){overflow=true;return;}
+        if(record.addedNodes.length>64||record.removedNodes.length>64){overflow=true;return;}
+        for(const node of record.addedNodes){
+          const matches=menuNodes(node);
+          if(matches.length>1){overflow=true;return;}
+          if(matches.length===1){
+            if(addedMenu&&addedMenu!==matches[0]){overflow=true;return;}
+            addedMenu=matches[0];
+          }
+        }
+        if([...record.removedNodes].some(node=>addedMenu&&node.contains(addedMenu)||menuNodes(node).length>0))removed=true;
+      }
+    };
+    const observer=new MutationObserver(mutations);
+    observer.observe(document.body,{childList:true,subtree:true});
+    document.addEventListener("keydown",keydown,true);
+    return {finish(){
+      try{
+        mutations(observer.takeRecords());
+        const menus=document.querySelectorAll(selector),menu=menus.length===1?menus[0]:null;
+        return {initial,atKey,count,trusted:key?.isTrusted===true,exact:key?.key==="F10"&&key.shiftKey&&
+          !key.ctrlKey&&!key.altKey&&!key.metaKey&&!key.repeat&&!key.isComposing,
+          target:key?.target===mic,prevented:key?.defaultPrevented===true,seen:addedMenu!==null,
+          sameAdded:!!menu&&menu===addedMenu,removed,overflow,initialMenu,
+          currentMenu:Math.min(2,menus.length),visible:!!menu&&menu.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&
+            menu.getBoundingClientRect().width>0&&menu.getBoundingClientRect().height>0,
+          dialog:menu?.getAttribute("role")==="dialog",final:state()};
+      }finally{observer.disconnect();document.removeEventListener("keydown",keydown,true);}
+    }};
+  },{mic,start:before.start,end:before.end});
+}
+async function finishContextKey(witness) {
+  if(!witness)return null;
+  let result=null;
+  try{result=await witness.evaluate(n=>n.finish());}
+  catch{result=null;}
+  finally{try{await witness.dispose();}catch{result=null;}}
+  return result;
+}
+function logContextKey(value){
+  const stateKeys=["owner","selection","focused","enabled","exposed","hint"];
+  const fields=["trusted","exact","target","prevented","seen","sameAdded","removed","overflow","visible","dialog"];
+  const validState=n=>n&&stateKeys.every(k=>typeof n[k]==="boolean");
+  if(!value||!validState(value.initial)||!validState(value.final)||
+    (value.atKey!==null&&!validState(value.atKey))||!fields.every(k=>typeof value[k]==="boolean")||
+    ![0,1,2].includes(value.count)||![0,1,2].includes(value.initialMenu)||![0,1,2].includes(value.currentMenu)){
+    console.error("[header-context-key] unavailable");return;
+  }
+  const flags=n=>n?stateKeys.map(k=>n[k]?1:0).join(""):"none";
+  console.error(`[header-context-key] initial ${flags(value.initial)} key ${flags(value.atKey)} final ${flags(value.final)} count ${value.count} menu ${value.initialMenu}-${value.currentMenu} flags ${fields.map(k=>value[k]?1:0).join("")}`);
+}
 async function contextAction(page,mic,kind,gesture) {
   producerOperation="context-before-occurrence";
   const before=await occurrence(page);
@@ -355,19 +431,38 @@ async function contextAction(page,mic,kind,gesture) {
   producerOperation="context-mic-handle";
   const micHandle=await mic.elementHandle();
   refuse(micHandle,"header-context-menu-owner");
-  try {
-    producerOperation="context-mic-owner";
-    refuse(await micHandle.evaluate(n=>n.isConnected&&window.jmc251Occurrence?.read().sameMic===true&&
-      document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]')===n),"header-context-menu-owner");
-    producerOperation="context-gesture";
-    if(gesture==="keyboard")await micHandle.press("Shift+F10");
-    else if(gesture==="mouse")await micHandle.click({button:"right"});
-    else refuse(gesture==="touch","header-context-menu-owner");
-    producerOperation="context-mic-dispose";
-  } finally { await micHandle.dispose(); }
-  const {menu,mh,ah,ch,proof}=await selectionMenuProof(page,label);
+  let witness=null,keyProof=null,selectionProof;
+  try{
+    try {
+      producerOperation="context-mic-owner";
+      refuse(await micHandle.evaluate(n=>n.isConnected&&window.jmc251Occurrence?.read().sameMic===true&&
+        document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]')===n),"header-context-menu-owner");
+      producerOperation="context-gesture";
+      if(gesture==="keyboard"){
+        witness=await observeContextKey(page,micHandle,before);
+        await micHandle.press("Shift+F10");
+      }else if(gesture==="mouse")await micHandle.click({button:"right"});
+      else refuse(gesture==="touch","header-context-menu-owner");
+      producerOperation="context-mic-dispose";
+    } finally { await micHandle.dispose(); }
+    selectionProof=await selectionMenuProof(page,label);
+  }catch(error){
+    if(witness){keyProof=await finishContextKey(witness);witness=null;logContextKey(keyProof);}
+    throw error;
+  }finally{
+    if(witness){keyProof=await finishContextKey(witness);witness=null;}
+  }
+  const {menu,mh,ah,ch,proof}=selectionProof;
   let during,finalProof;
   try {
+    if(gesture==="keyboard"){
+      const current=n=>n?.owner&&n.selection&&n.enabled&&n.exposed;
+      const admitted=keyProof&&keyProof.count===1&&keyProof.trusted&&keyProof.exact&&keyProof.target&&keyProof.prevented&&
+        current(keyProof.initial)&&current(keyProof.atKey)&&keyProof.atKey.focused&&current(keyProof.final)&&
+        keyProof.initialMenu===0&&keyProof.seen&&keyProof.sameAdded&&!keyProof.removed&&!keyProof.overflow&&keyProof.currentMenu===1&&keyProof.visible&&keyProof.dialog;
+      if(!admitted)logContextKey(keyProof);
+      refuse(admitted,"header-context-menu-owner");
+    }
     producerOperation="context-during-occurrence";
     during=await occurrence(page);
     refuse(during.start===before.start&&during.end===before.end,"header-context-selection");
@@ -398,7 +493,7 @@ async function contextAction(page,mic,kind,gesture) {
     await mic.getAttribute("data-dictation-replace-armed")===(kind==="arm"?"true":null)&&await idlePort(page)&&
     await contextQuiet(page),"header-context-selection");
   producerOperation="none";
-  return {kind,gesture,proof,finalProof,before,during,after,closed:true,focused:true,quiet:true,armed:kind==="arm"};
+  return {kind,gesture,proof,finalProof,before,during,after,closed:true,focused:true,quiet:true,armed:kind==="arm",keyProof};
 }
 
 async function trustedTouchHold(context,page,mic,size,theme,commit) {
