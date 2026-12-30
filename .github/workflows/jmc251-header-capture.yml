@@ -35,9 +35,9 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
           test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = d899e2a1d240140b0cfc9fcabf1f2a453296e775
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = ed6e94ba3bf40aa47664e866fae428dff567cf27
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
           test ! -e jmc251-header-capture-output
@@ -52,10 +52,10 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = 6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c
-          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
+          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
+          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
           node scripts/jmc251-header-geometry-regression.mjs
-          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = ed6e94ba3bf40aa47664e866fae428dff567cf27
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
           test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           node --test scripts/floating-agent-overlay-prose-clip-check.mjs
       - name: Build exact source
@@ -90,8 +90,8 @@ jobs:
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
             ["scripts/jmc251-header-capture.mjs",54914,"d899e2a1d240140b0cfc9fcabf1f2a453296e775"],
-            ["scripts/jmc251-header-geometry.mjs",28663,"6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c"],
-            ["scripts/floating-agent-overlay-geometry.mjs",50080,"ed6e94ba3bf40aa47664e866fae428dff567cf27"],
+            ["scripts/jmc251-header-geometry.mjs",31642,"f946042537d254f02e002ff943cb31320c7d9244"],
+            ["scripts/floating-agent-overlay-geometry.mjs",51847,"43e31813de1d681d8618c6ab71300b5c8720e85d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
           const cells=[[320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900]].flatMap(([width,height])=>

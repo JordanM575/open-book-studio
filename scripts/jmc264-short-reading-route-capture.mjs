@@ -204,8 +204,8 @@ async function stableFrame(page) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
-async function flowClosure(page) {
-  return page.evaluate(() => {
+async function flowClosure(page, ordinaryUltra=false) {
+  return page.evaluate(ordinaryUltra => {
     const root = document.querySelector('[data-testid="workspace-view"]');
     const header = root?.querySelector(':scope > [data-testid="workspace-header"]');
     const main = root?.querySelector(":scope > main.workspace-main");
@@ -217,9 +217,11 @@ async function flowClosure(page) {
     // Only qualify absence when its exact responsive route has a real exposed hamburger.
     const short = innerWidth >= 480 && innerWidth <= 999 && innerWidth > innerHeight &&
       matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
-    if (short ? navs.length !== 0 : navs.length !== 1) return null;
+    const ordinary=!!(ordinaryUltra&&short&&((innerWidth===480&&innerHeight===280)||(innerWidth===568&&innerHeight===260))&&
+      navs.length===1&&nav?.matches('nav[aria-label="Workspace actions"]')&&root.querySelectorAll('button[data-testid="mobile-workspace-menu"]').length===0);
+    if (short&&!ordinary ? navs.length !== 0 : navs.length !== 1) return null;
     let hamburger = null;
-    if (short) {
+    if (short&&!ordinary) {
       const controls = root.querySelectorAll('button[data-testid="mobile-workspace-menu"]');
       const button = controls[0], vv = window.visualViewport;
       if (controls.length !== 1 || !(button instanceof HTMLButtonElement) || !header.contains(button) ||
@@ -280,6 +282,7 @@ async function flowClosure(page) {
         r.width > 0 && r.height > 0;
     });
     const navVisible = !!nav && nav.getBoundingClientRect().height > 0 && getComputedStyle(nav).display !== "none";
+    if(ordinary&&!navVisible)return null;
     const expected = navVisible ? [header,main,nav] : [header,main];
     if (children.length !== expected.length || children.some((child,index) => child !== expected[index])) return null;
     let cursor = top;
@@ -295,8 +298,8 @@ async function flowClosure(page) {
     if (Math.abs(cursor - bottom) > 1) return null;
     return { root: { x: rb.x, y: rb.y, width: rb.width, height: rb.height }, top, bottom, gap,
       closureError: Math.abs(cursor-bottom), children: measured, anchorZero: true, flowFallback: false,
-      navigation:short?"landscape-hamburger":navVisible?"bottom-nav":"hidden-nav",hamburger };
-  });
+      navigation:short&&!ordinary?"landscape-hamburger":navVisible?"bottom-nav":"hidden-nav",hamburger };
+  },ordinaryUltra);
 }
 
 function verifyPng(png, size, total) {
@@ -407,13 +410,13 @@ async function occurrence(page) {
     "header-occurrence-edit-or-owner");
   return x;
 }
-async function jointAvatar(page,size,theme,headerGeometry) {
+async function jointAvatar(page,size,theme,headerGeometry,ordinaryUltra=false) {
   let mode=await page.getByTestId("ambient-panel").getAttribute("data-ambient-presentation");
   try { await page.waitForFunction(()=>document.querySelector('[data-testid="ambient-panel"]')?.getAttribute("data-ambient-presentation")==="floating-avatar",null,{timeout:5000}); }
   catch {}
   mode=await page.getByTestId("ambient-panel").getAttribute("data-ambient-presentation");
   refuse(["floating-avatar","more-fallback","launcher","strip"].includes(mode),"header-joint-disposition");
-  const closure=mode==="floating-avatar"?await flowClosure(page):null;
+  const closure=mode==="floating-avatar"?await flowClosure(page,ordinaryUltra):null;
   const geometry=mode==="floating-avatar"?await measureJmc264ShortReadingOverlay(page,CONTRACT,{
     ...size,theme,state:"idle-avatar",firstLine:LINES[0],secondLine:LINES[1],
     explicitBubbleOpen:false,editorComposing:false,collapseAllowed:false,collapseBlockedText:null,
@@ -646,11 +649,39 @@ async function installFocusObserver(page,launcher){
   refuse(ok,"current-owner");
 }
 const focusReceipt=page=>page.evaluate(()=>window.jmc264FocusReceipt?.read()??null);
+async function ordinaryUltraNavigation(page,size){
+  if(!((size.width===480&&size.height===280)||(size.width===568&&size.height===260)))return null;
+  const selector=':scope > nav.workspace-mobile-actions[aria-label="Workspace actions"]';
+  const ws=await exactButton(page,'[data-testid="workspace-view"]');
+  if(!ws)return null;
+  let nav=null;const controls=[];
+  try{
+    nav=await exactButton(page,selector,ws);
+    if(!nav)return null;
+    const shape=await page.evaluate(({ws,nav})=>ws.isConnected&&nav.isConnected&&nav.parentElement===ws&&
+      ws.querySelectorAll(':scope > nav.workspace-mobile-actions[aria-label="Workspace actions"]').length===1&&
+      ws.querySelectorAll('button[data-testid="mobile-workspace-menu"]').length===0&&nav.children.length===4,{ws,nav});
+    if(!shape)return null;
+    const targets=[];
+    for(const [id,label] of [["mobile-chapters","Chapters"],["mobile-search","Search"],["mobile-agent","Agent"],["mobile-more","More"]]){
+      const targetSelector='button[data-testid="'+id+'"]';
+      const button=await exactButton(page,targetSelector,nav);if(!button)return null;controls.push(button);
+      const labelExact=await button.evaluate((b,label)=>b.textContent?.trim()===label,label);
+      const box=await proof(page,button,targetSelector,nav);if(!labelExact||!box)return null;
+      targets.push(box);
+    }
+    if(targets.some((a,i)=>targets.slice(i+1).some(b=>a.x<b.x+b.width&&a.x+a.width>b.x&&a.y<b.y+b.height&&a.y+a.height>b.y))||
+      !await page.evaluate(({ws,nav,controls})=>ws.isConnected&&nav.isConnected&&nav.parentElement===ws&&
+        controls.length===4&&new Set(controls).size===4&&controls.every((button,index)=>button.isConnected&&nav.children[index]===button),{ws,nav,controls}))return null;
+    return targets;
+  }finally{for(const control of controls)await control.dispose();await nav?.dispose();await ws.dispose();}
+}
 async function scan(page,size,theme,commit){
   await settle(page);refuse(await isShort(page),"unexpected-state");
   const header=await measureJmc264ShortReadingHeader(page,expectedCase(size,theme,commit,"idle","absent",null));
   const mode=await visibleMode(page);
-  const avatar=mode==="floating-avatar"?await jointAvatar(page,size,theme,header):null;
+  const ordinaryNav=await ordinaryUltraNavigation(page,size);
+  const avatar=mode==="floating-avatar"?await jointAvatar(page,size,theme,header,ordinaryNav!==null):null;
   const early=Object.keys(header).length===1&&Array.isArray(header.reasons)&&header.reasons.length===1&&
     ["capture-safe-area","missing-physical-manuscript-header","missing-real-scroll-client-clip"].includes(header.reasons[0]);
   refuse(early||header.commit===commit&&header.fixtureDigest===fixtureDigest&&Array.isArray(header.reasons),"unexpected-state");
@@ -667,7 +698,18 @@ async function scan(page,size,theme,commit){
       header.micReachable===true&&header.micSemantics===true&&header.titleReachable===true&&header.chapterRects?.length>0&&
       header.wordRects?.length>0&&same(header.firstTwoReadable,[true,true])&&Array.isArray(header.reasons)&&
       header.reasons.every(r=>r==="workspace-voice-rail-unqualified"));
-    return {mode,normal,nofit,witness,local:localRect,hamburger:hambRect,position:pos,header,avatar};
+    const ultraCell=(size.width===480&&size.height===280)||(size.width===568&&size.height===260);
+    const ordinary=header.ordinaryCount;
+    const navBox=avatar?.closure?.children.find(child=>child.name==="nav");
+    const ordinarySafe=!!(ordinaryNav&&ordinary&&avatar?.qualified&&avatar.closure.navigation==="bottom-nav"&&navBox&&
+      ordinaryNav.every(r=>r.x>=navBox.x&&r.y>=navBox.y&&r.x+r.width<=navBox.x+navBox.width&&r.y+r.height<=navBox.y+navBox.height)&&
+      header.reasons.length===0&&pos.anchorZero&&!hambRect&&header.micReachable&&header.micSemantics&&header.titleReachable&&
+      same(header.firstTwoReadable,[true,true])&&header.chapterRects.length&&header.wordRects.length&&ordinary.owner&&ordinary.lineHidden);
+    const ordinaryUltrashort=!ultraCell?null:{targets:ordinaryNav,
+      outcome:ordinarySafe&&ordinary.fit==="qualified"&&ordinary.portalOwner&&!ordinary.inlineCount&&header.countPlacement.zeroRow&&
+        header.voiceRail.header.height<=56&&header.title.y<=64&&header.firstProse?.y<=120?"qualified":
+        ordinarySafe&&ordinary.fit==="refused"&&!ordinary.portalOwner&&ordinary.inlineCount&&ordinary.fallbackRects.length&&header.meta?.height>0?"refused":"unqualified"};
+    return {mode,normal,nofit,witness,local:localRect,hamburger:hambRect,position:pos,header,avatar,ordinaryUltrashort};
   }finally{await local?.dispose();await hamb?.dispose();}
 }
 async function screen(page,read,shots,phase){
