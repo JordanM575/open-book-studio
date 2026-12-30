@@ -1037,9 +1037,14 @@ async function runTurn(workspace: Workspace, write: () => Promise<unknown>): Pro
   const input = await testing.waitFor(() => view().getByTestId("chat-input"));
   testing.fireEvent.change(input, { target: { value: "Move this chapter after the next one." } });
   testing.fireEvent.keyDown(input, { key: "Enter", shiftKey: false });
-  await testing.waitFor(() => expect(workspace.start).toHaveBeenCalledTimes(1));
-  // The turn id lands once start resolves; events for it are only heard after that.
-  await settle(20);
+  // The actual start receipt binds the turn id before the waiting view clears.
+  // Observe both the running control and the settled waiting state, not elapsed time.
+  await testing.waitFor(() => {
+    expect(workspace.start).toHaveBeenCalledTimes(1);
+    const chat = testing.within(view().getByTestId("chat-panel"));
+    expect(chat.queryByTestId("chat-stop") !== null).toBe(true);
+    expect(chat.queryByText("Reading and thinking…") === null).toBe(true);
+  });
   await write();
   await testing.act(async () => {
     workspace.emitAgent({
@@ -1071,18 +1076,106 @@ describe("an agent's structural change to the open chapter (QA D5)", () => {
     if (!one) throw new Error("no first chapter");
     const editor = textarea();
 
-    await runTurn(workspace, async () => {
-      // The author writes on while the agent works; the autosave has not run when the turn moves the chapter.
-      await testing.act(async () => {
-        type("Mara counted the gulls.\n");
+    // This fixture's original ordering is dirty text, an actual metadata-only
+    // move, then the agent terminal/rebase/flush. Keep only the editor's actual
+    // 700ms callback pending if the checked disk move takes longer under coverage.
+    // The terminal may cancel it with the ordinary flush, or release its
+    // actual callback after the handoff. Other timers keep real time.
+    type TimerHandle = number | ReturnType<typeof globalThis.setTimeout>;
+    type HeldSave = { handle: TimerHandle; callback: () => void; due: boolean; fired: boolean; cancelled: boolean };
+    const held: HeldSave[] = [];
+    let captureTyping = false;
+    let terminalHandoff = false;
+    const fireHeld = (entry: HeldSave) => {
+      if (!terminalHandoff || entry.cancelled || entry.fired) return;
+      entry.fired = true;
+      entry.callback();
+    };
+    const scheduleDescriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+    const cancelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
+    const schedule = globalThis.setTimeout.bind(globalThis), cancel = globalThis.clearTimeout.bind(globalThis);
+    try {
+      Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value:
+        (handler: Parameters<typeof globalThis.setTimeout>[0], delay?: number, ...args: unknown[]) => {
+          if (!captureTyping || delay !== 700) return schedule(handler, delay, ...args);
+          if (typeof handler !== "function" || held.length !== 0) throw new Error("Expected one actual editor autosave timer");
+          const handle = schedule(() => {
+            if (entry.cancelled) return;
+            // The original native timer remains real; its own callback can
+            // be held at the due boundary until the accepted terminal.
+            entry.due = true;
+            fireHeld(entry);
+          }, delay);
+          const entry: HeldSave = { handle, callback: () => handler(...args), due: false, fired: false, cancelled: false };
+          held.push(entry);
+          return handle;
+        }
       });
-      await workspace.library.moveChapterTo(workspace.bookId, one.id, 1);
-    });
+      Object.defineProperty(globalThis, "clearTimeout", { configurable: true, writable: true, value:
+        (handle: TimerHandle) => {
+          const entry = held.find(item => item.handle === handle);
+          if (entry) entry.cancelled = true;
+          cancel(handle);
+        }
+      });
+      await runTurn(workspace, async () => {
+        await testing.act(async () => {
+          captureTyping = true;
+          try { type("Mara counted the gulls.\n"); }
+          finally { captureTyping = false; }
+        });
+        expect(held).toHaveLength(1);
+        expect(held[0]?.cancelled).toBe(false);
+        expect(workspace.saveReceipts).toHaveLength(0);
+        expect(textarea()).toBe(editor);
+        expect(editorText()).toBe(one.content + "Mara counted the gulls.\n");
+        expect(saveStatus()).toBe("Unsaved changes");
+        const result = await workspace.library.moveChapterTo(workspace.bookId, one.id, 1);
+        if (result.status !== "saved") throw new Error("Expected the actual checked agent chapter move");
+        expect(result.chapters.map(chapter => chapter.title)).toEqual(["Two", "One", "Three"]);
+        const moved = await workspace.library.readChapter(workspace.bookId, one.id);
+        expect(moved.order).toBe(2);
+        expect(moved.version).toBe(one.version + 1);
+        expect(moved.content).toBe(one.content);
+        expect(workspace.saveReceipts).toHaveLength(0);
+        expect(held[0]?.cancelled).toBe(false);
+        expect(railTitles()).toEqual(["One", "Two", "Three"]);
+        expect(textarea()).toBe(editor);
+        expect(editorText()).toBe(one.content + "Mara counted the gulls.\n");
+        expect(saveStatus()).toBe("Unsaved changes");
+      });
 
-    await expectSavedNormally(workspace, one, "Mara counted the gulls.");
-    expect(railTitles()).toEqual(["Two", "One", "Three"]);
-    expect(textarea()).toBe(editor);
-    expect((await workspace.library.readChapter(workspace.bookId, one.id)).version).toBe(one.version + 2);
+      const chat = testing.within(view().getByTestId("chat-panel"));
+      expect(chat.queryByTestId("chat-stop") === null).toBe(true);
+      expect(chat.queryByText("I moved the chapter.") !== null).toBe(true);
+      // The actual terminal handler entered the Workspace rebase/flush path.
+      // If the timer already became due, release exactly its original callback;
+      // if the flush cancelled it, the old callback remains retired.
+      terminalHandoff = true;
+      const pending = held[0];
+      if (!pending) throw new Error("Expected the held editor autosave");
+      if (pending.due) await testing.act(async () => { fireHeld(pending); });
+      await expectSavedNormally(workspace, one, "Mara counted the gulls.");
+      expect(pending.cancelled || pending.fired).toBe(true);
+      expect(railTitles()).toEqual(["Two", "One", "Three"]);
+      expect(textarea()).toBe(editor);
+      expect((await workspace.library.readChapter(workspace.bookId, one.id)).version).toBe(one.version + 2);
+    } finally {
+      captureTyping = false;
+      try {
+        for (const entry of held) {
+          if (!entry.cancelled && !entry.fired) {
+            entry.cancelled = true;
+            cancel(entry.handle);
+          }
+        }
+      } finally {
+        if (scheduleDescriptor) Object.defineProperty(globalThis, "setTimeout", scheduleDescriptor);
+        else Reflect.deleteProperty(globalThis, "setTimeout");
+        if (cancelDescriptor) Object.defineProperty(globalThis, "clearTimeout", cancelDescriptor);
+        else Reflect.deleteProperty(globalThis, "clearTimeout");
+      }
+    }
   }, 15_000);
 
   test("after a turn moves the open chapter, the author's next words save normally", async () => {
