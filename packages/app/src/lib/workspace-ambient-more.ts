@@ -1,4 +1,4 @@
-import { checkedAmbientIdleMoreReceipt, type AmbientIdleMoreAccess, type AmbientIdleMoreOffer, type AmbientIdleMoreReceipt } from "./ambient-idle-more";
+import { checkedAmbientIdleMoreReceipt, type AmbientIdleMoreAccess, type AmbientIdleMoreOffer, type AmbientIdleMoreReceipt, type AmbientShortMoreHandoff } from "./ambient-idle-more";
 
 export interface WorkspaceAmbientMoreContext {
   readonly workspace: HTMLElement | null;
@@ -8,6 +8,9 @@ export interface WorkspaceAmbientMoreContext {
   /** Web renderer evidence only until actual native titlebar/pointer geometry is qualified. */
   readonly platformQualified: boolean;
   readonly current: boolean;
+  /** Only an already accepted, current short landscape More handoff. The
+   * Workspace owns the actual accepted ticket, epoch, geometry and safety read. */
+  readonly shortHandoff?: AmbientShortMoreHandoff | null | undefined;
 }
 
 export interface WorkspaceAmbientMoreOwner extends AmbientIdleMoreAccess {
@@ -51,7 +54,8 @@ function actualTarget(node: HTMLButtonElement): boolean {
 function matchesReceipt(a: AmbientIdleMoreReceipt | null, b: AmbientIdleMoreReceipt | null): boolean {
   if (a === b) return true;
   return !!a && !!b && a.offer === b.offer && a.workspaceOwner === b.workspaceOwner && a.mode === b.mode &&
-    a.launcher === b.launcher && a.control === b.control && a.menuEpoch === b.menuEpoch;
+    a.launcher === b.launcher && a.control === b.control && a.menuEpoch === b.menuEpoch &&
+    a.shortHandoff === b.shortHandoff;
 }
 
 /**
@@ -69,26 +73,96 @@ export function createWorkspaceAmbientMoreOwner(
   let registered: AmbientIdleMoreOffer | null = null;
   let committed: AmbientIdleMoreOffer | null = null;
   let receipt: AmbientIdleMoreReceipt | null = null;
+  let observedShort: { link: object; launcher: HTMLButtonElement; menuEpoch: string; menuQualified: boolean; returning: boolean;
+    menu: HTMLDivElement | null; control: HTMLButtonElement | null } | null = null;
+  const retiredShort = new WeakSet<object>();
+
+  function retireShort(): void {
+    if (observedShort) retiredShort.add(observedShort.link);
+    observedShort = null;
+  }
+  function currentShort(offer: AmbientIdleMoreOffer, c: WorkspaceAmbientMoreContext): AmbientShortMoreHandoff | null {
+    if (registered !== offer || committed !== offer) return null;
+    const short = c.shortHandoff;
+    if (!short || !c.current || !c.platformQualified || !c.workspace?.isConnected ||
+        !offer.anchor.isConnected ||
+        offer.anchor.closest('[data-testid="workspace-view"]') !== c.workspace ||
+        !short.link || typeof short.link !== "object" || !Object.isFrozen(short.link) || !Object.isFrozen(short) ||
+        retiredShort.has(short.link) ||
+        short.launcher !== c.launcher || !short.launcher.isConnected ||
+        !c.workspace.contains(short.launcher) || short.launcher.getAttribute("data-testid") !== "mobile-workspace-menu" ||
+        short.launcher.getAttribute("aria-haspopup") !== "dialog" ||
+        !/^[1-9][0-9]*$/.test(short.menuEpoch) || short.menuEpoch !== c.menuEpoch) {
+      retireShort();
+      return null;
+    }
+    if (observedShort && observedShort.link !== short.link) retireShort();
+    if (!observedShort) {
+      if (short.phase !== "menu") { retiredShort.add(short.link); return null; }
+      observedShort = { link: short.link, launcher: short.launcher, menuEpoch: short.menuEpoch, menuQualified: false, returning: false, menu: null, control: null };
+    } else if (observedShort.launcher !== short.launcher || observedShort.menuEpoch !== short.menuEpoch) {
+      retireShort();
+      return null;
+    }
+    if (observedShort.menuQualified && c.menu === observedShort.menu && c.menu?.isConnected &&
+        c.menu.getAttribute("data-state") === "open" && c.menu.getAttribute("data-more-menu-epoch") !== short.menuEpoch) {
+      retireShort();
+      return null;
+    }
+    if (short.phase === "return") {
+      if (!observedShort.menuQualified || c.menu && c.menu !== observedShort.menu ||
+          !observedShort.returning && (c.menu !== observedShort.menu || !c.menu?.isConnected ||
+            c.menu.getAttribute("data-state") !== "open" || c.menu.getAttribute("data-more-menu-epoch") !== short.menuEpoch ||
+            !observedShort.control?.isConnected ||
+            !c.menu.contains(observedShort.control))) { retireShort(); return null; }
+      observedShort.returning = true;
+    } else if (short.phase !== "menu" || observedShort.returning ||
+        observedShort.menuQualified && (c.menu !== observedShort.menu || !c.menu?.isConnected ||
+          c.menu.getAttribute("data-state") !== "open" || !observedShort.control?.isConnected ||
+          !c.menu.contains(observedShort.control))) {
+      // The first positively exposed menu/control is part of the physical link.
+      // A lookalike replacement or unaccepted disappearance cannot revive it.
+      retireShort();
+      return null;
+    }
+    return short;
+  }
 
   function measure(offer: AmbientIdleMoreOffer | null): AmbientIdleMoreReceipt | null {
     if (!offer || registered !== offer || committed !== offer ||
-        offer.bookId !== bookId || offer.chapterId !== chapterId) return null;
+        offer.bookId !== bookId || offer.chapterId !== chapterId) { retireShort(); return null; }
     const c = context();
+    const short = currentShort(offer, c);
+    if (c.shortHandoff && !short) return null;
     if (!c.current || !c.platformQualified || !c.workspace?.isConnected || !offer.anchor.isConnected ||
         offer.anchor.closest('[data-testid="workspace-view"]') !== c.workspace || !c.launcher ||
         !c.workspace.contains(c.launcher) || !painted(c.launcher) ||
         c.launcher.getBoundingClientRect().width < 44 || c.launcher.getBoundingClientRect().height < 44 ||
-        !["open-book-tools", "mobile-more"].includes(c.launcher.getAttribute("data-testid") ?? "")) return null;
+        !short && !["open-book-tools", "mobile-more"].includes(c.launcher.getAttribute("data-testid") ?? "")) return null;
     const openDialogs = [...c.workspace.ownerDocument.querySelectorAll<HTMLElement>(DIALOGS)].filter(painted);
     if (c.menu?.isConnected && c.menu.getAttribute("data-state") === "open") {
       if (openDialogs.length !== 1 || openDialogs[0] !== c.menu ||
           c.menu.getAttribute("data-more-menu-epoch") !== c.menuEpoch) return null;
-      const control = c.menu.querySelector<HTMLButtonElement>('button[data-testid="more-reading-actions"]');
-      if (!control || !actualTarget(control)) return null;
-      return checkedAmbientIdleMoreReceipt(owner, offer, { offer, workspaceOwner, mode: "menu", launcher: c.launcher, control, menuEpoch: c.menuEpoch });
+      if (short && short.phase !== "menu") return null;
+      const controls = c.menu.querySelectorAll<HTMLButtonElement>('button[data-testid="more-reading-actions"]');
+      const control = controls[0];
+      if (!control || !actualTarget(control) || short && controls.length !== 1) return null;
+      const checked = checkedAmbientIdleMoreReceipt(owner, offer, { offer, workspaceOwner, mode: "menu", launcher: c.launcher, control,
+        menuEpoch: c.menuEpoch, ...(short ? { shortHandoff: short } : {}) });
+      if (checked && short && observedShort?.link === short.link) {
+        if (observedShort.menuQualified && (observedShort.menu !== c.menu || observedShort.control !== control)) {
+          retireShort();
+          return null;
+        }
+        observedShort.menuQualified = true;
+        observedShort.menu = c.menu;
+        observedShort.control = control;
+      }
+      return checked;
     }
-    if (openDialogs.length !== 0 || !actualTarget(c.launcher)) return null;
-    return checkedAmbientIdleMoreReceipt(owner, offer, { offer, workspaceOwner, mode: "launcher", launcher: c.launcher, control: c.launcher });
+    if (openDialogs.length !== 0 || !actualTarget(c.launcher) || short && (short.phase !== "return" || c.menu?.isConnected)) return null;
+    return checkedAmbientIdleMoreReceipt(owner, offer, { offer, workspaceOwner, mode: "launcher", launcher: c.launcher, control: c.launcher,
+      ...(short ? { shortHandoff: short } : {}) });
   }
 
   function refresh(): void {
@@ -122,6 +196,9 @@ export function createWorkspaceAmbientMoreOwner(
       // Keep getSnapshot identity stable. A stale positive snapshot is invalid immediately even
       // before the next coalesced DOM observation; only refresh can publish a new positive one.
       return registered === offer && receipt && matchesReceipt(receipt, measure(offer)) ? receipt : null;
+    },
+    readShortHandoff(offer) {
+      return currentShort(offer, context());
     },
     commit(offer) {
       committed = registered === offer ? offer : null;
