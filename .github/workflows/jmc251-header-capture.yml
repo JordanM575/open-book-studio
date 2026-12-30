@@ -34,12 +34,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = d899e2a1d240140b0cfc9fcabf1f2a453296e775
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
+          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = 0d63b207295ef4a7a99c96f8a39712a9b505878e
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 274c1ada32c0b32e72c9efd3ea0932acb4b0f99a
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = ea07b7ed090e934e19007eef121ba0b09fed0dc8
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
+          test "$(git rev-parse HEAD:packages/app/src/components/ManuscriptEditor.tsx)" = ea1eb88c92e02b9f68f38e4847e6c6a4cadb0931
+          test "$(git rev-parse HEAD:packages/app/src/components/VoiceButton.tsx)" = 356d8831ee6834c6a9133fec61fd3e96b1a484cc
           test ! -e jmc251-header-capture-output
       - uses: oven-sh/setup-bun@v2
         with:
@@ -52,8 +54,8 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
-          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
+          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = 274c1ada32c0b32e72c9efd3ea0932acb4b0f99a
+          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = ea07b7ed090e934e19007eef121ba0b09fed0dc8
           node scripts/jmc251-header-geometry-regression.mjs
           test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
           test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
@@ -89,10 +91,14 @@ jobs:
           const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
-            ["scripts/jmc251-header-capture.mjs",54914,"d899e2a1d240140b0cfc9fcabf1f2a453296e775"],
-            ["scripts/jmc251-header-geometry.mjs",31642,"f946042537d254f02e002ff943cb31320c7d9244"],
+            ["scripts/jmc251-header-capture.mjs",74061,"0d63b207295ef4a7a99c96f8a39712a9b505878e"],
+            ["scripts/jmc251-header-geometry.mjs",32319,"274c1ada32c0b32e72c9efd3ea0932acb4b0f99a"],
             ["scripts/floating-agent-overlay-geometry.mjs",51847,"43e31813de1d681d8618c6ab71300b5c8720e85d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
+          ];
+          const productPins=[
+            ["packages/app/src/components/ManuscriptEditor.tsx",66741,"ea1eb88c92e02b9f68f38e4847e6c6a4cadb0931"],
+            ["packages/app/src/components/VoiceButton.tsx",18183,"356d8831ee6834c6a9133fec61fd3e96b1a484cc"]
           ];
           const cells=[[320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900]].flatMap(([width,height])=>
             ["light","dark"].map(theme=>({width,height,theme,key:theme+"-"+width+"x"+height})));
@@ -172,12 +178,37 @@ jobs:
             j.qualified===(j.mode==="floating-avatar"&&!!j.closure&&!j.geometryRed&&j.railGrouped)&&
             (!j.qualified||(railGood(g)&&box(j.avatarTarget)&&j.avatarTarget.width===44&&j.avatarTarget.height===44&&
               same(j.firstTwoReadable,[true,true])&&box(j.titleVisibleRect)));
+          const replacementShape=x=>x&&same(Object.keys(x).sort(),["armed","focusedMic","hint","menuClosed","noPill"])&&
+            ["armed","hint","menuClosed","noPill"].every(k=>boolean(x[k]))&&(x.focusedMic===null||boolean(x.focusedMic));
+          const replacementGood=(g,view)=>replacementShape(g.replacement)&&g.replace===null&&g.replacement.noPill&&g.replacement.menuClosed&&g.replacement.hint&&
+            g.replacement.armed===["armed","armed-collapsed"].includes(view)&&
+            g.replacement.focusedMic===(view==="focused-collapsed"?true:null);
+          const contextControl=(x,d,v)=>x&&same(Object.keys(x).sort(),["box","clip","contained","hits","native"])&&
+            x.contained===true&&x.hits===true&&x.native===true&&box(x.box)&&box(x.clip)&&x.box.width>=44&&x.box.height>=44&&
+            inside(x.box,x.clip)&&inside(x.box,d)&&inside(x.box,{x:0,y:0,width:v.width,height:v.height});
+          const closePaint=(p,b)=>p&&same(Object.keys(p).sort(),["centered","circle","glyph","hit","ink","strokeVisible","svgVisible"])&&
+            p.centered===true&&p.circle===true&&p.hit===true&&p.strokeVisible===true&&p.svgVisible===true&&inside(p.glyph,b)&&
+            p.glyph.width===16&&p.glyph.height===16&&Math.abs(b.width-b.height)<=0.5&&
+            Math.abs(p.glyph.x+p.glyph.width/2-b.x-b.width/2)<=0.5&&Math.abs(p.glyph.y+p.glyph.height/2-b.y-b.height/2)<=0.5&&
+            arrayBox(p.ink)&&p.ink.length>=2&&p.ink.length<=4&&p.ink.every(x=>inside(x,p.glyph));
+          const contextProof=(p,v)=>p&&same(Object.keys(p).sort(),["action","actionClient","actionClip","actionText","actionTextExposed","close","closePaint","dialog","dialogClip","owned"])&&
+            p.owned===true&&p.actionTextExposed===true&&box(p.dialog)&&box(p.dialogClip)&&inside(p.dialog,{x:0,y:0,width:v.width,height:v.height})&&
+            contextControl(p.action,p.dialog,v)&&contextControl(p.close,p.dialog,v)&&!overlap(p.action.box,p.close.box)&&closePaint(p.closePaint,p.close.box)&&
+            box(p.actionClient)&&box(p.actionClip)&&inside(p.actionClient,p.action.box)&&arrayBox(p.actionText)&&p.actionText.length>0&&p.actionText.length<=8&&
+            p.actionText.every(x=>inside(x,p.action.box)&&inside(x,p.action.clip)&&inside(x,p.actionClient)&&inside(x,p.actionClip));
+          const menuAction=(a,kind,gesture,v)=>a&&same(Object.keys(a).sort(),["after","armed","before","closed","during","finalProof","focused","gesture","kind","proof","quiet"])&&
+            a.kind===kind&&a.gesture===gesture&&a.armed===(kind==="arm")&&a.closed===true&&a.focused===true&&a.quiet===true&&
+            occurrence(a.before)&&occurrence(a.during)&&occurrence(a.after)&&same(a.before,a.during)&&same(a.before,a.after)&&
+            (kind==="arm"?a.before.start===0&&a.before.end===lines[0].length:a.before.start===a.before.end)&&
+            contextProof(a.proof,v)&&contextProof(a.finalProof,v)&&same(a.proof,a.finalProof);
+          const menuActions=(a,v,armGesture,disarmGesture)=>Array.isArray(a)&&a.length===2&&
+            menuAction(a[0],"arm",armGesture,v)&&menuAction(a[1],"disarm",disarmGesture,v);
           const shortCountCell=v=>same([v.width,v.height],[568,320])||same([v.width,v.height],[844,390]);
           const countShape=(p,v)=>p&&same(Object.keys(p).sort(),["aggregateExact","inlinePresent","inlineRequired","location","zeroRow"])&&
             p.location===(shortCountCell(v)?"header":"manuscript")&&["aggregateExact","inlinePresent","inlineRequired","zeroRow"].every(k=>boolean(p[k]))&&
             (shortCountCell(v)||["aggregateExact","inlinePresent","inlineRequired","zeroRow"].every(k=>p[k]===false));
           const countGood=(g,view)=>!shortCountCell(g.viewport)||(
-            g.countPlacement.aggregateExact&&g.countPlacement.inlineRequired===["selected","armed","armed-collapsed","focused-collapsed"].includes(view)&&
+            g.countPlacement.aggregateExact&&g.countPlacement.inlineRequired===false&&
             g.countPlacement.inlinePresent===g.countPlacement.inlineRequired&&
             (g.countPlacement.inlinePresent?box(g.meta)&&!g.countPlacement.zeroRow:g.meta===null&&g.countPlacement.zeroRow)&&
             g.chapterRects.length>0&&g.wordRects.length>0&&g.oneRow===true&&
@@ -186,7 +217,7 @@ jobs:
             same(g.viewport,c.viewport)&&g.theme===c.theme&&g.state===states[views.indexOf(c.view)]&&g.layout==="candidate"&&
             g.frame===c.frame&&(g.frame==="top"?g.scrollFrom===null&&g.outerScrollTop===0:
               number(g.scrollFrom)&&g.scrollFrom>=0&&g.scrollFrom!==g.outerScrollTop)&&number(g.outerScrollTop)&&g.outerScrollTop>=0&&
-            box(g.safe)&&box(g.outerScroll)&&nullableBox(g.meta)&&nullableBox(g.title)&&nullableBox(g.mic)&&nullableBox(g.replace)&&nullableBox(g.firstProse)&&
+            box(g.safe)&&box(g.outerScroll)&&nullableBox(g.meta)&&nullableBox(g.title)&&nullableBox(g.mic)&&g.replace===null&&replacementShape(g.replacement)&&nullableBox(g.firstProse)&&
             arrayBox(g.chapterRects)&&arrayBox(g.wordRects)&&arrayBox(g.lineRects)&&railShape(g.voiceRail)&&countShape(g.countPlacement,c.viewport)&&
             ["lineCountVisuallyHidden","oneRow","titleReachable","micReachable","micSemantics","noticeExposed","statusExposed","receiptExposed"].every(k=>boolean(g[k]))&&
             Array.isArray(g.firstTwoReadable)&&g.firstTwoReadable.length<=2&&g.firstTwoReadable.every(boolean)&&
@@ -195,13 +226,13 @@ jobs:
           const controlsGood=g=>railGood(g)&&g.micSemantics===true&&g.micReachable===true&&box(g.mic)&&g.mic.width>=44&&g.mic.height>=44&&inside(g.mic,g.safe)&&
             g.noticeExposed===true&&g.statusExposed===true&&g.receiptExposed===true;
           const topGood=(g,view,compact)=>g.reasons.length===0&&controlsGood(g)&&g.titleReachable===true&&box(g.title)&&
-            g.chapterRects.length>0&&g.wordRects.length>0&&same(g.firstTwoReadable,[true,true])&&countGood(g,view)&&
+            g.chapterRects.length>0&&g.wordRects.length>0&&same(g.firstTwoReadable,[true,true])&&countGood(g,view)&&replacementGood(g,view)&&
             g.lineCountVisuallyHidden===(compact||shortCountCell(g.viewport))&&
             (!(compact||shortCountCell(g.viewport))||g.lineRects.length===0)&&
             (compact||shortCountCell(g.viewport)||g.lineRects.length>0)&&(!(compact&&(view==="idle"||view==="restored-idle"))||g.oneRow===true);
           const abortCells=["none","light-320x568","dark-320x568","light-393x852","dark-393x852","light-568x320","dark-568x320","light-844x390","dark-844x390","light-744x1133","dark-744x1133","light-1440x900","dark-1440x900"];
           const abortStages=["admission","build","launch","setup","idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal","cold-readback","capture-custody","source-custody","publication"];
-          const abortReasons=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-count-placement","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-voice-rail","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-rail-grouped","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
+          const abortReasons=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-count-placement","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-replacement","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-voice-rail","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-rail-grouped","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-context-menu-owner","header-context-menu-geometry","header-context-selection","header-context-menu-no-start","header-touch-gesture","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
           let validationStage="source-admission",validationCell="none",producerAbort=null;
           try {
             need(git("rev-parse","HEAD")===process.env.EXPECTED_COMMIT&&process.env.EXPECTED_COMMIT===process.env.GITHUB_SHA&&
@@ -230,6 +261,11 @@ jobs:
               need(actual.length===bytes&&git("rev-parse","HEAD:"+path)===gitBlob&&
                 createHash("sha1").update("blob "+bytes+"\0").update(actual).digest("hex")===gitBlob&&
                 same(r.scripts[i],{path,bytes,sha256:hash(actual),gitBlob}));
+            }
+            for(const [path,bytes,gitBlob] of productPins){
+              const actual=read(join(root,path),256*1024);
+              need(actual.length===bytes&&git("rev-parse","HEAD:"+path)===gitBlob&&
+                createHash("sha1").update("blob "+bytes+"\0").update(actual).digest("hex")===gitBlob);
             }
             // Independently hash every bounded exact artifact file, not only its manifest.
             validationStage="build-custody";
@@ -284,7 +320,7 @@ jobs:
               const key=keyOf(s.theme,s.size),identity={target:"web",platform:"web",commit:r.commit};
               validationCell=abortCells.includes(key)?key:"none";
               need(key&&!seen.has(key)&&same(s.buildIdentity,identity)&&same(s.coldBuild,identity)&&hex(s.chapterHash)&&integer(s.version,1,Number.MAX_SAFE_INTEGER)&&
-                s.unchanged===true&&s.coldUnchanged===true&&s.coldRefusal===true&&occurrence(s.finalOccurrence)&&
+                s.unchanged===true&&s.coldUnchanged===true&&s.coldRefusal===true&&occurrence(s.finalOccurrence)&&menuActions(s.menuActions,s.size,"keyboard","mouse")&&
                 Array.isArray(s.views)&&same(s.views.map(v=>v.view),views)&&boolean(s.restoredFlow)&&boolean(s.qualified));
               seen.add(key);const local=[];
               for(const v of s.views){
@@ -295,7 +331,7 @@ jobs:
                 let good;
                 if(v.paired){
                   need(!idle&&s.size.height<=480);const [a,b]=selected.map(c=>c.geometry);
-                  good=a.reasons.length===0&&b.reasons.length===0&&controlsGood(a)&&countGood(a,v.view)&&countGood(b,v.view)&&b.micSemantics===true&&same(b.firstTwoReadable,[true,true])&&
+                  good=a.reasons.length===0&&b.reasons.length===0&&controlsGood(a)&&countGood(a,v.view)&&countGood(b,v.view)&&replacementGood(a,v.view)&&replacementGood(b,v.view)&&b.micSemantics===true&&same(b.firstTwoReadable,[true,true])&&
                     a.outerScrollTop!==b.outerScrollTop&&b.scrollFrom===a.outerScrollTop&&(a.titleReachable||b.titleReachable);
                 }else{
                   const c=selected[0],g=c.geometry;
@@ -307,6 +343,23 @@ jobs:
               const restored=!!a&&!!b&&["meta","countPlacement","title","mic","firstProse","outerScroll","voiceRail"].every(k=>same(a.geometry[k],b.geometry[k]))&&same(a.combined.closure,b.combined.closure);
               need(s.restoredFlow===restored&&s.qualified===(restored&&s.views.every(v=>v.qualified)));
             }
+            validationStage="scenario-custody";
+            validationCell="light-393x852";
+            const t=r.touchScenario,trace=t?.touch?.trace;
+            need(t&&same(t.size,{width:393,height:852})&&t.theme==="light"&&t.qualified===true&&
+              same(t.buildIdentity,{target:"web",platform:"web",commit:r.commit})&&same(t.coldBuild,t.buildIdentity)&&
+              hex(t.chapterHash)&&integer(t.version,1,Number.MAX_SAFE_INTEGER)&&t.unchanged===true&&t.coldUnchanged===true&&t.coldRefusal===true&&
+              occurrence(t.finalOccurrence)&&menuActions(t.menuActions,t.size,"touch","keyboard")&&t.touch.earlyMenuClosed===true&&
+              occurrence(t.touch.before)&&occurrence(t.touch.after)&&same(t.touch.before,t.touch.after)&&same(t.touch.after,t.menuActions[0].before)&&
+              geometry(t.touch.preHeader,{viewport:t.size,theme:t.theme,view:"selected",frame:"top"},r)&&topGood(t.touch.preHeader,"selected",true)&&
+              t.touch.target&&same(Object.keys(t.touch.target).sort(),["box","clip","hits","native"])&&
+              t.touch.target.hits===true&&t.touch.target.native===true&&same(t.touch.target.box,t.touch.preHeader.mic)&&
+              t.touch.target.box.width===44&&t.touch.target.box.height===44&&inside(t.touch.target.box,t.touch.target.clip)&&inside(t.touch.target.clip,t.touch.preHeader.safe)&&
+              trace&&same(Object.keys(trace).sort(),["duration","events","trusted"])&&trace.trusted===true&&trace.duration===true&&
+              Array.isArray(trace.events)&&trace.events.length>=2&&trace.events.length<=4&&trace.events[0]==="pointerdown"&&
+              trace.events.every(x=>["pointerdown","pointerup","contextmenu","click"].includes(x))&&
+              trace.events.filter(x=>x==="pointerdown").length===1&&trace.events.filter(x=>x==="pointerup").length===1&&
+              trace.events.filter(x=>x==="contextmenu").length<=1&&trace.events.filter(x=>x==="click").length<=1);
             validationStage="final-output-custody";
             validationCell="none";
             need(seen.size===12&&same(expected.sort(),names.sort())&&r.scenarios.every(s=>s.qualified)===passed&&

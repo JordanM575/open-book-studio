@@ -168,13 +168,42 @@ try {
   });
   const collapsedControl=await measureJmc251Header(page,{...shortExpected,state:"selected",replace:"selection"});
   assert.ok(collapsedControl.reasons.includes("short-chapter-count-row"));
+  assert.ok(collapsedControl.reasons.includes("contextual-replace-state"));
+  await page.evaluate(()=>{
+    document.querySelector('[data-testid="replace-selection"]').remove();
+    const mic=document.querySelector('#target button');
+    const hint=document.createElement("span");hint.id="replacement-hint";hint.className="sr-only";
+    Object.assign(hint.style,{position:"absolute",width:"1px",height:"1px",overflow:"hidden",clipPath:"inset(50%)"});
+    hint.textContent="Hold the microphone or open its context menu for selection options.";
+    document.querySelector(".manuscript-meta").append(hint);mic.setAttribute("aria-describedby",hint.id);
+  });
+  const selectedNoRow=await measureJmc251Header(page,{...shortExpected,state:"selected",replace:"selection"});
+  assert.deepEqual(selectedNoRow.replacement,{noPill:true,menuClosed:true,armed:false,hint:true,focusedMic:null});
+  assert.equal(selectedNoRow.countPlacement.zeroRow,true);
+  assert.ok(!selectedNoRow.reasons.includes("contextual-replace-state"));
+  await page.evaluate(()=>{
+    const mic=document.querySelector('#target button'),hint=document.getElementById("replacement-hint");
+    mic.setAttribute("data-dictation-replace-armed","true");
+    hint.textContent="Next dictation is set to replace the selected words. Hold or open the context menu to cancel.";
+  });
+  const armedNoRow=await measureJmc251Header(page,{...shortExpected,state:"armed",replace:"armed"});
+  assert.deepEqual(armedNoRow.replacement,{noPill:true,menuClosed:true,armed:true,hint:true,focusedMic:null});
+  assert.equal(armedNoRow.countPlacement.zeroRow,true);
+  await page.evaluate(()=>{document.getElementById("replacement-hint").style.clipPath="none";});
+  assert.ok((await measureJmc251Header(page,{...shortExpected,state:"armed",replace:"armed"})).reasons.includes("contextual-replace-state"));
+  await page.evaluate(()=>{
+    const mic=document.querySelector('#target button');
+    mic.removeAttribute("data-dictation-replace-armed");mic.removeAttribute("aria-describedby");
+    document.getElementById("replacement-hint").remove();mic.focus();
+  });
+  const focused=await measureJmc251Header(page,{...shortExpected,state:"focused-collapsed",replace:"focused-mic"});
+  assert.deepEqual(focused.replacement,{noPill:true,menuClosed:true,armed:false,hint:true,focusedMic:true});
   // Separate ultrashort actual-DOM checker regression; no product or route qualification.
   await page.setViewportSize({width:568,height:260});
   await page.evaluate(()=>{
     const set=(selector,style)=>Object.assign(document.querySelector(selector).style,style);
     set("#root",{height:"260px"});set("main",{height:"141px"});set("section.thin-scroll",{height:"141px"});
     document.querySelector('[data-testid="mobile-workspace-menu"]').remove();
-    document.querySelector('[data-testid="replace-selection"]').remove();
     const group=document.querySelector('[data-testid="workspace-chapter-summary"]');group.classList.add("workspace-ultrashort-counts-probe");
     const fallback=document.createElement("p");fallback.dataset.testid="workspace-chapter-summary-fallback";fallback.textContent="1 chapter · 292 words";
     Object.assign(fallback.style,{margin:"0",height:"14px",lineHeight:"14px",fontSize:"11px",display:"none"});group.append(fallback);
