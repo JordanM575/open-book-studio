@@ -489,11 +489,15 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         title: changedTitle, version: CHAPTERS[0]!.version + 1, hash: "b".repeat(64) } } };
     });
     let expectedDirtyBody = "";
+    let checkedSavedChapter: Chapter | null = null;
+    const savedBodyAmbientLine = "Synthetic current chapter after checked body save.";
     const checkedBlurSave = mock(async (request: Parameters<typeof window.studio.chapters.save>[0]) => {
       expect(request).toEqual({ bookId: BOOK, chapterId: CHAPTERS[0]!.id,
         content: expectedDirtyBody, baseVersion: CHAPTERS[0]!.version + 1, baseHash: "b".repeat(64) });
-      return { ok: true as const, data: { status: "saved" as const, chapter: { ...CHAPTERS[0]!,
-        title: changedTitle, content: expectedDirtyBody, version: CHAPTERS[0]!.version + 2, hash: "c".repeat(64) } } };
+      const saved: Chapter = { ...CHAPTERS[0]!, title: changedTitle, content: expectedDirtyBody,
+        version: CHAPTERS[0]!.version + 2, hash: "c".repeat(64) };
+      checkedSavedChapter = saved;
+      return { ok: true as const, data: { status: "saved" as const, chapter: saved } };
     });
     Object.assign(window.studio.chapters, { updateMeta: titleUpdate, save: checkedBlurSave });
     Object.assign(window.studio, { platform: "web" });
@@ -504,12 +508,15 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         return () => { agentListeners.delete(listener); };
       },
       ambient: mock(async (bookId: string, chapterId?: string | null) => {
-        const chapter = CHAPTERS.find(candidate => candidate.id === chapterId) ?? CHAPTERS[0]!;
+        const saved = checkedSavedChapter && bookId === BOOK && chapterId === checkedSavedChapter.id
+          ? checkedSavedChapter : null;
+        const chapter = saved ?? CHAPTERS.find(candidate => candidate.id === chapterId) ?? CHAPTERS[0]!;
         return { ok: true as const, data: {
           book: { id: bookId, title: "The Salt Road", stage: "drafting" },
           chapter: { id: chapter.id, title: chapter.title, order: chapter.order, wordCount: chapter.wordCount },
           progress: { chapters: CHAPTERS.length, words: 6, lastOrder: 3 },
-          lastChange: null, lastSaid: null, working: false, say: "Synthetic current chapter.",
+          lastChange: null, lastSaid: null, working: false,
+          say: saved ? savedBodyAmbientLine : "Synthetic current chapter.",
           actions: [
             { id: "read_aloud", label: "Read it aloud", spoken: "read it aloud", available: true },
             { id: "where_am_i", label: "Where am I", spoken: "where am I", available: true }
@@ -1251,6 +1258,9 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         expect(writes.delete).not.toHaveBeenCalled();
         return;
       }
+      const savedAmbientPanel = view.getByTestId("ambient-panel");
+      const savedAmbientLauncher = testing.within(savedAmbientPanel).getByTestId("ambient-toggle");
+      expect(checkedSavedChapter === null).toBe(true);
       let menu = await openMenu();
       // The real focused editor blurs when the ordinary hamburger receives focus.
       // Admit exactly that normal checked save and its real base/title receipt; no menu action may add writes.
@@ -1263,7 +1273,21 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       testing.within(menu).getByTestId("landscape-menu-chapters").focus();
       testing.fireEvent.keyDown(document.activeElement!, { key: "Escape" });
       await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" })).toBeNull());
-      await testing.waitFor(() => expect(document.activeElement === hamburger).toBe(true));
+      await testing.waitFor(() => {
+        expect(document.activeElement === hamburger).toBe(true);
+        // The actual checked save schedules a same-scope Ambient refresh. Its
+        // current selected-chapter reply must have reached the same idle owner
+        // before the next ordinary action, not merely the save promise or draft clear.
+        const restored = !menu.isConnected && hamburger.isConnected &&
+          view.queryByTestId("mobile-workspace-menu") === hamburger && hamburger.getAttribute("aria-expanded") === "false";
+        const currentAmbient = view.queryByTestId("ambient-panel") === savedAmbientPanel &&
+          savedAmbientPanel.isConnected && !savedAmbientPanel.hasAttribute("hidden") &&
+          savedAmbientPanel.getAttribute("data-ambient-presentation") === "launcher" &&
+          testing.within(savedAmbientPanel).queryByTestId("ambient-toggle") === savedAmbientLauncher &&
+          savedAmbientLauncher.isConnected && !savedAmbientLauncher.closest('[hidden],[aria-hidden="true"]') &&
+          testing.within(savedAmbientPanel).queryByTestId("ambient-line")?.textContent === savedBodyAmbientLine;
+        if (!restored || !currentAmbient) throw new Error(`Expected checked saved-body Ambient refresh and ordinary launcher restored: menu=${restored ? "restored" : "pending"}, ambient=${currentAmbient ? "current" : "pending"}`);
+      }, { onTimeout: error => error });
       expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt")).toBe(escapedEpoch + ":escape");
 
       // The real native Close is cancellation, not an accepted destination.
