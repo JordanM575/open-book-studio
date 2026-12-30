@@ -22,10 +22,10 @@ export async function measureJmc251Header(page, expected) {
 }
 
 export async function measureJmc264ShortReadingHeader(page, expected) {
-  return measureJmc251HeaderForSizes(page, expected, SHORT_READING_SIZES);
+  return measureJmc251HeaderForSizes(page, expected, SHORT_READING_SIZES, true);
 }
 
-async function measureJmc251HeaderForSizes(page, expected, sizes) {
+async function measureJmc251HeaderForSizes(page, expected, sizes, shortReading = false) {
   if (!sizes.some(s=>s.width===expected.width && s.height===expected.height) ||
       !["light","dark"].includes(expected.theme) || !JMC251_STATES.includes(expected.state) ||
       !["absent","selection","armed","focused-disabled"].includes(expected.replace) ||
@@ -126,8 +126,13 @@ async function measureJmc251HeaderForSizes(page, expected, sizes) {
       return {reasons:["capture-safe-area"]};
     const editor=exact(workspace,'[data-testid="manuscript-text"]'),page=editor?.closest(".manuscript-page");
     const outer=editor?.closest("main.workspace-main > section.thin-scroll"),inner=editor?.closest(".cm-scroller");
-    const shortCounts=e.layout==="candidate"&&matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
+    const shortMedia=e.layout==="candidate"&&matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
+    const ordinaryNavs=[...workspace.querySelectorAll(':scope > nav.workspace-mobile-actions[aria-label="Workspace actions"]')];
+    const ordinaryUltra=!!(e.ordinaryUltra&&((e.width===480&&e.height===280)||(e.width===568&&e.height===260))&&shortMedia&&ordinaryNavs.length===1&&visible(ordinaryNavs[0])&&
+      workspace.querySelectorAll('button[data-testid="mobile-workspace-menu"]').length===0);
     const structuralMeta=page?[...page.querySelectorAll(".manuscript-meta")]:[];
+    const fit=ordinaryUltra&&structuralMeta.length===1?structuralMeta[0].getAttribute("data-ultrashort-count-fit"):null;
+    const shortCounts=shortMedia&&(!ordinaryUltra||fit==="qualified");
     const meta=shortCounts?(structuralMeta.length===1?structuralMeta[0]:null):page&&exact(page,".manuscript-meta");
     const countHeaders=[...workspace.querySelectorAll(':scope > [data-testid="workspace-header"]')];
     const countHeader=countHeaders.length===1?countHeaders[0]:null;
@@ -135,9 +140,16 @@ async function measureJmc251HeaderForSizes(page, expected, sizes) {
     const inlineNodes=[...workspace.querySelectorAll('[data-testid="manuscript-chapter-counts"]')];
     const portal=portalNodes.length===1?portalNodes[0]:null,group=portal?.parentElement;
     const hamburger=countHeader&&exact(countHeader,'button[data-testid="mobile-workspace-menu"]');
-    const portalOwner=!!(shortCounts&&countHeader&&hamburger&&portal&&visible(portal)&&portal.tagName==="P"&&
+    const fallback=ordinaryUltra&&group?.children.length===2&&group.firstElementChild===portal&&
+      group.lastElementChild?.matches('p[data-testid="workspace-chapter-summary-fallback"]')?group.lastElementChild:null;
+    const ordinaryShape=!!(ordinaryUltra&&fallback&&group?.classList.contains("workspace-ultrashort-counts-probe")&&
+      portal?.tagName==="P"&&group.tagName==="SECTION"&&group.getAttribute("data-testid")==="workspace-chapter-summary"&&
+      group.getAttribute("role")===null&&group.parentElement?.closest('[data-testid="workspace-header"]')===countHeader&&
+      group.getAttribute("aria-label")==="Saved book total: 1 chapter · "+e.wordLabel&&
+      fallback.childNodes.length===1&&fallback.firstChild?.nodeType===Node.TEXT_NODE&&fallback.textContent==="1 chapter · "+e.wordLabel);
+    const portalOwner=!!(shortCounts&&countHeader&&(ordinaryUltra?ordinaryShape&&getComputedStyle(fallback).display==="none"&&fallback.getClientRects().length===0:hamburger&&group?.children.length===1)&&portal&&visible(portal)&&portal.tagName==="P"&&
       group?.tagName==="SECTION"&&group.getAttribute("data-testid")==="workspace-chapter-summary"&&group.getAttribute("role")===null&&
-      group.parentElement?.closest('[data-testid="workspace-header"]')===countHeader&&group.children.length===1&&
+      group.parentElement?.closest('[data-testid="workspace-header"]')===countHeader&&
       portal.childNodes.length===1&&portal.firstChild?.nodeType===Node.TEXT_NODE&&!portal.closest('[inert],[aria-hidden="true"]')&&
       inlineNodes.length===0&&meta?.classList.contains("manuscript-meta--counts-portaled"));
     // Ordinary portrait/wide or historical baseline retains its original count owner.
@@ -149,7 +161,13 @@ async function measureJmc251HeaderForSizes(page, expected, sizes) {
     const line=lineNodes.length===1?lineNodes[0]:null;
     if(!editor||!page||!outer||!inner||!outer.contains(inner)||!outer.contains(page)||!meta||!counts||!title||!line)
       return {reasons:["missing-physical-manuscript-header"]};
-    if(e.layout==="candidate"&&!shortCounts&&(portalNodes.length!==0||inlineNodes.length!==1||meta.classList.contains("manuscript-meta--counts-portaled")))
+    const fallbackTextRects=ordinaryShape&&fit==="refused"&&portal.childNodes.length===0&&getComputedStyle(portal).display==="none"&&portal.getClientRects().length===0
+      ?fullText(fallback,intersection(safe,rect(countHeader))):[];
+    const fallbackRects=fallbackTextRects.every(r=>[r.y+Math.min(1,r.height/4),r.y+r.height/2,r.y+r.height-Math.min(1,r.height/4)].every(y=>
+      [r.x+Math.min(1,r.width/4),r.x+r.width/2,r.x+r.width-Math.min(1,r.width/4)].every(x=>hit(fallback,x,y))))?fallbackTextRects:[];
+    const restoredOrdinary=ordinaryUltra&&fit==="refused"&&fallbackRects.length>0;
+    if(ordinaryUltra&&!(fit==="qualified"?portalOwner:restoredOrdinary))reasons.push("ultrashort-count-fit-unqualified");
+    if(e.layout==="candidate"&&!shortCounts&&((portalNodes.length!==0&&!restoredOrdinary)||inlineNodes.length!==1||meta.classList.contains("manuscript-meta--counts-portaled")))
       reasons.push("exact-chapter-count-owner");
     if(shortCounts&&(!portalOwner||workspace.querySelectorAll('[data-testid="workspace-chapter-summary"]').length!==1||
       workspace.querySelectorAll('[data-testid="manuscript-line-count"]').length!==1))reasons.push("exact-chapter-count-owner");
@@ -172,7 +190,9 @@ async function measureJmc251HeaderForSizes(page, expected, sizes) {
       range.setStart(portal.firstChild,start);range.setEnd(portal.firstChild,start+length);
       const clip=clipFor(portal,intersection(safe,rect(countHeader)));
       const rs=[...range.getClientRects()].map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
-      return clip&&rs.length&&rs.every(r=>r.width>0&&r.height>0&&inside(r,clip)&&hit(portal,r.x+r.width/2,r.y+r.height/2))?rs:[];
+      return clip&&rs.length&&rs.every(r=>r.width>0&&r.height>0&&inside(r,clip)&&(ordinaryUltra?
+        [r.y+Math.min(1,r.height/4),r.y+r.height/2,r.y+r.height-Math.min(1,r.height/4)].every(y=>
+          [r.x+Math.min(1,r.width/4),r.x+r.width/2,r.x+r.width-Math.min(1,r.width/4)].every(x=>hit(portal,x,y))):hit(portal,r.x+r.width/2,r.y+r.height/2)))?rs:[];
     };
     const chapterRects=shortCounts?substringRects(0,e.chapterLabel.length):fullText(labels[0],chromeClip);
     const wordRects=shortCounts?substringRects(e.chapterLabel.length+3,e.wordLabel.length):fullText(labels[1],chromeClip);
@@ -294,6 +314,8 @@ async function measureJmc251HeaderForSizes(page, expected, sizes) {
       inlineRequired:shortCounts&&inlineRequired,inlinePresent:shortCounts&&actualInline,zeroRow:shortCounts&&zeroRow};
     if(shortCounts&&(!oneRow||actualInline!==inlineRequired||(actualInline?!metaRect||!inlineMarker.every(visible):!zeroRow)))
       reasons.push("short-chapter-count-row");
+    const ordinaryCount=ordinaryUltra?{fit:["qualified","refused","pending"].includes(fit)?fit:"unknown",owner:ordinaryShape,
+      fallbackRects,portalOwner,inlineCount:inlineNodes.length===1,lineHidden:hideLine&&semanticallyHidden(line)}:null;
     if([page,meta,counts,outer].some(n=>n.scrollWidth>n.clientWidth+1))reasons.push("manuscript-header-horizontal-overflow");
     const replaces=[...meta.querySelectorAll('[data-testid="replace-selection"]')].filter(visible);
     const replace=replaces.length===1?replaces[0]:null,replaceRect=rect(replace);
@@ -321,12 +343,13 @@ async function measureJmc251HeaderForSizes(page, expected, sizes) {
       (wantProse&&firstBounds.some(r=>!r.length)))reasons.push("first-two-prose-lines-not-fully-readable");
     return {viewport:{width:innerWidth,height:innerHeight},theme:e.theme,state:e.state,fixtureDigest:e.fixtureDigest,
       commit:e.commit,layout:e.layout,frame:e.frame,scrollFrom:e.scrollFrom,
-      safe,outerScrollTop:outer.scrollTop,outerScroll:client(outer),meta:metaRect,countPlacement,chapterRects,wordRects,
+      safe,outerScrollTop:outer.scrollTop,outerScroll:client(outer),meta:metaRect,countPlacement,...(ordinaryUltra?{ordinaryCount}:{}),chapterRects,wordRects,
       lineCountVisuallyHidden:hideLine&&semanticallyHidden(line),lineRects,title:titleRect,mic:micRect,replace:replaceRect,
       firstProse:firstBounds[0]?.[0]??null,firstTwoReadable:firstBounds.map(r=>r.length>0),oneRow,
       titleReachable,micReachable,micSemantics,noticeExposed,statusExposed,receiptExposed,voiceRail,
       reasons:[...new Set(reasons)].sort()};
-  },expected);
+  },shortReading&&expected.state==="idle"&&expected.frame==="top"&&
+    (expected.width===480&&expected.height===280||expected.width===568&&expected.height===260)?{...expected,ordinaryUltra:true}:expected);
 }
 
 /** Compare only separate exact-source receipts for the same semantic synthetic fixture.

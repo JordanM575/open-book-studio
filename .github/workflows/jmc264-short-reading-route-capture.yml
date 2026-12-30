@@ -36,19 +36,21 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=no)"
           test "$(git rev-parse HEAD:bun.lock)" = 77178571756bcb13f5b16ae6b070407b3970e302
           test "$(git rev-parse HEAD:packages/app/src/components/AmbientPanel.tsx)" = a1d5b4ad9821723b8905a554e87a3bb47f54ff3e
-          test "$(git rev-parse HEAD:packages/app/src/components/ManuscriptEditor.tsx)" = 4e313910ce554dfc9d7c816668fdf8316b491f41
+          test "$(git rev-parse HEAD:packages/app/src/components/ManuscriptEditor.tsx)" = 59b166b82caab5315d3478d33c594b892cc81c11
           test "$(git rev-parse HEAD:packages/app/src/components/VoiceButton.tsx)" = b16d101c904a1eefc917bf005e084946ddd16b41
           test "$(git rev-parse HEAD:packages/app/src/hooks/use-ambient-idle-more.ts)" = 834f7a28679117996a5b1fd3ba0151823bcfb631
           test "$(git rev-parse HEAD:packages/app/src/lib/ambient-idle-more.ts)" = c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929
           test "$(git rev-parse HEAD:packages/app/src/lib/workspace-ambient-more.ts)" = e7473843e55971c214705b745d6d9471850d5cb9
-          test "$(git rev-parse HEAD:packages/app/src/views/WorkspaceView.tsx)" = 65b847b6cd09de1aa74cc1cea0e3ecc42dc6dce1
+          test "$(git rev-parse HEAD:packages/app/src/views/WorkspaceView.tsx)" = 299d93959f81d4fcc7c757d75fa03a1ff5540c3a
+          test "$(git rev-parse HEAD:packages/app/src/lib/chapter-counts-header-fit.ts)" = 507b71be978b1df9c22f140966549c1b73ba59bf
+          test "$(git rev-parse HEAD:packages/ui/src/styles/base.css)" = d210574b9df0d75a48b75b1f345e240503a63af3
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = ed6e94ba3bf40aa47664e866fae428dff567cf27
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c
-          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-route-capture.mjs)" = cfc364656ecbdd6fe1895606c4fd7cda6c59a3c7
-          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c9d810a794880016690495c4cf725c196806d01f
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
+          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-route-capture.mjs)" = c0ff7ca0fe404ef06f344ccccf8df8ab9d788392
+          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c879bba8d8e4516e3937bbaca45b3c833bd04f85
           test ! -e jmc264-short-reading-route-output
       - uses: oven-sh/setup-bun@v2
         with:
@@ -61,13 +63,13 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = 6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c
-          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
+          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
+          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
           node scripts/jmc251-header-geometry-regression.mjs
-          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = ed6e94ba3bf40aa47664e866fae428dff567cf27
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
           test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           node --test scripts/floating-agent-overlay-prose-clip-check.mjs
-          test "$(git hash-object scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c9d810a794880016690495c4cf725c196806d01f
+          test "$(git hash-object scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c879bba8d8e4516e3937bbaca45b3c833bd04f85
           node scripts/jmc264-short-reading-geometry-contract-check.mjs
       - name: Build exact source
         run: |
@@ -94,7 +96,7 @@ jobs:
           import { isDeepStrictEqual as same } from "node:util";
           import { PNG } from "pngjs";
           const root=process.cwd(),out=join(root,"jmc264-short-reading-route-output");
-          const pinList=[["bun.lock","77178571756bcb13f5b16ae6b070407b3970e302",178514],["packages/app/src/components/AmbientPanel.tsx","a1d5b4ad9821723b8905a554e87a3bb47f54ff3e",73993],["packages/app/src/components/ManuscriptEditor.tsx","4e313910ce554dfc9d7c816668fdf8316b491f41",61425],["packages/app/src/components/VoiceButton.tsx","b16d101c904a1eefc917bf005e084946ddd16b41",9659],["packages/app/src/hooks/use-ambient-idle-more.ts","834f7a28679117996a5b1fd3ba0151823bcfb631",6832],["packages/app/src/lib/ambient-idle-more.ts","c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929",10058],["packages/app/src/lib/workspace-ambient-more.ts","e7473843e55971c214705b745d6d9471850d5cb9",11408],["packages/app/src/views/WorkspaceView.tsx","65b847b6cd09de1aa74cc1cea0e3ecc42dc6dce1",303173],["scripts/fixtures/floating-agent-overlay-port.mjs","ecda8f661c844e7ea8def2192674de2b72757b67",4675],["scripts/floating-agent-overlay-geometry.mjs","ed6e94ba3bf40aa47664e866fae428dff567cf27",50080],["scripts/floating-agent-overlay-prose-clip-check.mjs","976bdc49f36f6f647f6179e0a3a0b874453d984c",16527],["scripts/jmc251-header-geometry-regression.mjs","3cfec479f85370d2c3098357edf7f65aad7e295f",12389],["scripts/jmc251-header-geometry.mjs","6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c",28663],["scripts/jmc264-short-reading-route-capture.mjs","cfc364656ecbdd6fe1895606c4fd7cda6c59a3c7",84521],["scripts/jmc264-short-reading-geometry-contract-check.mjs","c9d810a794880016690495c4cf725c196806d01f",3836]];
+          const pinList=[["bun.lock","77178571756bcb13f5b16ae6b070407b3970e302",178514],["packages/app/src/components/AmbientPanel.tsx","a1d5b4ad9821723b8905a554e87a3bb47f54ff3e",73993],["packages/app/src/components/ManuscriptEditor.tsx","59b166b82caab5315d3478d33c594b892cc81c11",66030],["packages/app/src/components/VoiceButton.tsx","b16d101c904a1eefc917bf005e084946ddd16b41",9659],["packages/app/src/hooks/use-ambient-idle-more.ts","834f7a28679117996a5b1fd3ba0151823bcfb631",6832],["packages/app/src/lib/ambient-idle-more.ts","c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929",10058],["packages/app/src/lib/workspace-ambient-more.ts","e7473843e55971c214705b745d6d9471850d5cb9",11408],["packages/app/src/views/WorkspaceView.tsx","299d93959f81d4fcc7c757d75fa03a1ff5540c3a",304369],["scripts/fixtures/floating-agent-overlay-port.mjs","ecda8f661c844e7ea8def2192674de2b72757b67",4675],["scripts/floating-agent-overlay-geometry.mjs","43e31813de1d681d8618c6ab71300b5c8720e85d",51847],["scripts/floating-agent-overlay-prose-clip-check.mjs","976bdc49f36f6f647f6179e0a3a0b874453d984c",16527],["scripts/jmc251-header-geometry-regression.mjs","cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619",15998],["scripts/jmc251-header-geometry.mjs","f946042537d254f02e002ff943cb31320c7d9244",31642],["scripts/jmc264-short-reading-route-capture.mjs","c0ff7ca0fe404ef06f344ccccf8df8ab9d788392",88151],["scripts/jmc264-short-reading-geometry-contract-check.mjs","c879bba8d8e4516e3937bbaca45b3c833bd04f85",4108],["packages/app/src/lib/chapter-counts-header-fit.ts","507b71be978b1df9c22f140966549c1b73ba59bf",5150],["packages/ui/src/styles/base.css","d210574b9df0d75a48b75b1f345e240503a63af3",16544]];
           const scriptPaths=["scripts/jmc264-short-reading-route-capture.mjs","scripts/jmc251-header-geometry.mjs","scripts/floating-agent-overlay-geometry.mjs","scripts/fixtures/floating-agent-overlay-port.mjs"];
           const hashes=new Map(pinList.map(x=>[x[0],x]));
           const hash=b=>createHash("sha256").update(b).digest("hex");
@@ -135,7 +137,7 @@ jobs:
           const reasons=new Set(["nofit-not-reproduced","hamburger-not-exposed","drawer-not-exposed","more-not-exposed","reading-not-exposed",
             "reading-refused","return-not-qualified","cancel-not-qualified","stale-route-opened","conversation-not-exposed","composer-not-exposed",
             "draft-not-retained","protected-launcher-not-exposed","send-not-exposed","active-route-not-qualified","close-not-qualified","stale-action-not-exposed","menu-flow-not-qualified"]);
-          const headerReasons=new Set(["capture-build-identity","capture-owner-viewport-theme","capture-safe-area","chapter-or-word-label-not-fully-visible","compact-idle-metadata-wrapped","contextual-replace-state","exact-accessible-line-count","exact-chapter-count-owner","exact-chapter-or-word-label","exact-dictation-notice-not-visible","exact-dictation-status-or-receipt-not-visible","first-two-prose-lines-not-fully-readable","full-native-title-unreachable","initial-outer-scroll-not-top","line-count-responsive-semantics","manuscript-header-horizontal-overflow","metadata-mic-overlap","missing-physical-manuscript-header","missing-real-scroll-client-clip","ordinary-scroll-change-not-observed","persistent-dictation-control-unreachable","replace-mic-overlap","short-chapter-count-row","workspace-header-controls-overlap","workspace-save-text-unreachable","workspace-voice-rail-unqualified"]);
+          const headerReasons=new Set(["capture-build-identity","capture-owner-viewport-theme","capture-safe-area","chapter-or-word-label-not-fully-visible","compact-idle-metadata-wrapped","contextual-replace-state","exact-accessible-line-count","exact-chapter-count-owner","exact-chapter-or-word-label","exact-dictation-notice-not-visible","exact-dictation-status-or-receipt-not-visible","first-two-prose-lines-not-fully-readable","full-native-title-unreachable","initial-outer-scroll-not-top","line-count-responsive-semantics","manuscript-header-horizontal-overflow","metadata-mic-overlap","missing-physical-manuscript-header","missing-real-scroll-client-clip","ordinary-scroll-change-not-observed","persistent-dictation-control-unreachable","replace-mic-overlap","short-chapter-count-row","workspace-header-controls-overlap","workspace-save-text-unreachable","workspace-voice-rail-unqualified","ultrashort-count-fit-unqualified"]);
           const modes=["floating-avatar","more-fallback","launcher","strip","floating-conversation","floating-conversation-fallback"];
           const fixtureBody=["The ferry crossed.","The lantern burned.",...Array.from({length:22},(_,i)=>
             "Synthetic passage "+(i+3)+". The quiet harbor waited as the keeper watched the lantern.")].join("\n")+"\n";
@@ -182,17 +184,39 @@ jobs:
               boxList(g.chapterRects)&&boxList(g.wordRects)&&boxList(g.lineRects)&&nullableBox(g.title)&&nullableBox(g.mic)&&nullableBox(g.firstProse)&&
               Array.isArray(g.firstTwoReadable)&&g.firstTwoReadable.length<=2&&g.firstTwoReadable.every(bool)&&
               ["micReachable","micSemantics","titleReachable"].every(k=>bool(g[k])));
-          const avatar=(a,g)=>a===null||keys(a,["mode","qualified","closure","railGrouped","avatarTarget","firstTwoReadable","titleVisibleRect","geometryRed"])&&
+          const ultraCell=c=>(c.size.width===480&&c.size.height===280)||(c.size.width===568&&c.size.height===260);
+          const ordinaryCount=g=>g.ordinaryCount===undefined||keys(g.ordinaryCount,["fit","owner","fallbackRects","portalOwner","inlineCount","lineHidden"])&&
+            ["qualified","refused","pending","unknown"].includes(g.ordinaryCount.fit)&&["owner","portalOwner","inlineCount","lineHidden"].every(k=>bool(g.ordinaryCount[k]))&&
+            boxList(g.ordinaryCount.fallbackRects);
+          const avatar=(a,g,ordinary)=>a===null||keys(a,["mode","qualified","closure","railGrouped","avatarTarget","firstTwoReadable","titleVisibleRect","geometryRed"])&&
             a.mode==="floating-avatar"&&bool(a.qualified)&&bool(a.railGrouped)&&bool(a.geometryRed)&&nullableBox(a.avatarTarget)&&nullableBox(a.titleVisibleRect)&&
             (a.firstTwoReadable===null||Array.isArray(a.firstTwoReadable)&&a.firstTwoReadable.length<=2&&a.firstTwoReadable.every(bool))&&
             a.qualified===(a.railGrouped&&a.closure!==null&&!a.geometryRed)&&
-            (!a.qualified||a.closure.anchorZero===true&&a.closure.flowFallback===false&&a.closure.navigation==="landscape-hamburger"&&
+            (!a.qualified||a.closure.anchorZero===true&&a.closure.flowFallback===false&&(ordinary?.targets?a.closure.navigation==="bottom-nav":a.closure.navigation==="landscape-hamburger")&&
               a.avatarTarget.width===44&&a.avatarTarget.height===44&&same(a.firstTwoReadable,[true,true])&&box(a.titleVisibleRect)&&
               box(g.mic)&&box(g.voiceRail?.slot)&&inside(a.avatarTarget,g.voiceRail.slot)&&a.avatarTarget.x-g.mic.x-g.mic.width>=8&&
               a.avatarTarget.x-g.mic.x-g.mic.width<=9&&Math.abs(a.avatarTarget.y+a.avatarTarget.height/2-g.mic.y-g.mic.height/2)<=0.5);
-          const scan=(s,c)=>keys(s,["mode","normal","nofit","witness","local","hamburger","position","header","avatar"])&&modes.includes(s.mode)&&
+          const ordinaryOutcome=(s,c)=>{
+            const u=s.ordinaryUltrashort,g=s.header,o=g.ordinaryCount,a=s.avatar;
+            if(!ultraCell(c))return u===null&&o===undefined;
+            if(!keys(u,["targets","outcome"])||!["qualified","refused","unqualified"].includes(u.outcome)||
+              !(u.targets===null||Array.isArray(u.targets)&&u.targets.length===4&&u.targets.every(b=>viewportTarget(b,c.size))&&
+                u.targets.every((b,i)=>u.targets.slice(i+1).every(other=>!overlap(b,other)))&&!s.hamburger)||!ordinaryCount(g))return false;
+            const children=a?.closure?.children,nav=Array.isArray(children)&&children.length===3&&same(children.map(x=>x.name),["header","main","nav"])?children[2]:null;
+            const navBox=nav&&{x:nav.x,y:nav.y,width:nav.width,height:nav.height};
+            const safe=!!(u.targets&&o&&a?.qualified&&a.closure.navigation==="bottom-nav"&&box(navBox)&&u.targets.every(b=>inside(b,navBox))&&
+              g.reasons.length===0&&s.position.anchorZero&&!s.hamburger&&g.micReachable&&g.micSemantics&&g.titleReachable&&
+              same(g.firstTwoReadable,[true,true])&&g.chapterRects.length&&g.wordRects.length&&o.owner&&o.lineHidden);
+            const outcome=safe&&o.fit==="qualified"&&o.portalOwner&&!o.inlineCount&&g.countPlacement?.zeroRow===true&&
+              g.countPlacement.location==="header"&&g.countPlacement.aggregateExact===true&&o.fallbackRects.length===0&&
+              g.voiceRail.header.height<=56&&g.title.y<=64&&g.firstProse?.y<=120?"qualified":
+              safe&&o.fit==="refused"&&!o.portalOwner&&o.inlineCount&&o.fallbackRects.length&&g.meta?.height>0&&
+              g.countPlacement?.location==="manuscript"?"refused":"unqualified";
+            return u.outcome===outcome;
+          };
+          const scan=(s,c)=>keys(s,["mode","normal","nofit","witness","local","hamburger","position","header","avatar","ordinaryUltrashort"])&&modes.includes(s.mode)&&
             bool(s.normal)&&bool(s.nofit)&&witness(s.witness)&&nullableBox(s.local)&&nullableBox(s.hamburger)&&position(s.position)&&
-            header(s.header,c)&&avatar(s.avatar,s.header)&&
+            header(s.header,c)&&ordinaryOutcome(s,c)&&avatar(s.avatar,s.header,s.ordinaryUltrashort)&&
             (!s.local||viewportTarget(s.local,c.size))&&(!s.hamburger||viewportTarget(s.hamburger,c.size))&&
             s.normal===!!(s.avatar?.qualified&&s.header.reasons.length===0&&s.position.anchorZero&&s.hamburger)&&
             s.nofit===!!(s.witness&&["launcher","strip"].includes(s.mode)&&!s.position.anchorZero&&!s.position.anchorHidden&&

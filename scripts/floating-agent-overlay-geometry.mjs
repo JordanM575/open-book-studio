@@ -31,10 +31,10 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
 }
 
 export async function measureJmc264ShortReadingOverlay(page, contract, expected) {
-  return measureFloatingAgentOverlayForSizes(page, contract, expected, SHORT_READING_SIZES);
+  return measureFloatingAgentOverlayForSizes(page, contract, expected, SHORT_READING_SIZES, true);
 }
 
-async function measureFloatingAgentOverlayForSizes(page, contract, expected, sizes) {
+async function measureFloatingAgentOverlayForSizes(page, contract, expected, sizes, shortReading = false) {
   if (!sizes.some(s => s.width === expected.width && s.height === expected.height) ||
       !OVERLAY_THEMES.includes(expected.theme) || ![...OVERLAY_STATES, ...ACTIVE_OVERLAY_STATES].includes(expected.state) ||
       typeof expected.firstLine !== "string" || typeof expected.secondLine !== "string" ||
@@ -297,7 +297,13 @@ async function measureFloatingAgentOverlayForSizes(page, contract, expected, siz
     // CodeMirror body. Protect only actually visible fragments/field bounds.
     const pageOwner = editor?.closest(".manuscript-page");
     const pageMatches = all(".manuscript-page", workspace);
-    const shortCounts=matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
+    const shortMedia=matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
+    const ordinaryNavs=[...workspace.querySelectorAll(':scope > nav.workspace-mobile-actions[aria-label="Workspace actions"]')];
+    const ordinaryUltra=!!(expected.ordinaryUltra&&((expected.width===480&&expected.height===280)||(expected.width===568&&expected.height===260))&&shortMedia&&ordinaryNavs.length===1&&visible(ordinaryNavs[0])&&
+      workspace.querySelectorAll('button[data-testid="mobile-workspace-menu"]').length===0);
+    const structuralMeta=pageOwner?[...pageOwner.querySelectorAll(".manuscript-meta")]:[];
+    const fit=ordinaryUltra&&structuralMeta.length===1?structuralMeta[0].getAttribute("data-ultrashort-count-fit"):null;
+    const shortCounts=shortMedia&&(!ordinaryUltra||fit==="qualified");
     const metaMatches = pageOwner ? (shortCounts?[...pageOwner.querySelectorAll(".manuscript-meta")]:all(".manuscript-meta", pageOwner)) : [];
     const titleMatches = pageOwner ? all('input.chapter-title[aria-label="Chapter title"]', pageOwner) : [];
     const meta = metaMatches.length === 1 ? metaMatches[0] : null;
@@ -346,9 +352,14 @@ async function measureFloatingAgentOverlayForSizes(page, contract, expected, siz
           const group=groups.length===1?groups[0]:null;
           const headerClip=header&&rect(header)&&intersect(safe,rect(header));
           const nativeMenu=header&&exact('button[data-testid="mobile-workspace-menu"]',header);
-          const owner=!!(header&&nativeMenu&&count&&visible(count)&&count.tagName==="P"&&group?.tagName==="SECTION"&&
+          const fallback=ordinaryUltra&&group?.children.length===2&&group.firstElementChild===count&&
+            group.lastElementChild?.matches('p[data-testid="workspace-chapter-summary-fallback"]')?group.lastElementChild:null;
+          const branch=ordinaryUltra?!!(fallback&&group.classList.contains("workspace-ultrashort-counts-probe")&&
+            fallback.childNodes.length===1&&fallback.firstChild?.nodeType===Node.TEXT_NODE&&fallback.textContent==="1 chapter · 292 words"&&
+            getComputedStyle(fallback).display==="none"&&fallback.getClientRects().length===0):!!(nativeMenu&&group?.children.length===1);
+          const owner=!!(header&&branch&&count&&visible(count)&&count.tagName==="P"&&group?.tagName==="SECTION"&&
             group.getAttribute("role")===null&&group.getAttribute("aria-label")==="Saved book total: 1 chapter · 292 words"&&
-            group.children.length===1&&count.parentElement===group&&group.closest('[data-testid="workspace-header"]')===header&&
+            count.parentElement===group&&group.closest('[data-testid="workspace-header"]')===header&&
             count.childNodes.length===1&&count.firstChild?.nodeType===Node.TEXT_NODE&&count.textContent==="Chapter 1 · 292 words"&&
             !count.closest('[inert],[aria-hidden="true"]')&&
             workspace.querySelectorAll('[data-testid="manuscript-chapter-counts"]').length===0&&
@@ -362,7 +373,9 @@ async function measureFloatingAgentOverlayForSizes(page, contract, expected, siz
             const fragments=[...range.getClientRects()].map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
             if (line?.textContent==="24 lines"&&screenReaderOnly(line)&&clipped.known&&clipped.clip&&fragments.length&&fragments.length<=128&&
                 fragments.every(r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0&&inside(r,clipped.clip)&&
-                  hit(count,r.x+r.width/2,r.y+r.height/2))) {
+                  (ordinaryUltra?[r.y+Math.min(1,r.height/4),r.y+r.height/2,r.y+r.height-Math.min(1,r.height/4)].every(y=>
+                    [r.x+Math.min(1,r.width/4),r.x+r.width/2,r.x+r.width-Math.min(1,r.width/4)].every(x=>hit(count,x,y))):
+                    hit(count,r.x+r.width/2,r.y+r.height/2)))) {
               headerCountText=true;
               metadataFragments+=fragments.length;
               protectedRects.push(...fragments);
@@ -688,7 +701,8 @@ async function measureFloatingAgentOverlayForSizes(page, contract, expected, siz
       avatar: avatarLayer, avatarTarget, bubble: bubbleLayer, bubbleTarget, moveTarget, strictFitExists,
       collapseBlockedVisible, messages, stops, menuToggleTarget, readingToggleTarget, menuExpanded, composerTarget, sendTarget,
       reasons: [...new Set(reasons)].sort() };
-  }, { contract, expected });
+  }, {contract,expected:shortReading&&expected.state==="idle-avatar"&&
+    (expected.width===480&&expected.height===280||expected.width===568&&expected.height===260)?{...expected,ordinaryUltra:true}:expected});
 }
 
 /** Fail closed when a same-owner matched state changes flow or measured evidence. The outer
