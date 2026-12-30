@@ -476,10 +476,24 @@ async function popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,p
   const {paintSignature,...evidence}=result;
   // Bounded resolved CSS stays in this process solely to hash; the receipt
   // never serializes raw selectors/styles or arbitrary source text.
-  refuse(typeof paintSignature==="string"&&Buffer.byteLength(paintSignature)<=64*1024,"popup-substrate");
+  const boundedPaint=typeof paintSignature==="string"&&Buffer.byteLength(paintSignature)<=64*1024;
+  if(!boundedPaint)reportSubstrateRefusal(phase,"paint-signature");
+  refuse(boundedPaint,"popup-substrate");
   return {...evidence,paintDigest:sha256(Buffer.from(paintSignature))};
 }
-function minimumContrast(png,substrate,text){
+// Diagnostic fields are fixed names, never computed style, pixel values, DOM or raw errors.
+function reportSubstrateRefusal(phase,step,expected=null,observed=null){
+  const phases=new Set(["open","scrolled"]),steps=new Set(["before-evidence","inline-color","hidden-evidence","hidden-after-image","restore","restored-evidence","restored-after-image","restored-image-bytes","restored-image-pixels","restored-image-decode","paint-signature","outside-word-pixel"]);
+  const keys=["dialog","frame","heading","body","footer","scroll","material","density","firstModelVisible","text","fieldSelection","paintDigest","focused"];
+  const mismatch=expected===null?"none":observed===null?"missing":keys.filter(k=>!same(expected[k],observed[k])).join(",")||"none";
+  console.error("[popup-substrate-refusal] phase="+(phases.has(phase)?phase:"unknown")+" step="+(steps.has(step)?step:"unknown")+" mismatch="+mismatch);
+}
+function requireSubstrateEvidence(expected,observed,phase,step){
+  const accepted=same(expected,observed);
+  if(!accepted)reportSubstrateRefusal(phase,step,expected,observed);
+  refuse(accepted,"popup-substrate");
+}
+function minimumContrast(png,substrate,text,phase){
   const actual=PNG.sync.read(png,{checkCRC:true}),ground=PNG.sync.read(substrate,{checkCRC:true});
   refuse(actual.width===ground.width&&actual.height===ground.height&&actual.data.length===ground.data.length,"popup-contrast");
   const linear=v=>{const c=v/255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4;},lum=rgb=>.2126*linear(rgb[0])+.7152*linear(rgb[1])+.0722*linear(rgb[2]);
@@ -489,7 +503,7 @@ function minimumContrast(png,substrate,text){
   for(let y=0;y<actual.height;y++)for(let x=0;x<actual.width;x++){
     const p=4*(y*actual.width+x),ink=actual.data.subarray(p,p+4),bg=ground.data.subarray(p,p+4);
     const i=text.regions.findIndex(r=>x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height);
-    if(i<0){refuse(equal(ink,bg),"popup-substrate");continue;}
+    if(i<0){const accepted=equal(ink,bg);if(!accepted)reportSubstrateRefusal(phase,"outside-word-pixel");refuse(accepted,"popup-substrate");continue;}
     refuse(ink[3]===255&&bg[3]===255,"popup-contrast");
     if(!equal(ink,text.fg))continue;
     const r=text.regions[i];
@@ -509,7 +523,7 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
   try{
     // This is a separate named diagnostic, not a user-facing original. Only
     // the exact current native text target's color declaration changes.
-    refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase)),"popup-substrate");
+    requireSubstrateEvidence(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase),phase,"before-evidence");
     style=await page.evaluate(({n,dialog,field,title,owners,phase})=>{
       const current=(el,prior)=>{let a=el;for(const p of prior){if(a!==p)return false;a=a.parentElement;}return a===null;};
       if(!n.isConnected||!(n instanceof HTMLElement)||n!==(phase==="open"?title:field)||!dialog.contains(n)||dialog.querySelectorAll('[data-slot="dialog-title"]').length!==1||dialog.querySelector('[data-slot="dialog-title"]')!==title||dialog.querySelector('[data-testid="agent-guidance"]')!==field||!current(title,owners.title)||!current(field,owners.field))return null;
@@ -522,14 +536,15 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
       }
       return {before,suppressed};
     },{n:target,dialog,field,title:retainedTitle,owners,phase});
+    if(style===null)reportSubstrateRefusal(phase,"inline-color");
     refuse(style!==null,"popup-substrate");
     await stableFrame(page);
     hiddenEvidence=await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true);
     const hiddenExpected={...evidence,text:{...evidence.text,fg:[0,0,0,0]}};
-    refuse(same(hiddenEvidence,hiddenExpected),"popup-substrate");
+    requireSubstrateEvidence(hiddenExpected,hiddenEvidence,phase,"hidden-evidence");
     diagnostic=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
     await stableFrame(page);
-    refuse(same(hiddenEvidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true)),"popup-substrate");
+    requireSubstrateEvidence(hiddenEvidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true),phase,"hidden-after-image");
   }finally{
     if(style!==null)restored=await page.evaluate(({n,receipt,dialog,field,title,owners,phase})=>{
         const current=(el,prior)=>{let a=el;for(const p of prior){if(a!==p)return false;a=a.parentElement;}return a===null;};
@@ -538,13 +553,24 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
         return n.getAttribute("style")===receipt.before;
       },{n:target,receipt:style,dialog,field,title:retainedTitle,owners,phase});
   }
+  if(!(restored&&diagnostic&&hiddenEvidence))reportSubstrateRefusal(phase,"restore");
   refuse(restored&&diagnostic&&hiddenEvidence,"popup-substrate");
   await stableFrame(page);
-  refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase)),"popup-substrate");
+  requireSubstrateEvidence(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase),phase,"restored-evidence");
   const after=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
   await stableFrame(page);
-  refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase))&&sha256(after)===sha256(original),"popup-substrate");
-  return {contrast:minimumContrast(original,diagnostic,evidence.text),aux:[{phase,kind:"diagnostic-substrate",png:diagnostic,evidence:hiddenEvidence},{phase,kind:"restored-original",png:after,evidence}]};
+  requireSubstrateEvidence(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase),phase,"restored-after-image");
+  const sameImage=sha256(after)===sha256(original);
+  if(!sameImage){
+    let imageStep="restored-image-decode";
+    try{
+      const beforePixels=PNG.sync.read(original,{checkCRC:true}),afterPixels=PNG.sync.read(after,{checkCRC:true});
+      imageStep=beforePixels.width===afterPixels.width&&beforePixels.height===afterPixels.height&&Buffer.from(beforePixels.data).equals(Buffer.from(afterPixels.data))?"restored-image-bytes":"restored-image-pixels";
+    }catch{/* diagnostic only; still refuse the original byte mismatch */}
+    reportSubstrateRefusal(phase,imageStep);
+  }
+  refuse(sameImage,"popup-substrate");
+  return {contrast:minimumContrast(original,diagnostic,evidence.text,phase),aux:[{phase,kind:"diagnostic-substrate",png:diagnostic,evidence:hiddenEvidence},{phase,kind:"restored-original",png:after,evidence}]};
 }
 async function focusedControl(page,dialog,n){
   return page.evaluate(({dialog,n})=>{
