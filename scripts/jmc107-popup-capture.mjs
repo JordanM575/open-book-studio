@@ -548,7 +548,7 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
 }
 async function focusedControl(page,dialog,n){
   return page.evaluate(({dialog,n})=>{
-    const fail=(code,ancestor=null,point=null,hit=null)=>({proof:null,fault:{code,ancestor,point,hit}});
+    const fail=(code,ancestor=null,point=null,hit=null,body=null)=>({proof:null,fault:{code,ancestor,point,hit,body}});
     if(!n.isConnected)return fail("detached");
     if(!dialog.contains(n))return fail("foreign-owner");
     if(document.activeElement!==n)return fail("not-active");
@@ -577,7 +577,14 @@ async function focusedControl(page,dialog,n){
       if(effect!==-1)return fail(["ancestor-clip-path","ancestor-mask","ancestor-rotate","ancestor-scale","ancestor-transform","ancestor-translate"][effect],ancestor);
       if(a!==target){
         if(s.overflowX!=="visible"&&(r.left<x||r.right>x+a.clientWidth))return fail(r.left<x?"ancestor-clip-left":"ancestor-clip-right",ancestor);
-        if(s.overflowY!=="visible"&&(r.top<y||r.bottom>y+a.clientHeight))return fail(r.top<y?"ancestor-clip-top":"ancestor-clip-bottom",ancestor);
+        if(s.overflowY!=="visible"&&(r.top<y||r.bottom>y+a.clientHeight)){
+          const above=r.top<y;
+          const body=a.parentElement===dialog&&a.matches('[data-slot="dialog-scroll-body"]')?{
+            targetHeight:r.height,clientHeight:a.clientHeight,excess:above?y-r.top:r.bottom-y-a.clientHeight,
+            available:above?a.scrollTop:a.scrollHeight-a.clientHeight-a.scrollTop
+          }:null;
+          return fail(above?"ancestor-clip-top":"ancestor-clip-bottom",ancestor,null,null,body);
+        }
       }
       depth++;
     }
@@ -598,7 +605,10 @@ function reportPopupFocus(fault,name,step,filled,revisited){
   const control=controls.includes(name)?name:"unknown",code=codes.includes(fault?.code)?fault.code:"unknown";
   const ancestor=fault?.ancestor==="many"?"many":Number.isInteger(fault?.ancestor)&&fault.ancestor>=0&&fault.ancestor<=16?String(fault.ancestor):"none";
   const point=["center","left","right","top","bottom"].includes(fault?.point)?fault.point:"none",hit=["null","same-dialog","foreign"].includes(fault?.hit)?fault.hit:"none";
-  console.error("[popup-focus-refusal] "+control+" "+code+" step="+(Number.isInteger(step)&&step>=0&&step<24?step:"unknown")+" filled="+(filled===true?1:0)+" revisit="+(revisited===true?1:0)+" ancestor="+ancestor+" point="+point+" hit="+hit);
+  const body=fault?.body,metricKeys=["targetHeight","clientHeight","excess","available"];
+  const metrics=body&&metricKeys.every(k=>typeof body[k]==="number"&&Number.isFinite(body[k])&&body[k]>=0&&body[k]<=8192)?metricKeys.map(k=>Math.round(body[k]*1000)/1000):null;
+  const fit=metrics?(body.targetHeight<=body.clientHeight?"fit":"no-fit"):"unknown";
+  console.error("[popup-focus-refusal] "+control+" "+code+" step="+(Number.isInteger(step)&&step>=0&&step<24?step:"unknown")+" filled="+(filled===true?1:0)+" revisit="+(revisited===true?1:0)+" ancestor="+ancestor+" point="+point+" hit="+hit+" body="+fit+(metrics?" targetH/clientH/excess/available="+metrics.join(","):""));
 }
 async function runPopup(page,mode){
   await page.waitForFunction(()=>window.compactChatFixture?.snapshot().listenerCount>0);
@@ -641,6 +651,9 @@ async function runPopup(page,mode){
     const visited=new Map();let filled=false;
     await page.keyboard.press("Tab");
     for(let i=0;i<24&&visited.size!==names.length;i++){
+      // Observe the committed native frame once after ordinary Tab and the
+      // current body's bounded focus reveal. No re-attempt or test scrolling.
+      await stableFrame(page);
       const index=await page.evaluate(({dialog,targets})=>dialog.contains(document.activeElement)?targets.indexOf(document.activeElement):-1,{dialog,targets});
       if(index>=0){
         const observation=await focusedControl(page,dialog,targets[index]);
