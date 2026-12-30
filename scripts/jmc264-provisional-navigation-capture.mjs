@@ -861,6 +861,60 @@ async function closeRefusal(page,owner,handle){
   }
   return await waitFocus(page,owner.buttons[3])&&await noDestination(page);
 }
+// Read-only finite diagnostics. An observed notice or close receipt is not
+// admission, and the absence of a marker never proves why a request failed.
+async function readPreviewCloseTrace(page,owner){
+  return page.evaluate(ws=>{
+    const allowed=new Set(["explicit-close","escape","outside-pointer","outside-focus","scope","initial-frame","initial-target",
+      "refresh-frame","refresh-target","base-orientation","base-bounds","base-safety","action-safety","action-paint","accepted","generic","unknown"]);
+    if(!ws.isConnected||document.querySelector('[data-testid="workspace-view"]')!==ws)return {state:"invalid",epoch:null,first:null};
+    const raw=ws.getAttribute("data-landscape-close-receipt");
+    if(raw===null)return {state:"absent",epoch:null,first:null};
+    const match=/^([1-9][0-9]{0,14}):(open|[a-z-]+(?:,[a-z-]+){0,2}!?)$/.exec(raw);
+    if(!match||match[0]!==raw)return {state:"invalid",epoch:null,first:null};
+    const epoch=Number(match[1]);
+    if(!Number.isSafeInteger(epoch)||epoch<1)return {state:"invalid",epoch:null,first:null};
+    if(match[2]==="open")return {state:"open",epoch,first:null};
+    const parts=match[2].replace(/!$/,"").split(",");
+    if(parts.some(x=>!allowed.has(x))||new Set(parts).size!==parts.length)return {state:"invalid",epoch:null,first:null};
+    return {state:"closed",epoch,first:parts[0]};
+  },owner.ws);
+}
+async function previewRefusalTrace(page,owner,prior){
+  const marker=await readPreviewCloseTrace(page,owner);
+  const receipt=marker.state==="invalid"||prior.state==="invalid"?"unknown":marker.state==="absent"?
+    (prior.state==="absent"?"absent":"unknown"):marker.epoch===prior.epoch?"unchanged":
+    (prior.epoch===null||marker.epoch>prior.epoch)?(marker.state==="open"?"new-open":"new-close"):"unknown";
+  const menu=await page.evaluate(()=>{
+    const nodes=document.querySelectorAll('[data-testid="landscape-workspace-menu"]');
+    if(nodes.length!==1)return nodes.length===0?"absent":"ambiguous";
+    const node=nodes[0];
+    return node.isConnected&&node.getAttribute("data-landscape-provisional")==="true"&&node.getAttribute("data-landscape-menu-qualified")!=="true"?
+      "provisional-unqualified":"ambiguous";
+  });
+  return {receipt,first:receipt==="new-close"?marker.first:null,menu};
+}
+async function previewRefusalNotice(page,owner){
+  return page.evaluate(ws=>{
+    const nodes=document.querySelectorAll('[data-testid="app-notice"]');
+    if(nodes.length!==1)return {kind:nodes.length===0?"none":"ambiguous",owned:false,painted:false,box:null};
+    const n=nodes[0],owned=ws.isConnected&&document.querySelector('[data-testid="workspace-view"]')===ws&&n.parentElement===ws;
+    const p=n.querySelectorAll(":scope > section > p");
+    const message=p.length===1?p[0].textContent:null;
+    const kind=message==="Compact navigation could not be opened. Use the ordinary workspace actions."?"before-mint-notice":
+      message==="The workspace menu did not fit without covering current controls."?"initial-paint-notice":
+      message==="The workspace menu no longer fits without covering current controls."?"refresh-paint-notice":"other";
+    const r=n.getBoundingClientRect();
+    const box=[r.x,r.y,r.width,r.height].every(x=>Number.isFinite(x)&&Math.abs(x)<=4096)&&r.width>0&&r.height>0?
+      {x:r.x,y:r.y,width:r.width,height:r.height}:null;
+    let painted=!!box&&n.isConnected&&n.getClientRects().length>0;
+    for(let a=n;a&&painted;a=a.parentElement){
+      const style=getComputedStyle(a);
+      if(a.hidden||style.display==="none"||style.visibility!=="visible"||!Number.isFinite(Number(style.opacity))||Number(style.opacity)<=0)painted=false;
+    }
+    return {kind,owned,painted,box};
+  },owner.ws);
+}
 async function openPreview(page,owner,initial){
   const moreButton=await proof(page,owner.buttons[3],'button[data-testid="mobile-more"]',owner.nav);
   if(!moreButton)return {reason:"more-unavailable"};
@@ -881,6 +935,7 @@ async function openPreview(page,owner,initial){
     const moreEpoch=await more.getAttribute("data-more-menu-epoch");
     const previewFocused=await page.evaluate(n=>n.isConnected&&document.activeElement===n,preview);
     if(!previewBox||!previewFocused||!/^[1-9][0-9]{0,14}$/.test(moreEpoch??"")){if(!await closeRefusal(page,owner,more))throw new CaptureRefusal("current-owner");return {reason:"preview-target-unqualified"};}
+    const priorTrace=await readPreviewCloseTrace(page,owner);
     refuse(await page.evaluate(({ws,nav,buttons,more,preview,epoch})=>ws.isConnected&&nav.parentElement===ws&&
       buttons.every((n,i)=>n.isConnected&&nav.children[i]===n)&&more.isConnected&&more.getAttribute("data-state")==="open"&&
       more.getAttribute("data-more-menu-epoch")===epoch&&more.querySelectorAll('button[data-testid="more-provisional-navigation"]').length===1&&
@@ -892,8 +947,9 @@ async function openPreview(page,owner,initial){
     try{await page.locator(DRAWER+'[data-landscape-provisional="true"][data-landscape-menu-qualified="true"]').waitFor({state:"visible",timeout:3000});}catch{}
     menu=await exactButton(page,DRAWER);
     if(!menu||await menu.getAttribute("data-landscape-menu-qualified")!=="true"){
+      const trace=await previewRefusalTrace(page,owner,priorTrace);
       if(!await closeRefusal(page,owner,menu))throw new CaptureRefusal("current-owner");
-      return {reason:"preview-not-qualified"};
+      return {reason:"preview-not-qualified",trace};
     }
     for(const selector of [CLOSE,...ACTION_IDS.map(id=>'button[data-testid="'+id+'"]')]){
       const button=await exactButton(page,selector,menu);
@@ -976,7 +1032,9 @@ async function routeCase(page,initial,size,theme,commit,kind){
       // an unknown modal, physical owner, or action is still outstanding.
       refuse(await noDestination(page)&&await ordinaryIdentity(page,owner),"current-owner");
       const after=await idleGeometry(page,owner,size,theme,commit,initial);
-      return {outcome:"not-run",reason:opened.reason,before,origin:null,preview:null,destination:null,after,
+      const refusalDiagnostic=opened.reason==="preview-not-qualified"?
+        {...opened.trace,notice:await previewRefusalNotice(page,owner)}:null;
+      return {outcome:"not-run",reason:opened.reason,before,origin:null,preview:null,destination:null,after,refusalDiagnostic,
         returnedFocus:await waitFocus(page,owner.buttons[3]),resize:null,keyboard:null,shots:[]};
     }
     entry=opened.entry;
@@ -1073,7 +1131,7 @@ async function main(){
       const expected=kind==="close"?["preview"]:DEST[kind]?[kind]:[];
       refuse(result.outcome==="passed"?result.reason===null&&same(shots.map(x=>x.phase),expected):
         result.outcome==="not-run"&&STAGE1_REASONS.has(result.reason)&&shots.length===0,"capture-custody");
-      actions.push({cell,size,theme,kind,...result});
+      actions.push({cell,size,theme,kind,refusalDiagnostic:null,...result});
       for(const {phase,png,evidence} of shots){
         const name=cell+"-"+kind+"-"+phase+".png";
         refuse(captures.length<20&&!captures.some(c=>c.name===name),"capture-custody");
