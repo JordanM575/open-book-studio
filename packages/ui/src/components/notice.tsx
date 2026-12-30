@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CircleAlert, Info, TriangleAlert, X } from "lucide-react";
 
 export type NoticeSeverity = "info" | "warning" | "danger";
@@ -121,11 +121,63 @@ export function Notice({
   actions = [],
   placement = "overlay"
 }: NoticeProps) {
-  useEffect(() => {
-    if (!message || severity === "danger") return;
-    const timer = setTimeout(onDismiss, 9000);
-    return () => clearTimeout(timer);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const focusSyncRef = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!message || severity === "danger" || !card) return;
+    let remaining = 9000;
+    let startedAt = 0;
+    let generation = 0;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const current = () => live && cardRef.current === card && card.isConnected;
+    const containsFocus = () => card.contains(card.ownerDocument.activeElement);
+    const pause = () => {
+      if (timer === null) return;
+      clearTimeout(timer);
+      timer = null;
+      generation += 1;
+      remaining = Math.max(0, remaining - Math.max(0, performance.now() - startedAt));
+    };
+    const resume = () => {
+      if (!current() || timer !== null || containsFocus()) return;
+      startedAt = performance.now();
+      const ticket = ++generation;
+      timer = setTimeout(() => {
+        if (!current() || generation !== ticket) return;
+        // A focus event at the expiry boundary must be safe even if the timer won the queue.
+        if (containsFocus()) { pause(); return; }
+        timer = null;
+        remaining = 0;
+        live = false;
+        onDismiss();
+      }, remaining);
+    };
+    const syncFocus = () => {
+      if (!current()) return;
+      if (containsFocus()) pause();
+      else resume();
+    };
+    const afterFocusOut = () => queueMicrotask(syncFocus);
+    // Only actual focus pauses the remaining notice lifetime. Ordinary pointer movement,
+    // display changes and movement between controls in this notice do not reset it.
+    card.addEventListener("focusin", syncFocus);
+    card.addEventListener("focusout", afterFocusOut);
+    focusSyncRef.current = syncFocus;
+    syncFocus();
+    return () => {
+      if (focusSyncRef.current === syncFocus) focusSyncRef.current = null;
+      live = false;
+      pause();
+      card.removeEventListener("focusin", syncFocus);
+      card.removeEventListener("focusout", afterFocusOut);
+    };
   }, [message, onDismiss, severity]);
+  // A focused child can be removed during a same-notice commit without a
+  // focusout event. Recheck the existing clock's actual focus containment;
+  // this neither replaces the clock nor restarts its remaining lifetime.
+  useLayoutEffect(() => { focusSyncRef.current?.(); });
 
   if (!message) return null;
 
@@ -135,6 +187,7 @@ export function Notice({
   // Override glass-strong's relative position on the card itself so it inherits pointer policy.
   return (
     <div
+      ref={cardRef}
       role={role}
       aria-live={severity === "info" ? "polite" : "assertive"}
       data-testid="app-notice"
