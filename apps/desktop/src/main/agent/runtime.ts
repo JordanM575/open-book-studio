@@ -35,7 +35,7 @@ import {
   type AgentThread,
   type AgentUsage
 } from "@ai-book-studio/core/agent/messages";
-import { compactHistory } from "@ai-book-studio/core/agent/history";
+import { compactHistory, shouldReuseUserRequest } from "@ai-book-studio/core/agent/history";
 import { contextBreakdown, type ContextBreakdown } from "@ai-book-studio/core/agent/context";
 import { AGENT_PLAN_LIMITS, agentPlanBoundsRefusal } from "@ai-book-studio/core/agent/plan-state";
 import type {
@@ -2010,13 +2010,7 @@ export async function prepareThread(
     thread = await store.create(input.bookId, titleFromPrompt(prompt), seedMessages(input.history, at));
   }
 
-  const lastUserIndex = thread.messages.findLastIndex((message) => message.role === "user");
-  const last = thread.messages[lastUserIndex];
-  const failedAttempts = thread.messages.slice(lastUserIndex + 1);
-  if (!options.forceNew && last && messageText(last) === prompt && last.mode === input.mode &&
-    last.parts.find((part) => part.type === "guidance")?.text === input.guidance &&
-    failedAttempts.every((message) => message.role === "assistant" &&
-      message.parts.some((part) => part.type === "error" && part.code !== "stopped"))) {
+  if (shouldReuseUserRequest(thread.messages, prompt, input.mode, input.guidance, options.forceNew)) {
     return { thread, reused: true };
   }
   thread = await store.appendMessage(input.bookId, thread.id, userMessage);

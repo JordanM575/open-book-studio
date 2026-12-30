@@ -5,6 +5,28 @@ import {
   type AgentThread
 } from "./messages";
 
+/**
+ * The existing retry selection, shared by the raw-history diagnostic and the
+ * runtime's actual preparation. The caller supplies its already-trimmed prompt
+ * and decoded messages. This only selects a user request; it does not qualify
+ * dispatch, validate a snapshot, write history, or change any prior attempt.
+ */
+export function shouldReuseUserRequest(
+  messages: readonly AgentMessage[],
+  prompt: string,
+  mode: AgentMessage["mode"],
+  guidance: string | undefined,
+  forceNew?: boolean
+): boolean {
+  const lastUserIndex = messages.findLastIndex((message) => message.role === "user");
+  const last = messages[lastUserIndex];
+  const failedAttempts = messages.slice(lastUserIndex + 1);
+  return !forceNew && !!last && messageText(last) === prompt && last.mode === mode &&
+    last.parts.find((part) => part.type === "guidance")?.text === guidance &&
+    failedAttempts.every((message) => message.role === "assistant" &&
+      message.parts.some((part) => part.type === "error" && part.code !== "stopped"));
+}
+
 /** The newest user turns are sent unchanged. */
 export const HISTORY_RECENT_TURNS = 6;
 /** Older user prompts are truncated to this many characters. */

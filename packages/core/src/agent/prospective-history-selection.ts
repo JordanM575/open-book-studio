@@ -1,5 +1,6 @@
 import type { AgentTurnInput } from "../agent";
-import { agentBookIdSchema, agentGuidanceTextSchema, agentMessageSchema, agentModeSchema, agentThreadIdSchema, messageText, type AgentMessage, type AgentThread } from "./messages";
+import { agentBookIdSchema, agentGuidanceTextSchema, agentMessageSchema, agentModeSchema, agentThreadIdSchema, type AgentMessage, type AgentThread } from "./messages";
+import { shouldReuseUserRequest } from "./history";
 import { HISTORY_INPUT_HARD_LIMITS, measureStoredHistoryInput, type HistoryInputBudgetReceipt, type HistoryInputLimits } from "./history-input-budget";
 
 export const PROSPECTIVE_HISTORY_VERSION = "prospective-history-selection-v1" as const;
@@ -77,15 +78,9 @@ export function projectProspectiveHistory(
     const before = measureStoredHistoryInput(messages, limits);
     if (before.status !== "measured") return refuse("history-refused");
 
-    // This is the exact existing prepareThread selection predicate, evaluated
-    // only after the bounded raw measurement, not a replacement dispatch policy.
-    const lastUserIndex = messages.findLastIndex((message) => message.role === "user");
-    const last = messages[lastUserIndex];
-    const failedAttempts = messages.slice(lastUserIndex + 1);
-    if (!options.forceNew && last && messageText(last) === prompt && last.mode === input.mode &&
-        last.parts.find((part) => part.type === "guidance")?.text === input.guidance &&
-        failedAttempts.every((message) => message.role === "assistant" &&
-          message.parts.some((part) => part.type === "error" && part.code !== "stopped"))) {
+    // Use the runtime's exact selection only after bounded measurement. This
+    // diagnostic still does not qualify dispatch or writes.
+    if (shouldReuseUserRequest(messages, prompt, input.mode, input.guidance, options.forceNew)) {
       return Object.freeze({ ...base, status: "projected", source, selection: "reuse", before: before.counts, after: before.counts });
     }
 
