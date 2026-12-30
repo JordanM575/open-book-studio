@@ -1,7 +1,7 @@
 /** Actual Chromium DOM regression for the header checker, not app or provider QA. */
 import assert from "node:assert/strict";
 import { chromium } from "playwright";
-import { measureJmc251Header } from "./jmc251-header-geometry.mjs";
+import { measureJmc251Header, measureJmc264ShortReadingHeader } from "./jmc251-header-geometry.mjs";
 
 const commit="a".repeat(40),fixtureDigest="b".repeat(64);
 const expected={width:1440,height:900,theme:"light",state:"idle",replace:"absent",
@@ -168,6 +168,43 @@ try {
   });
   const collapsedControl=await measureJmc251Header(page,{...shortExpected,state:"selected",replace:"selection"});
   assert.ok(collapsedControl.reasons.includes("short-chapter-count-row"));
+  // Separate ultrashort actual-DOM checker regression; no product or route qualification.
+  await page.setViewportSize({width:568,height:260});
+  await page.evaluate(()=>{
+    const set=(selector,style)=>Object.assign(document.querySelector(selector).style,style);
+    set("#root",{height:"260px"});set("main",{height:"141px"});set("section.thin-scroll",{height:"141px"});
+    document.querySelector('[data-testid="mobile-workspace-menu"]').remove();
+    document.querySelector('[data-testid="replace-selection"]').remove();
+    const group=document.querySelector('[data-testid="workspace-chapter-summary"]');group.classList.add("workspace-ultrashort-counts-probe");
+    const fallback=document.createElement("p");fallback.dataset.testid="workspace-chapter-summary-fallback";fallback.textContent="1 chapter · 292 words";
+    Object.assign(fallback.style,{margin:"0",height:"14px",lineHeight:"14px",fontSize:"11px",display:"none"});group.append(fallback);
+    const meta=document.querySelector(".manuscript-meta");meta.dataset.ultrashortCountFit="qualified";
+    const nav=document.createElement("nav");nav.className="workspace-mobile-actions";nav.setAttribute("aria-label","Workspace actions");
+    Object.assign(nav.style,{position:"absolute",top:"197px",width:"568px",height:"63px",display:"flex"});
+    for(const label of ["Chapters","Search","Agent","More"]){const button=document.createElement("button");button.textContent=label;button.style.flex="1";nav.append(button);}
+    document.querySelector('[data-testid="workspace-view"]').append(nav);
+  });
+  const ultraExpected={...expected,width:568,height:260};
+  await assert.rejects(()=>measureJmc251Header(page,ultraExpected),/invalid JMC251 capture case/);
+  const ultra=await measureJmc264ShortReadingHeader(page,ultraExpected);
+  assert.deepEqual(ultra.reasons,[]);
+  assert.equal(ultra.ordinaryCount.fit,"qualified");assert.equal(ultra.ordinaryCount.portalOwner,true);
+  assert.equal(ultra.countPlacement.zeroRow,true);
+  await page.locator('[data-testid="workspace-chapter-summary-fallback"]').evaluate(el=>{el.style.display="block";});
+  assert.ok((await measureJmc264ShortReadingHeader(page,ultraExpected)).reasons.includes("ultrashort-count-fit-unqualified"));
+  await page.evaluate(()=>{
+    const count=document.querySelector('[data-testid="workspace-chapter-counts-target"]');count.textContent="";count.style.display="none";
+    const meta=document.querySelector(".manuscript-meta"),line=meta.querySelector('[data-testid="manuscript-line-count"]');
+    meta.classList.remove("manuscript-meta--counts-portaled");meta.dataset.ultrashortCountFit="refused";meta.style.height="24px";
+    const inline=document.createElement("span");inline.dataset.testid="manuscript-chapter-counts";Object.assign(inline.style,{display:"flex",gap:"8px"});
+    for(const label of ["Chapter 1","292 words"]){const span=document.createElement("span");span.textContent=label;inline.append(span);}
+    inline.append(line);meta.prepend(inline);
+  });
+  const refused=await measureJmc264ShortReadingHeader(page,ultraExpected);
+  assert.deepEqual(refused.reasons,[]);assert.equal(refused.ordinaryCount.fit,"refused");
+  assert.equal(refused.ordinaryCount.inlineCount,true);assert.ok(refused.ordinaryCount.fallbackRects.length>0);
+  await page.locator('[data-testid="workspace-chapter-summary-fallback"]').evaluate(el=>{el.style.width="24px";el.style.overflow="hidden";});
+  assert.ok((await measureJmc264ShortReadingHeader(page,ultraExpected)).reasons.includes("ultrashort-count-fit-unqualified"));
   await context.close();
 } finally { await browser.close(); }
-console.log("Header geometry regression: 11/11 passed (synthetic actual DOM only).");
+console.log("Header geometry regression: original 11 plus ultrashort shape/clip cases passed (synthetic actual DOM only).");

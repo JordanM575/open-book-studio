@@ -35,8 +35,12 @@ async function check(measure,kind,size,allowed,overrides={}){
   const page={evaluate(callback,payload){
     calls++;
     assert.equal(typeof callback,"function");
-    if(kind==="header")assert.equal(payload,expected);
-    else {assert.equal(payload.contract,contract);assert.equal(payload.expected,expected);}
+    const ultra=measure===(kind==="header"?measureJmc264ShortReadingHeader:measureJmc264ShortReadingOverlay)&&
+      ((width===480&&height===280)||(width===568&&height===260));
+    const observed=kind==="header"?payload:payload.expected;
+    if(kind==="overlay")assert.equal(payload.contract,contract);
+    if(ultra)assert.deepEqual(observed,{...expected,ordinaryUltra:true});
+    else assert.equal(observed,expected);
     throw sentinel;
   }};
   const invoke=()=>kind==="header"?measure(page,expected):measure(page,contract,expected);
