@@ -26,7 +26,7 @@ describe("raw punctuation-delimited lexical segment metric", () => {
     const result = analyzed(snapshot(a, b));
     const excerpts = ["  One two\r\nthree!?", "𐐀 cafe\u0301\u2028don’t。", "日本語。", " العربية؟", "last line", "next chapter"];
     expect(result.status).toBe("complete");
-    expect(result.metricId).toBe(SENTENCE_SPAN_LENGTH_DEFINITION.id);
+    expect<string>(result.metricId).toBe(SENTENCE_SPAN_LENGTH_DEFINITION.id);
     expect(result.distribution).toEqual({ segments: 6, lexicalUnits: 12, minimum: 1, maximum: 3,
       buckets: { "1-10": 6, "11-20": 0, "21-40": 0, "41+": 0 } });
     expect(result.evidence.map(item => item.excerpt)).toEqual(excerpts);
