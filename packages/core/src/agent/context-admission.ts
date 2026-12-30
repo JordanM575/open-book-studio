@@ -97,3 +97,50 @@ export function assessContextBudget(
   if (requiredTokens > window) return refuse("context-window-exceeded", requiredTokens);
   return { status: "fits", requiredTokens, remainingTokens: window - requiredTokens, dispatchAllowed: false };
 }
+
+/** Opt-in preregistered initial policy, separate from generic window fit. */
+export const CONTEXT_INPUT_CEILING_POLICY = "input-ceiling-75-v1" as const;
+type ContextInputCeilingPolicy = {
+  readonly policy: typeof CONTEXT_INPUT_CEILING_POLICY;
+  readonly inputRequiredTokens: number | null;
+  readonly inputCeilingTokens: number | null;
+};
+export type ContextInputCeilingAssessment =
+  | (ContextBudgetAssessment & ContextInputCeilingPolicy)
+  | (ContextInputCeilingPolicy & {
+      status: "refused"; reason: "input-ceiling-exceeded"; requiredTokens: number; dispatchAllowed: false;
+    });
+
+/**
+ * Evaluate the fixed initial 75% input ceiling, including extra framing input.
+ * The separately bound output reserve must also fit the full context window.
+ * Numerical facts remain externally qualified; no tokenizer or dispatch authority.
+ */
+export function assessInitialContextInputCeiling(
+  current: ContextBudgetBinding,
+  envelope: SdkContextEnvelopeReceipt,
+  facts: ContextBudgetFacts
+): ContextInputCeilingAssessment {
+  const policy = CONTEXT_INPUT_CEILING_POLICY;
+  // Use the exact same output reserve for generic admission and the input-only
+  // calculation; never infer it from serialized bytes or assume zero.
+  const outputReserve = facts.outputReserveTokens;
+  const assessment = assessContextBudget(current, envelope, { ...facts, outputReserveTokens: outputReserve });
+  if (assessment.status === "refused") {
+    return { ...assessment, policy, inputRequiredTokens: null, inputCeilingTokens: null };
+  }
+  if (outputReserve === null) {
+    return { ...refuse("unknown-token-facts"), policy, inputRequiredTokens: null, inputCeilingTokens: null };
+  }
+  // Both operands were already checked by the generic fit, and sum to its
+  // positive safe-integer window. Subtraction avoids overflow from 3 * window.
+  const window = assessment.requiredTokens + assessment.remainingTokens;
+  const inputRequiredTokens = assessment.requiredTokens - outputReserve;
+  const inputCeilingTokens = window - Math.ceil(window / 4);
+  const counts = { policy, inputRequiredTokens, inputCeilingTokens };
+  if (inputRequiredTokens > inputCeilingTokens) {
+    return { ...counts, status: "refused", reason: "input-ceiling-exceeded",
+      requiredTokens: assessment.requiredTokens, dispatchAllowed: false };
+  }
+  return { ...assessment, ...counts };
+}
