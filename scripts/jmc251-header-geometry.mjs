@@ -11,8 +11,22 @@ export const JMC251_SIZES = Object.freeze([
 ].map(([width,height])=>Object.freeze({width,height})));
 export const JMC251_STATES=Object.freeze(["idle","selected","armed","focused-collapsed","refusal","requesting","recording","transcribing","cancelling","retained-receipt"]);
 
+// Separate, fixed JMC-264 short-reading capture admission. Existing callers
+// retain the original viewport whitelist and all subsequent geometry checks.
+const SHORT_READING_SIZES = Object.freeze([
+  [568,320],[844,390],[480,320],[480,280],[568,260],[844,320]
+].map(([width,height])=>Object.freeze({width,height})));
+
 export async function measureJmc251Header(page, expected) {
-  if (!JMC251_SIZES.some(s=>s.width===expected.width && s.height===expected.height) ||
+  return measureJmc251HeaderForSizes(page, expected, JMC251_SIZES);
+}
+
+export async function measureJmc264ShortReadingHeader(page, expected) {
+  return measureJmc251HeaderForSizes(page, expected, SHORT_READING_SIZES);
+}
+
+async function measureJmc251HeaderForSizes(page, expected, sizes) {
+  if (!sizes.some(s=>s.width===expected.width && s.height===expected.height) ||
       !["light","dark"].includes(expected.theme) || !JMC251_STATES.includes(expected.state) ||
       !["absent","selection","armed","focused-disabled"].includes(expected.replace) ||
       expected.micLabel!==(expected.state==="recording"?"Stop dictation":
