@@ -626,7 +626,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           const cellY = clippedMenuMore && index === 3 ? height - 20 : y + 48 + Math.floor(index / 2) * 52;
           return new DOMRect(cellX, cellY, cellWidth, 48);
         }
-        if (node.getAttribute("aria-label") === "Close") return new DOMRect(x + w - 52, y + (provisional ? 12 : 4), 44, 44);
+        if (node.getAttribute("aria-label") === "Close") return new DOMRect(x + w - (provisional ? 56 : 52), y + (provisional ? 12 : 4), 44, 44);
       }
       return new DOMRect(0, 0, 0, 0);
     };
@@ -840,6 +840,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           expect(menu.getBoundingClientRect().width).toBe(280);
           expect(menu.getBoundingClientRect().height).toBe(landscapeHeight - 56 - 63);
           expect(menu.querySelectorAll("button").length).toBe(5);
+          const heading = menu.querySelector<HTMLElement>('[data-slot="dialog-heading-row"]');
+          if (!heading) throw new Error("Expected actual provisional heading row");
+          const headingBox = heading.getBoundingClientRect();
+          const closeBox = testing.within(menu).getByRole("button", { name: "Close" }).getBoundingClientRect();
+          expect(closeBox.right).toBe(headingBox.right);
+          expect(closeBox.top === headingBox.top && closeBox.bottom === headingBox.bottom).toBe(true);
           for (const label of ["Chapters", "Search", "Agent", "More", "Close"]) {
             const control = testing.within(menu).getByRole("button", { name: label });
             expect(control.getBoundingClientRect().width >= 44 && control.getBoundingClientRect().height >= 44).toBe(true);
@@ -926,7 +932,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         menu = await openPreview();
         testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Chapters" }));
         const rail = await view.findByRole("dialog", { name: "Chapters" });
-        testing.fireEvent.click(testing.within(rail).getByRole("button", { name: "Close chapters" }));
+        testing.fireEvent.click(testing.within(testing.within(rail).getByTestId("chapter-rail")).getByRole("button", { name: "Close chapters" }));
         await testing.waitFor(() => expect(rail.isConnected).toBe(false));
         await waitPreviewClosed(menu);
 
