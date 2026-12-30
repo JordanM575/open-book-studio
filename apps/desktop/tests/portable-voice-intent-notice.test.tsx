@@ -55,27 +55,29 @@ function mount(book: BookMeta, platform: "web" | "darwin") {
       providers: { list: forbidden, models: forbidden }
     }
   });
+  const getVoices = mock(() => []);
   Object.defineProperty(window, "speechSynthesis", {
     configurable: true,
-    value: { getVoices: forbidden, speak: forbidden, cancel: forbidden }
+    value: { getVoices, addEventListener: mock(() => {}), removeEventListener: mock(() => {}), speak: forbidden, cancel: forbidden }
   });
   const onSaved = mock(() => {});
   const onClose = mock(() => {});
   const onNotice = mock((_error: unknown) => {});
   testing.render(<StoryBibleDialog open book={book} onClose={onClose} onSaved={onSaved} onNotice={onNotice} />);
-  return { edit, forbidden, onSaved, onClose, onNotice, page: testing.within(document.body) };
+  return { edit, forbidden, getVoices, onSaved, onClose, onNotice, page: testing.within(document.body) };
 }
 
 describe("read-only portable voice intent in the Notebook", () => {
   test("shows the exact saved narrator and character preferences without selecting, checking or playing them", () => {
     const book = fixture({ version: 1, narrator: provider, preserved: "fixture-book-extra" },
       { version: 1, voice: device, preserved: "fixture-character-extra" });
-    const { page, edit, forbidden } = mount(book, "web");
+    const { page, edit, forbidden, getVoices } = mount(book, "web");
     const narrator = page.getByTestId("narrator-voice-intent");
     expect(narrator.textContent).toContain("Saved narrator voice");
     for (const value of [provider.provider, provider.model, provider.voice]) expect(narrator.textContent).toContain(value);
     expect(narrator.textContent).toContain("Provider voice playback is unavailable in this build.");
     expect(narrator.textContent).not.toContain("fixture-book-extra");
+    expect(getVoices).not.toHaveBeenCalled();
     expect(testing.within(narrator).queryByRole("button")).toBeNull();
     testing.fireEvent.click(page.getByRole("button", { name: /^People$/ }));
     testing.fireEvent.click(page.getByRole("button", { name: "Edit character Mara" }));
@@ -86,6 +88,7 @@ describe("read-only portable voice intent in the Notebook", () => {
     expect(voice.textContent).toContain("Saved character voice");
     expect(voice.textContent).toContain(device.voiceURI);
     expect(voice.textContent).toContain("This computer voice has not been verified on this device.");
+    expect(getVoices).toHaveBeenCalled();
     expect(voice.textContent).not.toContain("fixture-character-extra");
     expect(testing.within(voice).queryByRole("button")).toBeNull();
     const body = name.closest(".thin-scroll");
@@ -102,7 +105,7 @@ describe("read-only portable voice intent in the Notebook", () => {
     const bookRaw = { version: 2, narrator: { unknown: "opaque-book-fixture" } };
     const charRaw = { version: 1, voice: { ...provider, connectionId: "opaque-character-fixture" } };
     const book = fixture(bookRaw, charRaw);
-    const { page, edit, forbidden, onSaved } = mount(book, "darwin");
+    const { page, edit, forbidden, onSaved, getVoices } = mount(book, "darwin");
     const narrator = page.getByTestId("narrator-voice-intent");
     expect(narrator.textContent).toContain("These saved details use a newer format.");
     expect(narrator.textContent).not.toContain("opaque-book-fixture");
@@ -125,6 +128,7 @@ describe("read-only portable voice intent in the Notebook", () => {
     expect(changed.characters?.to[0]?.studioMetadata).toEqual(charRaw);
     expect(changed.characters?.to[0]?.role).toBe("Pilot");
     expect(book.studioMetadata).toEqual(bookRaw);
+    expect(getVoices).not.toHaveBeenCalled();
     expect(forbidden).not.toHaveBeenCalled();
   });
 
@@ -138,5 +142,154 @@ describe("read-only portable voice intent in the Notebook", () => {
     expect(notice.textContent).toContain("Voice availability and the provider connection have not been verified on this device.");
     expect(notice.textContent).toContain("Opening this view does not select or play a voice.");
     expect(notice.textContent).not.toContain("unavailable in this build");
+  });
+
+  test("browser device inventory distinguishes unknown, exact local and nonunique without selection or playback", async () => {
+    const bridge = { platform: "web" };
+    const forbidden = mock(() => { throw new Error("Unexpected synthetic voice action"); });
+    Object.defineProperty(window, "studio", { configurable: true, value: {
+      ...bridge, voice: { speak: forbidden, transcribe: forbidden, settings: forbidden, updateSettings: forbidden },
+      connections: { list: forbidden, check: forbidden }, books: { edit: forbidden }
+    } });
+    let rows: unknown = [];
+    let throwRead = false;
+    const listeners = new Set<EventListener>();
+    const retired: EventListener[] = [];
+    const getVoices = mock(() => {
+      if (throwRead) throw new Error("Synthetic metadata read failed");
+      return rows;
+    });
+    const synthesis = {
+      getVoices, speak: forbidden, cancel: forbidden,
+      addEventListener: (_name: string, callback: EventListener) => { listeners.add(callback); },
+      removeEventListener: (_name: string, callback: EventListener) => { listeners.delete(callback); retired.push(callback); }
+    };
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: synthesis });
+    const a = { version: 1, narrator: device };
+    const b = { version: 1, narrator: { ...device, voiceURI: "synthetic:other-voice" } };
+    const mounted = testing.render(<PortableVoiceIntentNotice scope="narrator" metadata={a} browserBuild={true} />);
+    const text = () => mounted.getByTestId("narrator-voice-intent").textContent;
+    const unknown = "This computer voice has not been verified on this device.";
+    const local = "This exact computer voice is listed as local in this browser. Playback is not verified.";
+    const notUnique = "This saved voice is not uniquely listed as local in this browser.";
+    const refresh = async () => {
+      await testing.act(async () => {
+        for (const listener of listeners) listener(new Event("voiceschanged"));
+      });
+    };
+    expect(text()).toContain(unknown);
+    expect(listeners.size).toBe(1);
+    const exact = { voiceURI: device.voiceURI, localService: true };
+    Object.defineProperty(exact, "name", { get: forbidden });
+    rows = [exact];
+    await refresh();
+    expect(text()).toContain(local);
+    expect(text()).not.toContain(unknown);
+    rows = [exact, { ...device, localService: false }];
+    await refresh();
+    expect(text()).toContain(notUnique);
+    rows = [{ voiceURI: device.voiceURI, localService: false }];
+    await refresh();
+    expect(text()).toContain(notUnique);
+    rows = [{ voiceURI: "synthetic:other-voice", localService: true }];
+    await refresh();
+    expect(text()).toContain(notUnique);
+    for (const malformed of [null, new Array(1), [{ voiceURI: device.voiceURI }], Array(513).fill(exact)]) {
+      rows = malformed;
+      await refresh();
+      expect(text()).toContain(unknown);
+    }
+    throwRead = true;
+    await refresh();
+    expect(text()).toContain(unknown);
+    throwRead = false;
+    rows = [exact];
+    await refresh();
+    expect(text()).toContain(local);
+    mounted.rerender(<PortableVoiceIntentNotice scope="narrator" metadata={b} browserBuild={true} />);
+    expect(text()).toContain(notUnique);
+    expect(text()).toContain(b.narrator.voiceURI);
+    expect(listeners.size).toBe(1);
+    const calls = getVoices.mock.calls.length;
+    await testing.act(async () => {
+      for (const callback of retired) callback(new Event("voiceschanged"));
+    });
+    expect(getVoices.mock.calls.length).toBe(calls);
+    expect(text()).toContain(notUnique);
+    rows = [{ voiceURI: b.narrator.voiceURI, localService: true }];
+    await refresh();
+    expect(text()).toContain(local);
+    mounted.unmount();
+    expect(listeners.size).toBe(0);
+    const afterUnmount = getVoices.mock.calls.length;
+    await testing.act(async () => {
+      for (const callback of retired) callback(new Event("voiceschanged"));
+    });
+    expect(getVoices.mock.calls.length).toBe(afterUnmount);
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+
+  test("device browser notice stays unknown for a native or replaced bridge and unavailable inventory", async () => {
+    const getVoices = mock(() => [{ voiceURI: device.voiceURI, localService: true }]);
+    const forbidden = mock(() => { throw new Error("Unexpected synthetic voice action"); });
+    const listeners = new Set<EventListener>();
+    const removed: EventListener[] = [];
+    const source = { getVoices, speak: forbidden, cancel: forbidden,
+      addEventListener: (_name: string, callback: EventListener) => { listeners.add(callback); },
+      removeEventListener: (_name: string, callback: EventListener) => { listeners.delete(callback); removed.push(callback); } };
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: source });
+    Object.defineProperty(window, "studio", { configurable: true, value: { platform: "darwin" } });
+    const metadata = { version: 1, narrator: device };
+    const unknown = "This computer voice has not been verified on this device.";
+    const mounted = testing.render(<PortableVoiceIntentNotice scope="narrator" metadata={metadata} browserBuild={true} />);
+    const text = () => mounted.getByTestId("narrator-voice-intent").textContent;
+    expect(text()).toContain(unknown);
+    expect(getVoices).not.toHaveBeenCalled();
+    const webBridge = { platform: "web" };
+    Object.defineProperty(window, "studio", { configurable: true, value: webBridge });
+    mounted.rerender(<PortableVoiceIntentNotice scope="narrator" metadata={metadata} browserBuild={true} />);
+    expect(text()).toContain("This exact computer voice is listed as local in this browser.");
+    const sourceCalls = getVoices.mock.calls.length;
+    const sourceCallback = [...listeners][0]!;
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: undefined });
+    await testing.act(async () => { sourceCallback(new Event("voiceschanged")); });
+    expect(text()).toContain(unknown);
+    expect(listeners.size).toBe(0);
+    expect(removed.filter(callback => callback === sourceCallback)).toHaveLength(1);
+    expect(getVoices.mock.calls.length).toBe(sourceCalls);
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: source });
+    await testing.act(async () => { sourceCallback(new Event("voiceschanged")); });
+    expect(text()).toContain(unknown);
+    expect(getVoices.mock.calls.length).toBe(sourceCalls);
+    // Source restoration alone, even after a render, must not revive the old effect.
+    mounted.rerender(<PortableVoiceIntentNotice scope="narrator" metadata={metadata} browserBuild={true} />);
+    expect(text()).toContain(unknown);
+    expect(getVoices.mock.calls.length).toBe(sourceCalls);
+    // Only a fresh intent effect may read the restored source.
+    const nextMetadata = { ...metadata };
+    mounted.rerender(<PortableVoiceIntentNotice scope="narrator" metadata={nextMetadata} browserBuild={true} />);
+    expect(text()).toContain("This exact computer voice is listed as local in this browser.");
+    expect(listeners.size).toBe(1);
+    const bridgeCalls = getVoices.mock.calls.length;
+    const bridgeCallback = [...listeners][0]!;
+    expect(bridgeCallback === sourceCallback).toBe(false);
+    Object.defineProperty(window, "studio", { configurable: true, value: { platform: "darwin" } });
+    await testing.act(async () => { bridgeCallback(new Event("voiceschanged")); });
+    expect(text()).toContain(unknown);
+    expect(listeners.size).toBe(0);
+    expect(removed.filter(callback => callback === bridgeCallback)).toHaveLength(1);
+    expect(getVoices.mock.calls.length).toBe(bridgeCalls);
+    Object.defineProperty(window, "studio", { configurable: true, value: webBridge });
+    await testing.act(async () => { bridgeCallback(new Event("voiceschanged")); });
+    expect(text()).toContain(unknown);
+    expect(getVoices.mock.calls.length).toBe(bridgeCalls);
+    mounted.rerender(<PortableVoiceIntentNotice scope="narrator" metadata={metadata} browserBuild={false} />);
+    expect(text()).toContain(unknown);
+    expect(listeners.size).toBe(0);
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: undefined });
+    mounted.rerender(<PortableVoiceIntentNotice scope="narrator" metadata={metadata} browserBuild={true} />);
+    expect(text()).toContain(unknown);
+    expect(getVoices.mock.calls.length).toBe(bridgeCalls);
+    expect(forbidden).not.toHaveBeenCalled();
   });
 });
