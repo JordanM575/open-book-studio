@@ -476,7 +476,7 @@ function holdLandscapeEditorChange(change: () => void, held: Array<ReturnType<ty
 
 describe("short landscape workspace menu (synthetic physical geometry)", () => {
   async function runLandscapeFixture(landscapeWidth: number, landscapeHeight: number, preferredOnly = false, alternateOnly = false,
-    shortReadingOnly = false, ultraCountOnly = false) {
+    shortReadingOnly = false, ultraCountOnly = false, provisionalOnly = false) {
     const writes = studio();
     const notice = mock((_error: unknown) => {});
     const starts = mock(async () => { throw new Error("Unexpected Agent start"); });
@@ -531,6 +531,9 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     let pendingPaintInteraction: { height: number; run: (menu: HTMLElement) => void } | null = null;
     let preferredObstacle: "left" | "clear" = "clear", preferredObstacleReads = 0;
     let shortReadingReturnObstacle: DOMRect | null = null;
+    let coveredProvisionalLabel = false, clippedProvisionalLabel = false;
+    let blockProvisionalAvatar = false, holdPreviewAdmission = false, previewAdmissionCancelled = false;
+    const pendingAdmissionFrame: { current: { id: number; callback: FrameRequestCallback } | null } = { current: null };
     function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
       const original = Object.getOwnPropertyDescriptor(target, key);
       Object.defineProperty(target, key, { ...descriptor, configurable: true });
@@ -542,9 +545,26 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       if (node === document.body || node === document.documentElement || node.id === "root" ||
           id === "workspace-view" || node.getAttribute("data-slot") === "dialog-safe-frame") return new DOMRect(0, 0, width, height);
       if (node.classList.contains("workspace-main")) {
-        if (ultraCountOnly && width === landscapeWidth && node.parentElement?.querySelector(':scope > nav[aria-label="Workspace actions"]'))
-          return new DOMRect(12, 56, width - 24, height - 56 - 63);
+        if (ultraCountOnly && width === landscapeWidth && node.parentElement?.querySelector(':scope > nav[aria-label="Workspace actions"]')) {
+          const panel = node.parentElement.querySelector<HTMLElement>('[data-testid="ambient-panel"]');
+          const fallbackHeight = provisionalOnly && panel && !panel.hidden ? 48 : 0;
+          return new DOMRect(12, 56, width - 24, height - 56 - 63 - fallbackHeight);
+        }
         return new DOMRect(12, 56, width - 24, height - 76 - mainInset);
+      }
+      if (provisionalOnly) {
+        if (id === "ambient-panel" && !node.hidden) return new DOMRect(12, height - 63 - 48, width - 24, 48);
+        if (node.getAttribute("aria-label") === "Back to library") return new DOMRect(8, 6, 44, 44);
+        if (node.closest('[data-testid="workspace-header"]') && node.tagName === "H1") return new DOMRect(60, 8, width - 272, 24);
+        if (node.closest('[data-testid="workspace-header"]') && node.tagName === "P") return new DOMRect(60, 32, width - 272, 16);
+        if (id === "floating-voice-avatar-open") {
+          const host = node.closest<HTMLElement>('[data-testid="floating-voice-avatar"]');
+          if (host) return new DOMRect(Number.parseFloat(host.style.left), Number.parseFloat(host.style.top),
+            Number.parseFloat(host.style.width), Number.parseFloat(host.style.height));
+        }
+        if (node.matches('nav[aria-label="Workspace actions"]')) return new DOMRect(12, height - 63, width - 24, 59);
+        const index = ["mobile-chapters", "mobile-search", "mobile-agent", "mobile-more"].indexOf(id ?? "");
+        if (index >= 0) return new DOMRect(16 + index * ((width - 32) / 4), height - 56, (width - 44) / 4, 44);
       }
       if (id === "workspace-header") return new DOMRect(0, 0, width, 56);
       // Model the trailing hamburger, actual header mic/adjacent reserved avatar slot,
@@ -553,7 +573,8 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       if (id === "workspace-voice-rail") return new DOMRect(width - 188, 2, 100, 52);
       if (id === "workspace-dictation-target" || node.getAttribute("aria-label") === "Start dictation") return new DOMRect(width - 188, 6, 44, 44);
       if (id === "workspace-ambient-avatar-slot") return new DOMRect(width - 140, 2, 52, 52);
-      if (id === "save-status") return new DOMRect(width - 80, 6, 70, 44);
+      if (id === "save-status") return provisionalOnly && blockProvisionalAvatar ?
+        new DOMRect(width - 140, 6, 118, 44) : new DOMRect(width - 80, 6, 70, 44);
       if (id === "landscape-test-critical" || node.id === "landscape-test-retained-card" || node.id === "landscape-test-modal")
         return new DOMRect(12, 56, width - 24, height - 76);
       if (id === "landscape-test-segment")
@@ -564,13 +585,13 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       }
       // A separately opted-in synthetic journey models the actual More modal
       // and its actual Reading action, not a manufactured route receipt.
-      if (shortReadingOnly) {
+      if (shortReadingOnly || provisionalOnly) {
         if (id === "short-reading-return-obstacle" && shortReadingReturnObstacle) return shortReadingReturnObstacle;
         const more = node.closest<HTMLElement>('[data-more-menu-epoch]');
         if (more) {
           if (node === more) return new DOMRect(24, 16, width - 48, height - 32);
           if (node.classList.contains("thin-scroll")) return new DOMRect(32, 60, width - 64, height - 92);
-          if (id === "more-reading-actions") return new DOMRect(40, 116, width - 80, 44);
+          if (id === "more-reading-actions" || id === "more-provisional-navigation") return new DOMRect(40, 116, width - 80, 44);
           if (node.getAttribute("aria-label") === "Close") return new DOMRect(width - 80, 20, 44, 44);
         }
       }
@@ -588,15 +609,24 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           }
           return new DOMRect(x, y, w, h);
         }
-        if (node.getAttribute("data-slot") === "dialog-scroll-body") return new DOMRect(x + 8, y + 48, w - 16, h - 56);
+        const provisional = menu.getAttribute("data-landscape-provisional") === "true";
+        if (provisional && node.getAttribute("data-slot") === "dialog-heading-row") return new DOMRect(x + 12, y + 12, w - 24, 44);
+        if (provisional && node.getAttribute("data-slot") === "dialog-title") return new DOMRect(x + 12, y + 16, 150, 22);
+        if (node.getAttribute("data-slot") === "dialog-scroll-body")
+          return provisional ? new DOMRect(x + 12, y + 64, w - 24, h - 76) : new DOMRect(x + 8, y + 48, w - 16, h - 56);
+        if (provisional && node.hasAttribute("data-provisional-label") && node.parentElement) {
+          const box = fixtureRect(node.parentElement);
+          return new DOMRect(box.left + 5, box.top + 14, box.width - 10, 16);
+        }
         const index = ["landscape-menu-chapters", "landscape-menu-search", "landscape-menu-agent", "landscape-menu-more"].indexOf(id ?? "");
         if (index >= 0) {
+          if (provisional) return new DOMRect(x + 12 + index * 65, y + 64, 61, 44);
           const cellWidth = (w - 20) / 2;
           const cellX = x + 8 + (index % 2) * (cellWidth + 4);
           const cellY = clippedMenuMore && index === 3 ? height - 20 : y + 48 + Math.floor(index / 2) * 52;
           return new DOMRect(cellX, cellY, cellWidth, 48);
         }
-        if (node.getAttribute("aria-label") === "Close") return new DOMRect(x + w - 52, y + 4, 44, 44);
+        if (node.getAttribute("aria-label") === "Close") return new DOMRect(x + w - (provisional ? 56 : 52), y + (provisional ? 12 : 4), 44, 44);
       }
       return new DOMRect(0, 0, 0, 0);
     };
@@ -604,20 +634,88 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
       const box = fixtureRect(this); return box.width > 0 && box.height > 0 ? [box] : [];
     } });
-    override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) { return fixtureRect(this).width; } });
+    override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) {
+      const box = fixtureRect(this);
+      return clippedProvisionalLabel && this.hasAttribute("data-provisional-label") ? box.width - 2 : box.width;
+    } });
     override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return fixtureRect(this).height; } });
     override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
     override(HTMLElement.prototype, "clientTop", { get: () => 0 });
+    if (provisionalOnly) {
+      // Track only the actual bounded admission callback; unrelated Avatar,
+      // editor, and Radix RAF work continues through the real scheduler.
+      const nativeRaf = window.requestAnimationFrame.bind(window);
+      const nativeCancel = window.cancelAnimationFrame.bind(window);
+      override(window, "requestAnimationFrame", { value: (callback: FrameRequestCallback) => {
+        if (!holdPreviewAdmission || callback.name !== "observeAdmission") return nativeRaf(callback);
+        if (pendingAdmissionFrame.current) throw new Error("Unexpected second held preview observation");
+        const id = nativeRaf(() => {});
+        pendingAdmissionFrame.current = { id, callback };
+        return id;
+      } });
+      override(window, "cancelAnimationFrame", { value: (id: number) => {
+        if (pendingAdmissionFrame.current?.id === id) previewAdmissionCancelled = true;
+        nativeCancel(id);
+      } });
+      // The mounted model supplies actual clipping axes for its modeled layout.
+      // HappyDOM does not evaluate Tailwind CSS; the real browser remains the gate.
+      const nativeComputed = window.getComputedStyle.bind(window);
+      override(window, "getComputedStyle", { value: (node: Element, pseudo?: string | null) => {
+        const style = nativeComputed(node, pseudo);
+        return new Proxy(style, { get(target, key) {
+          if (key === "overflow" || key === "overflowX" || key === "overflowY") {
+            if (node instanceof HTMLElement && (node.getAttribute("data-testid") === "landscape-workspace-menu" ||
+                node.getAttribute("data-slot") === "dialog-scroll-body" ||
+                clippedProvisionalLabel && node.hasAttribute("data-provisional-label"))) return "hidden";
+            return Reflect.get(target, key, target) || target.overflow || "visible";
+          }
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        } });
+      } });
+      const nativeRange = document.createRange.bind(document);
+      override(document, "createRange", { value: () => {
+        const range = nativeRange();
+        const original = range.getClientRects?.bind(range);
+        Object.defineProperty(range, "getClientRects", { configurable: true, value: () => {
+          const node = range.startContainer;
+          if (node instanceof HTMLElement && (node.hasAttribute("data-provisional-label") || node.getAttribute("data-slot") === "dialog-title")) return [fixtureRect(node)];
+          return original ? original() : [];
+        } });
+        return range;
+      } });
+    }
+    const provisionalHeaderHits = (x: number, y: number): HTMLElement[] => {
+      const root = document.getElementById("root");
+      const header = root?.querySelector<HTMLElement>('[data-testid="workspace-header"]');
+      if (!root || !header || document.querySelector('[data-more-menu-epoch][data-state="open"]')) return [];
+      const avatar = document.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
+      const controls = [...header.querySelectorAll<HTMLElement>("button,[role=status],h1,p")];
+      const slot = header.querySelector<HTMLElement>('[data-testid="workspace-ambient-avatar-slot"]');
+      return [avatar, ...controls, slot, header, root].filter((node): node is HTMLElement => {
+        if (!node) return false;
+        const box = fixtureRect(node);
+        return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+      });
+    };
+    if (provisionalOnly) override(document, "elementsFromPoint", { value: provisionalHeaderHits });
     override(document, "elementFromPoint", { value: (x: number, y: number) => {
       const menu = document.querySelector<HTMLElement>('[data-testid="landscape-workspace-menu"]');
-      const nodes = menu ? [...menu.querySelectorAll<HTMLElement>("button"), menu] : [];
+      const nodes = menu ? [...menu.querySelectorAll<HTMLElement>(provisionalOnly ? 'button,[data-slot="dialog-title"]' : "button"), menu] : [];
       const hit = nodes.find(node => {
         const box = fixtureRect(node);
         return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
       });
+      if (coveredProvisionalLabel && hit?.getAttribute("data-testid") === "landscape-menu-chapters") {
+        const label = hit.querySelector<HTMLElement>("[data-provisional-label]");
+        if (label) {
+          const box = fixtureRect(label);
+          if (x === box.left + 1 && y === box.top + 1) return document.getElementById("root");
+        }
+      }
       if (coveredMenuMore && hit?.getAttribute("data-testid") === "landscape-menu-more") return document.getElementById("root");
       if (hit) return hit;
-      if (shortReadingOnly && !menu) {
+      if ((shortReadingOnly || provisionalOnly) && !menu) {
         const more = document.querySelector<HTMLElement>('[data-more-menu-epoch][data-state="open"]');
         const actual = more ? [...more.querySelectorAll<HTMLElement>("button"), more] :
           [...document.querySelectorAll<HTMLElement>('button[data-testid="mobile-workspace-menu"]')];
@@ -626,6 +724,16 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
         });
         if (exposed) return exposed;
+      }
+      if (provisionalOnly) {
+        const headerHit = provisionalHeaderHits(x, y)[0];
+        if (headerHit && headerHit !== document.getElementById("root")) return headerHit;
+        const nodes = [...document.querySelectorAll<HTMLElement>('nav[aria-label="Workspace actions"] button,button[aria-label="Start dictation"]')];
+        const hit = nodes.find(node => {
+          const box = fixtureRect(node);
+          return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+        });
+        if (hit) return hit;
       }
       return document.getElementById("root");
     } });
@@ -652,14 +760,14 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     const micRefused = { ok: false, error: { code: "invalid", message: "Synthetic local microphone unavailable" } } as const;
     try {
       const view = renderWorkspace({ onNotice: notice }, child => React.createElement("div", {
-        id: "root", style: { padding: "0px", "--touch-target": "44px", "--space-1": "4px" } as React.CSSProperties
+        id: "root", style: { padding: "0px", "--touch-target": "44px", "--space-1": "4px", ...(provisionalOnly ? { "--space-2": "8px" } : {}) } as React.CSSProperties
       }, child));
       await openBook(view);
       editor = view.getByTestId("manuscript-text") as HTMLTextAreaElement;
       originalBody = editor.value;
       const mic = view.getByRole("button", { name: "Start dictation" });
       if (ultraCountOnly) {
-        await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe("launcher"));
+        await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe(provisionalOnly ? "floating-avatar" : "launcher"));
         await testing.act(async () => landscape());
         const target = await view.findByTestId("workspace-chapter-counts-target");
         const group = view.getByTestId("workspace-chapter-summary");
@@ -678,6 +786,243 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
         expect(view.getByTestId("manuscript-text") === editor).toBe(true);
         expect(editor.value).toBe(originalBody);
+        expect(starts).not.toHaveBeenCalled();
+        expect(checkedBlurSave).not.toHaveBeenCalled();
+        if (!provisionalOnly) return;
+        const ordinary = ["Chapters", "Search", "Agent", "More"].map(label => testing.within(nav).getByRole("button", { name: label }));
+        const ordinaryMore = ordinary[3]!;
+        const workspace = view.getByTestId("workspace-view");
+        const panel = view.getByTestId("ambient-panel");
+        const readAvatar = async () => {
+          await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+          expect(panel.hidden).toBe(true);
+          const anchorBox = panel.getBoundingClientRect();
+          expect(panel.getClientRects().length === 0 && anchorBox.width === 0 && anchorBox.height === 0 &&
+            panel.clientWidth === 0 && panel.clientHeight === 0).toBe(true);
+          const avatar = view.getByTestId("floating-voice-avatar-open");
+          const box = avatar.getBoundingClientRect(), micBox = mic.getBoundingClientRect();
+          expect(box.width === 44 && box.height === 44 && box.left - micBox.right === 8 && box.top === micBox.top).toBe(true);
+          expect(document.elementFromPoint(box.left + 22, box.top + 22) === avatar).toBe(true);
+          return avatar;
+        };
+        await readAvatar();
+        const stillOrdinary = () => {
+          expect(view.getByRole("navigation", { name: "Workspace actions" }) === nav).toBe(true);
+          expect(["Chapters", "Search", "Agent", "More"].every((label, index) =>
+            testing.within(nav).getByRole("button", { name: label }) === ordinary[index])).toBe(true);
+          expect(view.queryByTestId("mobile-workspace-menu") === null).toBe(true);
+          expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+          expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+          expect(editor?.value).toBe(originalBody);
+        };
+        const beginPreview = async (afterClick?: () => void) => {
+          stillOrdinary();
+          await readAvatar();
+          ordinaryMore.focus();
+          testing.fireEvent.click(ordinaryMore);
+          const more = await view.findByRole("dialog", { name: "More" });
+          // Ordinary modal paint may temporarily retire the old avatar; never
+          // require its DOM identity to survive the modal accessibility boundary.
+          await testing.act(async () => { await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))); });
+          const preview = testing.within(more).getByTestId("more-provisional-navigation");
+          preview.focus();
+          await testing.act(async () => {
+            testing.fireEvent.click(preview);
+            afterClick?.();
+          });
+          await testing.waitFor(() => expect(more.isConnected).toBe(false));
+        };
+        const openPreview = async () => {
+          await beginPreview();
+          const menu = await view.findByRole("dialog", { name: "Workspace menu" });
+          await testing.waitFor(() => expect(menu.getAttribute("data-landscape-menu-qualified")).toBe("true"));
+          expect(menu.getAttribute("data-landscape-provisional")).toBe("true");
+          expect(menu.getBoundingClientRect().width).toBe(280);
+          expect(menu.getBoundingClientRect().height).toBe(landscapeHeight - 56 - 63);
+          expect(menu.querySelectorAll("button").length).toBe(5);
+          const heading = menu.querySelector<HTMLElement>('[data-slot="dialog-heading-row"]');
+          if (!heading) throw new Error("Expected actual provisional heading row");
+          const headingBox = heading.getBoundingClientRect();
+          const closeBox = testing.within(menu).getByRole("button", { name: "Close" }).getBoundingClientRect();
+          expect(closeBox.right).toBe(headingBox.right);
+          expect(closeBox.top === headingBox.top && closeBox.bottom === headingBox.bottom).toBe(true);
+          for (const label of ["Chapters", "Search", "Agent", "More", "Close"]) {
+            const control = testing.within(menu).getByRole("button", { name: label });
+            expect(control.getBoundingClientRect().width >= 44 && control.getBoundingClientRect().height >= 44).toBe(true);
+          }
+          stillOrdinary();
+          const avatar = await readAvatar();
+          // Exercise the existing real observer after Preview mounts, proving
+          // continuity of this exact requalified physical avatar, not a new one.
+          await testing.act(async () => { await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))); });
+          expect(await readAvatar() === avatar).toBe(true);
+          expect(menu.getAttribute("data-landscape-menu-qualified")).toBe("true");
+          return menu;
+        };
+        const waitPreviewClosed = async (menu: HTMLElement, returnTarget: HTMLElement = ordinaryMore) => {
+          await testing.waitFor(() => expect(menu.isConnected).toBe(false));
+          await testing.waitFor(() => expect(document.activeElement === returnTarget).toBe(true));
+          stillOrdinary();
+          await readAvatar();
+        };
+        // Invalidate the exact captured viewport after accepted Preview but before
+        // its deferred ordinary-close handoff, then return to the original numerical
+        // viewport. Restore the original physical More
+        // despite the refusal, without opening or minting a provisional menu ticket.
+        const beforePreviewEpoch = workspace.getAttribute("data-landscape-close-receipt");
+        await beginPreview(() => {
+          visualHeight -= 1;
+          window.dispatchEvent(new Event("resize"));
+          visualHeight += 1;
+          window.dispatchEvent(new Event("resize"));
+        });
+        await testing.waitFor(() => expect(notice.mock.calls.some(([error]) => error instanceof Error &&
+          error.message === "Compact navigation could not be opened. Use the ordinary workspace actions.")).toBe(true));
+        await testing.waitFor(() => expect(document.activeElement === ordinaryMore).toBe(true));
+        stillOrdinary();
+        expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(beforePreviewEpoch);
+        expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true);
+        expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+        await testing.act(async () => landscape());
+
+        // Keep a real modeled protected status over the previously qualified
+        // avatar slot after accepted Preview. While the exact requalification
+        // callback is pending, an actual direct click with no preceding pointer,
+        // key, or focus change must retire it without swallowing the click.
+        const status = view.getByTestId("save-status");
+        const beforeDirectClick = workspace.getAttribute("data-landscape-close-receipt");
+        try {
+          await beginPreview(() => {
+            blockProvisionalAvatar = true;
+            holdPreviewAdmission = true;
+            status.style.setProperty("--fixture-provisional-obstacle", "1");
+          });
+          await testing.waitFor(() => expect(pendingAdmissionFrame.current !== null).toBe(true));
+          const pending = pendingAdmissionFrame.current;
+          if (!pending) throw new Error("Expected actual pending preview observation");
+          expect(document.activeElement === ordinaryMore).toBe(true);
+          expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true);
+          expect(view.queryByTestId("floating-voice-avatar-open") === null).toBe(true);
+          expect(previewAdmissionCancelled).toBe(false);
+          const direct = new MouseEvent("click", { bubbles: true, cancelable: true });
+          await testing.act(async () => { nav.dispatchEvent(direct); });
+          expect(direct.defaultPrevented).toBe(false);
+          expect(previewAdmissionCancelled).toBe(true);
+          expect(document.activeElement === ordinaryMore).toBe(true);
+          // Model a callback already queued before cancellation. The captured
+          // actual function must not publish a ticket or replay the click.
+          await testing.act(async () => { pending.callback(window.performance.now()); });
+          expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(beforeDirectClick);
+          expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true);
+          expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+          stillOrdinary();
+        } finally {
+          holdPreviewAdmission = false;
+          if (pendingAdmissionFrame.current) window.cancelAnimationFrame(pendingAdmissionFrame.current.id);
+          pendingAdmissionFrame.current = null;
+          blockProvisionalAvatar = false;
+          status.style.removeProperty("--fixture-provisional-obstacle");
+        }
+        await readAvatar();
+
+        let menu = await openPreview();
+        testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Close" }));
+        await waitPreviewClosed(menu);
+
+        menu = await openPreview();
+        testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Chapters" }));
+        const rail = await view.findByRole("dialog", { name: "Chapters" });
+        testing.fireEvent.click(testing.within(testing.within(rail).getByTestId("chapter-rail")).getByRole("button", { name: "Close chapters" }));
+        await testing.waitFor(() => expect(rail.isConnected).toBe(false));
+        await waitPreviewClosed(menu);
+
+        menu = await openPreview();
+        testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Search" }));
+        const search = await view.findByRole("dialog", { name: "Search this book" });
+        testing.fireEvent.click(testing.within(search).getByRole("button", { name: "Close" }));
+        await testing.waitFor(() => expect(search.isConnected).toBe(false));
+        await waitPreviewClosed(menu);
+
+        menu = await openPreview();
+        testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Agent" }));
+        const chat = await view.findByTestId("chat-panel");
+        testing.fireEvent.click(testing.within(chat).getByRole("button", { name: "Close the writing agent" }));
+        await testing.waitFor(() => expect(chat.isConnected).toBe(false));
+        await waitPreviewClosed(menu, ordinary[2]);
+
+        menu = await openPreview();
+        testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "More" }));
+        const more = await view.findByRole("dialog", { name: "More" });
+        expect(menu.isConnected).toBe(false);
+        testing.fireEvent.click(testing.within(more).getByRole("button", { name: "Close" }));
+        await testing.waitFor(() => expect(more.isConnected).toBe(false));
+        await waitPreviewClosed(menu);
+
+        menu = await openPreview();
+        // Only a label corner fails, not the native target's normal central hit.
+        coveredProvisionalLabel = true;
+        const priorEpoch = menu.getAttribute("data-landscape-menu-epoch");
+        testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Chapters" }));
+        await waitPreviewClosed(menu);
+        expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(priorEpoch + ":action-paint");
+        expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+        coveredProvisionalLabel = false;
+
+        menu = await openPreview();
+        // Whole Range exceeds the modeled label client clip, even though every
+        // button hit and the label border box remain unchanged.
+        clippedProvisionalLabel = true;
+        const clippedEpoch = menu.getAttribute("data-landscape-menu-epoch");
+        testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Chapters" }));
+        await waitPreviewClosed(menu);
+        expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(clippedEpoch + ":action-paint");
+        expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+        clippedProvisionalLabel = false;
+
+        menu = await openPreview();
+        // A real current accepted destination cannot replay after resize ABA
+        // while its exact controlled physical menu is closing.
+        const acceptedEpoch = menu.getAttribute("data-landscape-menu-epoch");
+        const chapters = testing.within(menu).getByRole("button", { name: "Chapters" });
+        chapters.focus();
+        await testing.act(async () => {
+          testing.fireEvent.click(chapters);
+          visualHeight -= 1;
+          window.dispatchEvent(new Event("resize"));
+          visualHeight += 1;
+          window.dispatchEvent(new Event("resize"));
+        });
+        await waitPreviewClosed(menu);
+        expect(workspace.getAttribute("data-landscape-close-receipt")?.startsWith(acceptedEpoch + ":accepted")).toBe(true);
+        expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+
+        menu = await openPreview();
+        await testing.act(async () => {
+          visualHeight -= 1;
+          window.dispatchEvent(new Event("resize"));
+        });
+        await waitPreviewClosed(menu);
+        expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true);
+        expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+        await testing.act(async () => landscape());
+
+        // A real local VoiceButton enters its pending settings phase without
+        // recording or provider work. The preview must not retain idle authority;
+        // the original microphone and ordinary navigation remain accessible.
+        menu = await openPreview();
+        const micSettings = mock(() => new Promise<Awaited<ReturnType<typeof window.studio.voice.settings>>>(resolve => { settleMicRequest = resolve; }));
+        Object.assign(window.studio.voice, { settings: micSettings });
+        testing.fireEvent.click(mic);
+        await testing.waitFor(() => expect(mic.getAttribute("aria-disabled")).toBe("true"));
+        expect(micSettings).toHaveBeenCalledTimes(1);
+        if (menu.isConnected) testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Chapters" }));
+        await testing.waitFor(() => expect(menu.isConnected).toBe(false));
+        expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+        stillOrdinary();
+        expect(mic.getAttribute("aria-disabled")).toBe("true");
+        await testing.act(async () => { settleMicRequest?.(micRefused); });
+        await testing.waitFor(() => expect(mic.getAttribute("aria-disabled")).not.toBe("true"));
+        await readAvatar();
         expect(starts).not.toHaveBeenCalled();
         expect(checkedBlurSave).not.toHaveBeenCalled();
         return;
@@ -1633,6 +1978,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
   });
   test("ultrashort 568x260 ordinary nav retained when header count fit is unknown", async () => {
     await runLandscapeFixture(568, 260, false, false, false, true);
+  });
+  test("ultrashort 480x280 provisional navigation keeps all ordinary controls and checks real destinations", async () => {
+    await runLandscapeFixture(480, 280, false, false, false, true, true);
+  });
+  test("ultrashort 568x260 provisional navigation keeps all ordinary controls and checks real destinations", async () => {
+    await runLandscapeFixture(568, 260, false, false, false, true, true);
   });
   test("portrait → 568x320 short landscape → portrait keeps one editor and existing routes", async () => {
     await runLandscapeFixture(568, 320);
