@@ -112,9 +112,16 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
     selectionMenuRef.current = null;
     setSelectionMenu(null);
   }, []);
+  const contextLifecycle = useRef<{ state: typeof state; disabled: boolean; target: typeof buttonPortalTarget } | null>(null);
   useLayoutEffect(() => {
-    touchContext.current = null;
-    suppressIdleClick.current = null;
+    const previous = contextLifecycle.current;
+    contextLifecycle.current = { state, disabled, target: buttonPortalTarget };
+    if (previous && previous.state === state && previous.disabled === disabled && previous.target === buttonPortalTarget) return;
+    const button = buttonRef.current;
+    const touch = touchContext.current;
+    if (touch && button && button.isConnected && touch.button === button) touch.cancelled = true;
+    else touchContext.current = null;
+    if (suppressIdleClick.current?.button !== button || !button?.isConnected) suppressIdleClick.current = null;
     closeSelectionMenu();
   }, [state, disabled, buttonPortalTarget, closeSelectionMenu]);
   // Native Space activates on release. Its keydown only authorizes the committed phase it began in.
@@ -178,15 +185,20 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
         onBlur={() => { ownsSpace.current = null; if (touchContext.current) touchContext.current.cancelled = true; }}
         onPointerDown={(event) => {
           const previous = touchContext.current;
-          if (!event.isPrimary && previous?.button === event.currentTarget) { previous.cancelled = true; return; }
+          if (!event.isPrimary) {
+            if (previous?.button === event.currentTarget) previous.cancelled = true;
+            return;
+          }
           touchContext.current = null;
           suppressIdleClick.current = null;
-          if (event.pointerType !== "touch" || !event.isPrimary || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-              !contextCurrent(event.currentTarget)) return;
-          if (!selectionOptionAvailable) return;
-          const option = readSelectionOption?.() ?? null;
+          if (event.pointerType !== "touch" || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          const current = contextCurrent(event.currentTarget);
+          if (current && !selectionOptionAvailable) return;
+          const option = current ? readSelectionOption?.() ?? null : null;
+          // An idle-ineligible or active touch must not become a new Start when the phase
+          // changes before release. Active Stop still takes priority in the native click.
           touchContext.current = { button: event.currentTarget, pointerId: event.pointerId,
-            x: event.clientX, y: event.clientY, at: event.timeStamp, option, cancelled: false, secondary: false };
+            x: event.clientX, y: event.clientY, at: event.timeStamp, option, cancelled: !current, secondary: false };
         }}
         onPointerMove={(event) => {
           const touch = touchContext.current;
@@ -206,9 +218,10 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
           const duration = event.timeStamp - touch.at;
           const cancelled = touch.cancelled || !event.isPrimary || event.pointerType !== "touch" ||
             Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 8 || !Number.isFinite(duration) || duration < 0;
-          if (state !== "idle" || !cancelled && !touch.secondary && duration < 500) return;
-          // Retire the same secondary/cancelled gesture, never fall through to ordinary Start.
+          if (!cancelled && !touch.secondary && duration < 500) return;
+          // Keep the retired matching gesture even if release precedes an idle transition.
           suppressIdleClick.current = { button: event.currentTarget, at: event.timeStamp };
+          if (state !== "idle") return;
           if (!cancelled && (touch.secondary || duration >= 500) && !openSelectionMenu(event.currentTarget, touch.option))
             onError(new Error("The manuscript or selection changed. Select the passage and try again."));
         }}
@@ -226,8 +239,11 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
           if (contextCurrent(event.currentTarget) && openSelectionMenu(event.currentTarget, readSelectionOption?.())) event.preventDefault();
         }}
         onKeyDown={(event) => {
-          touchContext.current = null;
-          suppressIdleClick.current = null;
+          const activation = event.key === "ContextMenu" || event.key === "F10" && event.shiftKey || event.key === " " || event.key === "Enter";
+          if (!event.repeat && activation && (recording || transcribing || cancelling || contextCurrent(event.currentTarget))) {
+            touchContext.current = null;
+            suppressIdleClick.current = null;
+          }
           if (!event.repeat && (event.key === "ContextMenu" || event.key === "F10" && event.shiftKey) &&
               contextCurrent(event.currentTarget) && openSelectionMenu(event.currentTarget, readSelectionOption?.())) {
             ownsSpace.current = null;

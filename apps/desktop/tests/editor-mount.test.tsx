@@ -956,6 +956,136 @@ describe("mounted editor surface", () => {
     expect(scope.queryByTestId("dictation-selection-menu")).toBeNull();
   });
 
+  test("committed microphone lifecycle retires contextual gestures only on actual phase, disabled or portal transitions", async () => {
+    const { VoiceButton } = await import("@ai-book-studio/app/components/VoiceButton");
+    studioWithSave();
+    const pending = Promise.withResolvers<{ ok: false; error: { message: string } }>();
+    const refusal = { ok: false as const, error: { message: "Synthetic lifecycle refusal." } };
+    let settingsReads = 0;
+    const settings = mock(async () => {
+      settingsReads++;
+      return settingsReads === 1 ? refusal : pending.promise;
+    });
+    const connections = mock(async () => ({ ok: true, data: [] }));
+    const transcribe = mock(async () => ({ ok: false, error: { message: "Unexpected transcription." } }));
+    Object.assign(window.studio, { voice: { settings, connections, transcribe } });
+    const onAttempt = mock(() => {});
+    const onError = mock((_error: Error) => {});
+    const onText = mock((_text: string) => {});
+    const apply = mock(() => true);
+    const readSelectionOption = () => ({ kind: "arm" as const, apply });
+    const canStartPortaled = () => true;
+    const first = document.createElement("div"), second = document.createElement("div");
+    document.body.append(first, second);
+    const element = (target: HTMLElement, disabled = false) => <VoiceButton
+      selectionOptionAvailable readSelectionOption={readSelectionOption} buttonPortalTarget={target}
+      canStartPortaled={canStartPortaled} disabled={disabled} onAttempt={onAttempt} onError={onError} onText={onText} />;
+    const view = testing.render(element(first));
+    const scope = testing.within(document.body);
+    const mic = () => scope.getByRole("button", { name: "Start dictation" });
+    const menu = () => scope.queryByTestId("dictation-selection-menu");
+    const open = async (button: HTMLElement) => {
+      button.focus();
+      testing.fireEvent.keyDown(button, { key: "ContextMenu" });
+      return scope.findByRole("dialog", { name: "Dictation options" });
+    };
+    const touch = (button: HTMLElement, type: string, at: number) => {
+      const event = new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId: 45, isPrimary: true, button: 0, clientX: 8, clientY: 8 });
+      Object.defineProperty(event, "timeStamp", { value: at });
+      testing.fireEvent(button, event);
+    };
+    const follow = (button: HTMLElement, at: number) => {
+      const event = new MouseEvent("click", { bubbles: true, detail: 1 });
+      Object.defineProperty(event, "timeStamp", { value: at });
+      testing.fireEvent(button, event);
+    };
+    const noProvider = () => {
+      expect(connections).not.toHaveBeenCalled();
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(onText).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+    };
+    try {
+      const original = mic();
+      await testing.waitFor(() => expect(original.getAttribute("title")).toBe("Synthetic lifecycle refusal."));
+      const initialMenu = await open(original);
+      view.rerender(element(first));
+      expect(menu()).toBe(initialMenu);
+      expect(mic()).toBe(original);
+
+      view.rerender(element(first, true));
+      await testing.waitFor(() => expect(menu()).toBeNull());
+      expect(original).toHaveProperty("disabled", true);
+      view.rerender(element(first));
+      expect(mic()).toBe(original);
+      touch(original, "pointerdown", 100);
+      view.rerender(element(first, true));
+      view.rerender(element(first));
+      touch(original, "pointerup", 700);
+      follow(original, 701);
+      expect(menu()).toBeNull();
+      expect(onAttempt).not.toHaveBeenCalled();
+      expect(settings).toHaveBeenCalledTimes(1);
+      noProvider();
+
+      // A completed secondary hold may be followed by a transient disable before its compatibility click.
+      touch(original, "pointerdown", 800);
+      touch(original, "pointerup", 1400);
+      await scope.findByRole("dialog", { name: "Dictation options" });
+      view.rerender(element(first, true));
+      await testing.waitFor(() => expect(menu()).toBeNull());
+      view.rerender(element(first));
+      expect(mic()).toBe(original);
+      follow(original, 1401);
+      expect(onAttempt).not.toHaveBeenCalled();
+      expect(settings).toHaveBeenCalledTimes(1);
+      noProvider();
+
+      await open(original);
+      view.rerender(element(second));
+      await testing.waitFor(() => expect(menu()).toBeNull());
+      const moved = mic();
+      expect(original.isConnected).toBe(false);
+      expect(moved.parentElement).toBe(second);
+      touch(moved, "pointerdown", 1500);
+      view.rerender(element(first));
+      const returned = mic();
+      expect(returned.parentElement).toBe(first);
+      expect(moved.isConnected).toBe(false);
+      touch(returned, "pointerup", 2100);
+      expect(menu()).toBeNull();
+      expect(onAttempt).not.toHaveBeenCalled();
+      expect(settings).toHaveBeenCalledTimes(1);
+
+      // A fresh deliberate ordinary short touch retires all old receipts and starts once.
+      touch(returned, "pointerdown", 2200);
+      touch(returned, "pointerup", 2300);
+      await testing.act(async () => { follow(returned, 2301); });
+      await testing.waitFor(() => expect(returned.getAttribute("aria-disabled")).toBe("true"));
+      expect(onAttempt).toHaveBeenCalledTimes(1);
+      expect(settings).toHaveBeenCalledTimes(2);
+      touch(returned, "pointerdown", 2400);
+      testing.fireEvent.keyDown(returned, { key: "ContextMenu" });
+      expect(menu()).toBeNull();
+      await testing.act(async () => { pending.resolve(refusal); });
+      await testing.waitFor(() => expect(returned.getAttribute("aria-disabled")).toBeNull());
+      touch(returned, "pointerup", 3000);
+      follow(returned, 3001);
+      expect(menu()).toBeNull();
+      expect(mic()).toBe(returned);
+      expect(onAttempt).toHaveBeenCalledTimes(1);
+      expect(settings).toHaveBeenCalledTimes(2);
+      noProvider();
+      await open(returned);
+      expect(menu()).not.toBeNull();
+    } finally {
+      pending.resolve(refusal);
+      view.unmount();
+      first.remove();
+      second.remove();
+    }
+  });
+
   test("each fast dictation refusal updates the same alert even when the wording repeats", async () => {
     const mounted = mount();
     const scope = testing.within(document.body);

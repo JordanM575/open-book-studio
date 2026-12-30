@@ -7,7 +7,7 @@ export async function observeSharedDialogClose(page, dialog, close) {
     return await page.evaluate(({ dialog, close }) => {
       const doc = document, view = window, viewport = view.visualViewport;
       const root = doc.getElementById("root");
-      const fail = (code, numbers = []) => ({ proof:null, diagnostic:{ code, numbers } });
+      const fail = (code, numbers = [], hits = null) => ({ proof:null, diagnostic:{ code, numbers, ...(hits ? { hits } : {}) } });
       if (!root || !viewport || viewport.scale !== 1 || viewport.offsetLeft !== 0 || viewport.offsetTop !== 0 ||
           ![view.innerWidth, view.innerHeight, viewport.width, viewport.height].every(Number.isFinite) ||
           !(dialog instanceof HTMLElement) || !(close instanceof HTMLButtonElement) || !dialog.isConnected || !close.isConnected ||
@@ -111,17 +111,38 @@ export async function observeSharedDialogClose(page, dialog, close) {
         y:Math.abs(target.y+target.height/2-ink.y-ink.height/2)
       };
       if ([centerDelta.x,centerDelta.y,inkCenterDelta.x,inkCenterDelta.y].some(n => !Number.isFinite(n) || n > 0.5)) return fail("center",[centerDelta.x,centerDelta.y,inkCenterDelta.x,inkCenterDelta.y]);
+      // Record the same nine actual hit points in row-major order. Sampling
+      // the remaining points after any refusal is diagnostic only; all nine
+      // must still hit the exact native owner. Never log a node or CSS value.
       const hitBox = box => {
         const dx = Math.min(1,box.width/4),dy = Math.min(1,box.height/4);
-        return [box.y+dy,box.y+box.height/2,box.y+box.height-dy].every(y =>
-          [box.x+dx,box.x+box.width/2,box.x+box.width-dx].every(x => {
+        let accepted = true;
+        let pattern = "";
+        for (const y of [box.y+dy,box.y+box.height/2,box.y+box.height-dy]) {
+          for (const x of [box.x+dx,box.x+box.width/2,box.x+box.width-dx]) {
             const hit = doc.elementFromPoint(x,y);
-            return !!hit && close.contains(hit);
-          }));
+            if (!hit || !close.contains(hit)) accepted = false;
+            pattern += !hit ? "0" : hit === close ? "1" : svg.contains(hit) ? "2" : close.contains(hit) ? "3" : dialog.contains(hit) ? "4" : "5";
+          }
+        }
+        return { accepted, pattern };
       };
-      if (!hitBox(target)) return fail("target-hit");
-      if (!hitBox(glyph)) return fail("glyph-hit");
-      if (!hitBox(ink)) return fail("ink-hit");
+      const hitRefusal = (code, hit) => {
+        const style = getComputedStyle(close);
+        const radii = [style.borderTopLeftRadius,style.borderTopRightRadius,style.borderBottomRightRadius,style.borderBottomLeftRadius];
+        // A uniform computed radius at least half a 44px side is consistent
+        // with the intended circular control. This is not an admission rule.
+        const radius = /^(\d+(?:\.\d+)?(?:e[+-]?\d+)?)(px|%)$/i.exec(radii[0]);
+        const round = radius && radii.every(item => item === radii[0]) && Number.isFinite(Number(radius[1])) &&
+          Number(radius[1]) >= (radius[2] === "%" ? 50 : 22) ? "uniform-full-round" : "other-or-unknown";
+        return fail(code,[],{ pattern:hit.pattern, round });
+      };
+      const targetHit = hitBox(target);
+      if (!targetHit.accepted) return hitRefusal("target-hit",targetHit);
+      const glyphHit = hitBox(glyph);
+      if (!glyphHit.accepted) return hitRefusal("glyph-hit",glyphHit);
+      const inkHit = hitBox(ink);
+      if (!inkHit.accepted) return hitRefusal("ink-hit",inkHit);
       if (!close.isConnected || !dialog.isConnected ||
           doc.getElementById("root") !== root || close.parentElement !== headings[0] || close.firstElementChild !== svg || dialog.getAttribute("data-state") !== "open" ||
           dialog.querySelectorAll('button[aria-label="Close"]').length !== 1 || dialog.querySelector('button[aria-label="Close"]') !== close ||
