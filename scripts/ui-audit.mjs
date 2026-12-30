@@ -544,8 +544,11 @@ const readKeyboardCue = () => page.evaluate((el) => {
     shadows, outlines, borders, targetShadow: st.boxShadow, factor, cue, markerColor, styleCue, exposed };
 }, focusTarget);
 let keyboardObservation = "unknown";
-const stableKeyboardFrame = async () => {
+let keyboardStage = "initial";
+const stableKeyboardFrame = async (frame) => {
+  keyboardStage = `${frame}-before-raf`;
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  keyboardStage = `${frame}-before-read`;
   const before = await readKeyboardCue();
   const observation = (stage, reading) =>
     `${stage}:${reading?.failure ?? "unknown"}:${reading?.semantic?.tag ?? "unknown"}:${reading?.semantic?.role ?? "unknown"}:${reading?.semantic?.notice ?? "unknown"}`;
@@ -553,9 +556,13 @@ const stableKeyboardFrame = async () => {
     keyboardObservation = observation("before", before);
     return null;
   }
+  keyboardStage = `${frame}-screenshot`;
   const png = await page.screenshot({ scale: "css", animations: "allow", caret: "hide" });
+  keyboardStage = `${frame}-after-raf`;
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  keyboardStage = `${frame}-after-read`;
   const after = await readKeyboardCue();
+  keyboardStage = `${frame}-frame-compare`;
   if (!after || after.failure) {
     keyboardObservation = observation("after", after);
     return null;
@@ -584,9 +591,12 @@ const reachesContrast = (before, after) => {
   const a = lightness(before), b = lightness(after);
   return (Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= 3;
 };
-function visibleKeyboardPixels(unfocused, focused) {
+function visibleKeyboardPixels(unfocused, focused, frame) {
+  keyboardStage = `${frame}-decode-away`;
   const a = PNG.sync.read(unfocused.png, { checkCRC: true });
+  keyboardStage = `${frame}-decode-focus`;
   const b = PNG.sync.read(focused.png, { checkCRC: true });
+  keyboardStage = `${frame}-pixel-check`;
   const { cue, markerColor, factor, width, height } = focused.facts;
   const raw = rgb(markerColor);
   if (!raw || !Number.isFinite(factor) || factor <= 0 || !cue || a.width !== width || a.height !== height ||
@@ -614,19 +624,24 @@ function visibleKeyboardPixels(unfocused, focused) {
   return false;
 }
 try {
-  const initial = await stableKeyboardFrame();
+  const initial = await stableKeyboardFrame("initial");
+  keyboardStage = "initial-guard";
   if (!initial?.facts.current || !initial.facts.focusVisible) {
     problem("accessibility", `Tab does not reach a real keyboard-focused control (${keyboardObservation})`);
   } else {
+    keyboardStage = "press-away";
     await page.keyboard.press("Tab");
-    const unfocused = await stableKeyboardFrame();
+    const unfocused = await stableKeyboardFrame("away");
+    const awayObservation = keyboardObservation;
+    keyboardStage = "press-return";
     await page.keyboard.press("Shift+Tab");
-    const focused = await stableKeyboardFrame();
+    const focused = await stableKeyboardFrame("return");
+    keyboardStage = "return-guard";
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     if (!unfocused || unfocused.facts.current || !focused?.facts.current || !focused.facts.focusVisible ||
         !same(initial.facts, focused.facts) || !same(unfocused.facts.r, focused.facts.r) ||
         !same(unfocused.facts.hitBox, focused.facts.hitBox)) {
-      problem("accessibility", "keyboard focus did not return to the same stable physical control");
+      problem("accessibility", `keyboard focus did not return to the same stable physical control (away=${awayObservation}; return=${keyboardObservation})`);
     } else if (!focused.facts.outlineNone || !same(unfocused.facts.shadows, focused.facts.shadows) ||
         !same(unfocused.facts.targetShadow, focused.facts.targetShadow) ||
         !same(unfocused.facts.outlines.slice(focused.facts.paintedIsTarget ? 1 : 0),
@@ -634,14 +649,21 @@ try {
         !same(unfocused.facts.borders, focused.facts.borders)) {
       problem("accessibility", "keyboard focus created an outline, ring or changed border geometry");
     } else if (!focused.facts.physical || !focused.facts.styleCue || !focused.facts.exposed ||
-        !visibleKeyboardPixels(unfocused, initial) || !visibleKeyboardPixels(unfocused, focused)) {
+        !visibleKeyboardPixels(unfocused, initial, "initial") || !visibleKeyboardPixels(unfocused, focused, "return")) {
       problem("accessibility", "the integrated keyboard focus cue is not visibly exposed at 3:1 contrast");
     } else {
       notes.push("the keyboard reaches the same physical control with a visible non-ring focus cue");
     }
   }
-} catch {
-  problem("accessibility", "the actual keyboard focus cue could not be verified");
+} catch (error) {
+  // Only fixed exception classes are admissible, never the raw Playwright or DOM
+  // exception message, stack, selector, CSS value, coordinates or PNG contents.
+  const jsKinds = ["TypeError", "ReferenceError", "RangeError", "SyntaxError", "DOMException"];
+  const category = error instanceof playwright.errors.TimeoutError ? "playwright-timeout" :
+    error instanceof Error ? jsKinds.find(name => error.name === name ||
+      error.message.startsWith(`page.evaluate: ${name}:`) ||
+      error.message.startsWith(`page.evaluate: Error: ${name}:`)) ?? "error" : "non-error";
+  problem("accessibility", `the actual keyboard focus cue could not be verified (${keyboardStage}:${category}; ${keyboardObservation})`);
 } finally {
   await focusTarget.dispose();
 }
