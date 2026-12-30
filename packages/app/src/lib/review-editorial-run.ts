@@ -4,6 +4,8 @@ import type {
 import { EDITORIAL_METRICS_VERSION, type EditorialMetricsBundle, type EditorialMetricsRequest } from "@ai-book-studio/core/review/editorial-metrics";
 import { NAMED_WORD_FREQUENCY_LIMITS, scanNamedWordFrequency } from "@ai-book-studio/core/review/word-frequency";
 import { PARAGRAPH_LENGTH_LIMITS } from "@ai-book-studio/core/review/paragraph-length";
+import type { SaveStatus } from "../components/ManuscriptEditor";
+import { runAfterReviewSave, type ReviewSaveDecision, type ReviewSaveGateResult } from "./review-save-gate";
 
 const referenceLimit = Math.min(NAMED_WORD_FREQUENCY_LIMITS.chapters, PARAGRAPH_LENGTH_LIMITS.chapters);
 
@@ -171,6 +173,148 @@ export function finishEditorialMetricsRun(
   }
   if (!bundleMatches(run, identity, result.value)) return unavailable("completion-mismatch");
   return Object.freeze({ kind: "complete" as const, request: run.request, bundle: result.value });
+}
+
+
+/** Unactivated preparation seam. Its owner is one opaque committed report visit,
+ * supplied by the future Workspace caller; equality is identity, not a reconstructed
+ * report or an authorization to invoke an external service. */
+export type EditorialPreparationOwner = Readonly<{
+  visit: object;
+  bridge: object;
+  report: ReviewReportResult;
+  generation: number;
+  bookId: string;
+  libraryRoot: string;
+}>;
+
+export type EditorialPreparationTicket = Readonly<{
+  owner: EditorialPreparationOwner;
+  intent: Extract<EditorialMetricsIntent, { kind: "requested" }>;
+}>;
+
+type EditorialPreparationActive = {
+  ticket: EditorialPreparationTicket;
+  controller: AbortController;
+  phase: "pending" | "running";
+};
+
+type EditorialPreparedValue =
+  | { status: "retired" }
+  | { status: "ordinary-mismatch" }
+  | { status: "ordinary-incomplete"; outcome: Exclude<ReviewWorkResult<ReviewReportResult>, { status: "complete" }> }
+  | { status: "report"; report: ReviewReportResult; editorialMetrics: EditorialMetricsOutcome };
+
+export type EditorialPreparationResult = EditorialPreparedValue |
+  Exclude<ReviewSaveGateResult<EditorialPreparedValue>, { status: "ready" }>;
+
+/** Callbacks must be local, cancellable work on a newly owned saved snapshot.
+ * No UI callback is attached here. Save is the only permitted mutation and is
+ * still the existing checked save gate's explicit author decision. */
+export type EditorialPreparationPorts = {
+  flush: () => Promise<SaveStatus>;
+  readSaved: () => Promise<ReviewSourceSnapshot>;
+  ordinary: (source: ReviewSourceSnapshot, signal: AbortSignal) => Promise<ReviewWorkResult<ReviewReportResult>>;
+  optional: (source: ReviewSourceSnapshot, request: Readonly<EditorialMetricsRequest>,
+    signal: AbortSignal) => Promise<ReviewWorkResult<Readonly<EditorialMetricsBundle>>>;
+};
+
+/** One explicit owner ticket; callers must rotate their opaque committed owner
+ * on replacement, close, identity or bridge loss, and call retire on invalidation.
+ * This seam does not establish production Workspace authorization or freshness. */
+export class EditorialPreparationGate {
+  private active: EditorialPreparationActive | null = null;
+  constructor(private readonly readOwner: () => EditorialPreparationOwner | null) {}
+
+  private ownerCurrent(owner: EditorialPreparationOwner): boolean {
+    try { return this.readOwner() === owner; } catch { return false; }
+  }
+
+  private current(active: EditorialPreparationActive): boolean {
+    return this.active === active && !active.controller.signal.aborted && this.ownerCurrent(active.ticket.owner) &&
+      this.active === active && !active.controller.signal.aborted;
+  }
+
+  begin(owner: EditorialPreparationOwner, request: EditorialMetricsRequest): EditorialPreparationTicket | null {
+    const previous = this.active;
+    if (!Object.isFrozen(owner) || !this.ownerCurrent(owner) || owner.report.scope.bookId !== owner.bookId ||
+        this.active !== previous) return null;
+    const intent = captureEditorialMetricsRequest(request);
+    if (intent.kind !== "requested" || this.active !== previous) return null;
+    this.retire();
+    if (this.active !== null) return null;
+    // The injected owner read may synchronously enter a new same-owner request.
+    // Never overwrite or abort that newer ticket, even if its owner equals ours.
+    const stillCurrent = this.ownerCurrent(owner);
+    if (!stillCurrent || this.active !== null) return null;
+    const ticket = Object.freeze({ owner, intent });
+    this.active = { ticket, controller: new AbortController(), phase: "pending" };
+    return ticket;
+  }
+
+  retire(ticket?: EditorialPreparationTicket): void {
+    const active = this.active;
+    if (!active || (ticket !== undefined && active.ticket !== ticket)) return;
+    this.active = null;
+    active.controller.abort();
+  }
+
+  async confirm(ticket: EditorialPreparationTicket, status: SaveStatus, decision: ReviewSaveDecision,
+    ports: EditorialPreparationPorts): Promise<EditorialPreparationResult> {
+    const active = this.active;
+    if (!active || active.ticket !== ticket) return { status: "retired" };
+    if (!this.current(active)) { this.retire(ticket); return { status: "retired" }; }
+    if (decision === "cancel") { this.retire(ticket); return { status: "cancelled" }; }
+    if (active.phase !== "pending") return { status: "retired" };
+    active.phase = "running";
+    const current = () => this.current(active);
+    try {
+      const gated = await runAfterReviewSave<EditorialPreparedValue>(status, decision, () =>
+        current() ? ports.flush() : Promise.resolve({ kind: "error", message: "The review owner changed." }), async () => {
+        if (!current()) return { status: "retired" };
+        const snapshot = await ports.readSaved();
+        if (!current()) return { status: "retired" };
+        if (snapshot.scope.bookId !== ticket.owner.bookId) return { status: "retired" };
+        // Both local jobs receive this same exact run-owned snapshot, never a second read or
+        // a body copy. A later caller must still check current saved freshness before publication.
+        Object.freeze(snapshot.scope);
+        for (const chapter of snapshot.chapters) Object.freeze(chapter);
+        Object.freeze(snapshot.chapters);
+        Object.freeze(snapshot);
+        const signal = active.controller.signal;
+        const run = beginEditorialMetricsRun(ticket.intent, snapshot);
+        const ordinary = await ports.ordinary(snapshot, signal);
+        if (!current()) return { status: "retired" };
+        if (ordinary.status !== "complete") return { status: "ordinary-incomplete", outcome: ordinary };
+        const report = ordinary.value;
+        if (!scopeMatches(snapshot.scope, report.scope) || report.source.capturedAt !== snapshot.capturedAt ||
+            !orderedReferencesMatch(snapshot.chapters, report.source.chapters)) return { status: "ordinary-mismatch" };
+        if (run.kind !== "requested" || !run.source || !reportMatches(run.source, report)) {
+          return { status: "report", report, editorialMetrics: finishEditorialMetricsRun(run, report, null) };
+        }
+        let completion: EditorialMetricsCompletion | null = null;
+        try {
+          const result = await ports.optional(snapshot, run.request, signal);
+          if (!current()) return { status: "retired" };
+          completion = { run, result };
+        } catch {
+          if (!current()) return { status: "retired" };
+          // Optional failure retains the ordinary report; never surface raw worker errors.
+          completion = { run, result: { status: "failed", scope: snapshot.scope, requestedAt: snapshot.capturedAt,
+            message: "The optional local editorial work could not finish." } };
+        }
+        return { status: "report", report, editorialMetrics: finishEditorialMetricsRun(run, report, completion) };
+      });
+      if (!current()) return { status: "retired" };
+      if (gated.status === "choice-required") active.phase = "pending";
+      return gated.status === "ready" ? gated.value : gated;
+    } catch (error) {
+      if (!current()) return { status: "retired" };
+      throw error; // Ordinary current failures remain visible to the future actual owner.
+    } finally {
+      if (this.active === active && active.phase === "running") this.retire(ticket);
+    }
+  }
 }
 
 /** Display-only state transitions for the same retained report visit. The caller

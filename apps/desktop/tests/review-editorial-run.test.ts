@@ -4,7 +4,8 @@ import { buildEditorialMetrics } from "@ai-book-studio/core/review/editorial-met
 import { NAMED_WORD_FREQUENCY_LIMITS } from "@ai-book-studio/core/review/word-frequency";
 import {
   beginEditorialMetricsRun, captureEditorialMetricsRequest, checkEditorialMetricsFreshness, finishEditorialMetricsRun,
-  retainsEditorialMetricsOutcome, transitionEditorialMetricsSource, type EditorialMetricsOutcome, type EditorialMetricsRun
+  retainsEditorialMetricsOutcome, transitionEditorialMetricsSource, EditorialPreparationGate,
+  type EditorialPreparationPorts, type EditorialMetricsOutcome, type EditorialMetricsRun
 } from "@ai-book-studio/app/lib/review-editorial-run";
 
 const CAPTURED = "2026-12-29T12:00:00.000Z";
@@ -38,6 +39,164 @@ function unavailable(outcome: EditorialMetricsOutcome, reason: Extract<Editorial
   expect(Object.isFrozen(outcome)).toBe(true);
   expect("bundle" in outcome).toBe(false);
 }
+
+
+describe("unactivated explicit editorial preparation owner seam", () => {
+  const ownerFor = (report = reportOf(source)) => Object.freeze({
+    visit: {}, bridge: {}, report, generation: 1, bookId: source.scope.bookId, libraryRoot: "synthetic"
+  });
+  const saved = { kind: "saved" as const, at: 1 };
+  const dirty = { kind: "dirty" as const };
+  const defer = <T>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(done => { resolve = done; });
+    return { promise, resolve };
+  };
+  function portsFor(snapshot = structuredClone(source)) {
+    const counts = { flush: 0, read: 0, ordinary: 0, optional: 0 };
+    const ports: EditorialPreparationPorts = {
+      flush: async () => { counts.flush++; return saved; },
+      readSaved: async () => { counts.read++; return snapshot; },
+      ordinary: async (same, signal) => {
+        counts.ordinary++;
+        expect(same).toBe(snapshot);
+        expect(signal.aborted).toBe(false);
+        expect(Object.isFrozen(same) && Object.isFrozen(same.scope) && Object.isFrozen(same.chapters) &&
+          same.chapters.every(Object.isFrozen)).toBe(true);
+        return { status: "complete", value: reportOf(same) };
+      },
+      optional: async (same, request, signal) => {
+        counts.optional++;
+        expect(same).toBe(snapshot);
+        expect(signal.aborted).toBe(false);
+        expect(Object.isFrozen(request)).toBe(true);
+        return { status: "complete", value: buildEditorialMetrics(same, request) };
+      }
+    };
+    return { ports, counts, snapshot };
+  }
+
+  test("dirty choice and explicit Cancel never flush or read, and a fresh explicit saved run shares one frozen snapshot", async () => {
+    const owner = ownerFor(), gate = new EditorialPreparationGate(() => owner);
+    const request = { namedWord: "alpha", paragraphLengths: true };
+    const first = gate.begin(owner, request);
+    if (!first) throw new Error("Expected synthetic owner ticket");
+    const { ports, counts } = portsFor();
+    expect(await gate.confirm(first, dirty, undefined, ports)).toEqual({ status: "choice-required" });
+    expect(counts).toEqual({ flush: 0, read: 0, ordinary: 0, optional: 0 });
+    expect(await gate.confirm(first, dirty, "cancel", ports)).toEqual({ status: "cancelled" });
+    expect(await gate.confirm(first, dirty, "save", ports)).toEqual({ status: "retired" });
+    expect(counts).toEqual({ flush: 0, read: 0, ordinary: 0, optional: 0 });
+    const second = gate.begin(owner, request);
+    if (!second) throw new Error("Expected fresh ticket");
+    request.namedWord = "beta";
+    const result = await gate.confirm(second, saved, undefined, ports);
+    if (result.status !== "report") throw new Error("Expected synthetic prepared report");
+    expect(result.editorialMetrics.kind).toBe("complete");
+    expect(second.intent.request.namedWord).toBe("alpha");
+    expect(counts).toEqual({ flush: 0, read: 1, ordinary: 1, optional: 1 });
+    expect(await gate.confirm(second, saved, undefined, ports)).toEqual({ status: "retired" });
+  });
+
+  for (const readAt of [1, 2]) {
+    test(`a reentrant owner read at begin ${readAt} preserves the newer same-owner ticket`, async () => {
+      const owner = ownerFor();
+      const nested: { ticket: ReturnType<EditorialPreparationGate["begin"]> } = { ticket: null };
+      let reads = 0;
+      const gate: EditorialPreparationGate = new EditorialPreparationGate(() => {
+        reads++;
+        if (reads === readAt) nested.ticket = gate.begin(owner, { namedWord: "beta", paragraphLengths: true });
+        return owner;
+      });
+      const outer = gate.begin(owner, { namedWord: "alpha", paragraphLengths: false });
+      expect(outer).toBeNull();
+      if (!nested.ticket) throw new Error("Expected reentrant newer ticket");
+      expect(nested.ticket.intent.request.namedWord).toBe("beta");
+      const work = portsFor();
+      const result = await gate.confirm(nested.ticket, saved, undefined, work.ports);
+      expect(result.status).toBe("report");
+      expect(work.counts).toEqual({ flush: 0, read: 1, ordinary: 1, optional: 1 });
+    });
+  }
+
+  test("dirty approved Save is checked once; blocked or retired owner never reads or starts work", async () => {
+    let owner = ownerFor();
+    const gate = new EditorialPreparationGate(() => owner);
+    const request = { namedWord: null, paragraphLengths: true };
+    const first = gate.begin(owner, request);
+    if (!first) throw new Error("Expected first ticket");
+    const blocked = portsFor();
+    blocked.ports.flush = async () => { blocked.counts.flush++; return { kind: "error", message: "Synthetic refusal" }; };
+    expect(await gate.confirm(first, dirty, "save", blocked.ports)).toEqual({
+      status: "blocked", saveStatus: { kind: "error", message: "Synthetic refusal" }
+    });
+    expect(blocked.counts).toEqual({ flush: 1, read: 0, ordinary: 0, optional: 0 });
+
+    const oldOwner = owner;
+    const old = gate.begin(oldOwner, request);
+    if (!old) throw new Error("Expected old owner ticket");
+    const slow = portsFor(), entered = defer<void>(), release = defer<typeof saved>();
+    slow.ports.flush = async () => { slow.counts.flush++; entered.resolve(); return release.promise; };
+    const pending = gate.confirm(old, dirty, "save", slow.ports);
+    await entered.promise;
+    owner = Object.freeze({ ...oldOwner }); // Equal-looking, distinct committed owner.
+    const fresh = gate.begin(owner, request);
+    if (!fresh) throw new Error("Expected new owner ticket");
+    // An obsolete author callback cannot retire the newer operation.
+    gate.retire(old);
+    release.resolve(saved);
+    expect(await pending).toEqual({ status: "retired" });
+    expect(slow.counts).toEqual({ flush: 1, read: 0, ordinary: 0, optional: 0 });
+    const accepted = portsFor();
+    expect((await gate.confirm(fresh, dirty, "save", accepted.ports)).status).toBe("report");
+    expect(accepted.counts).toEqual({ flush: 1, read: 1, ordinary: 1, optional: 1 });
+  });
+
+  test("ordinary source mismatch never opens optional work; optional failure preserves only the valid ordinary report", async () => {
+    const owner = ownerFor(), gate = new EditorialPreparationGate(() => owner);
+    const request = { namedWord: "alpha", paragraphLengths: false };
+    const first = gate.begin(owner, request);
+    if (!first) throw new Error("Expected ticket");
+    const mismatch = portsFor();
+    mismatch.ports.ordinary = async same => {
+      mismatch.counts.ordinary++;
+      return { status: "complete", value: reportOf({ ...same, chapters: same.chapters.slice(0, 2) }) };
+    };
+    expect(await gate.confirm(first, saved, undefined, mismatch.ports)).toEqual({ status: "ordinary-mismatch" });
+    expect(mismatch.counts.optional).toBe(0);
+    const second = gate.begin(owner, request);
+    if (!second) throw new Error("Expected ticket");
+    const failing = portsFor();
+    failing.ports.optional = async () => { failing.counts.optional++; throw new Error("Synthetic private worker error"); };
+    const result = await gate.confirm(second, saved, undefined, failing.ports);
+    if (result.status !== "report") throw new Error("Expected preserved ordinary report");
+    unavailable(result.editorialMetrics, "worker-failed");
+    expect(JSON.stringify(result)).not.toContain("Synthetic private worker error");
+    expect(failing.counts).toEqual({ flush: 0, read: 1, ordinary: 1, optional: 1 });
+  });
+
+  test("author Cancel while optional work is pending aborts its exact owner and discards the late result", async () => {
+    const owner = ownerFor(), gate = new EditorialPreparationGate(() => owner);
+    const ticket = gate.begin(owner, { namedWord: "alpha", paragraphLengths: true });
+    if (!ticket) throw new Error("Expected synthetic ticket");
+    const held = portsFor(), started = defer<AbortSignal>(), completion = defer<ReturnType<typeof buildEditorialMetrics>>();
+    held.ports.optional = async (same, request, signal) => {
+      held.counts.optional++;
+      expect(same).toBe(held.snapshot);
+      expect(request).toBe(ticket.intent.request);
+      started.resolve(signal);
+      return { status: "complete", value: await completion.promise };
+    };
+    const pending = gate.confirm(ticket, saved, undefined, held.ports);
+    const signal = await started.promise;
+    expect(await gate.confirm(ticket, saved, "cancel", held.ports)).toEqual({ status: "cancelled" });
+    expect(signal.aborted).toBe(true);
+    completion.resolve(buildEditorialMetrics(held.snapshot, ticket.intent.request));
+    expect(await pending).toEqual({ status: "retired" });
+    expect(held.counts).toEqual({ flush: 0, read: 1, ordinary: 1, optional: 1 });
+  });
+});
+
 
 describe("run-local editorial metric receipts", () => {
   test("omission retains no worker request or source identity; explicit intent freezes raw options before a saved read", () => {
