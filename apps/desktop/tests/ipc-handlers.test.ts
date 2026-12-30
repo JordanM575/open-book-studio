@@ -390,6 +390,8 @@ describe("ipc boundary", () => {
       [IPC.library.open, ""],
       [IPC.books.create, { title: "" }],
       [IPC.books.create, { title: "x".repeat(301) }],
+      [IPC.books.create, { title: "Not an incomplete Guided book", mode: "guided" }],
+      [IPC.books.create, { title: "Not an incomplete Guided book", characters: [{ name: "Ada" }] }],
       [IPC.books.open, "../outside"],
       [IPC.books.importManuscript, { bookTitle: "A", chapters: [{ title: "One", content: "x" }], path: "/etc" }],
       [IPC.books.delete, "book_../x"],

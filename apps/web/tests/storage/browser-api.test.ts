@@ -254,6 +254,25 @@ describe("a book written in the browser", () => {
     expect(hits[0]?.chapterId).toBe(chapter.id);
   });
 
+  test("ordinary browser creation refuses unsupported Guided fields instead of dropping them", async () => {
+    const { libraries, studio } = await openStudio();
+    const ordinary = value(await studio.books.create({ title: "Existing notes" }));
+    const before = value(await studio.books.list());
+    for (const input of [
+      { title: "Not an incomplete Guided book", mode: "guided" },
+      { title: "Not an incomplete Guided book", characters: [{ name: "Ada" }] }
+    ]) {
+      const refusal = await studio.books.create(input);
+      expect(refusal.ok).toBe(false);
+      if (refusal.ok) throw new Error("Unexpected ordinary creation");
+      expect(refusal.error.code).toBe("invalid");
+      expect(value(await studio.books.list())).toEqual(before);
+    }
+    const readback = createBrowserStudioApi(libraries);
+    expect(value(await readback.books.list())).toEqual(before);
+    expect(value(await readback.books.open(ordinary.id)).book).toEqual(ordinary);
+  });
+
   test("a checked save lands, and a stale one keeps both texts as a conflict", async () => {
     const { studio } = await openStudio();
     const book = value(await studio.books.create({ title: "Conflicts" }));
