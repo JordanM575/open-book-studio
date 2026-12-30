@@ -53,9 +53,17 @@ function paletteGeometry(e,c){
       !["author","agent"].includes(role.kind)||role.background!==(role.kind==="author"?colors.author:colors.canvas))return false;
     for(const [name,fg] of [["mode",colors.muted],["body",colors.body]]){
       const t=role[name];
-      if(!keys(t,["foreground","rows"])||t.foreground!==fg||!Array.isArray(t.rows)||t.rows.length<1||t.rows.length>8||
+      const prompt=name==="body"&&stop&&role.kind==="author";
+      if(!keys(t,["foreground","rows",...(prompt?["promptSplit"]:[])])||t.foreground!==fg||!Array.isArray(t.rows)||t.rows.length<1||t.rows.length>8||
         !t.rows.every(r=>exactInside(r,e.transcript)&&exactInside(r,role.bubble))||
         t.rows.some((r,i)=>t.rows.slice(i+1).some(x=>overlap(r,x))))return false;
+      if(prompt){
+        const split=t.promptSplit;
+        if(!keys(split,["ordinal","firstRows"])||split.ordinal!==CHAT_FIXTURE.messages.length||
+          !integer(split.firstRows,1,t.rows.length-1))return false;
+        const first=t.rows.slice(0,split.firstRows),second=t.rows.slice(split.firstRows);
+        if(first.some(a=>second.some(b=>a.y>=b.y)))return false;
+      }
     }
     if(role.mode.rows.some(r=>role.body.rows.some(b=>overlap(r,b))))return false;
   }
@@ -88,7 +96,9 @@ function palettePixels(bytes,e,c){
     return text>=min&&surface>=16;
   };
   return p.points.every(x=>at(x.x,x.y)===cl.canvas)&&
-    p.roles.every(x=>check(x.mode.rows,x.mode.foreground,x.background,3)&&check(x.body.rows,x.body.foreground,x.background,6))&&
+    p.roles.every(x=>check(x.mode.rows,x.mode.foreground,x.background,3)&&check(x.body.rows,x.body.foreground,x.background,6)&&
+      (!x.body.promptSplit||(check(x.body.rows.slice(0,x.body.promptSplit.firstRows),x.body.foreground,x.background,6)&&
+        check(x.body.rows.slice(x.body.promptSplit.firstRows),x.body.foreground,x.background,6))))&&
     check([e.input],p.input.foreground,p.input.background,6)&&check([e.controls.submit],p.submit.foreground,p.submit.background,6)&&
     check([p.composer.optionGlyph],cl.body,cl.author,3)&&check([p.composer.submitGlyph],p.submit.foreground,p.submit.background,3)&&
     (p.composer.stopLabel===null||check([p.composer.stopLabel],p.submit.foreground,p.submit.background,3))&&
@@ -194,7 +204,7 @@ async function main(){
   need(await realpath(out)===out&&(await lstat(out)).isDirectory());
   const r=JSON.parse((await read(join(out,"receipt.json"),1024*1024)).toString("utf8"));
   need(keys(r,["version","commit","tree","scripts","lockSha256","artifact","browserVersion","fixtureDigest","cases","captures","qualified","notRun"])&&
-    r.version===(chatOnly?"compact-chat-only-browser-v2":"compact-chat-browser-v2")&&r.commit===commit&&r.tree===tree&&r.qualified===true&&
+    r.version===(chatOnly?"compact-chat-only-browser-v3":"compact-chat-browser-v3")&&r.commit===commit&&r.tree===tree&&r.qualified===true&&
     typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){2,3}$/.test(r.browserVersion)&&
     r.fixtureDigest===sha256(JSON.stringify([CHAT_FIXTURE,body]))&&
     same(r.notRun,["Native/macOS/iOS","Live voice/provider/model","IME device","Focus-ring migration",...(chatOnly?["Shared Close action and visual qualification"]:[])]));
