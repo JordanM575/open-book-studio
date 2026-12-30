@@ -476,7 +476,7 @@ function holdLandscapeEditorChange(change: () => void, held: Array<ReturnType<ty
 
 describe("short landscape workspace menu (synthetic physical geometry)", () => {
   async function runLandscapeFixture(landscapeWidth: number, landscapeHeight: number, preferredOnly = false, alternateOnly = false,
-    shortReadingOnly = false, ultraCountOnly = false, provisionalOnly = false) {
+    shortReadingOnly = false, ultraCountOnly = false, provisionalOnly = false, countReturnOnly = false) {
     const writes = studio();
     const notice = mock((_error: unknown) => {});
     const starts = mock(async () => { throw new Error("Unexpected Agent start"); });
@@ -552,6 +552,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         }
         return new DOMRect(12, 56, width - 24, height - 76 - mainInset);
       }
+      if (countReturnOnly && id === "count-return-foreign") return new DOMRect(60.5, 33.5, 1, 1);
       if (provisionalOnly) {
         if (id === "ambient-panel" && !node.hidden) return new DOMRect(12, height - 63 - 48, width - 24, 48);
         if (node.getAttribute("aria-label") === "Back to library") return new DOMRect(8, 6, 44, 44);
@@ -663,6 +664,15 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       override(window, "getComputedStyle", { value: (node: Element, pseudo?: string | null) => {
         const style = nativeComputed(node, pseudo);
         return new Proxy(style, { get(target, key) {
+          const countTarget = countReturnOnly ? document.querySelector('[data-testid="workspace-chapter-counts-target"]') : null;
+          if (countTarget && (node === countTarget || node.contains(countTarget))) {
+            if (key === "display") return "block";
+            if (key === "visibility") return "visible";
+            if (key === "opacity") return "1";
+            if (["transform", "scale", "rotate", "translate", "clipPath", "maskImage"].includes(String(key))) return "none";
+            if (["paddingLeft", "paddingRight", "paddingTop", "paddingBottom"].includes(String(key))) return "0px";
+            if (key === "overflow" || key === "overflowX" || key === "overflowY") return node === countTarget ? "hidden" : "visible";
+          }
           if (key === "overflow" || key === "overflowX" || key === "overflowY") {
             if (node instanceof HTMLElement && (node.getAttribute("data-testid") === "landscape-workspace-menu" ||
                 node.getAttribute("data-slot") === "dialog-scroll-body" ||
@@ -679,6 +689,9 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         const original = range.getClientRects?.bind(range);
         Object.defineProperty(range, "getClientRects", { configurable: true, value: () => {
           const node = range.startContainer;
+          const countTarget = countReturnOnly ? document.querySelector('[data-testid="workspace-chapter-counts-target"]') : null;
+          if (countTarget && (range.commonAncestorContainer === countTarget || countTarget.contains(range.commonAncestorContainer)))
+            return [new DOMRect(60, 33, 100, 14)];
           if (node instanceof HTMLElement && (node.hasAttribute("data-provisional-label") || node.getAttribute("data-slot") === "dialog-title")) {
             const box = fixtureRect(node);
             // Model multiple client rects even though the single-line style is
@@ -779,6 +792,72 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         await testing.act(async () => landscape());
         const target = await view.findByTestId("workspace-chapter-counts-target");
         const group = view.getByTestId("workspace-chapter-summary");
+        if (countReturnOnly) {
+          const meta = view.getByTestId("manuscript-editor").querySelector(".manuscript-meta");
+          if (!meta) throw new Error("Expected current manuscript metadata");
+          const nav = view.getByRole("navigation", { name: "Workspace actions" });
+          const qualified = async () => {
+            await testing.waitFor(() => expect(meta.getAttribute("data-ultrashort-count-fit")).toBe("qualified"));
+            expect(view.getByTestId("workspace-chapter-counts-target") === target).toBe(true);
+            expect(target.textContent).toMatch(/^Chapter 1 · \d+ words?$/);
+            expect(view.queryByTestId("manuscript-chapter-counts") === null).toBe(true);
+            expect(meta.classList.contains("manuscript-meta--counts-portaled")).toBe(true);
+          };
+          const fallback = () => {
+            expect(target.textContent).toBe("");
+            expect(view.getByTestId("workspace-chapter-summary-fallback").textContent).toBe("3 chapters · 6 words");
+            expect(view.getByTestId("manuscript-chapter-counts")).toBeTruthy();
+            expect(meta.classList.contains("manuscript-meta--counts-portaled")).toBe(false);
+          };
+          const sameOwner = () => {
+            expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+            expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+            expect(view.getByRole("navigation", { name: "Workspace actions" }) === nav).toBe(true);
+            expect(view.getByTestId("workspace-chapter-summary") === group).toBe(true);
+            expect(editor?.value).toBe(originalBody);
+          };
+          await qualified();
+          const chapters = testing.within(nav).getByRole("button", { name: "Chapters" });
+          testing.fireEvent.click(chapters);
+          const panel = await view.findByRole("dialog", { name: "Chapters" });
+          await testing.waitFor(() => expect(meta.getAttribute("data-ultrashort-count-fit")).toBe("pending"));
+          fallback();
+          testing.fireEvent.click(testing.within(testing.within(panel).getByTestId("chapter-rail")).getByRole("button", { name: "Close chapters" }));
+          await testing.waitFor(() => expect(panel.isConnected).toBe(false));
+          await qualified();
+          sameOwner();
+
+          const agent = testing.within(nav).getByRole("button", { name: "Agent" });
+          testing.fireEvent.click(agent);
+          const chat = await view.findByTestId("chat-panel");
+          await testing.waitFor(() => expect(meta.getAttribute("data-ultrashort-count-fit")).toBe("pending"));
+          fallback();
+          testing.fireEvent.click(testing.within(chat).getByRole("button", { name: "Close the writing agent" }));
+          await testing.waitFor(() => expect(chat.isConnected).toBe(false));
+          await qualified();
+          sameOwner();
+
+          // A real foreign corner remains physically present after an owned
+          // panel closes. Its full rectangle must still block the new probe.
+          testing.fireEvent.click(agent);
+          const nextChat = await view.findByTestId("chat-panel");
+          await testing.waitFor(() => expect(meta.getAttribute("data-ultrashort-count-fit")).toBe("pending"));
+          const foreign = document.createElement("button");
+          foreign.dataset.testid = "count-return-foreign";
+          foreign.textContent = "Foreign control";
+          try {
+            await testing.act(async () => { document.body.append(foreign); });
+            testing.fireEvent.click(testing.within(nextChat).getByRole("button", { name: "Close the writing agent" }));
+            await testing.waitFor(() => expect(nextChat.isConnected).toBe(false));
+            await testing.waitFor(() => expect(meta.getAttribute("data-ultrashort-count-fit")).toBe("refused"));
+            expect(foreign.isConnected).toBe(true);
+            fallback();
+            sameOwner();
+          } finally { foreign.remove(); }
+          expect(starts).not.toHaveBeenCalled();
+          expect(checkedBlurSave).not.toHaveBeenCalled();
+          return;
+        }
         // This fixture deliberately provides no physical count Range fit. The
         // actual ultrashort Workspace must keep ordinary navigation and inline counts.
         await testing.waitFor(() => expect(view.getByTestId("manuscript-editor").querySelector(".manuscript-meta")?.getAttribute("data-ultrashort-count-fit")).toBe("refused"));
@@ -2081,6 +2160,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
   });
   test("ultrashort 568x260 ordinary nav retained when header count fit is unknown", async () => {
     await runLandscapeFixture(568, 260, false, false, false, true);
+  });
+  test("ultrashort 480x280 owned Chapters and Agent close recheck actual count fit", async () => {
+    await runLandscapeFixture(480, 280, false, false, false, true, true, true);
+  });
+  test("ultrashort 568x260 owned Chapters and Agent close recheck actual count fit", async () => {
+    await runLandscapeFixture(568, 260, false, false, false, true, true, true);
   });
   test("ultrashort 480x280 provisional navigation keeps all ordinary controls and checks real destinations", async () => {
     await runLandscapeFixture(480, 280, false, false, false, true, true);

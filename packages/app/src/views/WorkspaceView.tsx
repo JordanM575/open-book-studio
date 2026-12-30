@@ -5424,6 +5424,7 @@ export function WorkspaceView({
               dictationHeaderTarget={dictationHeaderTarget}
               chapterCountsHeaderTarget={shortLandscape || ultrashortCountsCandidate ? chapterCountsHeaderTarget : null}
               requireChapterCountsHeaderFit={!shortLandscape && ultrashortCountsCandidate}
+              suspendChapterCountsHeaderFit={!shortLandscape && ultrashortCountsCandidate && (railOpen || chatOpen)}
               onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
               onStatusProvenance={onEditorStatusProvenance}
