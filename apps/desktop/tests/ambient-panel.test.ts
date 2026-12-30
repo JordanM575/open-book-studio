@@ -2469,6 +2469,47 @@ describe("the hands-free loop", () => {
     expect(voiceSpoken).toEqual([]);
   });
 
+  test("the ambient composer keeps IME confirmation Enter and sends only a later explicit Enter", async () => {
+    const { view } = render();
+    await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toContain("Chapter One"));
+    await testing.fireEvent.click(view.getByTestId("ambient-toggle"));
+    const input = view.getByTestId("ambient-input") as HTMLInputElement;
+    const draft = "続きを書く";
+    input.focus();
+    await testing.act(async () => {
+      testing.fireEvent.compositionStart(input);
+      testing.fireEvent.change(input, { target: { value: draft } });
+    });
+    const composingEnter = new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true });
+    expect(composingEnter.isComposing).toBe(true);
+    await testing.act(async () => { testing.fireEvent(input, composingEnter); });
+    expect(composingEnter.defaultPrevented).toBe(false);
+    expect(view.getByTestId("ambient-input") === input).toBe(true);
+    expect(input.value).toBe(draft);
+    expect(document.activeElement === input).toBe(true);
+    expect(started).toEqual([]);
+    expect(FakeRecorder.instances).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+
+    await testing.act(async () => { testing.fireEvent.compositionEnd(input, { data: draft }); });
+    expect(input.value).toBe(draft);
+    expect(started).toEqual([]);
+    const explicitEnter = new KeyboardEvent("keydown", { key: "Enter", isComposing: false, bubbles: true, cancelable: true });
+    await testing.act(async () => { testing.fireEvent(input, explicitEnter); });
+    expect(explicitEnter.defaultPrevented).toBe(true);
+    await testing.waitFor(() => expect(started).toEqual([{ bookId: BOOK, mode: "edit", prompt: draft }]));
+    expect(view.getByTestId("ambient-input") === input).toBe(true);
+    expect(input.value).toBe("");
+    await testing.act(async () => {
+      for (const listener of listeners) listener({ turnId, type: "done" });
+    });
+    expect(started).toHaveLength(1);
+    expect(FakeRecorder.instances).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(voiceSpoken).toEqual([]);
+  });
+
   test("a typed request is answered on the screen and not out loud", async () => {
     // Someone at a desk with a keyboard has not asked to be read to.
     const { view } = render();
