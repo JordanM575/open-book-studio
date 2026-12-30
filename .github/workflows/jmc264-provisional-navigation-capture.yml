@@ -41,8 +41,8 @@ jobs:
           test "$(git rev-parse HEAD:packages/app/src/hooks/use-ambient-idle-more.ts)" = 834f7a28679117996a5b1fd3ba0151823bcfb631
           test "$(git rev-parse HEAD:packages/app/src/lib/ambient-idle-more.ts)" = c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929
           test "$(git rev-parse HEAD:packages/app/src/lib/workspace-ambient-more.ts)" = e7473843e55971c214705b745d6d9471850d5cb9
-          test "$(git rev-parse HEAD:packages/app/src/views/WorkspaceView.tsx)" = 378f11f22abbc0b069764d6b7b97fdc8afe91545
-          test "$(git rev-parse HEAD:apps/desktop/tests/workspace-compact-drawer-focus.test.tsx)" = 8db3ea31132725349fae8bac81e257a6fd0ba600
+          test "$(git rev-parse HEAD:packages/app/src/views/WorkspaceView.tsx)" = cb791864c719046ef600a3d12cc24b9b74576e1b
+          test "$(git rev-parse HEAD:apps/desktop/tests/workspace-compact-drawer-focus.test.tsx)" = 310affea6ab474e2907a53285d2213a2befb9007
           test "$(git rev-parse HEAD:packages/app/src/lib/chapter-counts-header-fit.ts)" = 507b71be978b1df9c22f140966549c1b73ba59bf
           test "$(git rev-parse HEAD:packages/ui/src/styles/base.css)" = d210574b9df0d75a48b75b1f345e240503a63af3
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
@@ -50,7 +50,7 @@ jobs:
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
-          test "$(git rev-parse HEAD:scripts/jmc264-provisional-navigation-capture.mjs)" = d622b62a61dd382342c554b3f9a15d6e7b22b758
+          test "$(git rev-parse HEAD:scripts/jmc264-provisional-navigation-capture.mjs)" = 9e6084a056fd78739b9938c665baeab44e490f4e
           test "$(git rev-parse HEAD:scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c879bba8d8e4516e3937bbaca45b3c833bd04f85
           test "$(git rev-parse HEAD:packages/app/src/hooks/use-ambient-idle-avatar.ts)" = 74bc19532d75dac452e43c98c33ce9227ae57461
           test "$(git rev-parse HEAD:packages/app/src/lib/ambient-idle-avatar.ts)" = 950446833875bb772a8535c58a4448e6aac36a06
@@ -102,7 +102,7 @@ jobs:
           import { isDeepStrictEqual as same } from "node:util";
           import { PNG } from "pngjs";
           const root=process.cwd(),out=join(root,"jmc264-provisional-navigation-output");
-          const pinList=[["bun.lock","77178571756bcb13f5b16ae6b070407b3970e302",178514],["packages/app/src/components/AmbientPanel.tsx","a1d5b4ad9821723b8905a554e87a3bb47f54ff3e",73993],["packages/app/src/components/ManuscriptEditor.tsx","59b166b82caab5315d3478d33c594b892cc81c11",66030],["packages/app/src/components/VoiceButton.tsx","b16d101c904a1eefc917bf005e084946ddd16b41",9659],["packages/app/src/hooks/use-ambient-idle-more.ts","834f7a28679117996a5b1fd3ba0151823bcfb631",6832],["packages/app/src/lib/ambient-idle-more.ts","c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929",10058],["packages/app/src/lib/workspace-ambient-more.ts","e7473843e55971c214705b745d6d9471850d5cb9",11408],["packages/app/src/views/WorkspaceView.tsx","378f11f22abbc0b069764d6b7b97fdc8afe91545",334083],["scripts/fixtures/floating-agent-overlay-port.mjs","ecda8f661c844e7ea8def2192674de2b72757b67",4675],["scripts/floating-agent-overlay-geometry.mjs","43e31813de1d681d8618c6ab71300b5c8720e85d",51847],["scripts/floating-agent-overlay-prose-clip-check.mjs","976bdc49f36f6f647f6179e0a3a0b874453d984c",16527],["scripts/jmc251-header-geometry-regression.mjs","cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619",15998],["scripts/jmc251-header-geometry.mjs","f946042537d254f02e002ff943cb31320c7d9244",31642],["scripts/jmc264-provisional-navigation-capture.mjs","d622b62a61dd382342c554b3f9a15d6e7b22b758",82534],["scripts/jmc264-short-reading-geometry-contract-check.mjs","c879bba8d8e4516e3937bbaca45b3c833bd04f85",4108],["packages/app/src/lib/chapter-counts-header-fit.ts","507b71be978b1df9c22f140966549c1b73ba59bf",5150],["packages/ui/src/styles/base.css","d210574b9df0d75a48b75b1f345e240503a63af3",16544],["packages/app/src/hooks/use-ambient-idle-avatar.ts","74bc19532d75dac452e43c98c33ce9227ae57461",17258],["packages/app/src/lib/ambient-idle-avatar.ts","950446833875bb772a8535c58a4448e6aac36a06",31368],["packages/ui/src/components/dialog.tsx","db13a3729c579e1b1d0eee7081356d6451516de3",6512],["packages/ui/src/components/notice.tsx","f6f511f0a6b4ed5c56c82978b84ef16d7d26ef88",8387],["packages/ui/src/components/button.tsx","2ae791f39f54cfc419a90d38a1cf3594569c11b9",2775],["apps/desktop/tests/workspace-compact-drawer-focus.test.tsx","8db3ea31132725349fae8bac81e257a6fd0ba600",200846]];
+          const pinList=[["bun.lock","77178571756bcb13f5b16ae6b070407b3970e302",178514],["packages/app/src/components/AmbientPanel.tsx","a1d5b4ad9821723b8905a554e87a3bb47f54ff3e",73993],["packages/app/src/components/ManuscriptEditor.tsx","59b166b82caab5315d3478d33c594b892cc81c11",66030],["packages/app/src/components/VoiceButton.tsx","b16d101c904a1eefc917bf005e084946ddd16b41",9659],["packages/app/src/hooks/use-ambient-idle-more.ts","834f7a28679117996a5b1fd3ba0151823bcfb631",6832],["packages/app/src/lib/ambient-idle-more.ts","c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929",10058],["packages/app/src/lib/workspace-ambient-more.ts","e7473843e55971c214705b745d6d9471850d5cb9",11408],["packages/app/src/views/WorkspaceView.tsx","cb791864c719046ef600a3d12cc24b9b74576e1b",348177],["scripts/fixtures/floating-agent-overlay-port.mjs","ecda8f661c844e7ea8def2192674de2b72757b67",4675],["scripts/floating-agent-overlay-geometry.mjs","43e31813de1d681d8618c6ab71300b5c8720e85d",51847],["scripts/floating-agent-overlay-prose-clip-check.mjs","976bdc49f36f6f647f6179e0a3a0b874453d984c",16527],["scripts/jmc251-header-geometry-regression.mjs","cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619",15998],["scripts/jmc251-header-geometry.mjs","f946042537d254f02e002ff943cb31320c7d9244",31642],["scripts/jmc264-provisional-navigation-capture.mjs","9e6084a056fd78739b9938c665baeab44e490f4e",90546],["scripts/jmc264-short-reading-geometry-contract-check.mjs","c879bba8d8e4516e3937bbaca45b3c833bd04f85",4108],["packages/app/src/lib/chapter-counts-header-fit.ts","507b71be978b1df9c22f140966549c1b73ba59bf",5150],["packages/ui/src/styles/base.css","d210574b9df0d75a48b75b1f345e240503a63af3",16544],["packages/app/src/hooks/use-ambient-idle-avatar.ts","74bc19532d75dac452e43c98c33ce9227ae57461",17258],["packages/app/src/lib/ambient-idle-avatar.ts","950446833875bb772a8535c58a4448e6aac36a06",31368],["packages/ui/src/components/dialog.tsx","db13a3729c579e1b1d0eee7081356d6451516de3",6512],["packages/ui/src/components/notice.tsx","f6f511f0a6b4ed5c56c82978b84ef16d7d26ef88",8387],["packages/ui/src/components/button.tsx","2ae791f39f54cfc419a90d38a1cf3594569c11b9",2775],["apps/desktop/tests/workspace-compact-drawer-focus.test.tsx","310affea6ab474e2907a53285d2213a2befb9007",206050]];
           const scriptPaths=["scripts/jmc264-provisional-navigation-capture.mjs","scripts/jmc251-header-geometry.mjs","scripts/floating-agent-overlay-geometry.mjs","scripts/fixtures/floating-agent-overlay-port.mjs"];
           const hashes=new Map(pinList.map(x=>[x[0],x]));
           const hash=b=>createHash("sha256").update(b).digest("hex");
@@ -147,10 +147,28 @@ jobs:
             ["none","ambiguous","before-mint-notice","initial-paint-notice","refresh-paint-notice","other"].includes(n.kind)&&
             bool(n.owned)&&bool(n.painted)&&(n.box===null||box(n.box)&&n.box.width>0&&n.box.height>0&&Object.values(n.box).every(x=>Math.abs(x)<=4096))&&
             (!n.painted||n.box!==null)&&(!["none","ambiguous"].includes(n.kind)||!n.owned&&!n.painted&&n.box===null);
-          const refusalDiagnostic=d=>keys(d,["receipt","first","menu","notice"])&&
+          const provisionalWarningCodes=new Set(["return-current","return-focus","return-nav","return-idle","return-avatar-timeout",
+            "return-frame","return-nav-overlap","return-avatar-changed","return-frame-changed","return-expired","menu-owner",
+            "menu-viewport","menu-nav","menu-nav-overlap","menu-avatar","menu-idle","initial-frame","paint-owner","paint-box",
+            "paint-native","paint-targets","paint-overlap","paint-title","paint-heading","paint-row","paint-label","refresh-frame",
+            "refresh-target","action-safety","action-paint","destination-safety","destination-return"]);
+          const fineTargets=new Set(["title","close","chapters","search","agent","more"]);
+          const fineDetails=new Set(["native-count","native-hit","target-identity","target-overlap","text-structure","range-count","range-bounds",
+            "text-box","ancestor-unsafe","ancestor-clip","text-hit","text-error","heading-identity","heading-nonfinite","title-outside-heading",
+            "close-outside-heading","heading-outside-menu","row-bounds"]);
+          const fineWarning=(g,v)=>keys(g,["kind","target","detail"])&&["absent","observed","unknown"].includes(g.kind)&&
+            (g.kind==="observed"?v.owned&&v.sameEpoch&&typeof v.code==="string"&&(v.code.startsWith("paint-")||v.code==="action-paint")&&
+              (g.target===null||fineTargets.has(g.target))&&fineDetails.has(g.detail):g.target===null&&g.detail===null);
+          const refusalWarning=v=>keys(v,["kind","code","sameEpoch","owned","hidden","accessible","icon","fine"])&&fineWarning(v.fine,v)&&
+            ["absent","unqualified","verified"].includes(v.kind)&&(v.code===null||provisionalWarningCodes.has(v.code))&&
+            [v.sameEpoch,v.owned,v.hidden,v.accessible].every(bool)&&(!v.sameEpoch||v.code!==null)&&
+            (v.icon===null||box(v.icon)&&v.icon.width===19&&v.icon.height===19)&&
+            (v.kind!=="verified"||v.code!==null&&v.sameEpoch&&v.owned&&v.hidden&&v.accessible&&v.icon!==null&&v.fine.kind!=="unknown")&&
+            (v.kind!=="absent"||v.code===null&&!v.sameEpoch&&v.owned&&!v.hidden&&!v.accessible&&v.icon===null&&v.fine.kind==="absent");
+          const refusalDiagnostic=d=>keys(d,["receipt","first","menu","notice","warning","diagnosticImage"])&&
             ["absent","unchanged","new-open","new-close","unknown"].includes(d.receipt)&&
             (d.receipt==="new-close"?previewCloseReasons.has(d.first):d.first===null)&&
-            ["absent","ambiguous","provisional-unqualified"].includes(d.menu)&&refusalNotice(d.notice);
+            ["absent","ambiguous","provisional-unqualified"].includes(d.menu)&&refusalNotice(d.notice)&&refusalWarning(d.warning)&&bool(d.diagnosticImage);
           const fixtureBody=["The ferry crossed.","The lantern burned.",...Array.from({length:22},(_,i)=>
             "Synthetic passage "+(i+3)+". The quiet harbor waited as the keeper watched the lantern.")].join("\n")+"\n";
           const fixtureDigest=hash(JSON.stringify(["Synthetic Floating Conversation","The Ferry",fixtureBody]));
@@ -290,8 +308,12 @@ jobs:
               else{
                 need(a.outcome==="not-run"&&reasonSet.has(a.reason)&&(a.returnedFocus===null||bool(a.returnedFocus)));
                 if(a.reason==="initial-idle-unqualified")need(!a.before.qualified&&same(a.before,a.after)&&a.preview===null&&a.destination===null&&a.returnedFocus===null&&a.resize===null&&a.keyboard===null);
-                else if(["more-unavailable","preview-unavailable","preview-not-qualified","preview-target-unqualified"].includes(a.reason))
+                else if(["more-unavailable","preview-unavailable","preview-not-qualified","preview-target-unqualified"].includes(a.reason)) {
                   need(a.before.qualified&&a.preview===null&&a.destination===null&&a.resize===null&&a.keyboard===null);
+                  if(a.refusalDiagnostic?.diagnosticImage===true)need(a.reason==="preview-not-qualified"&&a.kind==="close"&&a.returnedFocus===true&&
+                    restoredGeometry(a.after,a.before)&&a.refusalDiagnostic.warning.kind==="verified"&&a.refusalDiagnostic.notice.kind==="none"&&
+                    inside(a.refusalDiagnostic.warning.icon,a.after.targets[3]));
+                }
                 else if(a.reason==="keyboard-traversal-unqualified")need(c.kind==="escape"&&a.before.qualified&&a.preview!==null&&a.destination===null&&a.resize===null&&keyboard(a.keyboard)&&a.keyboard.length<5);
                 else if(a.reason==="destination-unavailable")need(destinations.has(c.kind)&&a.before.qualified&&a.preview!==null&&a.destination===null&&a.resize===null&&a.keyboard===null);
                 else if(a.reason==="return-unqualified")need(a.before.qualified&&a.preview!==null&&(!restoredGeometry(a.after,a.before)||a.returnedFocus===false)&&
@@ -302,7 +324,8 @@ jobs:
             const qualified=r.actions.every(a=>a.outcome==="passed"),disposition=qualified?"qualified":"unqualified";
             need(q===qualified&&r.disposition===disposition&&log==="[jmc264-provisional-navigation] "+disposition+" "+r.actions.length+" actions "+r.captures.length+" frames\n");
             validation="frames";
-            const frames=r.actions.filter(a=>a.outcome==="passed"&&(a.kind==="close"||destinations.has(a.kind))).map(a=>({a,phase:a.kind==="close"?"preview":a.kind}));
+            const frames=r.actions.filter(a=>a.outcome==="passed"&&(a.kind==="close"||destinations.has(a.kind))||a.refusalDiagnostic?.diagnosticImage===true)
+              .map(a=>({a,phase:a.refusalDiagnostic?.diagnosticImage===true?"diagnostic-refusal":a.kind==="close"?"preview":a.kind}));
             need(Array.isArray(r.captures)&&r.captures.length===frames.length&&frames.length<=20);
             const names=new Set();let total=0;
             for(let i=0;i<frames.length;i++){
@@ -310,7 +333,8 @@ jobs:
               const name=a.cell+"-"+a.kind+"-"+phase+".png";
               need(keys(c,["name","cell","kind","phase","size","theme","bytes","sha256","pixelsSha256","evidence"])&&c.name===name&&!names.has(name)&&
                 c.cell===a.cell&&c.kind===a.kind&&c.phase===phase&&same(c.size,a.size)&&c.theme===a.theme&&integer(c.bytes,57,8*1024*1024)&&
-                hex(c.sha256)&&hex(c.pixelsSha256)&&same(c.evidence,phase==="preview"?a.preview:a.destination));
+                hex(c.sha256)&&hex(c.pixelsSha256)&&same(c.evidence,phase==="diagnostic-refusal"?
+                  {idle:a.after,warning:a.refusalDiagnostic.warning,notice:a.refusalDiagnostic.notice}:phase==="preview"?a.preview:a.destination));
               names.add(name);const bytes=read(join(out,name),Math.min(c.bytes,256*1024*1024-total));total+=bytes.length;
               need(bytes.length===c.bytes&&hash(bytes)===c.sha256&&parseImage(bytes,c.size)===c.pixelsSha256);
             }
