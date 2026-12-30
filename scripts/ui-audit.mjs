@@ -405,46 +405,58 @@ await page.evaluate(() => document.body.focus());
 await page.keyboard.press("Tab");
 const focusTarget = await page.evaluateHandle(() => document.activeElement);
 const readKeyboardCue = () => page.evaluate((el) => {
-  if (!(el instanceof HTMLElement) || el === document.body || !el.isConnected ||
-      el.tabIndex < 0 || el.matches(":disabled,[aria-disabled=true]") ||
-      el.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],fieldset[disabled]')) return null;
+  const tag = el instanceof Element ? el.tagName.toLowerCase() : "none";
+  const role = el instanceof Element ? el.getAttribute("role") : null;
+  const semantic = {
+    tag: ["html", "body", "button", "a", "input", "select", "textarea", "div", "span", "label", "summary"].includes(tag) ? tag : "other",
+    role: role === null ? "none" : ["button", "link", "textbox", "switch", "checkbox", "radio", "slider", "combobox", "tab", "status", "dialog", "menuitem", "option", "listbox"].includes(role) ? role : "other",
+  };
+  const fail = reason => ({ failure: reason, semantic });
+  if (el === null) return fail("target-null");
+  if (!(el instanceof HTMLElement)) return fail("target-not-html");
+  if (el === document.body) return fail("target-body");
+  if (!el.isConnected) return fail("target-disconnected");
+  if (el.tabIndex < 0) return fail("target-tab-index");
+  if (el.matches(":disabled,[aria-disabled=true]")) return fail("target-disabled");
+  if (el.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],fieldset[disabled]')) return fail("target-ancestor-disabled");
   let painted = el;
   let hitOwner = el;
   let pseudo = null;
   if (el instanceof HTMLInputElement && ["checkbox", "radio", "range"].includes(el.type)) {
     const label = el.parentElement;
-    if (!(label instanceof HTMLLabelElement) || label.control !== el) return null;
+    if (!(label instanceof HTMLLabelElement) || label.control !== el) return fail("native-choice-owner");
     painted = hitOwner = label;
     if (label.getAttribute("data-focus-proxy") === "native-choice") {
-      if (!el.classList.contains("sr-only")) return null;
+      if (!el.classList.contains("sr-only")) return fail("native-choice-proxy");
       pseudo = "::after";
     }
   } else if (el.getAttribute("data-slot") === "switch") {
-    if (el.getAttribute("role") !== "switch") return null;
+    if (el.getAttribute("role") !== "switch") return fail("switch-role");
     pseudo = "::before";
     hitOwner = el.closest("label") ?? el;
   } else if (el.classList.contains("cm-content")) {
     painted = el.closest(".cm-editor");
-    if (!(painted instanceof HTMLElement)) return null;
+    if (!(painted instanceof HTMLElement)) return fail("editor-owner");
     hitOwner = painted;
     pseudo = "::before";
   }
   const app = document.getElementById("root");
   const vv = window.visualViewport;
-  if (!app || !vv || vv.scale !== 1 || vv.offsetLeft !== 0 || vv.offsetTop !== 0) return null;
+  if (!app) return fail("app-root");
+  if (!vv || vv.scale !== 1 || vv.offsetLeft !== 0 || vv.offsetTop !== 0) return fail("viewport");
   const px = value => /^\d+(?:\.\d+)?px$/.test(value.trim()) ? Number.parseFloat(value) : NaN;
   const rs = getComputedStyle(app);
   const bounds = { left: px(rs.paddingLeft), top: px(rs.paddingTop),
     right: Math.min(innerWidth, vv.width) - px(rs.paddingRight),
     bottom: Math.min(innerHeight, vv.height) - px(rs.paddingBottom) };
-  if (!Object.values(bounds).every(Number.isFinite) || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return null;
+  if (!Object.values(bounds).every(Number.isFinite) || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return fail("safe-bounds");
   const box = node => {
     const r = node.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   };
   const r = box(painted), hitBox = box(hitOwner);
   const finite = b => Object.values(b).every(Number.isFinite) && b.width > 0 && b.height > 0;
-  if (!finite(r) || !finite(hitBox)) return null;
+  if (!finite(r) || !finite(hitBox)) return fail("target-box");
   const hitX = hitBox.x + hitBox.width / 2, hitY = hitBox.y + hitBox.height / 2;
   const centerHit = document.elementFromPoint(hitX, hitY);
   const physical = hitX >= bounds.left && hitX <= bounds.right && hitY >= bounds.top && hitY <= bounds.bottom &&
@@ -456,17 +468,18 @@ const readKeyboardCue = () => page.evaluate((el) => {
   let factor = 1;
   let depth = 0;
   for (let n = painted; n; n = n.parentElement) {
-    if (++depth > 64) return null;
+    if (++depth > 64) return fail("ancestor-depth");
     const style = getComputedStyle(n), opacity = Number(style.opacity);
-    if (!Number.isFinite(opacity) || opacity !== 1 || style.display === "none" || style.visibility !== "visible" ||
-        [style.clipPath, style.maskImage, style.scale, style.rotate].some(value => value && value !== "none")) return null;
+    if (!Number.isFinite(opacity) || opacity !== 1) return fail("ancestor-opacity");
+    if (style.display === "none" || style.visibility !== "visible") return fail("ancestor-visibility");
+    if ([style.clipPath, style.maskImage, style.scale, style.rotate].some(value => value && value !== "none")) return fail("ancestor-clip-or-transform");
     if (style.transform && style.transform !== "none") {
       const m = new DOMMatrixReadOnly(style.transform);
-      if (!m.is2D || m.a !== 1 || m.b !== 0 || m.c !== 0 || m.d !== 1) return null;
+      if (!m.is2D || m.a !== 1 || m.b !== 0 || m.c !== 0 || m.d !== 1) return fail("ancestor-matrix");
     }
     if (style.filter && style.filter !== "none") {
       const brightness = /^brightness\((\d+(?:\.\d+)?)\)$/.exec(style.filter);
-      if (!brightness) return null;
+      if (!brightness) return fail("ancestor-filter");
       factor *= Number(brightness[1]);
     }
     shadows.push(style.boxShadow);
@@ -515,18 +528,37 @@ const readKeyboardCue = () => page.evaluate((el) => {
         }));
     }
   }
-  return { current, focusVisible, r, hitBox, physical, paintedIsTarget: painted === el, width: innerWidth, height: innerHeight,
+  return { semantic, current, focusVisible, r, hitBox, physical, paintedIsTarget: painted === el, width: innerWidth, height: innerHeight,
     outlineNone: st.outlineStyle === "none" || st.outlineWidth === "0px",
     shadows, outlines, borders, targetShadow: st.boxShadow, factor, cue, markerColor, styleCue, exposed };
 }, focusTarget);
+let keyboardObservation = "unknown";
 const stableKeyboardFrame = async () => {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const before = await readKeyboardCue();
-  if (!before) return null;
+  const observation = (stage, reading) =>
+    `${stage}:${reading?.failure ?? "unknown"}:${reading?.semantic?.tag ?? "unknown"}:${reading?.semantic?.role ?? "unknown"}`;
+  if (!before || before.failure) {
+    keyboardObservation = observation("before", before);
+    return null;
+  }
   const png = await page.screenshot({ scale: "css", animations: "allow", caret: "hide" });
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const after = await readKeyboardCue();
-  return JSON.stringify(before) === JSON.stringify(after) ? { facts: before, png } : null;
+  if (!after || after.failure) {
+    keyboardObservation = observation("after", after);
+    return null;
+  }
+  if (JSON.stringify(before) !== JSON.stringify(after)) {
+    const fields = ["semantic", "current", "focusVisible", "r", "hitBox", "physical", "paintedIsTarget", "width", "height",
+      "outlineNone", "shadows", "outlines", "borders", "targetShadow", "factor", "cue", "markerColor", "styleCue", "exposed"];
+    const field = fields.find(key => JSON.stringify(before[key]) !== JSON.stringify(after[key])) ?? "unknown";
+    keyboardObservation = `changed:${field}:${before.semantic.tag}:${before.semantic.role}`;
+    return null;
+  }
+  const status = !before.current ? "not-current" : !before.focusVisible ? "not-focus-visible" : "focused";
+  keyboardObservation = `stable:${status}:${before.semantic.tag}:${before.semantic.role}`;
+  return { facts: before, png };
 };
 const rgb = value => {
   const hex = /^#([0-9a-f]{6})$/i.exec(value ?? "");
@@ -573,7 +605,7 @@ function visibleKeyboardPixels(unfocused, focused) {
 try {
   const initial = await stableKeyboardFrame();
   if (!initial?.facts.current || !initial.facts.focusVisible) {
-    problem("accessibility", "Tab does not reach a real keyboard-focused control");
+    problem("accessibility", `Tab does not reach a real keyboard-focused control (${keyboardObservation})`);
   } else {
     await page.keyboard.press("Tab");
     const unfocused = await stableKeyboardFrame();
