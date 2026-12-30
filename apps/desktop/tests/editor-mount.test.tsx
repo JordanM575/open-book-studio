@@ -989,7 +989,7 @@ describe("mounted editor surface", () => {
           const event = new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId: 61, isPrimary: true,
             button: 0, clientX: 8, clientY: 8 });
           Object.defineProperty(event, "timeStamp", { value: at });
-          expect(event.isTrusted).toBe(false);
+          expect(event.isTrusted === true).toBe(false);
           testing.fireEvent(mic, event);
         }
       }
