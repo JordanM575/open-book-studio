@@ -219,10 +219,48 @@ describe("dialog safe-area frame", () => {
     }
     expect(compact).toContain('> [data-slot="dialog-content"] {\n    padding: var(--space-3);\n    overflow-y: auto;');
     expect(compact).toContain('> [data-slot="dialog-scroll-body"] {\n    margin-top: var(--space-2);\n    min-inline-size: 0;\n    min-block-size: min(4.5rem, 28dvh);');
+    expect(compact).toContain("padding-block: var(--space-2);");
+    expect(compact).toContain("font-size: var(--text-headline-size);");
+    expect(compact).toContain("line-height: var(--text-headline-leading);");
+    expect(compact).toContain("gap: var(--space-1);");
+    expect(compact).toContain('> [data-slot="dialog-footer-frame"] {\n    margin-top: var(--space-2);\n    padding-top: var(--space-1);');
     expect(compact).toContain('> [data-slot="dialog-footer"] {\n    margin-top: 0;\n    flex-wrap: wrap;');
     expect(compact).toContain('[data-slot="dialog-footer-frame"] button {\n    min-block-size: var(--touch-target);');
     expect(compact).toContain('[data-slot="dialog-heading-row"] > button[aria-label="Close"] {\n    flex-shrink: 0;\n    min-inline-size: var(--touch-target);\n    min-block-size: var(--touch-target);');
     expect(compact).toContain('max-block-size: 3.25rem;');
+  });
+
+  test("uses one supported near-opaque modal material and a solid accessible fallback", () => {
+    const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    const base = css.match(/\.glass-dialog\s*\{\s*\/\* Opaque fallback[^}]+\}/)?.[0] ?? "";
+    expect(base).toContain("background: var(--card);");
+    expect(base).toContain("backdrop-filter: none;");
+    const supported = css.split("@supports (background: color-mix(in srgb, white 94%, transparent))")[1]?.split("/* Footer framing")[0] ?? "";
+    expect(supported).toContain("background: color-mix(in srgb, var(--card) 94%, transparent);");
+    expect(supported).toContain("backdrop-filter: blur(12px) saturate(115%);");
+    expect(supported).toContain('.scrim[data-slot="dialog-overlay"]');
+    const overlay = css.match(/\.scrim\[data-slot="dialog-overlay"\]\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(overlay).toContain("backdrop-filter: none;");
+    const reduced = css.split("@media (prefers-reduced-transparency: reduce)")[1]?.split("@media (prefers-reduced-motion: reduce)")[0] ?? "";
+    expect(reduced).toContain("background: var(--card);");
+    expect(reduced).toContain('.scrim[data-slot="dialog-overlay"]');
+    expect(reduced).toContain("background: var(--ambient-base);");
+    const contrast = css.split("@media (prefers-contrast: more)")[1]?.split("@media (forced-colors: active)")[0] ?? "";
+    expect(contrast).toContain("background: var(--card);");
+    expect(contrast).toContain("backdrop-filter: none;");
+    expect(contrast).toContain("--muted-foreground: var(--foreground);");
+    const forced = css.split("@media (forced-colors: active)")[1]?.split("/* Keyboard location")[0] ?? "";
+    expect(forced).toContain("background: Canvas;");
+    expect(forced).toContain("color: CanvasText;");
+    expect(forced).toContain("--muted-foreground: CanvasText;");
+    expect(forced).toContain("backdrop-filter: none;");
+    expect(forced).toContain("border: 1px solid CanvasText;");
+    expect(forced).not.toContain("forced-color-adjust: none");
+  });
+
+  test("removes only the nested framed footer's duplicate margin", () => {
+    const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    expect(css).toContain('.dialog-safe-frame > [data-slot="dialog-content"] > [data-slot="dialog-footer-frame"] > [data-slot="dialog-footer"] {\n  margin-top: 0;\n}');
   });
 
   test("reserves at least the standard token gutter or the safe-area inset on all four edges", () => {
