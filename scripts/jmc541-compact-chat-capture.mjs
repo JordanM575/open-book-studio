@@ -597,36 +597,147 @@ function rejectPaletteObservation(value,phase,observation){
   }
   throw new CaptureRefusal(value.paletteFailure);
 }
+// Wait for only the actual same native submit's already-running color transitions.
+// The action is never repeated and the strict endpoint palette gate is unchanged.
+async function settleOwnSubmit(page,seal,submit){
+  return page.evaluate(async ({seal,submit})=>{
+    if(!seal.same()||submit.matches(":hover")||typeof CSSTransition!=="function")return null;
+    const related=()=>{
+      const animations=submit.getAnimations();
+      if(animations.length>16)return null;
+      const list=animations.filter(a=>a instanceof CSSTransition&&
+        ["background-color","color"].includes(a.transitionProperty)&&(a.pending===true||a.playState==="running"));
+      if(list.length>2||new Set(list.map(a=>a.transitionProperty)).size!==list.length||
+        list.some(a=>{
+          const effect=a.effect,t=effect?.getTiming(),computed=effect?.getComputedTiming();
+          // Current design token is 150ms. A different/unknown or non-native effect refuses.
+          return effect?.target!==submit||!t||typeof t.duration!=="number"||!Number.isFinite(t.duration)||
+            t.duration<0||t.duration>250||!Number.isFinite(t.delay)||t.delay<0||t.delay>100||
+            !computed||!Number.isFinite(computed.endTime)||computed.endTime<0||computed.endTime>350;
+        }))return null;
+      return list;
+    };
+    const active=related();if(!active)return null;
+    const mark=seal.admitTransitions(active);if(mark===null)return null;
+    let timeout;
+    try{
+      if(active.length){
+        const settled=await Promise.race([
+          Promise.all(active.map(a=>a.finished.then(()=>true,()=>false))).then(values=>values.every(Boolean)),
+          new Promise(resolve=>{timeout=setTimeout(()=>resolve(false),500);})
+        ]);
+        if(!settled||active.some(a=>a.pending||a.playState!=="finished"))return null;
+      }
+      // Cancellation, replacement or newly scheduled related transitions are refusal,
+      // even when a later color might happen to match the desired endpoint.
+      const after=related();
+      if(!after||after.length!==0||!seal.same()||submit.matches(":hover")||
+        !seal.transitionAdmission(mark,active))return null;
+      seal.freezeTransitions();
+      return {count:active.length,settled:true};
+    }finally{if(timeout!==undefined)clearTimeout(timeout);}
+  },{seal,submit});
+}
 async function chatShot(page,size,theme,phase){
   await stableFrame(page);
   const prior=await measureChat(page,size,theme,phase);
   refuse(prior&&prior.sameRow,"chat-geometry");
-  // Sample the resting palette, not the incidental hover left by the preceding
-  // real action. Move the ordinary browser pointer once to exposed inert chrome;
-  // no click, CSS override, or change to the retained draft/caret/scroll.
-  const point=await page.evaluate(expected=>{
-    const panels=document.querySelectorAll('[data-testid="chat-panel"]');
-    const header=panels.length===1?panels[0].querySelector(":scope > header"):null;
-    const b=header?.getBoundingClientRect();
-    if(!b||b.x!==expected.x||b.y!==expected.y||b.width!==expected.width||b.height!==expected.height)return null;
-    const x=b.x+2.5,y=b.y+3.5,hit=document.elementFromPoint(x,y);
-    if(!hit||!header.contains(hit)||hit.closest('button,select,input,textarea,a[href],[role="button"],[tabindex],[contenteditable="true"]'))return null;
-    return {x,y};
-  },prior.header);
-  refuse(point,"chat-palette-pointer");
-  await page.mouse.move(point.x,point.y);
-  await stableFrame(page);
-  const before=await measureChat(page,size,theme,phase,true);
-  refuse(before&&before.sameRow,"chat-geometry");
-  if(before.paletteFailure)rejectPaletteObservation(before,phase,"before-image");
-  const {palette:_,...geometry}=before;
-  refuse(same(prior,geometry),"chat-palette-pointer");
-  const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
-  await stableFrame(page);const after=await measureChat(page,size,theme,phase,true);
-  if(after?.paletteFailure)rejectPaletteObservation(after,phase,"after-image");
-  refuse(same(before,after),"unstable-frame");
-  refuse(verifyPalettePixels(png,before),"chat-palette-pixels");
-  return {phase,png,evidence:before};
+  const selector=phase==="active-stop"?'button[data-testid="chat-stop"]':'button[data-testid="chat-send"]';
+  let pane=null,input=null,submit=null,seal=null;
+  try{
+    pane=await single(page,'[data-testid="chat-panel"]');
+    input=await single(page,'textarea[data-testid="chat-input"]',pane);
+    submit=await single(page,selector,pane);
+    // Keep opaque same-document physical identities, synthetic draft/caret, scroll,
+    // focus and port snapshot in the browser; no raw content enters telemetry.
+    seal=await page.evaluateHandle(({pane,input,submit,selector})=>{
+      const read=()=>{
+        const viewport=pane.querySelector('[data-slot="message-scroller-viewport"]');
+        const exact=(root,sel,n)=>root.querySelectorAll(sel).length===1&&root.querySelector(sel)===n;
+        if(!pane.isConnected||!input.isConnected||!submit.isConnected||!viewport?.isConnected||
+          !exact(document,'[data-testid="chat-panel"]',pane)||!exact(pane,'textarea[data-testid="chat-input"]',input)||
+          !exact(pane,selector,submit)||!exact(pane,'[data-slot="message-scroller-viewport"]',viewport)||
+          !(input instanceof HTMLTextAreaElement)||!(submit instanceof HTMLButtonElement))return null;
+        return {viewport,active:document.activeElement,value:input.value,start:input.selectionStart,end:input.selectionEnd,
+          direction:input.selectionDirection,scrollTop:viewport.scrollTop,scrollLeft:viewport.scrollLeft,clientHeight:viewport.clientHeight,
+          scrollHeight:viewport.scrollHeight,disabled:submit.disabled,port:JSON.stringify(window.compactChatFixture?.snapshot()??null)};
+      };
+      const baseline=read();
+      let runs=[],cancelled=false,invalid=false,frozen=null,admitted=null;
+      const onTransition=event=>{
+        if(event.target!==submit||event.pseudoElement||!["background-color","color"].includes(event.propertyName))return;
+        if(!event.isTrusted||runs.length>=8){invalid=true;return;}
+        if(event.type==="transitioncancel"){cancelled=true;return;}
+        // A property name alone is not animation identity. Resolve the actual still
+        // running/pending own native CSSTransition when the trusted run event arrives.
+        const animations=submit.getAnimations();
+        if(animations.length>16||typeof CSSTransition!=="function"){invalid=true;return;}
+        const candidates=animations.filter(a=>a instanceof CSSTransition&&a.transitionProperty===event.propertyName&&
+          a.effect?.target===submit&&(a.pending===true||a.playState==="running"));
+        if(candidates.length!==1||admitted&&!admitted.has(candidates[0])){invalid=true;return;}
+        runs.push(candidates[0]);
+      };
+      submit.addEventListener("transitionrun",onTransition,true);
+      submit.addEventListener("transitioncancel",onTransition,true);
+      return {same:()=>{
+        const now=read();return !!baseline&&!!now&&Object.keys(baseline).every(k=>baseline[k]===now[k]);
+      },admitTransitions:active=>{
+        if(invalid||cancelled||admitted!==null)return null;
+        admitted=new Set(active);
+        return runs.length;
+      },
+        transitionAdmission:(mark,active)=>!invalid&&!cancelled&&admitted?.size===active.length&&
+          active.every(a=>admitted.has(a))&&runs.slice(mark).every(a=>admitted.has(a))&&
+          new Set(runs.slice(mark)).size===runs.length-mark,freezeTransitions:()=>{frozen=runs.length;},
+        transitionsUnchanged:()=>!invalid&&!cancelled&&frozen!==null&&frozen===runs.length,
+        close:()=>{
+          submit.removeEventListener("transitionrun",onTransition,true);
+          submit.removeEventListener("transitioncancel",onTransition,true);
+        }};
+    },{pane,input,submit,selector});
+    refuse(await seal.evaluate(x=>x.same()),"chat-palette-transition-settle");
+    // Sample the resting palette, not the incidental hover left by the preceding
+    // real action. Move the ordinary browser pointer once to exposed inert chrome;
+    // no click, CSS override, or change to the retained draft/caret/scroll.
+    const point=await page.evaluate(expected=>{
+      const panels=document.querySelectorAll('[data-testid="chat-panel"]');
+      const header=panels.length===1?panels[0].querySelector(":scope > header"):null;
+      const b=header?.getBoundingClientRect();
+      if(!b||b.x!==expected.x||b.y!==expected.y||b.width!==expected.width||b.height!==expected.height)return null;
+      const x=b.x+2.5,y=b.y+3.5,hit=document.elementFromPoint(x,y);
+      if(!hit||!header.contains(hit)||hit.closest('button,select,input,textarea,a[href],[role="button"],[tabindex],[contenteditable="true"]'))return null;
+      return {x,y};
+    },prior.header);
+    refuse(point,"chat-palette-pointer");
+    await page.mouse.move(point.x,point.y);
+    await stableFrame(page);
+    const settled=await settleOwnSubmit(page,seal,submit);
+    refuse(settled?.settled===true&&Number.isInteger(settled.count)&&settled.count>=0&&settled.count<=2,"chat-palette-transition-settle");
+    if(settled.count)console.log("[compact-chat-submit-settled]",phase,settled.count);
+    const noNewTransition=()=>page.evaluate(({seal,submit})=>{
+      if(!seal.same()||!seal.transitionsUnchanged()||submit.matches(":hover"))return false;
+      const active=submit.getAnimations();
+      return active.length<=16&&!active.some(a=>a instanceof CSSTransition&&
+        ["background-color","color"].includes(a.transitionProperty)&&(a.pending===true||a.playState==="running"));
+    },{seal,submit});
+    refuse(await noNewTransition(),"chat-palette-transition-settle");
+    const before=await measureChat(page,size,theme,phase,true);
+    refuse(before&&before.sameRow,"chat-geometry");
+    if(before.paletteFailure)rejectPaletteObservation(before,phase,"before-image");
+    const {palette:_,...geometry}=before;
+    refuse(same(prior,geometry),"chat-palette-pointer");
+    refuse(await noNewTransition(),"chat-palette-transition-settle");
+    const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+    await stableFrame(page);const after=await measureChat(page,size,theme,phase,true);
+    if(after?.paletteFailure)rejectPaletteObservation(after,phase,"after-image");
+    refuse(same(before,after),"unstable-frame");
+    refuse(await noNewTransition(),"chat-palette-transition-settle");
+    refuse(verifyPalettePixels(png,before),"chat-palette-pixels");
+    return {phase,png,evidence:before};
+  }finally{
+    try{if(seal)await seal.evaluate(x=>x.close());}
+    finally{for(const handle of [seal,pane,input,submit])await handle?.dispose();}
+  }
 }
 async function readPort(page){
   const receipt=await page.evaluate(()=>window.compactChatFixture?.snapshot()??null);
@@ -876,7 +987,7 @@ main().catch(error=>{
   const stages=new Set(["admission","build","launch","empty-refusal","populated","custody","publication"]);
   const cells=new Set(["none",...THEMES.flatMap(theme=>MATRIX.map(size=>key(size,theme)))]);
   const reasons=new Set(["source-admission","output-admission","source-changed","original-refusal","fixture-source","browser-unsafe","fixture-port",
-    "cold-source","editor-owner","unique-owner","action-target","action-click","chat-geometry","chat-palette-canvas","chat-palette-roles","chat-palette-controls","chat-palette-pointer","chat-composer-proportion","chat-palette-pixels","unstable-frame","plan-target","draft-keyboard",
+    "cold-source","editor-owner","unique-owner","action-target","action-click","chat-geometry","chat-palette-canvas","chat-palette-roles","chat-palette-controls","chat-palette-pointer","chat-palette-transition-settle","chat-composer-proportion","chat-palette-pixels","unstable-frame","plan-target","draft-keyboard",
     "draft-selection","dialog-owner","dialog-close-geometry","draft-return","terminal-composer","capture-custody","capture-distinct","invalid-png","unexpected-png-chunk",
     "invalid-png-end","incomplete-png-chunks","invalid-png-decode","tracked-script-path","tracked-source-path","tracked-source-bytes",
     "unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication"]);
