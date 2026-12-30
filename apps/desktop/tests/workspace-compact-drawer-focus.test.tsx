@@ -502,10 +502,13 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           id === "workspace-view" || node.getAttribute("data-slot") === "dialog-safe-frame") return new DOMRect(0, 0, width, height);
       if (node.classList.contains("workspace-main")) return new DOMRect(12, 56, width - 24, height - 76 - mainInset);
       if (id === "workspace-header") return new DOMRect(0, 0, width, 56);
-      // Model the trailing hamburger alongside the separate save status, not a leading button.
-      if (id === "mobile-workspace-menu") return new DOMRect(width - 132, 6, 44, 44);
+      // Model the trailing hamburger, actual header mic/adjacent reserved avatar slot,
+      // and separate save status as distinct controls on the same top line.
+      if (id === "mobile-workspace-menu") return new DOMRect(width - 240, 6, 44, 44);
+      if (id === "workspace-voice-rail") return new DOMRect(width - 188, 2, 100, 52);
+      if (id === "workspace-dictation-target" || node.getAttribute("aria-label") === "Start dictation") return new DOMRect(width - 188, 6, 44, 44);
+      if (id === "workspace-ambient-avatar-slot") return new DOMRect(width - 140, 2, 52, 52);
       if (id === "save-status") return new DOMRect(width - 80, 6, 70, 44);
-      if (node.getAttribute("aria-label") === "Start dictation") return new DOMRect(width - 70, 72, 44, 44);
       if (id === "landscape-test-critical" || node.id === "landscape-test-retained-card" || node.id === "landscape-test-modal")
         return new DOMRect(12, 56, width - 24, height - 76);
       if (id === "landscape-test-segment")
@@ -2106,6 +2109,15 @@ describe("compact Agent sheet layout contract", () => {
     expect(editor.querySelector(".manuscript-body")?.contains(manuscript)).toBe(true);
     expect(view.getByRole("textbox", { name: "Chapter title" })).toBeTruthy();
     const dictation = view.getByRole("button", { name: "Start dictation" });
+    const header = view.getByTestId("workspace-header");
+    const voiceRail = testing.within(header).getByTestId("workspace-voice-rail");
+    const target = testing.within(voiceRail).getByTestId("workspace-dictation-target");
+    const avatarSlot = testing.within(voiceRail).getByTestId("workspace-ambient-avatar-slot");
+    expect(dictation.parentElement).toBe(target);
+    expect(target.nextElementSibling).toBe(avatarSlot);
+    expect(dictation.classList.contains("size-11")).toBe(true);
+    expect(workspace.querySelectorAll('button[aria-label="Start dictation"]').length).toBe(1);
+    expect(editor.contains(dictation)).toBe(false);
     expect(view.queryByTestId("replace-selection")).toBeNull();
     await testing.act(async () => {
       expect(Reflect.set(manuscript, "selectionStart", 0)).toBe(true);
