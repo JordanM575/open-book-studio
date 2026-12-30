@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { Buffer } from "node:buffer";
 import {
   measureStoredHistoryInput, HISTORY_INPUT_BUDGET_VERSION, HISTORY_INPUT_HARD_LIMITS,
-  type HistoryInputLimits
+  type HistoryInputBudgetReceipt, type HistoryInputLimits
 } from "@ai-book-studio/core/agent/history-input-budget";
 
 const limits: HistoryInputLimits = { messages: 2000, parts: 20_000, textBytes: 4 * 1024 * 1024 };
 const text = (value: string) => ({ type: "text", text: value });
 const message = (role: "user" | "assistant", ...parts: unknown[]) => ({ role, parts });
-const refusal = (reason: string) => ({ version: HISTORY_INPUT_BUDGET_VERSION,
+type RefusedHistoryReceipt = Extract<HistoryInputBudgetReceipt, { status: "refused" }>;
+const refusal = (reason: RefusedHistoryReceipt["reason"]): RefusedHistoryReceipt => ({ version: HISTORY_INPUT_BUDGET_VERSION,
   status: "refused", reason, counts: null, dispatchAllowed: false });
 
 describe("bounded stored history text workload measurement", () => {
