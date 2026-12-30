@@ -832,6 +832,7 @@ export function WorkspaceView({
   const chapterActionsIntent = useRef<{ ticket: ChapterActionsTicket; action: ChapterActionsIntent } | null>(null);
   const chapterDeleteFocus = useRef<ChapterDeleteFocus | null>(null);
   const [shortLandscape, setShortLandscape] = useState(false);
+  const [ultrashortCountsCandidate, setUltrashortCountsCandidate] = useState(false);
   const shortLandscapeCurrent = useRef(shortLandscape);
   shortLandscapeCurrent.current = shortLandscape;
   const landscapeSafetyReader = useRef<LandscapeSafetyRegistration | null>(null);
@@ -1243,6 +1244,13 @@ export function WorkspaceView({
       landscapeOrientation.current = { width, orientation, eligible };
       const observation = newLandscapeFrameObservation();
       const capable = eligible && landscapeWorkspaceBounds(workspace, observation) !== null;
+      // Count projection does not replace navigation. When the actual ordinary
+      // mobile nav leaves too little main height for the existing two-row menu,
+      // the editor may independently prove its header count text while that nav stays visible.
+      const nav = workspace.querySelectorAll<HTMLElement>(':scope > nav[aria-label="Workspace actions"]');
+      const ordinaryNav = nav.length === 1 ? nav[0] : null;
+      setUltrashortCountsCandidate(eligible && !capable && observation.bounds === "height" && width < 700 &&
+        !!ordinaryNav?.isConnected && isRendered(ordinaryNav));
       // Initial short presentation requires a positive actual current local Ambient owner.
       // Later active/unknown work retains the current layout but refuses modal destinations.
       const next = capable && (shortLandscapeCurrent.current || readLandscapeModalSafety());
@@ -4429,11 +4437,14 @@ export function WorkspaceView({
           </Button>
           <div className="min-w-0">
             <h1 className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
-            {shortLandscape && selected ? (
-              <section className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)"
+            {(shortLandscape || ultrashortCountsCandidate) && selected ? (
+              <section className={`tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size) ${!shortLandscape ? "workspace-ultrashort-counts-probe" : ""}`}
                 data-testid="workspace-chapter-summary"
                 aria-label={detail ? `Saved book total: ${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : undefined}>
                 <p ref={setChapterCountsHeaderTarget} className="truncate" data-testid="workspace-chapter-counts-target" />
+                {!shortLandscape && <p className="truncate" data-testid="workspace-chapter-summary-fallback">
+                  {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
+                </p>}
               </section>
             ) : (
               <p className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)" data-testid="workspace-chapter-summary">
@@ -4872,7 +4883,8 @@ export function WorkspaceView({
               onEditorReady={noteOrdinaryEditorReady}
               onLocalDictationIdleChange={notifyLandscapeSafety}
               dictationHeaderTarget={dictationHeaderTarget}
-              chapterCountsHeaderTarget={shortLandscape ? chapterCountsHeaderTarget : null}
+              chapterCountsHeaderTarget={shortLandscape || ultrashortCountsCandidate ? chapterCountsHeaderTarget : null}
+              requireChapterCountsHeaderFit={!shortLandscape && ultrashortCountsCandidate}
               onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
               onStatusProvenance={onEditorStatusProvenance}

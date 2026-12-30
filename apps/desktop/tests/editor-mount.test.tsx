@@ -555,6 +555,154 @@ describe("mounted editor surface", () => {
     }
   });
 
+  async function runUltrashortCountFit(width: number, height: number) {
+    // Synthetic browser geometry on the actual mounted Workspace/editor owner.
+    // The visible ordinary bottom nav remains present during every probe.
+    const root = document.createElement("div"), workspace = document.createElement("div");
+    root.id = "root";
+    workspace.dataset.testid = "workspace-view";
+    const header = document.createElement("header"), group = document.createElement("section");
+    header.dataset.testid = "workspace-header";
+    group.dataset.testid = "workspace-chapter-summary";
+    group.className = "workspace-ultrashort-counts-probe";
+    group.setAttribute("aria-label", "Saved book total: 3 chapters · 6 words");
+    const target = document.createElement("p"), fallback = document.createElement("p");
+    target.dataset.testid = "workspace-chapter-counts-target";
+    fallback.dataset.testid = "workspace-chapter-summary-fallback";
+    fallback.textContent = "3 chapters · 6 words";
+    group.append(target, fallback);
+    const rail = document.createElement("span"), micTarget = document.createElement("span");
+    rail.dataset.testid = "workspace-voice-rail";
+    micTarget.dataset.testid = "workspace-dictation-target";
+    rail.append(micTarget);
+    header.append(group, rail);
+    const container = document.createElement("div"), nav = document.createElement("nav");
+    nav.setAttribute("aria-label", "Workspace actions");
+    for (const label of ["Chapters", "Search", "Agent", "More"]) {
+      const button = document.createElement("button");
+      button.textContent = label;
+      nav.append(button);
+    }
+    workspace.append(header, container, nav);
+    root.append(workspace);
+    document.body.append(root);
+    const foreign = document.createElement("button");
+    foreign.textContent = "Foreign";
+    const restore: Array<() => void> = [];
+    function override(object: object, key: PropertyKey, value: PropertyDescriptor) {
+      const descriptor = Object.getOwnPropertyDescriptor(object, key);
+      Object.defineProperty(object, key, { configurable: true, ...value });
+      restore.push(() => { if (descriptor) Object.defineProperty(object, key, descriptor); else Reflect.deleteProperty(object, key); });
+    }
+    let clipped = false, covered = false;
+    const rect = (node: HTMLElement): DOMRect => {
+      if (node === target || node === group || node === fallback) return new DOMRect(64, 30, clipped ? 50 : width - 236, 16);
+      if (node === header) return new DOMRect(0, 0, width, 56);
+      if (node === micTarget || node === rail || node.parentElement === micTarget) return new DOMRect(width - 164, 6, 44, 44);
+      if (node === nav) return new DOMRect(0, height - 63, width, 63);
+      return new DOMRect(0, 0, width, height);
+    };
+    const style = window.getComputedStyle.bind(window);
+    const createRange = document.createRange.bind(document);
+    const owner = { dictationHeaderTarget: micTarget, chapterCountsHeaderTarget: target, requireChapterCountsHeaderFit: true };
+    try {
+      override(window, "innerWidth", { value: width });
+      override(window, "innerHeight", { value: height });
+      override(window, "visualViewport", { value: { width, height, scale: 1, offsetLeft: 0, offsetTop: 0,
+        addEventListener: () => {}, removeEventListener: () => {} } });
+      override(window, "ResizeObserver", { value: class { observe() {} disconnect() {} } });
+      override(window, "getComputedStyle", { value: (node: Element) => {
+        const current = style(node);
+        if (node !== target && node !== group && node !== header && node !== workspace && node !== root &&
+            node !== document.body && node !== document.documentElement) return current;
+        // The model explicitly supplies the ordinary visible, untransformed clip chain.
+        return new Proxy(current, { get(object, key) {
+          if (key === "display") return "block";
+          if (key === "visibility") return "visible";
+          if (key === "opacity") return "1";
+          if (["transform", "scale", "rotate", "translate", "clipPath", "maskImage"].includes(String(key))) return "none";
+          if (["paddingLeft", "paddingRight", "paddingTop", "paddingBottom"].includes(String(key))) return "0px";
+          if (key === "overflowX" || key === "overflowY") return node === target ? "hidden" : "visible";
+          const value = Reflect.get(object, key, object);
+          return typeof value === "function" ? value.bind(object) : value;
+        } });
+      } });
+      for (const node of [target, group, header, workspace, root, document.body, document.documentElement]) {
+        override(node, "getBoundingClientRect", { value: () => rect(node) });
+        override(node, "clientWidth", { get: () => rect(node).width });
+        override(node, "clientHeight", { get: () => rect(node).height });
+        override(node, "clientLeft", { value: 0 });
+        override(node, "clientTop", { value: 0 });
+      }
+      // This actual document-level control overlaps only a tiny top corner of
+      // the live glyph; the modeled text hit samples still reach the target.
+      override(foreign, "getBoundingClientRect", { value: () => new DOMRect(63.5, 30.5, 1, 1) });
+      override(foreign, "getClientRects", { value: () => [foreign.getBoundingClientRect()] });
+      override(document, "elementFromPoint", { value: () => covered ? nav.firstElementChild : target });
+      override(document, "createRange", { value: () => {
+        const range = createRange(), original = range.getClientRects?.bind(range);
+        Object.defineProperty(range, "getClientRects", { configurable: true, value: () =>
+          range.commonAncestorContainer === target || target.contains(range.commonAncestorContainer) ?
+            [new DOMRect(64, 31, 100, 14)] : original?.() ?? [] });
+        return range;
+      } });
+      const mounted = mount(owner, undefined, container), scope = testing.within(container);
+      const surface = mounted.surface(), mic = testing.within(micTarget).getByRole("button", { name: "Start dictation" });
+      const navButtons = [...nav.querySelectorAll("button")];
+      await testing.waitFor(() => expect(scope.queryByTestId("manuscript-chapter-counts") === null).toBe(true));
+      expect(target.textContent).toMatch(/^Chapter 1 · \d+ words?$/);
+      expect(target.childNodes.length).toBe(1);
+      expect(group.getAttribute("aria-label")).toBe("Saved book total: 3 chapters · 6 words");
+      // Physical clipping and covering both restore inline counts and empty the
+      // candidate, so the original visible saved aggregate can return.
+      clipped = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(scope.getByTestId("manuscript-chapter-counts")).toBeTruthy());
+      expect(target.textContent).toBe("");
+      expect(fallback.textContent).toBe("3 chapters · 6 words");
+      clipped = false;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(scope.queryByTestId("manuscript-chapter-counts") === null).toBe(true));
+      covered = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(scope.getByTestId("manuscript-chapter-counts")).toBeTruthy());
+      expect(target.textContent).toBe("");
+      covered = false;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(scope.queryByTestId("manuscript-chapter-counts") === null).toBe(true));
+      // Post-positive body-portaled obstacle, outside the header and with no
+      // resize event: the current projected receipt must retire on its own.
+      await testing.act(async () => { document.body.append(foreign); });
+      await testing.waitFor(() => expect(scope.getByTestId("manuscript-chapter-counts")).toBeTruthy());
+      expect(target.textContent).toBe("");
+      expect(foreign.isConnected).toBe(true);
+      foreign.remove();
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(scope.queryByTestId("manuscript-chapter-counts") === null).toBe(true));
+      await testing.act(async () => { root.setAttribute("aria-hidden", "true"); });
+      await testing.waitFor(() => expect(scope.getByTestId("manuscript-chapter-counts")).toBeTruthy());
+      expect(target.textContent).toBe("");
+      await testing.act(async () => { root.removeAttribute("aria-hidden"); });
+      await testing.waitFor(() => expect(scope.queryByTestId("manuscript-chapter-counts") === null).toBe(true));
+      expect(mounted.surface()).toBe(surface);
+      expect(testing.within(micTarget).getByRole("button", { name: "Start dictation" })).toBe(mic);
+      expect(nav.isConnected && navButtons.every((button, index) => nav.children[index] === button)).toBe(true);
+      expect(mounted.save).not.toHaveBeenCalled();
+    } finally {
+      try { testing.cleanup(); } finally {
+        for (const reset of restore.reverse()) reset();
+        foreign.remove();
+        root.remove();
+      }
+    }
+  }
+  test("ultrashort 480x280 live count only replaces inline after actual header fit", async () => {
+    await runUltrashortCountFit(480, 280);
+  });
+  test("ultrashort 568x260 live count only replaces inline after actual header fit", async () => {
+    await runUltrashortCountFit(568, 260);
+  });
+
   test("keeps Replace selection contextual without remounting the mic or editor", async () => {
     const mounted = mount();
     const scope = testing.within(document.body);

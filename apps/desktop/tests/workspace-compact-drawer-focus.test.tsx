@@ -476,7 +476,7 @@ function holdLandscapeEditorChange(change: () => void, held: Array<ReturnType<ty
 
 describe("short landscape workspace menu (synthetic physical geometry)", () => {
   async function runLandscapeFixture(landscapeWidth: number, landscapeHeight: number, preferredOnly = false, alternateOnly = false,
-    shortReadingOnly = false) {
+    shortReadingOnly = false, ultraCountOnly = false) {
     const writes = studio();
     const notice = mock((_error: unknown) => {});
     const starts = mock(async () => { throw new Error("Unexpected Agent start"); });
@@ -541,7 +541,11 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       const id = node.getAttribute("data-testid");
       if (node === document.body || node === document.documentElement || node.id === "root" ||
           id === "workspace-view" || node.getAttribute("data-slot") === "dialog-safe-frame") return new DOMRect(0, 0, width, height);
-      if (node.classList.contains("workspace-main")) return new DOMRect(12, 56, width - 24, height - 76 - mainInset);
+      if (node.classList.contains("workspace-main")) {
+        if (ultraCountOnly && width === landscapeWidth && node.parentElement?.querySelector(':scope > nav[aria-label="Workspace actions"]'))
+          return new DOMRect(12, 56, width - 24, height - 56 - 63);
+        return new DOMRect(12, 56, width - 24, height - 76 - mainInset);
+      }
       if (id === "workspace-header") return new DOMRect(0, 0, width, 56);
       // Model the trailing hamburger, actual header mic/adjacent reserved avatar slot,
       // and separate save status as distinct controls on the same top line.
@@ -654,6 +658,30 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       editor = view.getByTestId("manuscript-text") as HTMLTextAreaElement;
       originalBody = editor.value;
       const mic = view.getByRole("button", { name: "Start dictation" });
+      if (ultraCountOnly) {
+        await testing.waitFor(() => expect(view.getByTestId("ambient-panel").getAttribute("data-ambient-presentation")).toBe("launcher"));
+        await testing.act(async () => landscape());
+        const target = await view.findByTestId("workspace-chapter-counts-target");
+        const group = view.getByTestId("workspace-chapter-summary");
+        // This fixture deliberately provides no physical count Range fit. The
+        // actual ultrashort Workspace must keep ordinary navigation and inline counts.
+        await testing.waitFor(() => expect(view.getByTestId("manuscript-editor").querySelector(".manuscript-meta")?.getAttribute("data-ultrashort-count-fit")).toBe("refused"));
+        expect(target.textContent).toBe("");
+        expect(group.classList.contains("workspace-ultrashort-counts-probe")).toBe(true);
+        expect(group.getAttribute("aria-label")).toBe("Saved book total: 3 chapters · 6 words");
+        expect(view.getByTestId("workspace-chapter-summary-fallback").textContent).toBe("3 chapters · 6 words");
+        expect(view.getByTestId("manuscript-chapter-counts")).toBeTruthy();
+        expect(view.queryByTestId("mobile-workspace-menu") === null).toBe(true);
+        const nav = view.getByRole("navigation", { name: "Workspace actions" });
+        for (const label of ["Chapters", "Search", "Agent", "More"])
+          expect(testing.within(nav).getByRole("button", { name: label })).toBeTruthy();
+        expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+        expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+        expect(editor.value).toBe(originalBody);
+        expect(starts).not.toHaveBeenCalled();
+        expect(checkedBlurSave).not.toHaveBeenCalled();
+        return;
+      }
       if (shortReadingOnly) {
         // Current actual editor, microphone and Ambient owner survive the whole
         // two-step native route. This model does not assert actual browser pixels.
@@ -1600,6 +1628,12 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     }
   }
 
+  test("ultrashort 480x280 ordinary nav retained when header count fit is unknown", async () => {
+    await runLandscapeFixture(480, 280, false, false, false, true);
+  });
+  test("ultrashort 568x260 ordinary nav retained when header count fit is unknown", async () => {
+    await runLandscapeFixture(568, 260, false, false, false, true);
+  });
   test("portrait → 568x320 short landscape → portrait keeps one editor and existing routes", async () => {
     await runLandscapeFixture(568, 320);
   });
