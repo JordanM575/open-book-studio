@@ -8,7 +8,7 @@ import { PortableVoiceIntentNotice } from "./PortableVoiceIntentNotice";
 
 export type CharacterProfileSection = "identity" | "notes" | "voice";
 
-const fieldClass = "min-h-11 w-full min-w-0 scroll-mt-16 rounded-[var(--corner-sm)] bg-background px-3 py-2 text-(length:--text-subheadline-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]";
+const fieldClass = "min-h-11 w-full min-w-0 scroll-mt-16 rounded-[var(--corner-sm)] bg-background px-3 py-2 text-(length:--text-subheadline-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none";
 
 export function CharacterInitials({ name }: { name: string }) {
   const initials = name.trim().split(/\s+/).slice(0, 2).map((word) => Array.from(word)[0] ?? "").join("").toUpperCase();

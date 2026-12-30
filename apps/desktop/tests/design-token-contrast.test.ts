@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 /**
@@ -166,5 +166,63 @@ describe("primary action text contrast", () => {
     expect(resolveThemeToken("dark", "primary-foreground")).toBe("#070b1c");
     expect(ratio("dark")).toBeCloseTo(5.362, 2);
     expect(ratio("dark")).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe("non-ring keyboard location", () => {
+  for (const theme of ["light", "dark"] as const) {
+    for (const surface of ["background", "card", "secondary", "input", "primary", "destructive", "muted"]) {
+      test(`${theme} focus mark contrasts with ${surface}`, () => {
+        expect(contrast(resolveThemeToken(theme, "focus-indicator"), resolveThemeToken(theme, surface)))
+          .toBeGreaterThanOrEqual(3);
+      });
+    }
+  }
+
+  test("the normal mark remains visible on actual shared primary and danger hover surfaces", () => {
+    const lightMark = resolveThemeToken("light", "focus-indicator");
+    const darkMark = resolveThemeToken("dark", "focus-indicator");
+    const hoverWeight = themeAwareHover.exec(primaryClass(buttonSource, "button.tsx"))?.[1];
+    if (!hoverWeight) throw new Error("Missing actual primary hover source.");
+    expect(contrast(lightMark, mix(resolveThemeToken("light", "primary"),
+      resolveThemeToken("light", "neutral-1000"), Number(hoverWeight) / 100))).toBeGreaterThanOrEqual(3);
+    expect(contrast(brighten(darkMark, 1.05), brighten(resolveThemeToken("dark", "primary"), 1.05)))
+      .toBeGreaterThanOrEqual(3);
+    for (const theme of ["light", "dark"] as const) {
+      expect(contrast(brighten(resolveThemeToken(theme, "focus-indicator"), 1.05),
+        brighten(resolveThemeToken(theme, "destructive"), 1.05))).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  test("shared renderer source keeps its visible non-ring cue and distinct invalid styling", () => {
+    const base = readFileSync(join(root, "packages/ui/src/styles/base.css"), "utf8");
+    expect(base).not.toContain("outline: 2px solid var(--ring)");
+    expect(base).toContain("background-image: linear-gradient(var(--focus-indicator), var(--focus-indicator));");
+    expect(base).toContain("background-size: min(24px, 60%) 3px;");
+    expect(base).toContain('label:not([data-focus-proxy="native-choice"]):has(> :is(input[type="checkbox"], input[type="radio"], input[type="range"]):focus-visible)');
+    const proxy = 'label[data-focus-proxy="native-choice"]:has(> input[type="checkbox"].sr-only:focus-visible)::after';
+    expect(base.split(proxy)).toHaveLength(3);
+    expect(base).toContain(proxy + ' {\n  content: "";\n  position: absolute;');
+    expect(base).toContain(proxy + ' {\n    background-color: Highlight;\n    forced-color-adjust: none;');
+    expect(base).toContain('[data-slot="switch"]:focus-visible::before');
+    expect(base).toContain("@media (forced-colors: active)");
+    expect(base).toContain("background-color: Highlight;");
+    expect(base).toContain("color: HighlightText;");
+    expect(readFileSync(join(uiComponents, "switch.tsx"), "utf8")).toContain("aria-invalid:ring-destructive/20");
+    expect(readFileSync(join(uiComponents, "textarea.tsx"), "utf8")).toContain("aria-invalid:ring-destructive/20");
+  });
+
+  test("no explicit positive focus ring, outline, or inset focus shadow remains on shared JSX controls", () => {
+    const focusUtility = /\bfocus(?:-visible|-within)?\]?(?:\/field-label)?:-?(?:ring-(?!0\b)|outline-(?!none\b)|shadow-\[inset|border-ring|border-\[var\(--ring\)\])/u;
+    const inspect = (directory: string): void => {
+      for (const entry of readdirSync(directory, { withFileTypes: true })) {
+        const path = join(directory, entry.name);
+        if (entry.isDirectory()) inspect(path);
+        else if (entry.isFile() && path.endsWith(".tsx"))
+          expect(focusUtility.test(readFileSync(path, "utf8"))).toBe(false);
+      }
+    };
+    inspect(join(root, "packages/app/src"));
+    inspect(join(root, "packages/ui/src"));
   });
 });

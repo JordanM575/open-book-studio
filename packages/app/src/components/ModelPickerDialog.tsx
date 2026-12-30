@@ -481,7 +481,7 @@ function ModelPickerVisit({
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="Search models"
                 aria-label="Search models"
-                className="w-full rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] py-2 pl-9 pr-3 text-(length:--text-subheadline-size) outline-none focus-visible:border-[var(--ring)]"
+                className="w-full rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] py-2 pl-9 pr-3 text-(length:--text-subheadline-size) outline-none"
               />
             </div>
 
@@ -583,7 +583,7 @@ function ModelPickerVisit({
                     maxLength={200}
                     autoComplete="off"
                     spellCheck={false}
-                    className="min-w-0 flex-1 rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] px-3 py-1.5 font-(family-name:--font-code) text-(length:--text-caption-size) outline-none placeholder:font-(family-name:--font-ui) placeholder:text-muted-foreground focus-visible:border-[var(--ring)]"
+                    className="min-w-0 flex-1 rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] px-3 py-1.5 font-(family-name:--font-code) text-(length:--text-caption-size) outline-none placeholder:font-(family-name:--font-ui) placeholder:text-muted-foreground"
                   />
                   <Button type="submit" size="sm" variant="secondary" disabled={saving || checking || !manualId.trim()} data-testid="manual-model-add">
                     {checking ? <Loader2 size={13} className="animate-spin" /> : null}

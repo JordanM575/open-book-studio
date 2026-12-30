@@ -294,4 +294,4 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "The service could not read this book.";
 }
 
-export const planningInputClass = "min-h-11 w-full rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]";
+export const planningInputClass = "min-h-11 w-full rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border)] outline-none";

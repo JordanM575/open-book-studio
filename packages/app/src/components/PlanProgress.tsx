@@ -731,7 +731,7 @@ export function PlanProgress({
             aria-invalid={guidanceOverBound}
             aria-describedby={`${guidanceCounterId} ${guidanceHelpId}`}
             data-testid="plan-guidance-field"
-            className="mt-1 block w-full rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-sm text-foreground focus-visible:outline-2"
+            className="mt-1 block w-full rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-sm text-foreground"
           />
           <p id={guidanceCounterId} data-testid="plan-guidance-limit" className="text-xs text-muted-foreground">
             {guidanceDraft.length.toLocaleString()} / {AGENT_PLAN_LIMITS.guidance.toLocaleString()} characters · Blank clears the plan's guidance

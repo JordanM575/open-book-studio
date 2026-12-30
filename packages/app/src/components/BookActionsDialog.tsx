@@ -176,7 +176,7 @@ export function BookActionsDialog({ book, onOpenChange, onSaved, onDeleted, onNo
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               maxLength={300}
-              className="h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+              className="h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none"
               data-testid="book-title"
             />
           </label>
@@ -190,7 +190,7 @@ export function BookActionsDialog({ book, onOpenChange, onSaved, onDeleted, onNo
               onChange={(event) => setDescription(event.target.value)}
               rows={3}
               maxLength={20000}
-              className="w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+              className="w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none"
               data-testid="book-description"
             />
           </label>

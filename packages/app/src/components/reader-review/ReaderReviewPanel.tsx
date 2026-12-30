@@ -365,7 +365,7 @@ function ReaderReviewSession(props: ReaderReviewProps) {
   return <section aria-labelledby={heading} className="space-y-4 p-4 text-(length:--text-body-size) text-foreground">
     <h3 id={heading} data-reader-review-heading tabIndex={-1} className="text-(length:--text-title-3-size) font-semibold">Structured reader review</h3>
     <p className="text-muted-foreground">Suggestion-only · Saved selected sources · Volatile by default. Closing this view discards unsaved snapshots, profiles and results. Explicitly saved feedback remains in Saved reviews.</p>
-    <p ref={status} role="status" aria-live="polite" tabIndex={-1} className="rounded-[var(--corner-md)] focus-visible:outline-2 focus-visible:outline-[var(--ring)]">{message}</p>
+    <p ref={status} role="status" aria-live="polite" tabIndex={-1} className="rounded-[var(--corner-md)]">{message}</p>
     {prepared ? <ReviewDisclosure prepared={prepared} /> : null}
     {phase === "ready" && !consentReady ? <p>{refusalCopy.consent}</p> : null}
     {phase === "ready" && !destinationReady ? <p>{refusalCopy.unavailable}</p> : null}

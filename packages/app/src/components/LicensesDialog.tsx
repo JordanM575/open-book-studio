@@ -192,7 +192,7 @@ function LicensesBody({ searchRef }: { searchRef: RefObject<HTMLInputElement | n
           aria-label="Search packages"
           aria-controls={report ? listId : undefined}
           data-testid="licenses-search"
-          className="w-full rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] py-2 pr-3 pl-9 text-(length:--text-subheadline-size) outline-none focus-visible:border-[var(--ring)]"
+          className="w-full rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] py-2 pr-3 pl-9 text-(length:--text-subheadline-size) outline-none"
         />
       </div>
       {error ? (

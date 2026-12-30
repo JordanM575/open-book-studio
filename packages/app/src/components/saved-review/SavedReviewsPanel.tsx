@@ -449,7 +449,7 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
       <p>Explicitly saved reader feedback · Historical quotations · Local author choices.</p>
       <p className="text-muted-foreground">Structured reader generation is not connected in this workspace yet. Deterministic manuscript indicators are a separate report.</p>
       {!api ? <p role="status">Saved reviews are unavailable on this host. No request was submitted.</p> : <>
-        <p ref={status} role="status" aria-live="polite" tabIndex={-1} className="rounded-[var(--corner-md)] focus-visible:outline-2 focus-visible:outline-[var(--ring)]">{message}</p>
+        <p ref={status} role="status" aria-live="polite" tabIndex={-1} className="rounded-[var(--corner-md)]">{message}</p>
         <Button disabled={busy || previewBusy} onClick={() => void load(list?.offset ?? 0, list?.issueOffset ?? 0)}>Refresh saved reviews</Button>
         <label className="block">Filter this page
           <input className="field mt-1 w-full" value={filter} onChange={(event) => setFilter(event.target.value)} />

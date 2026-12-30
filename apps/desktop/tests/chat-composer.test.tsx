@@ -635,6 +635,36 @@ describe("chat composer", () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  test("the hidden Background checkbox keeps the same native focus and foreground cue owner", async () => {
+    const { start, stop } = renderComposer();
+    const view = testing.within(document.body);
+    const options = await openTurnOptions(view);
+    const checkbox = options.getByTestId("agent-background");
+    const label = checkbox.parentElement;
+    expect(checkbox.tagName).toBe("INPUT");
+    expect(checkbox.getAttribute("type")).toBe("checkbox");
+    expect(checkbox.classList.contains("sr-only")).toBe(true);
+    expect(label?.tagName).toBe("LABEL");
+    expect(label?.getAttribute("data-focus-proxy")).toBe("native-choice");
+    expect(label?.classList.contains("relative")).toBe(true);
+    expect(checkbox.nextElementSibling?.className).toContain("peer-checked:bg-[var(--accent)]");
+    expect(checkbox.nextElementSibling?.className).toContain("hover:bg-[var(--accent)]");
+    expect(checkbox).toHaveProperty("checked", false);
+    checkbox.focus();
+    expect(document.activeElement).toBe(checkbox);
+    expect(checkbox).toHaveProperty("checked", false);
+    testing.fireEvent.click(checkbox);
+    expect(options.getByTestId("agent-background")).toBe(checkbox);
+    expect(checkbox).toHaveProperty("checked", true);
+    expect(document.activeElement).toBe(checkbox);
+    testing.fireEvent.click(checkbox);
+    expect(checkbox).toHaveProperty("checked", false);
+    expect(document.activeElement).toBe(checkbox);
+    await closeTurnOptions(view);
+    expect(start).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
+
   test("the preview entry is absent from Turn options without a handler", async () => {
     renderComposer();
     const view = testing.within(document.body);

@@ -220,7 +220,7 @@ export function HandsFreeBar({
             rows={2}
             aria-describedby={statusId}
             data-testid="hands-free-draft"
-            className="block w-full resize-y rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] p-2 text-foreground focus-visible:outline-2"
+            className="block w-full resize-y rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] p-2 text-foreground"
           />
         </label>
       ) : null}

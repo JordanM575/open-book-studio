@@ -1,5 +1,6 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
 import type { ReadContinuationCheckinInput } from "@ai-book-studio/core/ipc";
 import type { ContinuationCheckinInput } from "@ai-book-studio/core/review/campaign-continuation-checkin";
@@ -136,22 +137,28 @@ describe("accessibility of the mounted presenter (DOM level, happy-dom)", () => 
     expectNoInventedMeasures(view.container);
   });
 
-  test("token usage: glass surface, ring focus token, no raw colour or invented shadow/motion classes", () => {
+  test("token usage: glass surface, shared non-ring focus cue, no raw colour or invented shadow/motion classes", () => {
     const view = testing.render(<ContinuationCheckinPanel bookId={BOOK_ID} readCheckin={mock(async () => checkin())} />);
     const panel = view.container.querySelector('[data-testid="continuation-checkin-panel"]') as HTMLElement;
     expect(panel.className).toContain("glass");
     expect(panel.className).toContain("rounded-[var(--corner-lg)]");
     const input = body().getByRole("textbox", { name: "Campaign identity" });
     for (const token of ["min-h-11", "w-full", "rounded-[var(--corner-md)]", "bg-card", "px-3", "py-2",
-      "text-(length:--text-body-size)", "text-foreground", "shadow-[inset_0_0_0_1px_var(--input-border)]",
-      "focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"]) {
+      "text-(length:--text-body-size)", "text-foreground", "shadow-[inset_0_0_0_1px_var(--input-border)]"]) {
       expect(input.classList.contains(token)).toBe(true);
     }
     expect(input.classList.contains("field")).toBe(false);
     input.focus();
     expect(document.activeElement === input).toBe(true);
     const status = body().getByTestId("continuation-checkin-status");
-    expect(status.className).toContain("focus-visible:outline-[var(--ring)]");
+    expect(status.className).toContain("rounded-[var(--corner-md)]");
+    expect(input.className).not.toContain("focus:shadow-");
+    expect(status.className).not.toMatch(/\bfocus-visible:(?:outline|ring)-/);
+    status.focus();
+    expect(document.activeElement).toBe(status);
+    const focusCss = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    expect(focusCss).toContain(":focus-visible:not(:is(");
+    expect(focusCss).toContain("background-image: linear-gradient(var(--focus-indicator), var(--focus-indicator));");
     for (const element of view.container.querySelectorAll("[class]")) {
       const classes = element.getAttribute("class") ?? "";
       expect(classes).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);

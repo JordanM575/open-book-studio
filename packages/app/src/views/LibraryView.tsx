@@ -452,7 +452,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
             aria-atomic="true"
             // Keep the current focus when the result fits, while taking it out of the tab order.
             tabIndex={importNoteOverflows ? 0 : -1}
-            className="thin-scroll mx-auto max-h-[25dvh] w-full max-w-[1080px] overflow-y-auto focus-visible:-outline-offset-2"
+            className="thin-scroll mx-auto max-h-[25dvh] w-full max-w-[1080px] overflow-y-auto"
           >
             {importNote ? (
               <p className="py-1 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] wrap-anywhere text-muted-foreground">
@@ -486,7 +486,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
             data-testid="library-archive-status"
             className={
               archiveNote
-                ? "mt-4 rounded-[var(--corner-md)] bg-secondary/70 px-3 py-2 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] break-words text-muted-foreground focus:outline-2 focus:outline-offset-2 focus:outline-[var(--ring)]"
+                ? "mt-4 rounded-[var(--corner-md)] bg-secondary/70 px-3 py-2 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] break-words text-muted-foreground studio-focus-on-focus"
                 : "sr-only"
             }
           >
@@ -595,7 +595,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
                     ref={index === 0 ? firstBookCard : undefined}
                     data-testid="book-card"
                     onClick={() => onOpenBook(book.id)}
-                    className="glass group h-full w-full rounded-[var(--corner-lg)] p-5 pr-12 text-left transition-[box-shadow,background-color,transform] duration-[var(--duration-fast)] hover:brightness-[1.02] focus-visible:outline-2"
+                    className="glass group h-full w-full rounded-[var(--corner-lg)] p-5 pr-12 text-left transition-[box-shadow,background-color,transform] duration-[var(--duration-fast)] hover:brightness-[1.02]"
                   >
                     <h2 className="line-clamp-2 text-(length:--text-title-3-size) leading-[var(--text-title-3-leading)] font-semibold tracking-[-0.2px]">
                       {book.title || "Untitled book"}
