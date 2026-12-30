@@ -670,11 +670,22 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           expect(panel.hasAttribute("hidden")).toBe(true);
           // Real mounted Radix modal hides its sibling native control from
           // accessibility. This does not make the lifecycle unknown or Start legal.
-          const hiddenAncestor = mic.closest('[aria-hidden="true"]');
           const workspace = view.getByTestId("workspace-view");
-          expect(hiddenAncestor?.contains(workspace) === true && hiddenAncestor !== workspace).toBe(true);
-          // Actual Radix hides an ancestor outside the Workspace subtree; the
-          // exact current portal owner must retire its header counts until close.
+          const header = view.getByTestId("workspace-header");
+          const micHidden = mic.closest('[aria-hidden="true"]');
+          const countHidden = countTarget.closest('[aria-hidden="true"]');
+          const liveStatus = workspace.querySelector('[data-testid="manuscript-editor"] [aria-live="polite"]');
+          // Radix hideOthers keeps explicit aria-live subtrees and their ancestors.
+          // Verify the actual native header targets are hidden by current Radix
+          // branches, without assuming both share any particular ancestor.
+          expect(!!liveStatus && !liveStatus.closest('[aria-hidden="true"]')).toBe(true);
+          expect(workspace.contains(header) && header.contains(mic) && header.contains(countTarget)).toBe(true);
+          expect(!!micHidden && micHidden.getAttribute("data-aria-hidden") === "true" &&
+            (header.contains(micHidden) || micHidden.contains(header))).toBe(true);
+          expect(!!countHidden && countHidden.getAttribute("data-aria-hidden") === "true" &&
+            (header.contains(countHidden) || countHidden.contains(header))).toBe(true);
+          // The actual count target is hidden by the modal; its exact current
+          // portal owner must retire header counts until the ordinary modal closes.
           await testing.waitFor(() => expect(view.getByTestId("manuscript-chapter-counts")).toBeTruthy());
           expect(countTarget.textContent).toBe("");
           expect(view.getByTestId("manuscript-text") === editor).toBe(true);
