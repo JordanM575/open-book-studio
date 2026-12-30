@@ -545,6 +545,36 @@ const readKeyboardCue = () => page.evaluate((el) => {
 }, focusTarget);
 let keyboardObservation = "unknown";
 let keyboardStage = "initial";
+let nativeWindow = null;
+async function captureHiddenRenderer(width, height) {
+  // The audit's real Electron window is deliberately hidden. Use the same native
+  // capture API as the app's existing screenshot path, without exposing the window
+  // or changing the renderer's caret, focus, animation, or styles.
+  const result = await nativeWindow.evaluate(async (win, expected) => {
+    if (win.isDestroyed() || win.isVisible() || win.webContents.isDestroyed()) return { kind: "native-window-unavailable" };
+    const contents = win.webContents;
+    let timer;
+    try {
+      const image = await Promise.race([
+        contents.capturePage(undefined, { stayHidden: true }),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), expected.timeout); })
+      ]);
+      if (image === null) return { kind: "native-capture-timeout" };
+      if (win.isDestroyed() || win.isVisible() || contents.isDestroyed() || win.webContents !== contents) return { kind: "native-window-unavailable" };
+      if (image.isEmpty()) return { kind: "native-image-empty" };
+      const size = image.getSize(1);
+      if (size.width !== expected.width || size.height !== expected.height) return { kind: "native-image-size" };
+      const bytes = image.toPNG({ scaleFactor: 1 });
+      if (!Buffer.isBuffer(bytes) || bytes.length === 0 || bytes.length > 16 * 1024 * 1024) return { kind: "native-image-bytes" };
+      return { kind: "captured", png: bytes.toString("base64") };
+    } finally { clearTimeout(timer); }
+  }, { width, height, timeout: waitTimeout });
+  if (result?.kind !== "captured") {
+    const reasons = ["native-window-unavailable", "native-capture-timeout", "native-image-empty", "native-image-size", "native-image-bytes"];
+    throw new Error(reasons.includes(result?.kind) ? result.kind : "native-capture-unknown");
+  }
+  return Buffer.from(result.png, "base64");
+}
 const stableKeyboardFrame = async (frame) => {
   keyboardStage = `${frame}-before-raf`;
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -557,7 +587,7 @@ const stableKeyboardFrame = async (frame) => {
     return null;
   }
   keyboardStage = `${frame}-screenshot`;
-  const png = await page.screenshot({ scale: "css", animations: "allow", caret: "hide" });
+  const png = await captureHiddenRenderer(before.width, before.height);
   keyboardStage = `${frame}-after-raf`;
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   keyboardStage = `${frame}-after-read`;
@@ -624,6 +654,8 @@ function visibleKeyboardPixels(unfocused, focused, frame) {
   return false;
 }
 try {
+  keyboardStage = "native-window-owner";
+  nativeWindow = await app.browserWindow(page);
   const initial = await stableKeyboardFrame("initial");
   keyboardStage = "initial-guard";
   if (!initial?.facts.current || !initial.facts.focusVisible) {
@@ -659,12 +691,15 @@ try {
   // Only fixed exception classes are admissible, never the raw Playwright or DOM
   // exception message, stack, selector, CSS value, coordinates or PNG contents.
   const jsKinds = ["TypeError", "ReferenceError", "RangeError", "SyntaxError", "DOMException"];
+  const nativeKinds = ["native-window-unavailable", "native-capture-timeout", "native-image-empty", "native-image-size", "native-image-bytes", "native-capture-unknown"];
   const category = error instanceof playwright.errors.TimeoutError ? "playwright-timeout" :
+    error instanceof Error && nativeKinds.includes(error.message) ? error.message :
     error instanceof Error ? jsKinds.find(name => error.name === name ||
       error.message.startsWith(`page.evaluate: ${name}:`) ||
       error.message.startsWith(`page.evaluate: Error: ${name}:`)) ?? "error" : "non-error";
   problem("accessibility", `the actual keyboard focus cue could not be verified (${keyboardStage}:${category}; ${keyboardObservation})`);
 } finally {
+  await nativeWindow?.dispose();
   await focusTarget.dispose();
 }
 
