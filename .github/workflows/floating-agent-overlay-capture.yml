@@ -35,9 +35,9 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-capture.mjs)" = 2d0f57acceda6d31393ec165d53ca73369e60967
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 6f880ef5892fd1384ed2d6212242524c51baaee4
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = bf61d6747c473f141bb5e83ca92854a1d9f12e23
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           test ! -e floating-agent-overlay-capture-output
       - uses: oven-sh/setup-bun@v2
         with:
@@ -52,8 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = bf61d6747c473f141bb5e83ca92854a1d9f12e23
-          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
+          test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = 6f880ef5892fd1384ed2d6212242524c51baaee4
           log="$(mktemp "$RUNNER_TEMP/floating-overlay-clip-regression.XXXXXX")"
           trap 'rm -f -- "$log"' EXIT
           if ! node --test scripts/floating-agent-overlay-prose-clip-check.mjs >"$log" 2>&1; then
@@ -93,7 +93,7 @@ jobs:
           const root = process.cwd(), output = join(root,"floating-agent-overlay-capture-output");
           const scripts = [
             ["scripts/floating-agent-overlay-capture.mjs",81542,"2d0f57acceda6d31393ec165d53ca73369e60967"],
-            ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
+            ["scripts/floating-agent-overlay-geometry.mjs",49414,"6f880ef5892fd1384ed2d6212242524c51baaee4"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
           const cells = [ [320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900] ].flatMap(([width,height]) =>

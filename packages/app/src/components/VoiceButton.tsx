@@ -172,7 +172,7 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
       </Button>
   );
   return (
-    <span className="inline-flex min-w-0 items-center gap-2">
+    <span className={`inline-flex min-w-0 items-center gap-2 ${!buttonPortalTarget || requesting || recording || transcribing || cancelling || receipt ? "manuscript-voice-inline-visible" : ""}`}>
       {buttonPortalTarget ? createPortal(nativeButton, buttonPortalTarget) : nativeButton}
       <span
         id={permissionStatusId}

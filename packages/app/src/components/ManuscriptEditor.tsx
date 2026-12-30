@@ -1,4 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Chapter, ChapterConflict } from "@ai-book-studio/core/schema";
 import type { ImageRecord } from "@ai-book-studio/core/images/schema";
 import { INCOMPLETE_CHAPTER_CHARACTER, plainSaveReason } from "@ai-book-studio/core/library/errors";
@@ -113,6 +114,8 @@ interface Props {
   onLocalDictationIdleChange?: (() => void) | undefined;
   /** Actual current Workspace header target, stable for the mounted editor visit. */
   dictationHeaderTarget?: HTMLElement | null;
+  /** Current short-landscape Workspace subtitle; only noninteractive live chapter counts move. */
+  chapterCountsHeaderTarget?: HTMLElement | null;
   /** Opaque library identity for the review source facts; one studio library unless a host says otherwise. */
   libraryId?: string;
   /** The mounted plain-text leaf, for the editor mount's parity tests. */
@@ -166,6 +169,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     voiceStatusRevision = 0,
     onLocalDictationIdleChange,
     dictationHeaderTarget,
+    chapterCountsHeaderTarget,
     libraryId = "studio-local",
     onEditorReady,
     reviewRequest,
@@ -897,6 +901,44 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
 
   const words = countWords(content);
   const lines = content.split("\n").filter((line) => line.trim().length > 0).length;
+  const [admittedCountsTarget, setAdmittedCountsTarget] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const actualSurface = surface.current;
+    const workspace = actualSurface?.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const view = actualSurface?.ownerDocument.defaultView;
+    if (!editor || !actualSurface?.isConnected || !workspace?.isConnected || !view?.MutationObserver ||
+        !chapterCountsHeaderTarget || !dictationHeaderTarget) {
+      setAdmittedCountsTarget(null);
+      return;
+    }
+    const check = () => {
+      const headers = workspace.querySelectorAll<HTMLElement>(':scope > [data-testid="workspace-header"]');
+      const header = headers.length === 1 ? headers[0] : null;
+      const group = chapterCountsHeaderTarget.parentElement;
+      const qualified = surface.current === actualSurface && actualSurface.isConnected &&
+        actualSurface.closest('[data-testid="workspace-view"]') === workspace && workspace.isConnected &&
+        header?.isConnected && header.parentElement === workspace &&
+        chapterCountsHeaderTarget.isConnected && chapterCountsHeaderTarget.tagName === "P" &&
+        chapterCountsHeaderTarget.getAttribute("data-testid") === "workspace-chapter-counts-target" &&
+        group?.getAttribute("data-testid") === "workspace-chapter-summary" && group.tagName === "SECTION" &&
+        !group.hasAttribute("role") && !!group.getAttribute("aria-label")?.trim() &&
+        group.closest('[data-testid="workspace-header"]') === header &&
+        dictationHeaderTarget.isConnected && dictationHeaderTarget.getAttribute("data-testid") === "workspace-dictation-target" &&
+        dictationHeaderTarget.closest('[data-testid="workspace-header"]') === header &&
+        !chapterCountsHeaderTarget.closest('[hidden],[inert],[aria-hidden="true"]');
+      setAdmittedCountsTarget(qualified ? chapterCountsHeaderTarget : null);
+    };
+    check();
+    const observer = new view.MutationObserver(check);
+    observer.observe(workspace, { childList: true, subtree: true, attributes: true,
+      attributeFilter: ["data-testid", "role", "hidden", "inert", "aria-hidden"] });
+    return () => observer.disconnect();
+  }, [editor, chapterCountsHeaderTarget, dictationHeaderTarget]);
+  const countsPortal = admittedCountsTarget === chapterCountsHeaderTarget && admittedCountsTarget?.isConnected
+    ? admittedCountsTarget : null;
+  const chapterLabel = chapter.isPrologue ? "Prologue" : `Chapter ${ordinal}`;
+  const wordLabel = formatWords(words);
+  const lineLabel = `${formatCount(lines)} ${pluralize(lines, "line")}`;
   const visibleReview =
     review?.editor === editor && review.request === reviewRequest && review.scope === reviewScope ? review : null;
 
@@ -906,16 +948,21 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       data-testid="manuscript-editor"
     >
       <div className="manuscript-page rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-4 pt-3 pb-16 shadow-[var(--elevation-2)] min-[700px]:pt-6 min-[700px]:pb-24 lg:pt-8" style={{ paddingInline: "clamp(var(--space-4), calc(8% - var(--space-2)), 56px)" }}>
-        <div className="manuscript-meta tabular mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-(length:--text-caption-size) text-muted-foreground min-[700px]:mb-2 min-[700px]:gap-x-3">
-          <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 min-[700px]:gap-x-2" data-testid="manuscript-chapter-counts">
-            <span className="whitespace-nowrap">{chapter.isPrologue ? "Prologue" : `Chapter ${ordinal}`}</span>
-            <span className="opacity-50" aria-hidden="true">·</span>
-            <span className="whitespace-nowrap">{formatWords(words)}</span>
-            <span className="hidden opacity-50 min-[700px]:inline" aria-hidden="true">·</span>
-            <span className="sr-only min-[700px]:not-sr-only min-[700px]:whitespace-nowrap" data-testid="manuscript-line-count">
-              {formatCount(lines)} {pluralize(lines, "line")}
+        <div className={`manuscript-meta tabular mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-(length:--text-caption-size) text-muted-foreground min-[700px]:mb-2 min-[700px]:gap-x-3 ${countsPortal ? "manuscript-meta--counts-portaled" : ""}`}>
+          {countsPortal ? <>
+            {createPortal(`${chapterLabel} · ${wordLabel}`, countsPortal)}
+            <span className="sr-only" data-testid="manuscript-line-count">{lineLabel}</span>
+          </> : (
+            <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 min-[700px]:gap-x-2" data-testid="manuscript-chapter-counts">
+              <span className="whitespace-nowrap">{chapterLabel}</span>
+              <span className="opacity-50" aria-hidden="true">·</span>
+              <span className="whitespace-nowrap">{wordLabel}</span>
+              <span className="hidden opacity-50 min-[700px]:inline" aria-hidden="true">·</span>
+              <span className="sr-only min-[700px]:not-sr-only min-[700px]:whitespace-nowrap" data-testid="manuscript-line-count">
+                {lineLabel}
+              </span>
             </span>
-          </span>
+          )}
           <span className="ml-auto inline-flex max-w-full flex-wrap items-center gap-2">
             {/* Keep an armed or focused action available; a background selection change must
                 neither silently disarm a replacement nor strand keyboard focus. */}
@@ -924,7 +971,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
                 type="button"
                 variant={replaceArmed ? "primary" : "outline"}
                 size="sm"
-                className="h-11 min-w-11 aria-disabled:opacity-40"
+                className="manuscript-replace-control h-11 min-w-11 aria-disabled:opacity-40"
                 aria-pressed={replaceArmed}
                 aria-disabled={selectionEmpty && !replaceArmed ? true : undefined}
                 data-testid="replace-selection"

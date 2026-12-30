@@ -842,6 +842,7 @@ export function WorkspaceView({
   const exportAttemptId = useRef<string | null>(null);
   const workspaceHeader = useRef<HTMLElement>(null);
   const [dictationHeaderTarget, setDictationHeaderTarget] = useState<HTMLSpanElement | null>(null);
+  const [chapterCountsHeaderTarget, setChapterCountsHeaderTarget] = useState<HTMLParagraphElement | null>(null);
   const closeChatPanel = () => {
     restoreChatLauncher.current = true;
     setChatOpen(false);
@@ -4118,9 +4119,17 @@ export function WorkspaceView({
           </Button>
           <div className="min-w-0">
             <h1 className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
-            <p className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)">
-              {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
-            </p>
+            {shortLandscape && selected ? (
+              <section className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)"
+                data-testid="workspace-chapter-summary"
+                aria-label={detail ? `Saved book total: ${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : undefined}>
+                <p ref={setChapterCountsHeaderTarget} className="truncate" data-testid="workspace-chapter-counts-target" />
+              </section>
+            ) : (
+              <p className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)" data-testid="workspace-chapter-summary">
+                {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
+              </p>
+            )}
           </div>
         </div>
 
@@ -4553,6 +4562,7 @@ export function WorkspaceView({
               onEditorReady={noteOrdinaryEditorReady}
               onLocalDictationIdleChange={notifyLandscapeSafety}
               dictationHeaderTarget={dictationHeaderTarget}
+              chapterCountsHeaderTarget={shortLandscape ? chapterCountsHeaderTarget : null}
               onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
               onStatusProvenance={onEditorStatusProvenance}

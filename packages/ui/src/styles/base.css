@@ -438,6 +438,14 @@
   gap: var(--space-1);
 }
 
+/* Counts occupy the short-landscape subtitle. The inline controls remain mounted;
+ * only a truly empty manuscript row loses its reserved height and spacing. */
+.manuscript-meta--counts-portaled:not(:has(.manuscript-replace-control, .manuscript-voice-inline-visible)) {
+  height: 0;
+  min-height: 0;
+  margin-bottom: 0;
+}
+
 /* Keep chapter selection and its actions in separate hit areas at every viewport width. */
 .chapter-rail-item {
   display: flex;
