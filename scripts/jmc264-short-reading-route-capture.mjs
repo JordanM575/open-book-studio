@@ -11,10 +11,10 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 
 import { isDeepStrictEqual } from "node:util";
-import { measureFloatingAgentOverlay } from "./floating-agent-overlay-geometry.mjs";
+import { measureJmc264ShortReadingOverlay } from "./floating-agent-overlay-geometry.mjs";
 import { FLOATING_SEED as SEED, installFloatingOverlayPort } from "./fixtures/floating-agent-overlay-port.mjs";
 
-import { measureJmc251Header } from "./jmc251-header-geometry.mjs";
+import { measureJmc264ShortReadingHeader } from "./jmc251-header-geometry.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const SCRIPT = "scripts/jmc264-short-reading-route-capture.mjs";
@@ -414,7 +414,7 @@ async function jointAvatar(page,size,theme,headerGeometry) {
   mode=await page.getByTestId("ambient-panel").getAttribute("data-ambient-presentation");
   refuse(["floating-avatar","more-fallback","launcher","strip"].includes(mode),"header-joint-disposition");
   const closure=mode==="floating-avatar"?await flowClosure(page):null;
-  const geometry=mode==="floating-avatar"?await measureFloatingAgentOverlay(page,CONTRACT,{
+  const geometry=mode==="floating-avatar"?await measureJmc264ShortReadingOverlay(page,CONTRACT,{
     ...size,theme,state:"idle-avatar",firstLine:LINES[0],secondLine:LINES[1],
     explicitBubbleOpen:false,editorComposing:false,collapseAllowed:false,collapseBlockedText:null,
     proseOverlapReceipt:"none",messages:{human:[],assistant:[],status:[]},
@@ -648,7 +648,7 @@ async function installFocusObserver(page,launcher){
 const focusReceipt=page=>page.evaluate(()=>window.jmc264FocusReceipt?.read()??null);
 async function scan(page,size,theme,commit){
   await settle(page);refuse(await isShort(page),"unexpected-state");
-  const header=await measureJmc251Header(page,expectedCase(size,theme,commit,"idle","absent",null));
+  const header=await measureJmc264ShortReadingHeader(page,expectedCase(size,theme,commit,"idle","absent",null));
   const mode=await visibleMode(page);
   const avatar=mode==="floating-avatar"?await jointAvatar(page,size,theme,header):null;
   const early=Object.keys(header).length===1&&Array.isArray(header.reasons)&&header.reasons.length===1&&
@@ -788,7 +788,7 @@ async function presentation(page){
         const owner=await page.evaluate(()=>window.floatingOverlayFixture?.snapshot()??null);
         if(owner?.exactAmbient!==true||typeof owner.ambientSay!=="string")return null;
         const size=page.viewportSize(),theme=await page.evaluate(()=>matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
-        const g=await measureFloatingAgentOverlay(page,CONTRACT,{...size,theme,state:"bubble-open",firstLine:LINES[0],secondLine:LINES[1],
+        const g=await measureJmc264ShortReadingOverlay(page,CONTRACT,{...size,theme,state:"bubble-open",firstLine:LINES[0],secondLine:LINES[1],
           explicitBubbleOpen:true,editorComposing:false,collapseAllowed:true,collapseBlockedText:null,
           proseOverlapReceipt:marker==="true"?"strict-no-fit":"none",
           messages:{human:[],assistant:[],status:[owner.ambientSay]},menuToggleAvailable:true,menuExpanded:false,

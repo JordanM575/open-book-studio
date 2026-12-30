@@ -15,13 +15,27 @@ export const OVERLAY_THEMES = Object.freeze(["light", "dark"]);
 export const OVERLAY_STATES = Object.freeze(["owner-absent", "idle-avatar", "bubble-open", "bubble-closed"]);
 export const ACTIVE_OVERLAY_STATES = Object.freeze(["active-bubble", "unconfirmed-bubble"]);
 
+// Separate, fixed JMC-264 short-reading capture admission. Existing callers
+// retain the original viewport whitelist and all subsequent geometry checks.
+const SHORT_READING_SIZES = Object.freeze([
+  [568,320],[844,390],[480,320],[480,280],[568,260],[844,320]
+].map(([width,height])=>Object.freeze({width,height})));
+
 /**
  * Contract fields are exact, reviewed selectors in the actual mounted product, not guessed
  * selectors, injected DOM, CSS overrides or host authority. The harness separately verifies
  * the actual current synthetic owner and exact available text/status/eligible Stop roles.
  */
 export async function measureFloatingAgentOverlay(page, contract, expected) {
-  if (!OVERLAY_SIZES.some(s => s.width === expected.width && s.height === expected.height) ||
+  return measureFloatingAgentOverlayForSizes(page, contract, expected, OVERLAY_SIZES);
+}
+
+export async function measureJmc264ShortReadingOverlay(page, contract, expected) {
+  return measureFloatingAgentOverlayForSizes(page, contract, expected, SHORT_READING_SIZES);
+}
+
+async function measureFloatingAgentOverlayForSizes(page, contract, expected, sizes) {
+  if (!sizes.some(s => s.width === expected.width && s.height === expected.height) ||
       !OVERLAY_THEMES.includes(expected.theme) || ![...OVERLAY_STATES, ...ACTIVE_OVERLAY_STATES].includes(expected.state) ||
       typeof expected.firstLine !== "string" || typeof expected.secondLine !== "string" ||
       typeof expected.explicitBubbleOpen !== "boolean" || typeof expected.editorComposing !== "boolean" ||

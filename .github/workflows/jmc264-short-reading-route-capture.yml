@@ -43,11 +43,12 @@ jobs:
           test "$(git rev-parse HEAD:packages/app/src/lib/workspace-ambient-more.ts)" = e7473843e55971c214705b745d6d9471850d5cb9
           test "$(git rev-parse HEAD:packages/app/src/views/WorkspaceView.tsx)" = 65b847b6cd09de1aa74cc1cea0e3ecc42dc6dce1
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 6f880ef5892fd1384ed2d6212242524c51baaee4
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = ed6e94ba3bf40aa47664e866fae428dff567cf27
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = fefdb85f1f6135df55c6bab8f6e1971a65ff00d3
-          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-route-capture.mjs)" = 6bc6b74f366fe7c3a75d838fb0cc9a65ccf0cf39
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c
+          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-route-capture.mjs)" = cfc364656ecbdd6fe1895606c4fd7cda6c59a3c7
+          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c9d810a794880016690495c4cf725c196806d01f
           test ! -e jmc264-short-reading-route-output
       - uses: oven-sh/setup-bun@v2
         with:
@@ -60,12 +61,14 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = fefdb85f1f6135df55c6bab8f6e1971a65ff00d3
+          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = 6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c
           test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
           node scripts/jmc251-header-geometry-regression.mjs
-          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = 6f880ef5892fd1384ed2d6212242524c51baaee4
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = ed6e94ba3bf40aa47664e866fae428dff567cf27
           test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           node --test scripts/floating-agent-overlay-prose-clip-check.mjs
+          test "$(git hash-object scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c9d810a794880016690495c4cf725c196806d01f
+          node scripts/jmc264-short-reading-geometry-contract-check.mjs
       - name: Build exact source
         run: |
           set -euo pipefail
@@ -91,7 +94,7 @@ jobs:
           import { isDeepStrictEqual as same } from "node:util";
           import { PNG } from "pngjs";
           const root=process.cwd(),out=join(root,"jmc264-short-reading-route-output");
-          const pinList=[["bun.lock","77178571756bcb13f5b16ae6b070407b3970e302",178514],["packages/app/src/components/AmbientPanel.tsx","a1d5b4ad9821723b8905a554e87a3bb47f54ff3e",73993],["packages/app/src/components/ManuscriptEditor.tsx","4e313910ce554dfc9d7c816668fdf8316b491f41",61425],["packages/app/src/components/VoiceButton.tsx","b16d101c904a1eefc917bf005e084946ddd16b41",9659],["packages/app/src/hooks/use-ambient-idle-more.ts","834f7a28679117996a5b1fd3ba0151823bcfb631",6832],["packages/app/src/lib/ambient-idle-more.ts","c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929",10058],["packages/app/src/lib/workspace-ambient-more.ts","e7473843e55971c214705b745d6d9471850d5cb9",11408],["packages/app/src/views/WorkspaceView.tsx","65b847b6cd09de1aa74cc1cea0e3ecc42dc6dce1",303173],["scripts/fixtures/floating-agent-overlay-port.mjs","ecda8f661c844e7ea8def2192674de2b72757b67",4675],["scripts/floating-agent-overlay-geometry.mjs","6f880ef5892fd1384ed2d6212242524c51baaee4",49414],["scripts/floating-agent-overlay-prose-clip-check.mjs","976bdc49f36f6f647f6179e0a3a0b874453d984c",16527],["scripts/jmc251-header-geometry-regression.mjs","3cfec479f85370d2c3098357edf7f65aad7e295f",12389],["scripts/jmc251-header-geometry.mjs","fefdb85f1f6135df55c6bab8f6e1971a65ff00d3",28062],["scripts/jmc264-short-reading-route-capture.mjs","6bc6b74f366fe7c3a75d838fb0cc9a65ccf0cf39",84482]];
+          const pinList=[["bun.lock","77178571756bcb13f5b16ae6b070407b3970e302",178514],["packages/app/src/components/AmbientPanel.tsx","a1d5b4ad9821723b8905a554e87a3bb47f54ff3e",73993],["packages/app/src/components/ManuscriptEditor.tsx","4e313910ce554dfc9d7c816668fdf8316b491f41",61425],["packages/app/src/components/VoiceButton.tsx","b16d101c904a1eefc917bf005e084946ddd16b41",9659],["packages/app/src/hooks/use-ambient-idle-more.ts","834f7a28679117996a5b1fd3ba0151823bcfb631",6832],["packages/app/src/lib/ambient-idle-more.ts","c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929",10058],["packages/app/src/lib/workspace-ambient-more.ts","e7473843e55971c214705b745d6d9471850d5cb9",11408],["packages/app/src/views/WorkspaceView.tsx","65b847b6cd09de1aa74cc1cea0e3ecc42dc6dce1",303173],["scripts/fixtures/floating-agent-overlay-port.mjs","ecda8f661c844e7ea8def2192674de2b72757b67",4675],["scripts/floating-agent-overlay-geometry.mjs","ed6e94ba3bf40aa47664e866fae428dff567cf27",50080],["scripts/floating-agent-overlay-prose-clip-check.mjs","976bdc49f36f6f647f6179e0a3a0b874453d984c",16527],["scripts/jmc251-header-geometry-regression.mjs","3cfec479f85370d2c3098357edf7f65aad7e295f",12389],["scripts/jmc251-header-geometry.mjs","6e63ce0fb8c79de7110f6a1dd60082e73d24bd9c",28663],["scripts/jmc264-short-reading-route-capture.mjs","cfc364656ecbdd6fe1895606c4fd7cda6c59a3c7",84521],["scripts/jmc264-short-reading-geometry-contract-check.mjs","c9d810a794880016690495c4cf725c196806d01f",3836]];
           const scriptPaths=["scripts/jmc264-short-reading-route-capture.mjs","scripts/jmc251-header-geometry.mjs","scripts/floating-agent-overlay-geometry.mjs","scripts/fixtures/floating-agent-overlay-port.mjs"];
           const hashes=new Map(pinList.map(x=>[x[0],x]));
           const hash=b=>createHash("sha256").update(b).digest("hex");
