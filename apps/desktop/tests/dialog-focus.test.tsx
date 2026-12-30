@@ -211,6 +211,122 @@ describe("dialog safe-area frame", () => {
     expect(saved).toBe(1);
   });
 
+  test("reveals only a fitting current compact focus target inside its own scroll body", async () => {
+    const globalStyles = [document.documentElement, document.body].map(node => [node, node.getAttribute("style")] as const);
+    const view = testing.render(React.createElement(ui.Dialog, { open: true },
+      React.createElement(ui.DialogContent, {
+        title: "Compact focus",
+        footer: React.createElement(ui.DialogFooter, null, React.createElement("button", { type: "button" }, "Done"))
+      }, React.createElement("textarea", { "aria-label": "Guidance" }))));
+    const dialog = view.getByRole("dialog");
+    const body = dialog.querySelector<HTMLElement>(':scope > [data-slot="dialog-scroll-body"]');
+    const field = view.getByRole("textbox", { name: "Guidance" });
+    const done = view.getByRole("button", { name: "Done" });
+    if (!(body instanceof HTMLDivElement) || !(field instanceof HTMLTextAreaElement)) throw new Error("missing native fixture");
+    await testing.waitFor(() => expect(dialog.isConnected).toBe(true));
+    done.focus();
+
+    // Mounted structural geometry/timer model, not a native layout/keyboard product receipt.
+    const descriptors = new Map<string, PropertyDescriptor | undefined>(["matchMedia", "requestAnimationFrame", "cancelAnimationFrame"].map(key => [key, Object.getOwnPropertyDescriptor(window, key)] as const));
+    const callbacks = new Map<number, FrameRequestCallback>();
+    const cancelled = new Set<number>();
+    let sequence = 0, compact = true, top = 20, extent = 300, targetTop = 160, height = 60, writes = 0, outerWrites = 0;
+    const nativeMatches = field.matches.bind(field);
+    try {
+      Object.defineProperty(window, "matchMedia", { configurable: true, value: (query: string) => ({ matches: compact && query === "(max-height: 480px), (max-width: 360px)" }) });
+      Object.defineProperty(window, "requestAnimationFrame", { configurable: true, value: (callback: FrameRequestCallback) => { callbacks.set(++sequence, callback); return sequence; } });
+      Object.defineProperty(window, "cancelAnimationFrame", { configurable: true, value: (handle: number) => { cancelled.add(handle); } });
+      Object.defineProperty(field, "matches", { configurable: true, value: (selector: string) => selector === ":focus-visible" || nativeMatches(selector) });
+      for (let node: HTMLElement | null = field; node; node = node.parentElement) Object.assign(node.style, { visibility: "visible", opacity: "1", display: "block", overflowX: "visible", overflowY: "visible" });
+      for (const node of [body, dialog, field]) Object.assign(node.style, { overflowX: "hidden", overflowY: "auto", scrollBehavior: "auto" });
+      Object.defineProperties(body, {
+        clientLeft: { configurable: true, value: 0 }, clientTop: { configurable: true, value: 0 },
+        clientWidth: { configurable: true, value: 200 }, clientHeight: { configurable: true, value: 100 },
+        scrollHeight: { configurable: true, get: () => extent },
+        scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = value; writes++; } }
+      });
+      Object.defineProperty(dialog, "scrollTop", { configurable: true, get: () => 7, set: () => { outerWrites++; } });
+      Object.defineProperty(dialog, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(0, 0, 240, 260) });
+      Object.defineProperty(body, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(10, 100, 200, 100) });
+      Object.defineProperty(field, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(20, targetTop - (top - 20), 120, height) });
+
+      const beforeFirst = sequence;
+      field.focus();
+      expect(document.activeElement === field).toBe(true);
+      expect(sequence).toBe(beforeFirst + 1);
+      const first = sequence;
+      expect(callbacks.has(first)).toBe(true);
+      callbacks.get(first)?.(0);
+      expect(top).toBe(40);
+      expect(writes).toBe(1);
+      expect(field.getBoundingClientRect().bottom).toBe(200);
+      expect(document.activeElement === field).toBe(true);
+      expect(dialog.scrollTop).toBe(7);
+      expect(outerWrites).toBe(0);
+
+      // Already exposed, oversized, insufficient scroll range, and fractional
+      // exact fit with no safe integer correction all stay untouched.
+      for (const geometry of [{ y: 120, h: 60, extent: 300 }, { y: 160, h: 120, extent: 300 }, { y: 160, h: 60, extent: 125 }, { y: 100.4, h: 100, extent: 300 }]) {
+        done.focus();
+        top = 20; targetTop = geometry.y; height = geometry.h; extent = geometry.extent;
+        field.focus();
+        callbacks.get(sequence)?.(0);
+        expect(top).toBe(20);
+        expect(writes).toBe(1);
+        expect(document.activeElement === field).toBe(true);
+      }
+
+      // A captured old callback, even if delivered after cancellation, cannot
+      // move a later focus visit or fight an intervening ordinary wheel action.
+      done.focus(); top = 20; targetTop = 160; height = 60; extent = 300;
+      field.focus();
+      const stale = sequence;
+      done.focus();
+      expect(cancelled.has(stale)).toBe(true);
+      callbacks.get(stale)?.(0);
+      expect(document.activeElement === done).toBe(true);
+      expect(writes).toBe(1);
+
+      field.focus();
+      const wheel = sequence;
+      testing.fireEvent.wheel(body);
+      expect(cancelled.has(wheel)).toBe(true);
+      callbacks.get(wheel)?.(0);
+      expect(document.activeElement === field).toBe(true);
+      expect(writes).toBe(1);
+
+      done.focus(); compact = false;
+      const beforeDesktop = sequence;
+      field.focus();
+      expect(sequence).toBe(beforeDesktop);
+      expect(top).toBe(20);
+      expect(outerWrites).toBe(0);
+
+      // A fractional bottom clip can be corrected when both projected edges fit.
+      done.focus(); compact = true;
+      top = 20; targetTop = 140.4; height = 60; extent = 300;
+      field.focus();
+      callbacks.get(sequence)?.(0);
+      expect(top).toBe(21);
+      expect(writes).toBe(2);
+      expect(field.getBoundingClientRect().top >= 100).toBe(true);
+      expect(field.getBoundingClientRect().bottom <= 200).toBe(true);
+      expect(document.activeElement === field).toBe(true);
+      expect(outerWrites).toBe(0);
+    } finally {
+      try { view.unmount(); } finally {
+        for (const [node, style] of globalStyles) {
+          if (style === null) node.removeAttribute("style");
+          else node.setAttribute("style", style);
+        }
+        for (const [key, descriptor] of descriptors) {
+          if (descriptor) Object.defineProperty(window, key, descriptor);
+          else Reflect.deleteProperty(window, key);
+        }
+      }
+    }
+  });
+
   test("scopes compact recovery to dialog slots while preserving a scrollable body and touch targets", () => {
     const css = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
     const compact = css.split("@media (max-height: 480px), (max-width: 360px) {")[1]?.split("@media (max-width: 360px) {")[0] ?? "";

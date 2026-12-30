@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type FocusEvent, type ReactNode } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { X } from "lucide-react";
 import { cn } from "#lib/utils";
@@ -58,6 +58,58 @@ function OpenerProbe({ onOpener }: { onOpener: (element: Element | null) => void
   return null;
 }
 
+/**
+ * Native focus may reveal only a caret or nearest edge of a control. A compact
+ * dialog can reveal a whole fitting native target, by moving only its own
+ * current scroll body. This does not move focus or replace the outer fallback.
+ */
+function revealCompactBodyFocus(body: HTMLDivElement, target: HTMLElement, dialog: HTMLElement): void {
+  const view = body.ownerDocument.defaultView;
+  if (!view || typeof view.matchMedia !== "function" || !view.matchMedia("(max-height: 480px), (max-width: 360px)").matches ||
+    !body.isConnected || !target.isConnected || !dialog.isConnected || body.parentElement !== dialog || !dialog.matches('[data-slot="dialog-content"][data-state="open"]') ||
+    !dialog.parentElement?.matches('[data-slot="dialog-safe-frame"]') ||
+    !body.matches('[data-slot="dialog-scroll-body"]') || !body.contains(target) ||
+    target.closest('[data-slot="dialog-content"]') !== dialog || body.ownerDocument.activeElement !== target ||
+    !target.matches(":focus-visible") || target.tabIndex < 0 ||
+    !target.matches("button, textarea, input, select") || target.matches(":disabled,[aria-disabled=true]") ||
+    target.closest('[hidden],[inert],[aria-hidden="true"]')) return;
+  const style = view.getComputedStyle(body);
+  if ((style.overflowY !== "auto" && style.overflowY !== "scroll") || style.scrollBehavior !== "auto") return;
+  const r = target.getBoundingClientRect();
+  const b = body.getBoundingClientRect();
+  const d = dialog.getBoundingClientRect();
+  const left = b.left + body.clientLeft, top = b.top + body.clientTop;
+  const right = left + body.clientWidth, bottom = top + body.clientHeight;
+  const now = body.scrollTop, maximum = body.scrollHeight - body.clientHeight;
+  if (![r.left, r.right, r.top, r.bottom, r.width, r.height, d.left, d.right, d.top, d.bottom, left, top, right, bottom, now, maximum].every(Number.isFinite) ||
+    r.width < 44 || r.height < 44 || r.width > body.clientWidth || r.height > body.clientHeight ||
+    r.left < left || r.right > right || left < d.left || right > d.right || top < d.top || bottom > d.bottom || left < 0 || top < 0 || right > view.innerWidth || bottom > view.innerHeight || now < 0 || now > maximum) return;
+
+  // An intervening clipping/transforming owner may not be repaired by moving
+  // this body. Leave it and the ordinary outer scroll route unchanged.
+  let outsideDialog = false;
+  for (let node: HTMLElement | null = target; node; node = node.parentElement) {
+    const s = view.getComputedStyle(node);
+    if (s.visibility !== "visible" || s.display === "none" || Number(s.opacity) !== 1 ||
+      [s.clipPath, s.maskImage, s.rotate, s.scale, s.transform, s.translate].some(value => value && value !== "none")) return;
+    if (node !== target && node !== body && node !== dialog) {
+      const a = node.getBoundingClientRect(), x = a.left + node.clientLeft, y = a.top + node.clientTop;
+      const checked = outsideDialog ? { left, top, right, bottom } : r;
+      if (![x, y, node.clientWidth, node.clientHeight].every(Number.isFinite) ||
+        (s.overflowX !== "visible" && (checked.left < x || checked.right > x + node.clientWidth)) ||
+        (s.overflowY !== "visible" && (checked.top < y || checked.bottom > y + node.clientHeight))) return;
+    }
+    if (node === dialog) outsideDialog = true;
+  }
+
+  const delta = r.bottom > bottom ? Math.ceil(r.bottom - bottom) : r.top < top ? Math.floor(r.top - top) : 0;
+  const next = now + delta;
+  if (delta === 0 || next < 0 || next > maximum || r.top - delta < top || r.bottom - delta > bottom) return;
+  // scrollTop is deliberately immediate and body-local; no smooth scroll,
+  // focus retarget, click replay, outer scroll or retry.
+  body.scrollTop = next;
+}
+
 export function DialogContent({
   className,
   children,
@@ -76,6 +128,30 @@ export function DialogContent({
   const rememberOpener = useRef((element: Element | null) => {
     opener.current = element === document.body ? null : element;
   }).current;
+  const pendingReveal = useRef<{ view: Window; handle: number } | null>(null);
+  const cancelReveal = () => {
+    const pending = pendingReveal.current;
+    pendingReveal.current = null;
+    if (pending) pending.view.cancelAnimationFrame(pending.handle);
+  };
+  useLayoutEffect(() => () => {
+    const pending = pendingReveal.current;
+    pendingReveal.current = null;
+    if (pending) pending.view.cancelAnimationFrame(pending.handle);
+  }, []);
+  const queueReveal = (event: FocusEvent<HTMLDivElement>) => {
+    cancelReveal();
+    const body = event.currentTarget, target = event.target, view = body.ownerDocument.defaultView, dialog = body.parentElement;
+    if (!view || typeof view.matchMedia !== "function" || !dialog?.matches('[data-slot="dialog-content"][data-state="open"]') || !(target instanceof HTMLElement) || target === body || !body.contains(target) ||
+      !view.matchMedia("(max-height: 480px), (max-width: 360px)").matches) return;
+    const receipt = { view, handle: 0 };
+    pendingReveal.current = receipt;
+    receipt.handle = view.requestAnimationFrame(() => {
+      if (pendingReveal.current !== receipt) return;
+      pendingReveal.current = null;
+      revealCompactBodyFocus(body, target, dialog);
+    });
+  };
   return (
     <DialogPortal>
       <DialogOverlay />
@@ -124,7 +200,15 @@ export function DialogContent({
               <X size={16} />
             </DialogPrimitive.Close>
           </div>
-          <div data-slot="dialog-scroll-body" className="thin-scroll mt-5 min-h-0 flex-1 overflow-y-auto">{children}</div>
+          <div
+            data-slot="dialog-scroll-body"
+            className="thin-scroll mt-5 min-h-0 flex-1 overflow-y-auto"
+            onFocusCapture={queueReveal}
+            onBlurCapture={cancelReveal}
+            onWheelCapture={cancelReveal}
+            onPointerDownCapture={cancelReveal}
+            onKeyDownCapture={cancelReveal}
+          >{children}</div>
           {footer ? <div data-slot="dialog-footer-frame" className="mt-4 shrink-0 border-t border-border pt-4">{footer}</div> : null}
           <NoticeDialogSlot />
         </DialogPrimitive.Content>
