@@ -242,21 +242,38 @@ export function reviewReportFreshness(
     return { status: "stale", changes: [{ kind: "scope-changed" }] };
   }
 
-  const previousByKey = new Map(report.source.chapters.map((chapter) => [reviewSourceKey(chapter), chapter]));
-  const currentByKey = new Map(current.chapters.map((chapter) => [reviewSourceKey(chapter), chapter]));
+  // Preserve occurrence multiplicity and order within each source key. Multiple
+  // skipped issues can name the same file; a single keyed record loses those rows.
+  const currentByKey = new Map<string, ReviewSourceChapter[]>();
+  for (const chapter of current.chapters) {
+    const key = reviewSourceKey(chapter);
+    const group = currentByKey.get(key);
+    if (group) group.push(chapter);
+    else currentByKey.set(key, [chapter]);
+  }
+  const previousCounts = new Map<string, number>();
   const changes: ReviewSourceChange[] = [];
 
   for (const previous of report.source.chapters) {
     const key = reviewSourceKey(previous);
-    const latest = currentByKey.get(key);
+    const index = previousCounts.get(key) ?? 0;
+    previousCounts.set(key, index + 1);
+    const group = currentByKey.get(key);
+    const latest = group?.[index];
     if (!latest) {
       changes.push(reviewSourceChange("removed", previous));
-    } else if (!sameReviewSource(previous, latest)) {
+    } else if ((previous.status === "saved" && group?.length !== 1) || !sameReviewSource(previous, latest)) {
+      // Unlike skipped coverage rows, a repeated saved chapter ID is ambiguous
+      // evidence identity and cannot authorize navigation.
       changes.push(reviewSourceChange("changed", previous));
     }
   }
+  const currentCounts = new Map<string, number>();
   for (const latest of current.chapters) {
-    if (!previousByKey.has(reviewSourceKey(latest))) changes.push(reviewSourceChange("added", latest));
+    const key = reviewSourceKey(latest);
+    const index = currentCounts.get(key) ?? 0;
+    currentCounts.set(key, index + 1);
+    if (index >= (previousCounts.get(key) ?? 0)) changes.push(reviewSourceChange("added", latest));
   }
 
   return changes.length === 0 ? { status: "current" } : { status: "stale", changes };
