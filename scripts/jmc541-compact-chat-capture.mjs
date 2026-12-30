@@ -467,45 +467,86 @@ async function measureChat(page,size,theme,phase,paletteRequired=false){
     const rangeRows=(textNode,contentNode)=>{
       const range=document.createRange();range.selectNodeContents(textNode);
       const rows=[...range.getClientRects()].map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
-      if(rows.length===0||rows.length>8)return null;
+      if(rows.length===0||rows.length>8)return {rows:null,failure:{field:"range-count",where:"text",observed:rows.length===0?"empty":"oversize"}};
+      let failure=null;
+      const reject=(field,where,observed="none")=>{failure={field,where,observed};return false;};
+      const where=node=>node===textNode?"text":node===contentNode?"bubble":node===viewport?"viewport":node===pane?"pane":"other";
       const visible=rows.every(r=>{
-        if(!(r.width>0&&r.height>0))return false;
+        if(!(r.width>0&&r.height>0))return reject("range-dimension","text");
         for(let node=textNode;node;node=node.parentElement){
           const s=getComputedStyle(node),opacity=Number(s.opacity);
-          if(!Number.isFinite(opacity)||opacity!==1||s.display==="none"||s.visibility!=="visible"||
-             [s.clipPath,s.maskImage,s.scale,s.rotate,s.translate,s.transform].some(v=>v&&v!=="none")||
-             s.filter!=="none"||s.backdropFilter!=="none"||!["visible","hidden","auto","scroll","clip","overlay"].includes(s.overflowX)||
-             !["visible","hidden","auto","scroll","clip","overlay"].includes(s.overflowY))return false;
+          if(!Number.isFinite(opacity)||opacity!==1)return reject("ancestor-opacity",where(node));
+          if(s.display==="none")return reject("ancestor-display",where(node));
+          if(s.visibility!=="visible")return reject("ancestor-visibility",where(node));
+          if([s.clipPath,s.maskImage,s.scale,s.rotate,s.translate,s.transform].some(v=>v&&v!=="none"))return reject("ancestor-transform",where(node));
+          if(s.filter!=="none")return reject("ancestor-filter",where(node));
+          if(s.backdropFilter!=="none")return reject("ancestor-backdrop",where(node));
+          if(!["visible","hidden","auto","scroll","clip","overlay"].includes(s.overflowX))return reject("ancestor-overflow-x",where(node));
+          if(!["visible","hidden","auto","scroll","clip","overlay"].includes(s.overflowY))return reject("ancestor-overflow-y",where(node));
           const b=node.getBoundingClientRect(),left=b.x+node.clientLeft,top=b.y+node.clientTop;
-          if(s.overflowX!=="visible"&&(r.x<left||r.x+r.width>left+node.clientWidth)||
-             s.overflowY!=="visible"&&(r.y<top||r.y+r.height>top+node.clientHeight))return false;
+          if(s.overflowX!=="visible"&&(r.x<left||r.x+r.width>left+node.clientWidth))return reject("ancestor-clip-x",where(node));
+          if(s.overflowY!=="visible"&&(r.y<top||r.y+r.height>top+node.clientHeight))return reject("ancestor-clip-y",where(node));
           if(node===pane)break;
         }
-        return inside(r,viewBox)&&inside(r,box(contentNode))&&
-          [r.x+r.width*.25,r.x+r.width*.5,r.x+r.width*.75].every(x=>textNode.contains(document.elementFromPoint(x,r.y+r.height/2)));
+        if(!inside(r,viewBox))return reject("range-viewport","viewport");
+        if(!inside(r,box(contentNode)))return reject("range-bubble","bubble");
+        return [r.x+r.width*.25,r.x+r.width*.5,r.x+r.width*.75].every(x=>{
+          const hit=document.elementFromPoint(x,r.y+r.height/2);
+          if(textNode.contains(hit))return true;
+          const occluder=!hit?"none":hit.closest('[data-slot="message-scroller-button"]')?"scroll-end":
+            contentNode.contains(hit)?"same-bubble":viewport.contains(hit)?"other-message":pane.contains(hit)?"other-pane":"outside-pane";
+          return reject("range-hit","text",occluder);
+        });
       });
-      return visible?rows:null;
+      return visible?{rows,failure:null}:{rows:null,failure};
     };
-    const roles=[];
+    const roles=[],roleFailures=[];
+    // Store only finite synthetic ordinal and first failed gate for each expected role.
+    // Existing candidate search and positive role qualification remain unchanged.
     if(phase!=="empty-refusal")for(const kind of ["author","agent"]){
       const bg=kind==="author"?colors.author:colors.canvas;
       for(let index=items.length-1;index>=0;index--){
+        const expectedRole=index<fixture.messages.length?fixture.messages[index].role:index===fixture.messages.length?"user":"assistant";
+        const expectedKind=expectedRole==="user"?"author":"agent";
         const item=items[index],bubble=unique(item,`[data-slot="bubble"][data-variant="${kind}"]`);
-        if(!bubble||bubble.getAttribute("data-align")!==(kind==="author"?"end":"start"))continue;
+        const skip=(field,observed="none",where="role",part="none")=>{
+          if(kind===expectedKind&&roleFailures.length<28)roleFailures.push({kind,index,field,observed,where,part});
+        };
+        if(!bubble){skip("bubble-owner");continue;}
+        if(bubble.getAttribute("data-align")!==(kind==="author"?"end":"start")){skip("bubble-alignment");continue;}
         const bc=unique(bubble,':scope > [data-slot="bubble-content"]'),mode=bc&&unique(bc,':scope > [data-testid="agent-message-mode"]');
         const bodyNode=bc&&[...bc.querySelectorAll(":scope > p")].find(n=>n!==mode&&n.textContent===expected[index]);
-        if(!bc||!mode||!bodyNode||mode.textContent!=="Discuss"||!paint(bc,bg,colors.body)||
-           color(getComputedStyle(mode).color)!==colors.muted||color(getComputedStyle(bodyNode).color)!==colors.body)continue;
-        const modeRows=rangeRows(mode,bc),bodyRows=rangeRows(bodyNode,bc),bubbleBox=box(bc);
-        if(!modeRows||!bodyRows||!bubbleBox)continue;
-        roles.push({kind,bubble:bubbleBox,background:bg,mode:{foreground:colors.muted,rows:modeRows},body:{foreground:colors.body,rows:bodyRows}});
+        if(!bc){skip("content-owner");continue;}
+        if(!mode){skip("mode-owner");continue;}
+        if(!bodyNode){skip("body-owner");continue;}
+        if(mode.textContent!=="Discuss"){skip("mode-value");continue;}
+        const mismatch=paintMismatch(bc,bg,colors.body);
+        if(mismatch){skip("paint-"+mismatch.field,mismatch.observed);continue;}
+        const modeColor=color(getComputedStyle(mode).color);
+        if(modeColor!==colors.muted){skip("mode-foreground",colorKind(modeColor));continue;}
+        const bodyColor=color(getComputedStyle(bodyNode).color);
+        if(bodyColor!==colors.body){skip("body-foreground",colorKind(bodyColor));continue;}
+        const modeRange=rangeRows(mode,bc),bodyRange=rangeRows(bodyNode,bc),bubbleBox=box(bc);
+        if(!modeRange.rows||!bodyRange.rows||!bubbleBox){
+          const part=!modeRange.rows?"mode":!bodyRange.rows?"body":"none",failure=part==="mode"?modeRange.failure:part==="body"?bodyRange.failure:null;
+          if(failure)skip(failure.field,failure.observed,failure.where,part);
+          else skip("bubble-box");
+          continue;
+        }
+        roles.push({kind,bubble:bubbleBox,background:bg,mode:{foreground:colors.muted,rows:modeRange.rows},body:{foreground:colors.body,rows:bodyRange.rows}});
         break;
       }
     }
     // The existing active-stop frame exposes both complete current messages. Never
     // infer a clipped agent label from another row or from a computed token alone.
-    if(phase==="active-stop"&&roles.map(r=>r.kind).join(",")!=="author,agent")return {...geometry,paletteFailure:"chat-palette-roles"};
-    if((phase==="populated"||phase==="draft")&&!roles.some(r=>r.kind==="author"))return {...geometry,paletteFailure:"chat-palette-roles"};
+    const roleRefusal=()=>{
+      const required=phase==="active-stop"?["author","agent"]:["author"];
+      const missing=required.filter(kind=>!roles.some(r=>r.kind===kind));
+      return {...geometry,paletteFailure:"chat-palette-roles",paletteRoleDiagnostic:{missing,
+        observations:roleFailures.filter(r=>missing.includes(r.kind))}};
+    };
+    if(phase==="active-stop"&&roles.map(r=>r.kind).join(",")!=="author,agent")return roleRefusal();
+    if((phase==="populated"||phase==="draft")&&!roles.some(r=>r.kind==="author"))return roleRefusal();
     const submit=unique(pane,specs.submit[0]),submitBg=phase==="draft"?colors.body:phase==="active-stop"?colors.author:colors.disabled,
       submitFg=phase==="draft"?colors.canvas:phase==="active-stop"?colors.body:colors.muted;
     if(!submit)return controlRefusal(null,"submit","owner","missing");
@@ -583,7 +624,7 @@ function verifyPalettePixels(png,evidence){
     scan([evidence.controls.mode],palette.composer.mode.foreground,palette.composer.mode.background,3);
 }
 
-function rejectPaletteObservation(value,phase,observation){
+function rejectPaletteObservation(value,phase,observation,prior=null){
   if(value?.paletteFailure==="chat-palette-controls"){
     const d=value.paletteControlDiagnostic;
     const phases=["empty-refusal","populated","draft","active-stop"],observations=["before-image","after-image"];
@@ -594,6 +635,27 @@ function rejectPaletteObservation(value,phase,observation){
       typeof d.hover==="boolean"&&typeof d.focus==="boolean"&&transitions.includes(d.transition);
     const tag=[phases.includes(phase)?phase:"unknown",observations.includes(observation)?observation:"unknown"];
     console.error("[compact-chat-control-refusal]",...tag,...(valid?[d.owner,d.field,d.observed,d.hover?"hover":"no-hover",d.focus?"focus":"no-focus",d.transition]:["unknown"]));
+  }
+  if(value?.paletteFailure==="chat-palette-roles"){
+    const d=value.paletteRoleDiagnostic,phases=["populated","draft","active-stop"],observations=["before-image","after-image"];
+    const kinds=["author","agent"],parts=["none","mode","body"],where=["role","text","bubble","viewport","pane","other"];
+    const fields=["bubble-owner","bubble-alignment","content-owner","mode-owner","body-owner","mode-value","mode-foreground","body-foreground","bubble-box",
+      ...["background","foreground","background-image","opacity","filter","backdrop-filter"].map(v=>"paint-"+v),
+      "range-count","range-dimension","ancestor-opacity","ancestor-display","ancestor-visibility","ancestor-transform","ancestor-filter","ancestor-backdrop",
+      "ancestor-overflow-x","ancestor-overflow-y","ancestor-clip-x","ancestor-clip-y","range-viewport","range-bubble","range-hit"];
+    const seen=["none","empty","oversize","canvas","body","author","muted","disabled","primary","primary-foreground","root-muted","other-rgb","non-rgb",
+      "gradient","other","zero","fractional","scroll-end","same-bubble","other-message","other-pane","outside-pane"];
+    const valid=d&&Array.isArray(d.missing)&&d.missing.length>=1&&d.missing.length<=2&&
+      d.missing.every(k=>kinds.includes(k))&&new Set(d.missing).size===d.missing.length&&
+      Array.isArray(d.observations)&&d.observations.length<=14&&d.observations.every(x=>x&&d.missing.includes(x.kind)&&
+        Number.isInteger(x.index)&&x.index>=0&&x.index<14&&fields.includes(x.field)&&seen.includes(x.observed)&&where.includes(x.where)&&parts.includes(x.part));
+    const tag=[phases.includes(phase)?phase:"unknown",observations.includes(observation)?observation:"unknown"];
+    const s=value.scroll,scroll=s&&[s.total,s.top,s.client].every(Number.isFinite)?
+      s.total-s.top-s.client<=8?"tail":"older":"unknown";
+    const scrollStable=prior?.scroll&&s?same(prior.scroll,s)?"same-scroll":"changed-scroll":"unknown-scroll";
+    console.error("[compact-chat-role-refusal]",...tag,scroll,scrollStable,...(valid?d.missing:["unknown"]));
+    if(valid)for(const x of d.observations)
+      console.error("[compact-chat-role-candidate]",...tag,x.kind,x.index,x.field,x.where,x.part,x.observed);
   }
   throw new CaptureRefusal(value.paletteFailure);
 }
@@ -723,13 +785,13 @@ async function chatShot(page,size,theme,phase){
     refuse(await noNewTransition(),"chat-palette-transition-settle");
     const before=await measureChat(page,size,theme,phase,true);
     refuse(before&&before.sameRow,"chat-geometry");
-    if(before.paletteFailure)rejectPaletteObservation(before,phase,"before-image");
+    if(before.paletteFailure)rejectPaletteObservation(before,phase,"before-image",prior);
     const {palette:_,...geometry}=before;
     refuse(same(prior,geometry),"chat-palette-pointer");
     refuse(await noNewTransition(),"chat-palette-transition-settle");
     const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
     await stableFrame(page);const after=await measureChat(page,size,theme,phase,true);
-    if(after?.paletteFailure)rejectPaletteObservation(after,phase,"after-image");
+    if(after?.paletteFailure)rejectPaletteObservation(after,phase,"after-image",before);
     refuse(same(before,after),"unstable-frame");
     refuse(await noNewTransition(),"chat-palette-transition-settle");
     refuse(verifyPalettePixels(png,before),"chat-palette-pixels");
