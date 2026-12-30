@@ -330,8 +330,8 @@ async function mediaReceipt(page,theme,mode){
   refuse(same(value,{dark:theme==="dark",reduced:mode==="reduced-transparency",contrast:mode==="contrast-more",forced:mode==="forced-colors"}),"media-preference");
   return value;
 }
-async function popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,substrate=false){
-  const result=await page.evaluate(({dialog,close,field,retainedTitle,owners,mode,phase,substrate})=>{
+async function popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,substrate=false,trace=null,diagnosticStage=null){
+  const result=await page.evaluate(({dialog,close,field,retainedTitle,owners,mode,phase,substrate,diagnosticStage})=>{
     const one=(root,selector)=>{const a=root.querySelectorAll(selector);return a.length===1?a[0]:null;};
     const frame=dialog.parentElement,heading=one(dialog,':scope > [data-slot="dialog-heading-row"]'),body=one(dialog,':scope > [data-slot="dialog-scroll-body"]'),footer=one(dialog,':scope > [data-slot="dialog-footer-frame"]');
     const title=heading&&one(heading,'[data-slot="dialog-title"]'),desc=heading&&one(heading,'[data-slot="dialog-description"]'),overlay=one(document,'[data-slot="dialog-overlay"]');
@@ -469,11 +469,120 @@ async function popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,p
     const model=one(body,'[data-testid="agent-turn-model"]');
     if(!model||!desc.textContent.includes("Nothing is sent from this window.")||!body.textContent.includes("Discuss reads your book without changing it.")||!body.textContent.includes("They do not change permissions or the model."))return null;
     const modelRect=rect(model),firstModelVisible=inside(modelRect,d)&&clip(model,modelRect);
-    return {dialog:d,frame:f,heading:h,body:b,footer:ft,scroll:{dialog:sw(dialog),body:sw(body)},material:{supported,dialogRGBA,scrimRGBA,filter:filter==="none"?"none":"light-blur",forcedSystem},density,firstModelVisible,
+    // Optional failure-localization witness. It is not part of the accepted
+    // receipt, and cannot make a failed restoration pass. Capture at the
+    // existing open original/restored image boundaries only.
+    let bodyDiagnostic=null;
+    if(phase==="open"&&["before-original","after-original","before-restored","after-restored"].includes(diagnosticStage)){
+      try{
+        const stages=["before-original","after-original","before-restored","after-restored"];
+        const wrapper=one(body,":scope > div"),bs=getComputedStyle(body);
+        const client={x:b.x+body.clientLeft,y:b.y+body.clientTop,width:body.clientWidth,height:body.clientHeight};
+        const refs=[dialog,body,wrapper],signature=[],regions=[];
+        const crop=(r,bounds=client)=>{
+          const x=Math.max(r.x,bounds.x,0),y=Math.max(r.y,bounds.y,0),right=Math.min(r.x+r.width,bounds.x+bounds.width,innerWidth),bottom=Math.min(r.y+r.height,bounds.y+bounds.height,innerHeight);
+          if(![x,y,right,bottom].every(Number.isFinite))throw Error("geometry");
+          return right>x&&bottom>y?{x,y,width:right-x,height:bottom-y}:null;
+        };
+        const paint=n=>{
+          const cs=getComputedStyle(n),properties=["visibility","display","opacity","color","background-color","background-image","border-top-color","border-right-color","border-bottom-color","border-left-color","border-top-width","border-right-width","border-bottom-width","border-left-width","box-shadow","filter","transform","translate","rotate","scale","clip-path","mask-image","font-family","font-size","font-weight","line-height","letter-spacing","overflow-x","overflow-y","scrollbar-color","scrollbar-width","direction","writing-mode"];
+          const values=properties.map(k=>cs.getPropertyValue(k));
+          if(values.some(v=>typeof v!=="string"||v.length>512))throw Error("paint");
+          return values;
+        };
+        const observe=(kind,node,runs)=>{
+          if(!(node instanceof Element)||!node.isConnected||!body.contains(node)||runs.length>16)throw Error("owner");
+          refs.push(node);
+          const boxes=[];
+          for(const r of runs){
+            if(!good(r))throw Error("box");
+            const box=crop(r);
+            if(box){
+              if(!clip(node,box,kind.endsWith("-text")||kind==="guidance-label"))throw Error("clip");
+              boxes.push(box);
+            }
+          }
+          signature.push([kind,rect(node),paint(node),boxes]);
+          for(const box of boxes)regions.push({kind,box});
+        };
+        const control=(kind,selector,tag)=>{
+          const n=one(wrapper,selector);
+          if(n?.tagName!==tag)throw Error("control");
+          observe(kind,n,[rect(n)]);
+        };
+        const directText=(kind,element,value)=>{
+          if(!element||element.parentElement!==wrapper)throw Error("direct-owner");
+          // React may retain separate native Text occurrences for the numeric
+          // count and following literal. Bind the ordered direct nodes, never
+          // a descendant reconstruction or a replacement node with equal text.
+          const nodes=[...element.childNodes].filter(n=>n.nodeType===Node.TEXT_NODE);
+          if(nodes.length<1||nodes.length>4||nodes.map(n=>n.nodeValue).join("").trim()!==value)throw Error("known-text");
+          refs.push(...nodes);
+          const runs=[];
+          for(const n of nodes){
+            if(n.nodeValue.trim()==="")continue;
+            const range=document.createRange();range.selectNodeContents(n);
+            const own=[...range.getClientRects()].map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
+            if(!own.length||own.some(r=>!good(r))||runs.length+own.length>16)throw Error("range");
+            runs.push(...own);
+          }
+          if(!runs.length)throw Error("range");
+          observe(kind,element,runs);
+        };
+        if(!wrapper||wrapper.parentElement!==body||!good(client)||bs.direction!=="ltr"||bs.writingMode!=="horizontal-tb")throw Error("body");
+        signature.push(["body",b,client,sw(body),paint(body),rect(wrapper),paint(wrapper)]);
+        control("model",'button[data-testid="agent-turn-model"]',"BUTTON");
+        control("preview",'button[data-testid="open-task-preview"]',"BUTTON");
+        control("hands-free",'button[data-testid="open-hands-free"]',"BUTTON");
+        if(one(wrapper,'textarea[data-testid="agent-guidance"]')!==field)throw Error("field");
+        observe("guidance",field,[rect(field)]);
+        const clear=[...wrapper.querySelectorAll("button")].filter(n=>n.textContent.trim()==="Clear guidance");
+        if(clear.length!==1)throw Error("clear");
+        observe("clear",clear[0],[rect(clear[0])]);
+        const background=one(wrapper,'input[data-testid="agent-background"]'),label=background?.parentElement;
+        if(!(background instanceof HTMLInputElement)||background.type!=="checkbox"||label?.tagName!=="LABEL"||!label.contains(background))throw Error("background");
+        refs.push(background);observe("background",label,[rect(label)]);
+        const directP=[...wrapper.children].filter(n=>n.tagName==="P");
+        const policy=directP.filter(n=>n.textContent==="Book tone, answer length and this guidance go to the selected provider when you send. They do not change permissions or the model.");
+        const intro=directP.filter(n=>n.textContent==="Discuss reads your book without changing it. Choose Edit to request changes.");
+        if(intro.length!==1||policy.length!==1)throw Error("text");
+        directText("intro-text",intro[0],"Discuss reads your book without changing it. Choose Edit to request changes.");
+        directText("guidance-label",field.parentElement,"Guidance for next turn");
+        directText("limit-text",one(wrapper,'p[id="agent-guidance-limit"]'),"0 / 2,000 characters · This turn only");
+        directText("policy-text",policy[0],"Book tone, answer length and this guidance go to the selected provider when you send. They do not change permissions or the model.");
+        // A positive physical classic scrollbar strip only. Overlay/unknown
+        // scrollbar paint is not attributed to this category.
+        const border=Number.parseFloat(bs.borderRightWidth),edge=b.x+b.width-border,clientEdge=client.x+client.width;
+        if(!Number.isFinite(border)||border<0||!Number.isFinite(edge)||clientEdge>edge)throw Error("scrollbar");
+        const track={x:clientEdge,y:client.y,width:edge-clientEdge,height:client.height};
+        if(track.width>0&&body.scrollHeight>body.clientHeight&&["auto","scroll","overlay"].includes(bs.overflowY)){
+          const box=crop(track,b);
+          if(box)regions.push({kind:"scrollbar",box});
+        }
+        signature.push(["scrollbar",track,body.scrollHeight,body.clientHeight]);
+        const scalar=JSON.stringify([signature,regions]);
+        if(refs.length>32||regions.length>128||scalar.length>65536)throw Error("limit");
+        const old=owners.bodyPixelTrace;
+        if(diagnosticStage==="before-original"){
+          if(old)throw Error("duplicate");
+          owners.bodyPixelTrace={refs,scalar,next:1,stable:true};
+        }else if(!old||old.next!==stages.indexOf(diagnosticStage)||!old.stable||old.refs.length!==refs.length||!old.refs.every((n,i)=>n===refs[i])||old.scalar!==scalar){
+          owners.bodyPixelTrace={stable:false,next:-1};
+        }else{
+          old.next++;
+          if(diagnosticStage==="after-restored")bodyDiagnostic={status:"stable",regions};
+        }
+      }catch{
+        owners.bodyPixelTrace={stable:false,next:-1};
+      }
+      if(diagnosticStage==="after-restored"&&!bodyDiagnostic)bodyDiagnostic={status:"unknown",regions:[]};
+    }
+    return {bodyDiagnostic,dialog:d,frame:f,heading:h,body:b,footer:ft,scroll:{dialog:sw(dialog),body:sw(body)},material:{supported,dialogRGBA,scrimRGBA,filter:filter==="none"?"none":"light-blur",forcedSystem},density,firstModelVisible,
       text:{role:phase==="open"?"title":"guidance",box:cr,owner:ob,fg,regions},fieldSelection,paintSignature,focused:phase==="scrolled"&&document.activeElement===field&&field.matches(":focus-visible")};
-  },{dialog,close,field,retainedTitle,owners,mode,phase,substrate});
+  },{dialog,close,field,retainedTitle,owners,mode,phase,substrate,diagnosticStage});
   if(!result)return null;
-  const {paintSignature,...evidence}=result;
+  const {paintSignature,bodyDiagnostic,...evidence}=result;
+  if(trace&&diagnosticStage==="after-restored")trace.bodyDiagnostic=bodyDiagnostic;
   // Bounded resolved CSS stays in this process solely to hash; the receipt
   // never serializes raw selectors/styles or arbitrary source text.
   const boundedPaint=typeof paintSignature==="string"&&Buffer.byteLength(paintSignature)<=64*1024;
@@ -490,7 +599,7 @@ function reportSubstrateRefusal(phase,step,expected=null,observed=null){
 }
 // Failure-only aggregate localization over exact decoded frame coordinates.
 // Never publish image data, coordinates, colors or arbitrary labels.
-function reportRestoredPixelDifference(before,after,evidence,phase){
+function reportRestoredPixelDifference(before,after,evidence,phase,bodyDiagnostic){
   const {width,height}=before;
   if(width!==after.width||height!==after.height||!MATRIX.some(size=>size.width===width&&size.height===height)||
     before.data.length!==4*width*height||after.data.length!==before.data.length){
@@ -498,6 +607,10 @@ function reportRestoredPixelDifference(before,after,evidence,phase){
     return;
   }
   const counts={word:0,target:0,heading:0,body:0,footer:0,dialog:0,frame:0,outside:0};
+  const bodyKinds=["model","preview","hands-free","guidance","clear","background","intro-text","guidance-label","limit-text","policy-text","scrollbar","unknown"];
+  const bodyCounts=Object.fromEntries(bodyKinds.map(k=>[k,0]));
+  const subregions=bodyDiagnostic?.status==="stable"&&Array.isArray(bodyDiagnostic.regions)&&bodyDiagnostic.regions.length<=128&&
+    bodyDiagnostic.regions.every(r=>bodyKinds.slice(0,-1).includes(r.kind)&&r.box&&[r.box.x,r.box.y,r.box.width,r.box.height].every(Number.isFinite)&&r.box.width>0&&r.box.height>0)?bodyDiagnostic.regions:null;
   let rgbOnly=0,alphaOnly=0,both=0;
   const inside=(x,y,r)=>x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height;
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
@@ -515,10 +628,16 @@ function reportRestoredPixelDifference(before,after,evidence,phase){
       inside(px,py,evidence.dialog)?"dialog":
       inside(px,py,evidence.frame)?"frame":"outside";
     counts[region]++;
+    if(region==="body"){
+      const categories=bodyKinds.slice(0,-1).filter(k=>subregions?.some(r=>r.kind===k&&inside(px,py,r.box)));
+      bodyCounts[categories.length===1?categories[0]:"unknown"]++;
+    }
   }
   console.error("[popup-restored-pixels] phase="+(phase==="open"||phase==="scrolled"?phase:"unknown")+
     " "+Object.entries(counts).map(([region,count])=>region+"="+count).join(" ")+
     " rgb="+rgbOnly+" alpha="+alphaOnly+" both="+both);
+  if(counts.body>0)console.error("[popup-body-pixels] phase="+(phase==="open"||phase==="scrolled"?phase:"unknown")+" witness="+(subregions?"stable":"unknown")+" "+
+    bodyKinds.map(kind=>kind+"="+bodyCounts[kind]).join(" "));
 }
 function requireSubstrateEvidence(expected,observed,phase,step){
   const accepted=same(expected,observed);
@@ -549,7 +668,7 @@ function minimumContrast(png,substrate,text,phase){
   refuse(counts.every(x=>x.inkPixels>0&&Number.isFinite(x.minimum)),"popup-contrast");
   return counts;
 }
-async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,phase,original,evidence){
+async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,phase,original,evidence,trace=null){
   const target=phase==="open"?retainedTitle:field;
   let style=null,restored=false,diagnostic=null,hiddenEvidence=null;
   try{
@@ -588,17 +707,17 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
   if(!(restored&&diagnostic&&hiddenEvidence))reportSubstrateRefusal(phase,"restore");
   refuse(restored&&diagnostic&&hiddenEvidence,"popup-substrate");
   await stableFrame(page);
-  requireSubstrateEvidence(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase),phase,"restored-evidence");
+  requireSubstrateEvidence(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,false,trace,"before-restored"),phase,"restored-evidence");
   const after=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
   await stableFrame(page);
-  requireSubstrateEvidence(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase),phase,"restored-after-image");
+  requireSubstrateEvidence(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,false,trace,"after-restored"),phase,"restored-after-image");
   const sameImage=sha256(after)===sha256(original);
   if(!sameImage){
     let imageStep="restored-image-decode";
     try{
       const beforePixels=PNG.sync.read(original,{checkCRC:true}),afterPixels=PNG.sync.read(after,{checkCRC:true});
       imageStep=beforePixels.width===afterPixels.width&&beforePixels.height===afterPixels.height&&Buffer.from(beforePixels.data).equals(Buffer.from(afterPixels.data))?"restored-image-bytes":"restored-image-pixels";
-      if(imageStep==="restored-image-pixels")reportRestoredPixelDifference(beforePixels,afterPixels,evidence,phase);
+      if(imageStep==="restored-image-pixels")reportRestoredPixelDifference(beforePixels,afterPixels,evidence,phase,trace?.bodyDiagnostic);
     }catch{/* diagnostic only; still refuse the original byte mismatch */}
     reportSubstrateRefusal(phase,imageStep);
   }
@@ -695,11 +814,12 @@ async function runPopup(page,mode){
     // actual physical title. This does not modify the live modal or capture it.
     const clone=await retainedTitle.evaluateHandle(n=>n.cloneNode(true));
     try{refuse((await popupEvidence(page,dialog,close,field,clone,owners,mode,"open"))===null,"popup-owner-negative");}finally{await clone.dispose();}
-    const opened=await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open"),closeProof=await checkedDialogCloseObservation(page,dialog,close,"initial");
+    const trace={};
+    const opened=await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open",false,trace,"before-original"),closeProof=await checkedDialogCloseObservation(page,dialog,close,"initial");
     refuse(opened&&closeProof,"popup-open");
     const openShot=await shot("open",{...opened,close:closeProof});
-    refuse(same(opened,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open"))&&same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
-    const openContrast=await captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,"open",openShot.png,opened);
+    refuse(same(opened,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open",false,trace,"after-original"))&&same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
+    const openContrast=await captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,"open",openShot.png,opened,trace);
     refuse(same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
     openShot.evidence.contrast=openContrast.contrast;aux.push(...openContrast.aux);shots.push(openShot);
     const selectors=['button[data-testid="agent-turn-model"]','button[data-testid="open-task-preview"]','button[data-testid="open-hands-free"]','textarea[data-testid="agent-guidance"]','input[data-testid="agent-background"]','button[data-testid="agent-options-done"]','button[aria-label="Close"]'];
