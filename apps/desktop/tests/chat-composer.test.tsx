@@ -245,6 +245,37 @@ describe("ultrashort landscape chat sheet", () => {
       const input = view.getByTestId("chat-input") as HTMLTextAreaElement;
       const reply = await view.findByText("Synthetic saved reply");
       expect(pane.classList.contains("chat-sheet")).toBe(true);
+      // Mounted palette contract only. Real browser capture measures actual colors and contrast.
+      expect(pane.classList.contains("glass")).toBe(false);
+      for (const token of ["bg-card", "text-card-foreground", "[--bubble-author-bg:var(--secondary)]", "[--bubble-author-fg:var(--secondary-foreground)]",
+        "[--bubble-agent-bg:var(--card)]", "[--bubble-agent-fg:var(--card-foreground)]", "[--muted-foreground:var(--glass-secondary-fg)]", "[--input:var(--glass-secondary-fg)]"]) {
+        expect(pane.classList.contains(token)).toBe(true);
+      }
+      const author = view.getByText("Synthetic question").closest('[data-slot="bubble"]');
+      const assistant = reply.closest('[data-slot="bubble"]');
+      expect(author?.getAttribute("data-variant")).toBe("author");
+      expect(author?.getAttribute("data-align")).toBe("end");
+      expect(assistant?.getAttribute("data-variant")).toBe("agent");
+      expect(assistant?.getAttribute("data-align")).toBe("start");
+      expect(author?.querySelector('[data-testid="agent-message-mode"]')?.textContent).toBe("Discuss");
+      expect(assistant?.querySelector('[data-testid="agent-message-mode"]')?.textContent).toBe("Discuss");
+      const idleSend = view.getByTestId("chat-send");
+      expect(idleSend).toHaveProperty("disabled", true);
+      expect(idleSend.classList.contains("bg-foreground")).toBe(true);
+      expect(idleSend.classList.contains("text-card")).toBe(true);
+      expect(idleSend.classList.contains("disabled:bg-muted")).toBe(true);
+      expect(idleSend.classList.contains("disabled:text-muted-foreground")).toBe(true);
+      expect(idleSend.classList.contains("disabled:opacity-100")).toBe(true);
+      // The compact visual label may disappear, but the same native Send still has its explicit name.
+      expect(view.getByRole("button", { name: "Send" })).toBe(idleSend);
+      expect(idleSend.classList.contains("chat-sheet-send")).toBe(true);
+      expect(idleSend.getAttribute("title")).toBe("Send message");
+      expect(idleSend.querySelector(".chat-sheet-send-label")?.textContent).toBe("Send");
+      for (const button of [idleSend, view.getByTestId("agent-turn-options")]) {
+        expect(button.querySelector("svg")?.getAttribute("width")).toBe("18");
+        expect(button.querySelector("svg")?.getAttribute("height")).toBe("18");
+        expect(button.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+      }
       expect(transcript?.contains(reply) === true && transcript.contains(view.getByText("Synthetic question"))).toBe(true);
       expect(group?.contains(input) === true && group.contains(tools)).toBe(true);
       expect(pane.querySelectorAll("textarea")).toHaveLength(1);
@@ -254,9 +285,13 @@ describe("ultrashort landscape chat sheet", () => {
       expect(view.queryByTestId("agent-guidance") === null).toBe(true);
       testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
       expect(tools?.contains(view.getByTestId("open-plan-first")) === true).toBe(true);
+      expect(view.getByTestId("open-plan-first").querySelector("svg")?.getAttribute("width")).toBe("18");
+      expect(view.getByTestId("open-plan-first").querySelector("svg")?.getAttribute("height")).toBe("18");
       testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "discuss" } });
       expect(view.getByTestId("chat-input") === input).toBe(true);
       testing.fireEvent.change(input, { target: { value: "Draft first line\nSecond line" } });
+      expect(view.getByTestId("chat-send")).toBe(idleSend);
+      expect(idleSend).toHaveProperty("disabled", false);
       input.focus();
       input.setSelectionRange(2, 8);
       await openTurnOptions(view);
@@ -278,6 +313,16 @@ describe("ultrashort landscape chat sheet", () => {
       });
       expect(mocks.start).toHaveBeenCalledTimes(1);
       expect(tools?.contains(view.getByTestId("chat-stop")) === true).toBe(true);
+      expect(view.getByTestId("chat-stop").getAttribute("data-variant")).toBe("secondary");
+      expect(view.getByTestId("chat-stop").classList.contains("bg-foreground")).toBe(false);
+      const activeStop = view.getByRole("button", { name: "Stop" });
+      expect(activeStop).toBe(view.getByTestId("chat-stop"));
+      expect(activeStop.classList.contains("chat-sheet-stop")).toBe(true);
+      expect(activeStop.textContent?.trim()).toBe("Stop");
+      expect(activeStop.querySelector(".chat-sheet-send-label")).toBeNull();
+      expect(activeStop.querySelector("svg")?.getAttribute("width")).toBe("18");
+      expect(activeStop.querySelector("svg")?.getAttribute("height")).toBe("18");
+      expect(activeStop.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
       expect(view.queryByTestId("chat-send") === null).toBe(true);
       await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-stop")); });
       expect(mocks.stop).toHaveBeenCalledTimes(1);

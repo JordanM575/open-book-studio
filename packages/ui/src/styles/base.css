@@ -245,6 +245,21 @@
     padding: 0 var(--space-1) 0 0;
     gap: var(--space-1);
   }
+  /* Keep the native 44px Send action, but give its redundant visible label's
+     space back to the writing field. Stop retains its visible label in all modes. */
+  .chat-sheet .chat-sheet-send {
+    width: 2.75rem;
+    min-width: 2.75rem;
+    padding-inline: 0;
+    gap: 0;
+  }
+  .chat-sheet .chat-sheet-stop {
+    padding-inline: var(--space-2);
+    gap: var(--space-1);
+  }
+  .chat-sheet .chat-sheet-send-label {
+    display: none;
+  }
   .chat-sheet > [data-testid="app-notice"] {
     margin-block-start: var(--space-1);
   }
