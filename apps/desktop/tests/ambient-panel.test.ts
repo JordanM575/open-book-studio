@@ -3279,6 +3279,8 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   let currentDialog: HTMLElement | null = null;
   let occupied = false, shortClip = false, foreignUnderlay = false, shortLandscape = false, overlappingHeader = false;
   let shortTight = false, wideLandscape = false, wideBodyExpanded = false;
+  let wideLauncherReflow = false, wideGutterClipped = false;
+  const wideScrollHeights = new Set<number>();
   let foreignRect: DOMRect | null = null;
   const restore: Array<() => void> = [];
   function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
@@ -3293,7 +3295,14 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
       if (node === header) return new DOMRect(0, 0, 844, 56);
       if (node === back) return new DOMRect(0, 0, 600, 56);
       if (node === hamburger) return new DOMRect(604, 4, 44, 44);
-      if (node === main || node === outer) return new DOMRect(16, 56, 812, 330);
+      if (node === main || node === outer) {
+        // Removing the real mounted bottom launcher gives this same physical
+        // scrollport 60px back. Model the layout transition, not a fixed box.
+        const mountedPanel = container.querySelector<HTMLElement>('[data-testid="ambient-panel"]');
+        const height = wideGutterClipped ? 40 : wideLauncherReflow && mountedPanel && !mountedPanel.hidden ? 270 : 330;
+        if (wideLauncherReflow) wideScrollHeights.add(height);
+        return new DOMRect(16, 56, 812, height);
+      }
       if (node === editor || node === page) return new DOMRect(42, 56, 760, 900);
       if (node === meta) return new DOMRect(95, 64, 654, 44);
       if (node === counts) return new DOMRect(95, 79, 208, 14);
@@ -3442,6 +3451,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     expect(wide.region === outer).toBe(true);
     expect(wide.placement.rect.width).toBe(44);
     expect(wide.placement.rect.height).toBe(44);
+    expect(wide.placement.safeRect.height).toBe(44);
     expect(wide.placement.rect.y >= fixtureRect(header).bottom + 8).toBe(true);
     expect(wide.placement.rect.x >= fixtureRect(body).right + 8).toBe(true);
     expect(wide.placement.rect.x + 44 <= fixtureRect(outer).right - 8).toBe(true);
@@ -3455,6 +3465,11 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
       outer.style.removeProperty(property);
       expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("detached-gutter");
     }
+    // A clipped real scrollport cannot license the preferred 60px band or the full gutter.
+    wideGutterClipped = true;
+    expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("header");
+    wideGutterClipped = false;
+    expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("detached-gutter");
     // A presentation-hidden title is not needed for a side gutter; the whole actual
     // native body, scroller and metadata remain protected. This is not focus-mode integration.
     title.hidden = true;
@@ -3553,6 +3568,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
 
     // Resize the same mounted owner into a measured wide gutter. Then intrinsically
     // widen its actual editable surface: the fallback must be remeasured, not inferred.
+    wideLauncherReflow = true;
     wideLandscape = true;
     hamburger.hidden = false;
     override(window, "innerWidth", { value: 844 });
@@ -3568,6 +3584,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
       expect(checked !== null && verifyAmbientIdleAvatarPaint(currentPortal, checked) === current).toBe(true);
       expect(panel.hidden === true && all.getByTestId("ambient-panel") === panel).toBe(true);
     });
+    expect([...wideScrollHeights].sort((a, b) => a - b)).toEqual([270, 330]);
     const gutterObserver = resizeObservers.find(({ targets }) => targets.has(body) && targets.has(inner) && targets.has(outer));
     if (!gutterObserver) throw new Error("Expected exact physical gutter dependencies");
     wideBodyExpanded = true;
