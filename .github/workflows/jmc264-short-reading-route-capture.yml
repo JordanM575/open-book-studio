@@ -1,0 +1,389 @@
+name: Synthetic short Reading route capture
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed main commit (40 hex)
+        required: true
+        type: string
+      expected_tree:
+        description: Exact reviewed main tree (40 hex)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      EXPECTED_TREE: ${{ inputs.expected_tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Admit exact reviewed main and short Reading capture sources
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_COMMIT" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TREE" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD:bun.lock)" = 77178571756bcb13f5b16ae6b070407b3970e302
+          test "$(git rev-parse HEAD:packages/app/src/components/AmbientPanel.tsx)" = a1d5b4ad9821723b8905a554e87a3bb47f54ff3e
+          test "$(git rev-parse HEAD:packages/app/src/components/ManuscriptEditor.tsx)" = 4e313910ce554dfc9d7c816668fdf8316b491f41
+          test "$(git rev-parse HEAD:packages/app/src/components/VoiceButton.tsx)" = b16d101c904a1eefc917bf005e084946ddd16b41
+          test "$(git rev-parse HEAD:packages/app/src/hooks/use-ambient-idle-more.ts)" = 834f7a28679117996a5b1fd3ba0151823bcfb631
+          test "$(git rev-parse HEAD:packages/app/src/lib/ambient-idle-more.ts)" = c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929
+          test "$(git rev-parse HEAD:packages/app/src/lib/workspace-ambient-more.ts)" = e7473843e55971c214705b745d6d9471850d5cb9
+          test "$(git rev-parse HEAD:packages/app/src/views/WorkspaceView.tsx)" = 65b847b6cd09de1aa74cc1cea0e3ecc42dc6dce1
+          test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 6f880ef5892fd1384ed2d6212242524c51baaee4
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = fefdb85f1f6135df55c6bab8f6e1971a65ff00d3
+          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-route-capture.mjs)" = 6bc6b74f366fe7c3a75d838fb0cc9a65ccf0cf39
+          test ! -e jmc264-short-reading-route-output
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Verify existing physical geometry regressions
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = fefdb85f1f6135df55c6bab8f6e1971a65ff00d3
+          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
+          node scripts/jmc251-header-geometry-regression.mjs
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = 6f880ef5892fd1384ed2d6212242524c51baaee4
+          test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
+          node --test scripts/floating-agent-overlay-prose-clip-check.mjs
+      - name: Build exact source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          GIT_COMMIT="$EXPECTED_COMMIT" bun run build:web
+      - name: Run and independently validate short Reading route capture
+        id: capture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$(mktemp "$RUNNER_TEMP/jmc264-route-log.XXXXXX")"
+          trap 'rm -f -- "$log"' EXIT
+          rc=0
+          node scripts/jmc264-short-reading-route-capture.mjs --capture-only >"$log" 2>&1 || rc=$?
+          CAPTURE_EXIT="$rc" CAPTURE_LOG="$log" node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { execFileSync } from "node:child_process";
+          import { lstatSync, realpathSync, readdirSync, openSync, fstatSync, readSync, closeSync, appendFileSync, constants } from "node:fs";
+          import { join, resolve, relative, sep } from "node:path";
+          import { isDeepStrictEqual as same } from "node:util";
+          import { PNG } from "pngjs";
+          const root=process.cwd(),out=join(root,"jmc264-short-reading-route-output");
+          const pinList=[["bun.lock","77178571756bcb13f5b16ae6b070407b3970e302",178514],["packages/app/src/components/AmbientPanel.tsx","a1d5b4ad9821723b8905a554e87a3bb47f54ff3e",73993],["packages/app/src/components/ManuscriptEditor.tsx","4e313910ce554dfc9d7c816668fdf8316b491f41",61425],["packages/app/src/components/VoiceButton.tsx","b16d101c904a1eefc917bf005e084946ddd16b41",9659],["packages/app/src/hooks/use-ambient-idle-more.ts","834f7a28679117996a5b1fd3ba0151823bcfb631",6832],["packages/app/src/lib/ambient-idle-more.ts","c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929",10058],["packages/app/src/lib/workspace-ambient-more.ts","e7473843e55971c214705b745d6d9471850d5cb9",11408],["packages/app/src/views/WorkspaceView.tsx","65b847b6cd09de1aa74cc1cea0e3ecc42dc6dce1",303173],["scripts/fixtures/floating-agent-overlay-port.mjs","ecda8f661c844e7ea8def2192674de2b72757b67",4675],["scripts/floating-agent-overlay-geometry.mjs","6f880ef5892fd1384ed2d6212242524c51baaee4",49414],["scripts/floating-agent-overlay-prose-clip-check.mjs","976bdc49f36f6f647f6179e0a3a0b874453d984c",16527],["scripts/jmc251-header-geometry-regression.mjs","3cfec479f85370d2c3098357edf7f65aad7e295f",12389],["scripts/jmc251-header-geometry.mjs","fefdb85f1f6135df55c6bab8f6e1971a65ff00d3",28062],["scripts/jmc264-short-reading-route-capture.mjs","6bc6b74f366fe7c3a75d838fb0cc9a65ccf0cf39",84482]];
+          const scriptPaths=["scripts/jmc264-short-reading-route-capture.mjs","scripts/jmc251-header-geometry.mjs","scripts/floating-agent-overlay-geometry.mjs","scripts/fixtures/floating-agent-overlay-port.mjs"];
+          const hashes=new Map(pinList.map(x=>[x[0],x]));
+          const hash=b=>createHash("sha256").update(b).digest("hex");
+          const blob=b=>createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex");
+          const git=(...a)=>execFileSync("git",a,{encoding:"utf8"}).trim();
+          const need=x=>{if(!x)throw new Error("refused");};
+          const integer=(x,min,max)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
+          const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+          const hex40=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
+          const bool=x=>typeof x==="boolean";
+          const keys=(x,a)=>x&&typeof x==="object"&&same(Object.keys(x).sort(),[...a].sort());
+          const num=n=>typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<=100000;
+          const box=b=>keys(b,["x","y","width","height"])&&[b.x,b.y,b.width,b.height].every(num)&&b.width>=0&&b.height>=0;
+          const target=b=>box(b)&&b.width>=44&&b.height>=44;
+          const inside=(a,b)=>box(a)&&box(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+          const overlap=(a,b)=>box(a)&&box(b)&&a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
+          const nullableBox=b=>b===null||box(b);
+          const boxList=a=>Array.isArray(a)&&a.length<=512&&a.every(box);
+          const read=(file,limit)=>{
+            const info=lstatSync(file,{bigint:true});
+            need(info.isFile()&&!info.isSymbolicLink()&&info.size>=0n&&info.size<=BigInt(limit)&&realpathSync(file)===file);
+            const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+            try{
+              const isCurrent=s=>s.isFile()&&s.ino===info.ino&&s.dev===info.dev&&s.size===info.size&&s.mtimeNs===info.mtimeNs&&s.ctimeNs===info.ctimeNs;
+              need(isCurrent(fstatSync(fd,{bigint:true})));
+              const bytes=Buffer.alloc(Number(info.size));let i=0;
+              while(i<bytes.length){const n=readSync(fd,bytes,i,bytes.length-i,i);need(n>0);i+=n;}
+              need(isCurrent(fstatSync(fd,{bigint:true})));return bytes;
+            }finally{closeSync(fd);}
+          };
+          const matrix=[{width:568,height:320},{width:844,height:390},{width:480,height:320},{width:480,height:280},{width:568,height:260},{width:844,height:320}];
+          const themes=["light","dark"];
+          const cells=themes.flatMap(theme=>matrix.map(size=>({cell:theme+"-"+size.width+"x"+size.height,size,theme})));
+          const cellMap=new Map(cells.map(c=>[c.cell,c]));
+          const actionKinds=["route","cancel-drawer","cancel-more","resize-aba","retained","active"];
+          const phases={route:["drawer","more","reading-open","reading-close"],"cancel-drawer":["cancelled"],"cancel-more":["cancelled"],
+            "resize-aba":["resize-retired"],retained:["retained"],active:["active-before","active-protected","active-stopped"]};
+          const reasons=new Set(["nofit-not-reproduced","hamburger-not-exposed","drawer-not-exposed","more-not-exposed","reading-not-exposed",
+            "reading-refused","return-not-qualified","cancel-not-qualified","stale-route-opened","conversation-not-exposed","composer-not-exposed",
+            "draft-not-retained","protected-launcher-not-exposed","send-not-exposed","active-route-not-qualified","close-not-qualified","stale-action-not-exposed","menu-flow-not-qualified"]);
+          const headerReasons=new Set(["capture-build-identity","capture-owner-viewport-theme","capture-safe-area","chapter-or-word-label-not-fully-visible","compact-idle-metadata-wrapped","contextual-replace-state","exact-accessible-line-count","exact-chapter-count-owner","exact-chapter-or-word-label","exact-dictation-notice-not-visible","exact-dictation-status-or-receipt-not-visible","first-two-prose-lines-not-fully-readable","full-native-title-unreachable","initial-outer-scroll-not-top","line-count-responsive-semantics","manuscript-header-horizontal-overflow","metadata-mic-overlap","missing-physical-manuscript-header","missing-real-scroll-client-clip","ordinary-scroll-change-not-observed","persistent-dictation-control-unreachable","replace-mic-overlap","short-chapter-count-row","workspace-header-controls-overlap","workspace-save-text-unreachable","workspace-voice-rail-unqualified"]);
+          const modes=["floating-avatar","more-fallback","launcher","strip","floating-conversation","floating-conversation-fallback"];
+          const fixtureBody=["The ferry crossed.","The lantern burned.",...Array.from({length:22},(_,i)=>
+            "Synthetic passage "+(i+3)+". The quiet harbor waited as the keeper watched the lantern.")].join("\n")+"\n";
+          const fixtureDigest=hash(JSON.stringify(["Synthetic Floating Conversation","The Ferry",fixtureBody]));
+          const ref={commit:"aa84eda98b3b96ff29776e15763867dad0eff1d1",tree:"9a314e1f027d1916b212baed57e7c4375c529088",
+            artifactSha256:"f63d6d55285dcc11e2b1fea6efbde730a1e56bd8e9ca2f7139a89117926a815d",headerHeight:56,titleY:64,firstProseY:120,gap:8};
+          const TRACE_CODES=new Set("mint-linked mint-viewport mint-launcher mint-frame-null mint-frame-alternate read-missing read-retired read-workspace read-ticket read-scope read-launcher read-epoch read-action read-viewport read-menu read-frame-null read-frame-alternate attach-menu attach-replaced detach-menu read-own-closing reading-no-offer reading-no-receipt reading-link reading-first-return reading-no-short reading-accepted close-no-reading close-link return-scope return-link return-dialog return-launcher return-foreign-focus return-focus return-no-receipt return-receipt return-open-refused return-opened".split(" "));
+          const IDLE_FAILURES="ticket-owner-missing ticket-owner-changed ticket-chapter-changed reader-missing workspace-detached reader-identity reader-chapter detail-identity busy chat-open chat-rendered editor-missing dictation-not-idle editor-snapshot-missing editor-book editor-chapter editor-composing editor-held editor-conflict editor-error empty-book-unchecked unexpected-editor ambient-not-idle reader-error unknown".split(" ");
+          const AMBIENT_FAILURES="owner-dead bridge-replaced bridge-owner bridge-retired proof-missing bridge-read-missing bridge-read-scope bridge-read-owner bridge-read-stale proof-scope committed-scope proof-anchor anchor-replaced anchor-detached anchor-focused proof-bridge bridge-current proof-read attempted floating-open busy stopping start-unconfirmed turn floating-turn local-ops dictation draft caret reply".split(" ");
+          for(const p of ["read","return"])for(const f of [...IDLE_FAILURES,...AMBIENT_FAILURES.map(x=>"ambient-"+x)])TRACE_CODES.add(p+"-idle-"+f);
+          for(const p of ["read","mint"])for(const b of ["unchecked","capability","nonfinite","width","height","width-height","ready"])
+            for(const f of ["unchecked","foreign-dialog","critical-count","critical-nonfinite","preferred-invalid","preferred-outside","preferred-obstacle","preferred-fit","new-frame"])
+              for(const k of ["unchecked","same","alternate","none"])TRACE_CODES.add(p+"-frame-"+b+"-"+f+"-"+k);
+          
+          const trace=t=>t===null||keys(t,["epoch","codes"])&&integer(t.epoch,1,999999999999999)&&Array.isArray(t.codes)&&
+            t.codes.length>=1&&t.codes.length<=20&&new Set(t.codes).size===t.codes.length&&t.codes.every(c=>TRACE_CODES.has(c));
+          const ordered=(t,expected)=>{if(!t||!trace(t))return false;let at=-1;return expected.every(c=>{at=t.codes.indexOf(c,at+1);return at>=0;});};
+          const focus=f=>keys(f,["focusCount","focused","connected"])&&integer(f.focusCount,0,16)&&bool(f.focused)&&bool(f.connected);
+          const occurrence=x=>keys(x,["sameEditor","sameOwner","sameMic","sameTitle","sameBody","sameTitleValue","sameVoice","start","end","counts"])&&
+            ["sameEditor","sameOwner","sameMic","sameTitle","sameBody","sameTitleValue","sameVoice"].every(k=>x[k]===true)&&
+            integer(x.start,0,fixtureBody.length)&&integer(x.end,x.start,fixtureBody.length)&&
+            keys(x.counts,["beforeinput","input","change","compositionstart","compositionupdate","compositionend","keydown","pointerdown"])&&
+            Object.values(x.counts).every(v=>v===0);
+          const port=(p,phase="idle")=>same(p,phase==="idle"?{phase:"idle",start:0,stop:0,events:[],requests:[]}:
+            phase==="streaming"?{phase:"streaming",start:1,stop:0,events:["text"],requests:[{exact:true}]}:
+              {phase:"stopped",start:1,stop:1,events:["text","stopping","stopped"],requests:[{exact:true}]});
+          const cold=a=>a.sourceUnchanged===true&&a.coldUnchanged===true&&a.originalRefusal===true&&hex(a.chapterHash)&&
+            integer(a.version,1,Number.MAX_SAFE_INTEGER)&&(port(a.finalPort)||port(a.finalPort,"stopped"));
+          const position=p=>keys(p,["header","main","anchor","anchorHidden","anchorZero"])&&nullableBox(p.header)&&nullableBox(p.main)&&
+            nullableBox(p.anchor)&&bool(p.anchorHidden)&&bool(p.anchorZero)&&
+            (!p.anchorZero||p.anchorHidden&&box(p.anchor)&&p.anchor.width===0&&p.anchor.height===0);
+          const witness=w=>w===null||keys(w,["kind","slot","clip","obstacle"])&&box(w.slot)&&w.slot.width===52&&w.slot.height===52&&
+            box(w.clip)&&w.clip.width>0&&w.clip.height>0&&
+            (w.kind==="clipped-slot"?w.obstacle===null&&!inside(w.slot,w.clip):
+              w.kind==="protected-slot-hit"&&inside(w.slot,w.clip)&&box(w.obstacle)&&w.obstacle.width>0&&w.obstacle.height>0&&overlap(w.slot,w.obstacle));
+          const local=l=>keys(l,["mode","target","position"])&&["floating-avatar","launcher","strip"].includes(l.mode)&&target(l.target)&&
+            position(l.position)&&(l.mode==="floating-avatar"?l.position.anchorZero:l.position.anchorHidden===false&&l.position.anchorZero===false);
+          const viewportTarget=(b,s)=>target(b)&&inside(b,{x:0,y:0,width:s.width,height:s.height});
+          const header=(g,c)=>g&&Array.isArray(g.reasons)&&g.reasons.length<=headerReasons.size&&
+            same([...new Set(g.reasons)].sort(),g.reasons)&&g.reasons.every(r=>headerReasons.has(r))&&
+            (keys(g,["reasons"])?g.reasons.length===1&&["capture-safe-area","missing-physical-manuscript-header","missing-real-scroll-client-clip"].includes(g.reasons[0]):
+              g.commit===process.env.EXPECTED_COMMIT&&g.fixtureDigest===fixtureDigest&&same(g.viewport,c.size)&&g.theme===c.theme&&g.state==="idle"&&
+              g.frame==="top"&&g.outerScrollTop===0&&g.layout==="candidate"&&box(g.safe)&&box(g.outerScroll)&&nullableBox(g.meta)&&
+              boxList(g.chapterRects)&&boxList(g.wordRects)&&boxList(g.lineRects)&&nullableBox(g.title)&&nullableBox(g.mic)&&nullableBox(g.firstProse)&&
+              Array.isArray(g.firstTwoReadable)&&g.firstTwoReadable.length<=2&&g.firstTwoReadable.every(bool)&&
+              ["micReachable","micSemantics","titleReachable"].every(k=>bool(g[k])));
+          const avatar=(a,g)=>a===null||keys(a,["mode","qualified","closure","railGrouped","avatarTarget","firstTwoReadable","titleVisibleRect","geometryRed"])&&
+            a.mode==="floating-avatar"&&bool(a.qualified)&&bool(a.railGrouped)&&bool(a.geometryRed)&&nullableBox(a.avatarTarget)&&nullableBox(a.titleVisibleRect)&&
+            (a.firstTwoReadable===null||Array.isArray(a.firstTwoReadable)&&a.firstTwoReadable.length<=2&&a.firstTwoReadable.every(bool))&&
+            a.qualified===(a.railGrouped&&a.closure!==null&&!a.geometryRed)&&
+            (!a.qualified||a.closure.anchorZero===true&&a.closure.flowFallback===false&&a.closure.navigation==="landscape-hamburger"&&
+              a.avatarTarget.width===44&&a.avatarTarget.height===44&&same(a.firstTwoReadable,[true,true])&&box(a.titleVisibleRect)&&
+              box(g.mic)&&box(g.voiceRail?.slot)&&inside(a.avatarTarget,g.voiceRail.slot)&&a.avatarTarget.x-g.mic.x-g.mic.width>=8&&
+              a.avatarTarget.x-g.mic.x-g.mic.width<=9&&Math.abs(a.avatarTarget.y+a.avatarTarget.height/2-g.mic.y-g.mic.height/2)<=0.5);
+          const scan=(s,c)=>keys(s,["mode","normal","nofit","witness","local","hamburger","position","header","avatar"])&&modes.includes(s.mode)&&
+            bool(s.normal)&&bool(s.nofit)&&witness(s.witness)&&nullableBox(s.local)&&nullableBox(s.hamburger)&&position(s.position)&&
+            header(s.header,c)&&avatar(s.avatar,s.header)&&
+            (!s.local||viewportTarget(s.local,c.size))&&(!s.hamburger||viewportTarget(s.hamburger,c.size))&&
+            s.normal===!!(s.avatar?.qualified&&s.header.reasons.length===0&&s.position.anchorZero&&s.hamburger)&&
+            s.nofit===!!(s.witness&&["launcher","strip"].includes(s.mode)&&!s.position.anchorZero&&!s.position.anchorHidden&&
+              s.position.anchor?.width>0&&s.position.anchor?.height>0&&s.local&&s.hamburger&&
+              s.header.micReachable===true&&s.header.micSemantics===true&&s.header.titleReachable===true&&s.header.chapterRects?.length>0&&
+              s.header.wordRects?.length>0&&same(s.header.firstTwoReadable,[true,true])&&Array.isArray(s.header.reasons)&&
+              s.header.reasons.every(r=>r==="workspace-voice-rail-unqualified"))&&
+            (!s.nofit||s.position.anchorHidden===false);
+          const drawer=(d,c)=>keys(d,["epoch","targets","mic","mode","avatar","local"])&&integer(d.epoch,1,999999999999999)&&
+            Array.isArray(d.targets)&&d.targets.length===5&&d.targets.every(b=>viewportTarget(b,c.size))&&
+            d.targets.every((a,i)=>d.targets.slice(i+1).every(b=>!overlap(a,b)))&&viewportTarget(d.mic,c.size)&&
+            (d.mode==="floating-avatar"?viewportTarget(d.avatar,c.size):["launcher","strip"].includes(d.mode)&&viewportTarget(d.local,c.size));
+          const more=(m,c)=>keys(m,["epoch","item","close","trace","position","mode"])&&integer(m.epoch,1,999999999999999)&&
+            viewportTarget(m.item,c.size)&&viewportTarget(m.close,c.size)&&!overlap(m.item,m.close)&&m.trace?.epoch===m.epoch&&
+            ordered(m.trace,["mint-linked","attach-menu"])&&position(m.position)&&m.position.anchorZero&&m.mode==="more-fallback";
+          const present=(p,c)=>keys(p,["mode","close","composer","mic","hamburger","position","overlay"])&&
+            viewportTarget(p.close,c.size)&&p.composer===true&&viewportTarget(p.mic,c.size)&&viewportTarget(p.hamburger,c.size)&&position(p.position)&&
+            (p.mode==="floating-conversation"?keys(p.overlay,["marker","qualified"])&&["true","false"].includes(p.overlay.marker)&&p.overlay.qualified===true:
+              p.mode==="floating-conversation-fallback"&&p.overlay===null);
+          const PROTECTED_FAILURES=new Set(["ambient-not-idle","ambient-proof-missing","ambient-attempted","ambient-floating-open","ambient-anchor-focused","ambient-busy",
+            "ambient-stopping","ambient-start-unconfirmed","ambient-turn","ambient-floating-turn","ambient-local-ops",
+            "ambient-dictation","ambient-draft","ambient-caret","ambient-reply"]);
+          const CLOSE_CODES=new Set(["explicit-close","escape","outside-pointer","outside-focus","scope","initial-frame","initial-target",
+            "refresh-frame","refresh-target","base-orientation","base-bounds","base-safety","action-safety","action-paint","accepted","generic","unknown"]);
+          const safety=(a,c)=>keys(a,["epoch","failure","closeCodes","target","focusBefore","focus"])&&integer(a.epoch,1,999999999999999)&&
+            PROTECTED_FAILURES.has(a.failure)&&Array.isArray(a.closeCodes)&&a.closeCodes.length>=1&&a.closeCodes.length<=3&&
+            new Set(a.closeCodes).size===a.closeCodes.length&&a.closeCodes[0]==="action-safety"&&
+            a.closeCodes.every(code=>CLOSE_CODES.has(code))&&!a.closeCodes.includes("accepted")&&viewportTarget(a.target,c.size)&&
+            integer(a.focusBefore,0,15)&&focus(a.focus)&&a.focus.connected===true&&a.focus.focused===true&&a.focus.focusCount>a.focusBefore;
+          const admission=(a,c)=>keys(a,["epoch","trace","focusBefore","focus","presentation"])&&integer(a.epoch,1,999999999999999)&&
+            a.trace?.epoch===a.epoch&&ordered(a.trace,["mint-linked","attach-menu","reading-accepted","return-opened"])&&
+            focus(a.focus)&&a.focus.connected&&integer(a.focusBefore,0,15)&&a.focus.focusCount>a.focusBefore&&present(a.presentation,c);
+          const parseImage=(bytes,size)=>{
+            need(bytes.length>=57&&bytes.length<=8*1024*1024&&bytes.subarray(0,8).toString("hex")==="89504e470d0a1a0a"&&
+              bytes.readUInt32BE(16)===size.width&&bytes.readUInt32BE(20)===size.height);
+            let offset=8,chunks=0,data=0,end=false;
+            while(offset+12<=bytes.length){
+              const len=bytes.readUInt32BE(offset),type=bytes.toString("ascii",offset+4,offset+8);
+              need(++chunks<=1024&&len<=bytes.length-offset-12&&["IHDR","IDAT","IEND"].includes(type)&&(chunks===1?type==="IHDR"&&len===13:type!=="IHDR"));
+              offset+=len+12;if(type==="IDAT")data++;if(type==="IEND"){need(len===0);end=true;break;}
+            }
+            need(end&&data>0&&offset===bytes.length);
+            const png=PNG.sync.read(bytes,{checkCRC:true});need(png.width===size.width&&png.height===size.height&&png.data.length===size.width*size.height*4);
+            return hash(png.data);
+          };
+          const producerAbortReasons=new Set(["unknown","source-admission","output-admission","source-changed","build-changed",
+            "browser-unsafe","original-refusal","fixture-source","fixture-port","current-owner","physical-header-owner",
+            "physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","tracked-script-path",
+            "tracked-source-path","tracked-source-bytes","action-target","action-click","action-epoch","unexpected-state",
+            "unstable-frame","cold-source","capture-custody","invalid-png","unexpected-png-chunk","invalid-png-end",
+            "incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes",
+            "unexpected-output-before-publication","unexpected-output-after-publication"]);
+          const producerAbortStages=new Set(["admission","build","launch","scan","route","cancel-drawer","cancel-more","resize-aba","retained","active","cold","custody","publication"]);
+          let validation="source",cell="none",safeAbort=null;
+          try{
+            need(hex40(process.env.EXPECTED_COMMIT)&&hex40(process.env.EXPECTED_TREE)&&git("rev-parse","HEAD")===process.env.EXPECTED_COMMIT&&
+              process.env.GITHUB_SHA===process.env.EXPECTED_COMMIT&&process.env.GITHUB_REF==="refs/heads/main"&&
+              git("rev-parse","HEAD^{tree}")===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
+            for(const [path,sha,size] of pinList){
+              const bytes=read(join(root,path),Math.max(size,1));
+              need(bytes.length===size&&blob(bytes)===sha&&git("ls-tree","HEAD","--",path)==="100644 blob "+sha+"\t"+path);
+            }
+            validation="manifest";
+            const log=read(process.env.CAPTURE_LOG,16384).toString("utf8");
+            const m=/^\[jmc264-short-reading-abort\] ([a-z0-9-]+) ([a-z-]+) ([a-z-]+)\n$/.exec(log);
+            if(m&&m[0]===log&&(m[1]==="none"||cellMap.has(m[1]))&&producerAbortStages.has(m[2])&&producerAbortReasons.has(m[3])&&process.env.CAPTURE_EXIT==="1"){
+              safeAbort=m.slice(1);need(false);
+            }
+            need(realpathSync(out)===out&&lstatSync(out).isDirectory());
+            const files=readdirSync(out).sort();
+            const q=files.includes("receipt.json"),d=files.includes("diagnostic.json");
+            need(q!==d&&process.env.CAPTURE_EXIT===(q?"0":"1"));
+            const r=JSON.parse(read(join(out,q?"receipt.json":"diagnostic.json"),16*1024*1024).toString("utf8"));
+            need(keys(r,["commit","tree","scripts","lockSha256","artifact","fixtureDigest","browserVersion","qualified","disposition","baseline","reference","chosen","scans","actions","captures","notRun"])&&
+              r.commit===process.env.EXPECTED_COMMIT&&r.tree===process.env.EXPECTED_TREE&&r.fixtureDigest===fixtureDigest&&
+              same(r.reference,ref)&&r.qualified===q&&bool(r.baseline)&&typeof r.browserVersion==="string"&&/^[0-9.]{3,40}$/.test(r.browserVersion)&&
+              same(r.notRun,["Native/macOS/iOS","Real voice/provider/model","Direct future Reading shortcut","Initial closed no-fit zero-flow"]));
+            need(same(r.scripts.map(x=>x.path),scriptPaths)&&r.scripts.every(x=>{
+              const [p,sha,sz]=hashes.get(x.path)??[];
+              return keys(x,["path","bytes","sha256","gitBlob"])&&p===x.path&&sz===x.bytes&&sha===x.gitBlob&&
+                hash(read(join(root,p),sz))===x.sha256;
+            })&&r.lockSha256===hash(read(join(root,"bun.lock"),1000000)));
+            validation="build";
+            const dist=join(root,"apps/web/dist"),buildFiles=[];let buildBytes=0,entries=0;
+            need(realpathSync(dist)===dist&&lstatSync(dist).isDirectory());
+            function walk(dir){
+              for(const e of readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
+                need(++entries<=1024);const p=join(dir,e.name),info=lstatSync(p);
+                need(!info.isSymbolicLink()&&p.startsWith(dist+sep)&&realpathSync(p)===p);
+                if(info.isDirectory())walk(p);else{
+                  need(buildFiles.length<512&&info.isFile());
+                  const b=read(p,Math.min(32*1024*1024,64*1024*1024-buildBytes));buildBytes+=b.length;
+                  buildFiles.push({path:relative(dist,p).split(sep).join("/"),bytes:b.length,sha256:hash(b)});
+                }
+              }
+            }
+            walk(dist);buildFiles.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+            need(buildFiles.some(x=>x.path==="index.html")&&same(r.artifact,{digest:hash(JSON.stringify(buildFiles)),files:buildFiles}));
+            validation="scans";need(Array.isArray(r.scans)&&r.scans.length===cells.length);
+            for(let i=0;i<cells.length;i++){const c=cells[i],s=r.scans[i];cell=c.cell;
+              need(keys(s,["cell","size","theme","scan","coldUnchanged","sourceUnchanged","originalRefusal","finalPort","chapterHash","version"])&&
+                s.cell===c.cell&&same(s.size,c.size)&&s.theme===c.theme&&cold(s)&&port(s.finalPort)&&scan(s.scan,c));
+            }
+            const baseline=r.scans.filter(s=>matrix.slice(0,2).some(v=>same(v,s.size))).every(s=>s.scan.normal&&
+              s.scan.header.voiceRail.header.height<=56&&s.scan.header.title.y<=64&&s.scan.header.firstProse.y<=120);
+            const chosen=themes.map(theme=>r.scans.find(s=>s.theme===theme&&s.scan.nofit)?.cell??null);
+            need(r.baseline===baseline&&same(r.chosen,chosen));
+            validation="actions";
+            const expected=chosen.flatMap(c=>c?actionKinds.map(kind=>({cell:c,kind})):[]);
+            need(Array.isArray(r.actions)&&r.actions.length===expected.length);
+            for(let i=0;i<expected.length;i++){const a=r.actions[i],e=expected[i],c=cellMap.get(e.cell);cell=e.cell;
+              const baseKeys=["cell","theme","kind","outcome","reason","initialScan","coldUnchanged","sourceUnchanged","originalRefusal","finalPort","chapterHash","version"];
+              const admitted=a.outcome==="passed"&&["route","retained","active"].includes(a.kind);
+              need(keys(a,[...baseKeys,...(admitted?["admission"]:[]),...(a.outcome==="passed"&&a.kind==="route"?["epoch"]:[])])&&
+                a.cell===e.cell&&a.kind===e.kind&&a.theme===c.theme&&cold(a)&&scan(a.initialScan,c)&&
+                (a.outcome==="passed"?a.reason===null&&a.initialScan.nofit&&
+                  (admitted?admission(a.admission,c):true)&&(a.kind==="route"?a.epoch===a.admission.epoch:true)&&
+                  (a.kind==="active"?port(a.finalPort,"stopped"):port(a.finalPort)):
+                  a.outcome==="not-run"&&reasons.has(a.reason)&&(a.kind==="active"||port(a.finalPort))));
+            }
+            const qualified=baseline&&chosen.every(Boolean)&&r.actions.length===12&&r.actions.every(a=>a.outcome==="passed");
+            const disposition=qualified?"qualified":!r.scans.some(s=>s.scan.witness!==null)?"NO_REAL_NOFIT":chosen.some(c=>!c)?"NO_ELIGIBLE_NOFIT":"unqualified";
+            need(q===qualified&&r.disposition===disposition&&log==="[jmc264-short-reading] "+disposition+" "+r.scans.length+" scans "+r.actions.length+" actions "+r.captures.length+" frames\n");
+            validation="frames";
+            const expectedFrames=[...cells.map(c=>({cell:c.cell,group:"scan",phase:"scan"})),...r.actions.flatMap(a=>
+              a.outcome==="passed"?phases[a.kind].map(phase=>({cell:a.cell,group:a.kind,phase})):[])];
+            need(Array.isArray(r.captures)&&r.captures.length===expectedFrames.length&&r.captures.length>=12&&r.captures.length<=40);
+            const byName=new Map(),byAction=new Map();let total=0;
+            for(let i=0;i<expectedFrames.length;i++){
+              const f=r.captures[i],e=expectedFrames[i],c=cellMap.get(e.cell),v=f.evidence;cell=e.cell;
+              need(keys(f,["name","cell","group","phase","size","theme","bytes","sha256","pixelsSha256","evidence"])&&
+                f.cell===e.cell&&f.group===e.group&&f.phase===e.phase&&same(f.size,c.size)&&f.theme===c.theme&&
+                f.name===e.cell+"-"+e.group+"-"+e.phase+".png"&&!byName.has(f.name)&&integer(f.bytes,57,8*1024*1024)&&hex(f.sha256)&&hex(f.pixelsSha256)&&occurrence(v.current));
+              const b=read(join(out,f.name),8*1024*1024);need(b.length===f.bytes&&hash(b)===f.sha256&&parseImage(b,c.size)===f.pixelsSha256);
+              total+=b.length;need(total<=256*1024*1024);byName.set(f.name,f);
+              if(e.group==="scan")need(keys(v,["scan","current","port"])&&same(v.scan,r.scans.find(s=>s.cell===e.cell).scan)&&port(v.port));
+              else{
+                const group=e.cell+":"+e.group,arr=byAction.get(group)??[];arr.push(f);byAction.set(group,arr);
+                if(e.phase==="drawer")need(keys(v,["drawer","current","port"])&&drawer(v.drawer,c)&&port(v.port));
+                else if(e.phase==="more")need(keys(v,["more","focus","current","port"])&&more(v.more,c)&&focus(v.focus)&&port(v.port));
+                else if(e.phase==="reading-open")need(keys(v,["trace","focus","presentation","current","port"])&&
+                  trace(v.trace)&&ordered(v.trace,["mint-linked","attach-menu","reading-accepted","return-opened"])&&focus(v.focus)&&present(v.presentation,c)&&port(v.port));
+                else if(e.phase==="reading-close")need(keys(v,["local","current","port"])&&local(v.local)&&port(v.port));
+                else if(e.phase==="cancelled"&&e.group==="cancel-drawer")need(keys(v,["drawerBefore","focusBefore","focus","local","current","port"])&&
+                  drawer(v.drawerBefore,c)&&integer(v.focusBefore,0,15)&&focus(v.focus)&&v.focus.connected&&v.focus.focused&&v.focus.focusCount>v.focusBefore&&local(v.local)&&port(v.port));
+                else if(["cancelled","resize-retired"].includes(e.phase))need(keys(v,["moreBefore","local","focusBefore","focus","trace","staleAttempted","current","port"])&&
+                  more(v.moreBefore,c)&&local(v.local)&&focus(v.focus)&&integer(v.focusBefore,0,16)&&trace(v.trace)&&!v.trace?.codes.includes("return-opened")&&
+                  (e.phase==="resize-retired"?v.staleAttempted===true:v.staleAttempted===false&&v.focus.connected&&v.focus.focused&&v.focus.focusCount>v.focusBefore)&&port(v.port));
+                else if(e.phase==="retained")need(keys(v,["retained","mode","attempted","blocked","safety","current","port"])&&v.retained===true&&v.attempted===true&&v.blocked===true&&safety(v.safety,c)&&modes.includes(v.mode)&&port(v.port));
+                else if(e.phase==="active-before")need(keys(v,["stop","mode","current","port"])&&viewportTarget(v.stop,c.size)&&modes.includes(v.mode)&&port(v.port,"streaming"));
+                else if(e.phase==="active-protected")need(keys(v,["stop","attempted","blocked","safety","mode","current","port"])&&viewportTarget(v.stop,c.size)&&
+                  v.attempted===true&&v.blocked===true&&safety(v.safety,c)&&modes.includes(v.mode)&&port(v.port,"streaming"));
+                else if(e.phase==="active-stopped")need(keys(v,["retained","mode","current","port"])&&v.retained===true&&modes.includes(v.mode)&&port(v.port,"stopped"));
+                else need(false);
+              }
+            }
+            for(const a of r.actions.filter(x=>x.outcome==="passed"&&x.kind==="route")){
+              const frames=byAction.get(a.cell+":route");need(frames.length===4);
+              const [drawerFrame,moreFrame,openFrame,closeFrame]=frames.map(x=>x.evidence);
+              need(same(drawerFrame.current,moreFrame.current)&&same(moreFrame.current,openFrame.current)&&same(openFrame.current,closeFrame.current)&&
+                moreFrame.more.epoch===openFrame.trace.epoch&&a.epoch===openFrame.trace.epoch&&openFrame.focus.focusCount>moreFrame.focus.focusCount&&
+                openFrame.focus.connected===true&&same(a.admission.trace,openFrame.trace)&&
+                moreFrame.more.position.anchorZero&&moreFrame.more.position.main.height>=a.initialScan.position.main.height&&
+                moreFrame.more.position.header.height<=a.initialScan.position.header.height);
+            }
+            need(same(files,[...byName.keys(),q?"receipt.json":"diagnostic.json"].sort()));
+            appendFileSync(process.env.GITHUB_OUTPUT,"kind="+(q?"qualified":"diagnostic")+"\n");
+            console.log(q?"Qualified independent short Reading route custody.":"Complete unqualified short Reading diagnostics: "+disposition);
+          }catch{
+            if(safeAbort)console.error("Short Reading producer aborted:",...safeAbort);
+            else console.error("Short Reading independent validator refused:",validation,cell);
+            process.exitCode=1;
+          }
+          NODE
+      - name: Retain complete qualified synthetic Reading route
+        if: success() && steps.capture.outputs.kind == 'qualified'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualified-synthetic-short-reading-route-${{ github.sha }}
+          path: |
+            jmc264-short-reading-route-output/*.png
+            jmc264-short-reading-route-output/receipt.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain completed unqualified synthetic route diagnostics
+        if: success() && steps.capture.outputs.kind == 'diagnostic'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unqualified-synthetic-short-reading-route-${{ github.sha }}
+          path: |
+            jmc264-short-reading-route-output/*.png
+            jmc264-short-reading-route-output/diagnostic.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Fail route qualification for diagnostic
+        if: success() && steps.capture.outputs.kind == 'diagnostic'
+        run: exit 1
