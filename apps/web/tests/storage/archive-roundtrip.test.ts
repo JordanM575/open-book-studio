@@ -6,6 +6,8 @@ import { unzipSync, strFromU8 } from "fflate";
 import type { Result, StudioApi } from "@ai-book-studio/core/ipc";
 import { bookChanges } from "@ai-book-studio/core/library/book-merge";
 import { chapterPath } from "@ai-book-studio/core/library/paths";
+import { sidecarPath } from "@ai-book-studio/core/planning/checked-sidecar";
+import { countWords } from "@ai-book-studio/core/words";
 import { encodeMarkdownManuscript } from "@ai-book-studio/core/manuscript-export";
 import { parseChapterFile, serializeChapterEnvelope } from "@ai-book-studio/core/markdown";
 import type { Character } from "@ai-book-studio/core/schema";
@@ -96,7 +98,21 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
       expect(assigned.book.characters).toEqual([characterVoice]);
       expect(assigned.book.studioMetadata).toEqual(bookMetadata);
       const first = await chapterWith(studio, book.id, "Fog / ضباب", "First saved draft.\nليلى: ١٢ 🌙\n");
-      const second = await chapterWith(studio, book.id, "Tide / 潮", "航海 — café — مرحبا.\n");
+      const second = await chapterWith(studio, book.id, "Tide / 潮", "航海—café—مرحبا.\n");
+      // Verify the actual shared whitespace estimate, not linguistic segmentation.
+      // This target's first quarter is 16; punctuation spacing alone will cross it.
+      const goals = libraries.require().goals;
+      const absentGoal = await goals.read(book.id);
+      expect(absentGoal.data).toBeNull();
+      const setGoal = await goals.save({ bookId: book.id, source: absentGoal.source, baselineJson: absentGoal.baselineJson,
+        draft: { kind: "set-goal", targetWords: 64 } });
+      if (setGoal.status !== "saved") throw new Error("Synthetic goal did not save.");
+      const savedGoal = await goals.read(book.id);
+      expect(savedGoal).toEqual(setGoal.current);
+      expect(savedGoal.data).toEqual({ schemaVersion: 1, bookId: book.id, revision: 1, targetWords: 64 });
+      expect(countWords(first.content)).toBe(6);
+      expect(countWords(second.content)).toBe(1);
+      expect(await goals.progress(book.id)).toEqual({ status: "complete", bookId: book.id, targetWords: 64, savedWords: 7, remaining: 57 });
       value(await studio.books.update(book.id, { description: "Updated synthetic metadata – café" }));
       const matterSave = await libraries.require().saveMatter(book.id, { ...NO_MATTER, sections: [newMatterSection("dedication", "mat_ferry01", "For Zoë / أمينة.")] }, { baseVersion: 0, baseHash: await matterHash(null) });
       expect(matterSave.status).toBe("saved");
@@ -105,6 +121,19 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
       if (revised.status !== "saved") throw new Error("Late fixture save conflicted.");
       expect(revised.chapter.version).toBe(first.version + 1);
       expect(revised.chapter.hash).not.toBe(first.hash);
+      expect(countWords(revised.chapter.content)).toBe(11);
+      expect(await goals.progress(book.id)).toEqual({ status: "complete", bookId: book.id, targetWords: 64, savedWords: 12, remaining: 52 });
+      const spaced = "航海 — café — مرحبا.\n";
+      expect(spaced.replace(/\s+/gu, "")).toBe(second.content.replace(/\s+/gu, ""));
+      expect(countWords(spaced)).toBe(5);
+      const spacedSave = value(await studio.chapters.save({ bookId: book.id, chapterId: second.id, content: spaced,
+        baseVersion: second.version, baseHash: second.hash }));
+      if (spacedSave.status !== "saved") throw new Error("Synthetic punctuation spacing save conflicted.");
+      expect(spacedSave.chapter.content).toBe(spaced);
+      expect(spacedSave.chapter.wordCount).toBe(5);
+      expect(spacedSave.chapter.version).toBe(second.version + 1);
+      const goalProgress = { status: "complete", bookId: book.id, targetWords: 64, savedWords: 16, remaining: 48 } as const;
+      expect(await goals.progress(book.id)).toEqual(goalProgress);
       // Simulate another portable-folder writer before the archive: this checked raw fixture
       // does not assume the not-yet-shipping author narration UI/IPC exists.
       const hidden = "SYNTHETIC_PRIVATE_NARRATION_CUE";
@@ -138,6 +167,12 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
       expect(expected.chapters.map(chapter => chapter.id)).toEqual([first.id, second.id]);
       expect(expected.chapters[0]?.content).toBe(late);
       expect(expected.chapterReadIssues).toEqual([]);
+      expect(expected.chapters.map(chapter => chapter.wordCount)).toEqual([11, 5]);
+      expect(await goals.read(book.id)).toEqual(savedGoal);
+      expect(await goals.progress(book.id)).toEqual(goalProgress);
+      const goalPath = sidecarPath(book.id, "goals");
+      const goalBytes = must(await port.readFile(goalPath));
+      expect(savedGoal.source).toEqual({ kind: "sha256", revision: 1, value: sha(goalBytes.bytes) });
       const sourceBefore = inventory(source);
       const disk = must(must(source.directories.get("libraries")).directories.get(info.root.slice("browser://".length)));
       const portableFiles = inventory(disk).files.filter(file => file.path !== "library.json" && !file.path.startsWith(".studio/"));
@@ -173,8 +208,9 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
         expect(actual.byteLength).toBe(entry.size);
         expect(sha(actual)).toBe(entry.sha256);
       }
+      expect(must(archive[goalPath.join("/")])).toEqual(new Uint8Array(goalBytes.bytes));
       expect(inventory(source)).toEqual(sourceBefore);
-      return { expected, ordinary, sourceBefore, sourceDevice: info.deviceId, sourceLibrary: info.root, name, manifest, zipped };
+      return { expected, ordinary, savedGoal, goalProgress, goalPath, goalBytes, sourceBefore, sourceDevice: info.deviceId, sourceLibrary: info.root, name, manifest, zipped };
     })();
     // No source service/port is passed to the destination. Source I/O must fail if reached.
     retire(source);
@@ -200,6 +236,9 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
     const bookId = seeded.expected.book.id;
     expect(value(await destination.books.list()).map(book => book.id)).toEqual([bookId]);
     expect(value(await destination.books.open(bookId))).toEqual(seeded.expected);
+    expect(await restored.require().goals.read(bookId)).toEqual(seeded.savedGoal);
+    expect(await restored.require().goals.progress(bookId)).toEqual(seeded.goalProgress);
+    expect(must(await restored.requirePort().readFile(seeded.goalPath)).bytes).toEqual(seeded.goalBytes.bytes);
     const destinationDisk = must(must(target.directories.get("libraries")).directories.get(imported.library.root.slice("browser://".length)));
     const importedFiles = new Map(inventory(destinationDisk).files.map(file => [file.path, file]));
     for (const entry of seeded.manifest.entries) {
@@ -212,6 +251,9 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
     expect(reopened.service).not.toBe(restored.service);
     const final = value(await createBrowserStudioApi(reopened).books.open(bookId));
     expect(final).toEqual(seeded.expected);
+    expect(await reopened.require().goals.read(bookId)).toEqual(seeded.savedGoal);
+    expect(await reopened.require().goals.progress(bookId)).toEqual(seeded.goalProgress);
+    expect(must(await reopened.requirePort().readFile(seeded.goalPath)).bytes).toEqual(seeded.goalBytes.bytes);
     const reopenedOrdinary = encodeMarkdownManuscript(final);
     expect(reopenedOrdinary).toEqual(seeded.ordinary);
     expect(new TextDecoder("utf-8", { fatal: true }).decode(reopenedOrdinary)).not.toContain("SYNTHETIC_PRIVATE_");
