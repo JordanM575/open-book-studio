@@ -655,6 +655,14 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         expect(view.queryByTestId("manuscript-chapter-counts") === null).toBe(true);
         await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
         expect(panel.hasAttribute("hidden")).toBe(false);
+        const finiteShortRoute = () => {
+          const workspace = view.getByTestId("workspace-view");
+          const finite = (name: string) => {
+            const value = workspace.getAttribute(name);
+            return value && /^[0-9]+:[a-z0-9,\-]{0,2048}$/.test(value) ? value : "none";
+          };
+          return `route=${finite("data-short-reading-route-receipt")} render=${finite("data-short-reading-render")}`;
+        };
         const openLinkedMore = async () => {
           hamburger.focus();
           testing.fireEvent.click(hamburger);
@@ -665,7 +673,11 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           action.focus();
           testing.fireEvent.click(action);
           const more = await view.findByRole("dialog", { name: "More" });
-          const reading = await testing.within(more).findByTestId("more-reading-actions");
+          const reading = await testing.waitFor(() => {
+            const control = testing.within(more).queryByTestId("more-reading-actions");
+            if (!control) throw new Error(`Expected actual current Reading action; ${finiteShortRoute()}`);
+            return control;
+          }, { container: more, onTimeout: error => error });
           await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
           expect(panel.hasAttribute("hidden")).toBe(true);
           // Real mounted Radix modal hides its sibling native control from
@@ -757,7 +769,10 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         current.reading.focus();
         testing.fireEvent.click(current.reading);
         await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
-        await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-conversation-fallback"));
+        await testing.waitFor(() => {
+          if (panel.getAttribute("data-ambient-presentation") !== "floating-conversation-fallback")
+            throw new Error(`Expected actual floating-conversation-fallback; ${finiteShortRoute()}`);
+        }, { onTimeout: error => error });
         expect(view.getByTestId("ambient-floating-conversation-fallback").textContent).toContain("No checked floating slot is available.");
         expect(view.getByTestId("ambient-panel") === panel).toBe(true);
         expect(view.getByTestId("manuscript-text") === editor).toBe(true);
