@@ -540,7 +540,9 @@ describe("Ambient saved-content refresh scope", () => {
     const scheduleDescriptor = Object.getOwnPropertyDescriptor(window, "setTimeout");
     const cancelDescriptor = Object.getOwnPropertyDescriptor(window, "clearTimeout");
     const schedule = window.setTimeout.bind(window), cancel = window.clearTimeout.bind(window);
-    const pending = new Map<ReturnType<typeof window.setTimeout>, () => void>();
+    // Preserve actual numeric browser and native object handles without coercion.
+    type TimerHandle = number | ReturnType<typeof window.setTimeout>;
+    const pending = new Map<TimerHandle, () => void>();
     let debounceRegistrations = 0;
     // Hold only this component's exact 600ms saved-content timer until we
     // exercise its actual callback. Every other ordinary timer stays real.
@@ -555,7 +557,7 @@ describe("Ambient saved-content refresh scope", () => {
       }
     });
     Object.defineProperty(window, "clearTimeout", { configurable: true, value:
-      (handle: ReturnType<typeof window.setTimeout>) => { pending.delete(handle); cancel(handle); }
+      (handle: TimerHandle) => { pending.delete(handle); cancel(handle); }
     });
     let mounted: ReturnType<typeof testing.render> | null = null;
     try {
