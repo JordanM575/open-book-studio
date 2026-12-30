@@ -283,6 +283,26 @@ interface LandscapeMenuTicket {
 
 const LANDSCAPE_CLOSE_RECEIPT = "data-landscape-close-receipt";
 const LANDSCAPE_FRAME_RECEIPT = "data-landscape-frame-receipt";
+const LANDSCAPE_ACTION_SAFETY_RECEIPT = "data-landscape-action-safety-receipt";
+type LandscapeActionSafetyFailure =
+  "ticket-owner-missing" | "ticket-owner-changed" | "ticket-chapter-changed" |
+  "reader-missing" | "workspace-detached" | "reader-identity" | "reader-chapter" |
+  "detail-identity" | "busy" | "chat-open" | "chat-rendered" |
+  "editor-missing" | "dictation-not-idle" | "editor-snapshot-missing" |
+  "editor-book" | "editor-chapter" | "editor-composing" | "editor-held" |
+  "editor-conflict" | "editor-error" | "empty-book-unchecked" | "unexpected-editor" |
+  "ambient-not-idle" | "reader-error" | "unknown";
+type LandscapeActionSafetyObservation = { failure: LandscapeActionSafetyFailure | null };
+/** The first actual failed action guard only, never a new safety read or authority. */
+function recordLandscapeActionSafety(ticket: LandscapeMenuTicket, failure: LandscapeActionSafetyFailure): void {
+  if (!Number.isSafeInteger(ticket.epoch) || ticket.epoch < 1) return;
+  try {
+    const root = ticket.diagnosticRoot, prefix = `${ticket.epoch}:`;
+    if (!root?.isConnected || !root.getAttribute(LANDSCAPE_CLOSE_RECEIPT)?.startsWith(prefix) ||
+        root.getAttribute(LANDSCAPE_ACTION_SAFETY_RECEIPT) !== prefix) return;
+    root.setAttribute(LANDSCAPE_ACTION_SAFETY_RECEIPT, prefix + failure);
+  } catch { /* diagnostic only */ }
+}
 type LandscapeFrameObservation = {
   bounds: "unchecked" | "capability" | "nonfinite" | "width" | "height" | "width-height" | "ready";
   frame: "unchecked" | "foreign-dialog" | "critical-count" | "critical-nonfinite" | "preferred-invalid" |
@@ -336,6 +356,7 @@ function resetLandscapeCloseReceipt(ticket: LandscapeMenuTicket): void {
   try {
     ticket.diagnosticRoot?.setAttribute(LANDSCAPE_CLOSE_RECEIPT, `${ticket.epoch}:open`);
     ticket.diagnosticRoot?.setAttribute(LANDSCAPE_FRAME_RECEIPT, `${ticket.epoch}:`);
+    ticket.diagnosticRoot?.setAttribute(LANDSCAPE_ACTION_SAFETY_RECEIPT, `${ticket.epoch}:`);
   } catch { /* diagnostic only */ }
 }
 
@@ -821,6 +842,7 @@ export function WorkspaceView({
   const exportAttemptId = useRef<string | null>(null);
   const workspaceHeader = useRef<HTMLElement>(null);
   const [dictationHeaderTarget, setDictationHeaderTarget] = useState<HTMLSpanElement | null>(null);
+  const [chapterCountsHeaderTarget, setChapterCountsHeaderTarget] = useState<HTMLParagraphElement | null>(null);
   const closeChatPanel = () => {
     restoreChatLauncher.current = true;
     setChatOpen(false);
@@ -1075,27 +1097,45 @@ export function WorkspaceView({
     emptyCheckedBook: !!detail && detailIdentity.current === identity && detail.chapters.length === 0 });
   landscapeSafetyScope.current = { identity, chapterId: ambientMoreChapterId, bookId, busy, chatOpen,
     emptyCheckedBook: !!detail && detailIdentity.current === identity && detail.chapters.length === 0 };
-  const readLandscapeModalSafety = useCallback(() => {
+  const readLandscapeModalSafety = useCallback((observation?: LandscapeActionSafetyObservation) => {
+    const refuse = (failure: LandscapeActionSafetyFailure): false => {
+      if (observation) observation.failure = failure;
+      return false;
+    };
     const current = landscapeSafetyReader.current, scope = landscapeSafetyScope.current;
     const workspace = workspaceHeader.current?.closest<HTMLElement>('[data-testid="workspace-view"]');
-    if (!current || !workspace?.isConnected || current.identity !== renderedIdentity.current || current.identity !== scope.identity ||
-        current.chapterId !== scope.chapterId || detailIdentity.current !== scope.identity || scope.busy || scope.chatOpen) return false;
+    if (!current) return refuse("reader-missing");
+    if (!workspace?.isConnected) return refuse("workspace-detached");
+    if (current.identity !== renderedIdentity.current || current.identity !== scope.identity) return refuse("reader-identity");
+    if (current.chapterId !== scope.chapterId) return refuse("reader-chapter");
+    if (detailIdentity.current !== scope.identity) return refuse("detail-identity");
+    if (scope.busy) return refuse("busy");
+    if (scope.chatOpen) return refuse("chat-open");
     // This is a current presentation gate, not a global/background Agent settlement.
     // The writing Chat panel must not be open, and a current editor's actual source
     // must be positively readable, unheld and non-composing. Do not infer from its absence.
     const chat = workspace.querySelector<HTMLElement>('[data-testid="chat-panel"]');
-    if (chat?.isConnected && isRendered(chat)) return false;
+    if (chat?.isConnected && isRendered(chat)) return refuse("chat-rendered");
     try {
       const editor = editorRef.current;
       if (scope.chapterId) {
-        if (!editor || editor.readLocalDictationIdle?.() !== true) return false;
+        if (!editor) return refuse("editor-missing");
+        if (editor.readLocalDictationIdle?.() !== true) return refuse("dictation-not-idle");
         const live = editor.getReviewSnapshot();
         const save = editor.getStatus().kind;
-        if (!live || live.identity.bookId !== scope.bookId || live.identity.chapterId !== scope.chapterId ||
-            live.composing || live.held || save === "conflict" || save === "error") return false;
-      } else if (!scope.emptyCheckedBook || editor) return false;
-      return current.read() === true;
-    } catch { return false; }
+        if (!live) return refuse("editor-snapshot-missing");
+        if (live.identity.bookId !== scope.bookId) return refuse("editor-book");
+        if (live.identity.chapterId !== scope.chapterId) return refuse("editor-chapter");
+        if (live.composing) return refuse("editor-composing");
+        if (live.held) return refuse("editor-held");
+        if (save === "conflict") return refuse("editor-conflict");
+        if (save === "error") return refuse("editor-error");
+      } else {
+        if (!scope.emptyCheckedBook) return refuse("empty-book-unchecked");
+        if (editor) return refuse("unexpected-editor");
+      }
+      return current.read() === true ? true : refuse("ambient-not-idle");
+    } catch { return refuse("reader-error"); }
   }, []);
   landscapeAdjustmentSafetyRead.current = readLandscapeModalSafety;
   const notifyLandscapeSafety = useCallback(() => {
@@ -2585,9 +2625,18 @@ export function WorkspaceView({
     const ticket = landscapeMenuTicket.current;
     if (!ticket || ticket.disposition.kind !== "open" || ticket.epoch !== landscapeMenuEpoch.current ||
         ticket.identity !== renderedIdentity.current || ticket.launcher !== landscapeMenuLauncher.current || !isShortLandscapeActive()) return;
-    if (!ticket.safetyOwner || ticket.safetyOwner !== landscapeSafetyReader.current ||
-        ticket.chapterId !== landscapeSafetyScope.current.chapterId || !readLandscapeModalSafety()) {
+    const safetyObservation: LandscapeActionSafetyObservation = { failure: null };
+    const refuseAction = (failure: LandscapeActionSafetyFailure): false => {
+      safetyObservation.failure = failure;
+      return false;
+    };
+    const safetyReady = (ticket.safetyOwner ? true : refuseAction("ticket-owner-missing")) &&
+      (ticket.safetyOwner === landscapeSafetyReader.current ? true : refuseAction("ticket-owner-changed")) &&
+      (ticket.chapterId === landscapeSafetyScope.current.chapterId ? true : refuseAction("ticket-chapter-changed")) &&
+      readLandscapeModalSafety(safetyObservation);
+    if (!safetyReady) {
       recordLandscapeClose(ticket, "action-safety");
+      recordLandscapeActionSafety(ticket, safetyObservation.failure ?? "unknown");
       ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
       onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
@@ -4070,9 +4119,17 @@ export function WorkspaceView({
           </Button>
           <div className="min-w-0">
             <h1 className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
-            <p className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)">
-              {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
-            </p>
+            {shortLandscape && selected ? (
+              <section className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)"
+                data-testid="workspace-chapter-summary"
+                aria-label={detail ? `Saved book total: ${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : undefined}>
+                <p ref={setChapterCountsHeaderTarget} className="truncate" data-testid="workspace-chapter-counts-target" />
+              </section>
+            ) : (
+              <p className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)" data-testid="workspace-chapter-summary">
+                {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}
+              </p>
+            )}
           </div>
         </div>
 
@@ -4081,7 +4138,7 @@ export function WorkspaceView({
             className="titlebar-no-drag min-h-11 min-w-11 shrink-0" aria-label="Open workspace menu"
             aria-haspopup="dialog" aria-expanded={landscapeMenuOpen} data-testid="mobile-workspace-menu"
             onClick={openLandscapeMenu}><MenuIcon size={20} aria-hidden="true" /></Button> : null}
-          <span className="titlebar-no-drag flex shrink-0 items-center gap-1" data-testid="workspace-voice-rail">
+          <span className="titlebar-no-drag workspace-voice-rail flex shrink-0 items-center" data-testid="workspace-voice-rail">
             <span ref={setDictationHeaderTarget} className="flex size-11 shrink-0 items-center justify-center" data-testid="workspace-dictation-target" />
             <span className="size-[52px] shrink-0" data-testid="workspace-ambient-avatar-slot" aria-hidden="true" />
           </span>
@@ -4505,6 +4562,7 @@ export function WorkspaceView({
               onEditorReady={noteOrdinaryEditorReady}
               onLocalDictationIdleChange={notifyLandscapeSafety}
               dictationHeaderTarget={dictationHeaderTarget}
+              chapterCountsHeaderTarget={shortLandscape ? chapterCountsHeaderTarget : null}
               onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
               onStatusProvenance={onEditorStatusProvenance}

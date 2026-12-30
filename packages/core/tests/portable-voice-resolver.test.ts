@@ -84,6 +84,44 @@ describe("portable voice resolution", () => {
     });
   });
 
+  test("sibling voice rows must agree on their exact local connection facts", () => {
+    const binding: LocalVoiceRemap = { intended: narrator, target: narrator, connectionId: providerA.connectionId };
+    const sibling: LocalVoiceChoice = { ...providerA, model: "sibling/model", voice: "sibling-voice" };
+    const contradictoryRows: LocalVoiceChoice[] = [
+      { ...sibling, credentialPresent: false },
+      { ...sibling, provider: "openai" }
+    ];
+    for (const row of contradictoryRows) {
+      for (const catalog of [[providerA, row], [row, providerA]]) {
+        for (const result of [resolvePortableVoice(narrator, catalog), resolvePortableVoice(narrator, catalog, binding)]) {
+          expect(result).toEqual({ state: "catalog-ambiguous", intended: narrator });
+          expect(portableVoiceNotice(result)).toContain("original voice is kept");
+        }
+      }
+    }
+
+    // One connection can provide many different voices and models. Matching
+    // connection facts are not a duplicate voice; an unrelated connection is not
+    // evidence for or against the explicitly chosen local connection.
+    const unrelated: LocalVoiceChoice = { ...sibling, connectionId: "conn_deviceB01", credentialPresent: false };
+    const consistent = [providerA, sibling, unrelated];
+    expect(resolvePortableVoice(narrator, consistent).state).toBe("remap-required");
+    expect(resolvePortableVoice(narrator, consistent, binding)).toEqual({
+      state: "ready", intended: narrator, choice: providerA, remapped: false
+    });
+    const revoked: LocalVoiceChoice = { ...providerA, credentialPresent: false };
+    expect(resolvePortableVoice(narrator, [revoked, sibling]).state).toBe("catalog-ambiguous");
+    expect(resolvePortableVoice(narrator, [revoked, { ...sibling, credentialPresent: false }]).state)
+      .toBe("credential-unavailable");
+
+    // Cross-kind explicit remapping uses the same actual target connection proof.
+    const crossKind: LocalVoiceRemap = { intended: character, target: narrator, connectionId: providerA.connectionId };
+    expect(resolvePortableVoice(character, [providerA, contradictoryRows[0]!], crossKind)).toEqual({
+      state: "catalog-ambiguous", intended: character
+    });
+    expect(resolvePortableVoice(character, consistent, crossKind)).toMatchObject({ state: "ready", remapped: true });
+  });
+
   test("a local remap is explicit, exact, and revalidated after catalog changes", () => {
     const target: PortableVoiceReference = { kind: "device", voiceURI: deviceB.voiceURI, localService: true };
     const localRemap: LocalVoiceRemap = { intended: character, target };
