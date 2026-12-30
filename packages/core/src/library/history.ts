@@ -147,8 +147,8 @@ export function historyFilePath(input: HistoryReadInput): LibraryPath {
   return toLibraryFilePath([...historyDirectory({ bookId: input.bookId, chapterId: input.chapterId }), input.fileName]);
 }
 
-/** Shared only with saved-source validation. Never include parser excerpts in errors or logs. */
-export function readHistoryEnvelope(raw: string): { metadata: unknown; content: string } {
+/** The single strict front-matter boundary, shared by history and future checked metadata writers. */
+function readHistoryEnvelopeParts(raw: string): { metadata: unknown; content: string; rawSuffix: string } {
   const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(raw);
   if (!match) throw new HistoryError("corrupt", "The history file has no readable front matter. Keep the file for recovery.");
   try {
@@ -167,9 +167,43 @@ export function readHistoryEnvelope(raw: string): { metadata: unknown; content: 
     } });
     const metadata: unknown = document.toJS();
     validateValues(metadata);
-    return { metadata, content: normalizeBody(raw.slice(match[0].length)) };
+    const rawSuffix = raw.slice(match[0].length);
+    return { metadata, content: normalizeBody(rawSuffix), rawSuffix };
   } catch {
     throw new HistoryError("corrupt", "The file's front matter could not be read. Keep the file for recovery.");
+  }
+}
+
+/** Shared only with saved-source validation. Never include parser excerpts in errors or logs. */
+export function readHistoryEnvelope(raw: string): { metadata: unknown; content: string } {
+  const { metadata, content } = readHistoryEnvelopeParts(raw);
+  return { metadata, content };
+}
+
+/**
+ * Read exact decoded saved-source bytes for future metadata-only checked writes.
+ * The raw manuscript suffix begins immediately after the closing delimiter's
+ * optional newline and is copied byte-for-byte, including blank lines and CRLF.
+ * No fallback identity, membership, CAS, save, or serialization authority.
+ */
+export function readHistoryEnvelopeBytes(bytes: Uint8Array): {
+  metadata: unknown; content: string; rawSuffix: Uint8Array;
+} {
+  try {
+    // Preserve a BOM in decoded text so the existing strict opening delimiter
+    // rejects it instead of silently stripping bytes.
+    const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    const encoded = new TextEncoder().encode(raw);
+    if (bytes.length !== encoded.length || !encoded.every((value, index) => value === bytes[index])) {
+      throw new Error("Noncanonical UTF-8");
+    }
+    const parsed = readHistoryEnvelopeParts(raw);
+    const prefixLength = new TextEncoder().encode(raw.slice(0, raw.length - parsed.rawSuffix.length)).length;
+    // Copy instead of returning a view of mutable caller bytes.
+    const rawSuffix = encoded.slice(prefixLength);
+    return { metadata: parsed.metadata, content: parsed.content, rawSuffix };
+  } catch {
+    throw new HistoryError("corrupt", "The saved file's exact front matter and manuscript bytes could not be read. Keep the file for recovery.");
   }
 }
 
