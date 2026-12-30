@@ -88,6 +88,8 @@ interface MountOptions {
   moveReplyDelayMs?: number;
   /** Replace the library's reorder, for example with one that meets an outside edit. */
   reorder?: (workspace: Workspace, chapterId: string, direction: ReorderDirection) => Promise<ReorderChapterResult>;
+  /** Hold the actual checked drag result at its existing bridge boundary. */
+  move?: (workspace: Workspace, chapterId: string, targetIndex: number) => Promise<ReorderChapterResult>;
   /** Chapter titles and text, opened on the first. */
   book?: Array<{ title: string; content: string }>;
   /** Refuse checked text saves without changing the real library. */
@@ -100,7 +102,7 @@ const SALT_ROAD = [
   { title: "Three", content: "The gate was shut.\n" }
 ];
 
-async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD, refuseSave }: MountOptions = {}): Promise<Workspace> {
+async function mountWorkspace({ moveReplyDelayMs = 0, reorder, move, book = SALT_ROAD, refuseSave }: MountOptions = {}): Promise<Workspace> {
   const root = await mkdtemp(join(tmpdir(), "studio-move-open-"));
   roots.push(root);
   const library = await Library.open(root);
@@ -133,7 +135,7 @@ async function mountWorkspace({ moveReplyDelayMs = 0, reorder, book = SALT_ROAD,
       reply(await (reorder ? reorder(workspace, chapterId, direction) : library.reorderChapter(bookId, chapterId, direction)))
     ),
     move: mock(async (bookId: string, chapterId: string, targetIndex: number) =>
-      reply(await library.moveChapterTo(bookId, chapterId, targetIndex))
+      reply(await (move ? move(workspace, chapterId, targetIndex) : library.moveChapterTo(bookId, chapterId, targetIndex)))
     ),
     emitAgent: (event) => {
       for (const listener of [...agentListeners]) listener(event);
@@ -376,19 +378,56 @@ describe("moving the open chapter keeps the editor's base (QA D5)", () => {
   }, 15_000);
 
   test("words typed in the open chapter while another chapter is dragged past it are kept", async () => {
-    const workspace = await mountWorkspace({ moveReplyDelayMs: 1200 });
+    const reply = deferredStructuralReply();
+    let moved = false;
+    const workspace = await mountWorkspace({
+      move: async ({ library, bookId }, chapterId, targetIndex) => {
+        const result = await library.moveChapterTo(bookId, chapterId, targetIndex);
+        if (result.status !== "saved") throw new Error("the synthetic drag did not save");
+        moved = true;
+        await reply.promise;
+        return result;
+      }
+    });
     const [one, , three] = workspace.chapters;
     if (!one || !three) throw new Error("no chapters");
+    const editor = textarea();
+    let orderDeadline = 0;
 
-    // Chapter Three goes to the top, which renumbers the open chapter One too.
-    type("Mara counted the gulls.\n");
-    await drag(2, 0);
-    await settle(100);
-    type("She stopped at the gate.\n");
-    await settle(900);
+    try {
+      // Chapter Three goes to the top, which renumbers the open chapter One too.
+      // Observe the actual checked mutation, not elapsed time before admission.
+      type("Mara counted the gulls.\n");
+      await drag(2, 0);
+      // The prior fixture spent 100 + 900ms settling, then at most 3000ms
+      // waiting for the visible order. Share that same 4000ms phase budget.
+      orderDeadline = performance.now() + 4000;
+      await testing.waitFor(() => expect(moved).toBe(true), { timeout: 3000 });
+      expect(workspace.move).toHaveBeenCalledTimes(1);
+      expect(workspace.move.mock.calls[0]).toEqual([workspace.bookId, three.id, 0]);
+      const movedBook = await workspace.library.readBook(workspace.bookId);
+      expect(movedBook.chapters.map(chapter => chapter.title)).toEqual(["Three", "One", "Two"]);
+      const movedSource = await workspace.library.readChapter(workspace.bookId, one.id);
+      expect(movedSource.order).toBe(2);
+      expect(movedSource.content).toBe("The tide was out.\nMara counted the gulls.\n");
+      await settle(100);
+      expect(railTitles()).toEqual(["One", "Two", "Three"]);
+      expect(textarea()).toBe(editor);
+      expect(editorText()).toBe(movedSource.content);
+      type("She stopped at the gate.\n");
+      await settle(900);
+      expect(railTitles()).toEqual(["One", "Two", "Three"]);
+      expect(editorText()).toContain("She stopped at the gate.");
+      expect(textarea()).toBe(editor);
+      expect((await workspace.library.readChapter(workspace.bookId, one.id)).content).toBe(movedSource.content);
+    } finally {
+      await testing.act(async () => { reply.resolve(); await reply.promise; });
+    }
 
     // The dragged chapter opens once it lands; One's last words are saved on the way out.
-    await testing.waitFor(() => expect(railTitles()).toEqual(["Three", "One", "Two"]), { timeout: 3000 });
+    const remainingOrderTime = Math.min(3000, Math.floor(orderDeadline - performance.now()));
+    if (remainingOrderTime <= 0) throw new Error("The checked drag exhausted its existing order deadline");
+    await testing.waitFor(() => expect(railTitles()).toEqual(["Three", "One", "Two"]), { timeout: remainingOrderTime });
     await testing.waitFor(() => expect(editorText()).toBe(three.content));
     await testing.waitFor(
       async () => {

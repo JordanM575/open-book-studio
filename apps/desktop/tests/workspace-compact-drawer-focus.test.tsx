@@ -367,32 +367,36 @@ function expectUnifiedWorkspaceHeader(view: ReturnType<typeof renderWorkspace>, 
   }
 }
 
-for (const [viewWidth, viewHeight] of [[320, 568], [1440, 900]] as const) {
-  test(`ordinary ${viewWidth} workspace keeps a single book identity by Back and its existing routes`, async () => {
-    studio();
-    mediaMatches = viewWidth >= 700;
-    const onBack = mock(() => {});
-    const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
-    const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: viewWidth });
-    Object.defineProperty(window, "innerHeight", { configurable: true, value: viewHeight });
-    try {
-      const view = renderWorkspace({ onBack });
-      await openBook(view);
-      expectUnifiedWorkspaceHeader(view, false);
-      if (mediaMatches) expect(view.getByTestId("workspace-tool-strip").hasAttribute("hidden")).toBe(false);
-      else expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
-      expect(view.getByRole("button", { name: "Start dictation" })).toBeTruthy();
-      testing.fireEvent.click(view.getByRole("button", { name: "Back to library" }));
-      expect(onBack).toHaveBeenCalledTimes(1);
-    } finally {
-      if (width) Object.defineProperty(window, "innerWidth", width);
-      else Reflect.deleteProperty(window, "innerWidth");
-      if (height) Object.defineProperty(window, "innerHeight", height);
-      else Reflect.deleteProperty(window, "innerHeight");
-    }
-  });
+async function runOrdinaryWorkspaceBack(viewWidth: number, viewHeight: number) {
+  studio();
+  mediaMatches = viewWidth >= 700;
+  const onBack = mock(() => {});
+  const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: viewWidth });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: viewHeight });
+  try {
+    const view = renderWorkspace({ onBack });
+    await openBook(view);
+    expectUnifiedWorkspaceHeader(view, false);
+    if (mediaMatches) expect(view.getByTestId("workspace-tool-strip").hasAttribute("hidden")).toBe(false);
+    else expect(view.getByRole("navigation", { name: "Workspace actions" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Start dictation" })).toBeTruthy();
+    testing.fireEvent.click(view.getByRole("button", { name: "Back to library" }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  } finally {
+    if (width) Object.defineProperty(window, "innerWidth", width);
+    else Reflect.deleteProperty(window, "innerWidth");
+    if (height) Object.defineProperty(window, "innerHeight", height);
+    else Reflect.deleteProperty(window, "innerHeight");
+  }
 }
+test("ordinary 320 workspace keeps a single book identity by Back and its existing routes", async () => {
+  await runOrdinaryWorkspaceBack(320, 568);
+});
+test("ordinary 1440 workspace keeps a single book identity by Back and its existing routes", async () => {
+  await runOrdinaryWorkspaceBack(1440, 900);
+});
 
 describe("tablet writing toolbar", () => {
   test("retains all fourteen named controls, touch targets and the model action while allowing wrap", async () => {
@@ -1532,17 +1536,29 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     }
   }
 
-  test.each([[568, 320], [844, 390]] as const)("portrait → %ix%i short landscape → portrait keeps one editor and existing routes", async (landscapeWidth, landscapeHeight) => {
-    await runLandscapeFixture(landscapeWidth, landscapeHeight);
+  test("portrait → 568x320 short landscape → portrait keeps one editor and existing routes", async () => {
+    await runLandscapeFixture(568, 320);
   });
-  test.each([[568, 320], [844, 390]] as const)("short landscape %ix%i ordinary Hands-free More handoff is linked, current and one-use", async (landscapeWidth, landscapeHeight) => {
-    await runLandscapeFixture(landscapeWidth, landscapeHeight, false, false, true);
+  test("portrait → 844x390 short landscape → portrait keeps one editor and existing routes", async () => {
+    await runLandscapeFixture(844, 390);
   });
-  test.each([[568, 320], [844, 390]] as const)("short landscape %ix%i retains only a still-safe preferred physical menu frame", async (landscapeWidth, landscapeHeight) => {
-    await runLandscapeFixture(landscapeWidth, landscapeHeight, true);
+  test("short landscape 568x320 ordinary Hands-free More handoff is linked, current and one-use", async () => {
+    await runLandscapeFixture(568, 320, false, false, true);
   });
-  test.each([[568, 320], [844, 390]] as const)("short landscape %ix%i requalifies one untouched same-menu alternate before input only", async (landscapeWidth, landscapeHeight) => {
-    await runLandscapeFixture(landscapeWidth, landscapeHeight, false, true);
+  test("short landscape 844x390 ordinary Hands-free More handoff is linked, current and one-use", async () => {
+    await runLandscapeFixture(844, 390, false, false, true);
+  });
+  test("short landscape 568x320 retains only a still-safe preferred physical menu frame", async () => {
+    await runLandscapeFixture(568, 320, true);
+  });
+  test("short landscape 844x390 retains only a still-safe preferred physical menu frame", async () => {
+    await runLandscapeFixture(844, 390, true);
+  });
+  test("short landscape 568x320 requalifies one untouched same-menu alternate before input only", async () => {
+    await runLandscapeFixture(568, 320, false, true);
+  });
+  test("short landscape 844x390 requalifies one untouched same-menu alternate before input only", async () => {
+    await runLandscapeFixture(844, 390, false, true);
   });
 });
 
@@ -2433,28 +2449,38 @@ describe("More menu Settings and Notebook focus", () => {
 });
 
 describe("explicit agent panel close focus", () => {
-  for (const [wide, returnWide] of [[true, true], [false, false], [true, false], [false, true]] as const) {
-    test(`opens from ${wide ? "desktop" : "compact Agent"} and restores the ${returnWide ? "desktop" : "compact Agent"} launcher`, async () => {
-      mediaMatches = wide;
-      studio();
-      const view = renderWorkspace();
-      await openBook(view);
-      const launcher = view.getByTestId(wide ? "toggle-chat" : "mobile-agent");
-      launcher.focus();
-      testing.fireEvent.click(launcher);
-      const chat = await view.findByTestId("chat-panel");
-      const close = testing.within(chat).getByRole("button", { name: "Close the writing agent" });
-      close.focus();
-      await testing.act(async () => {
-        mediaMatches = returnWide;
-        for (const listener of mediaListeners) listener();
-      });
-      const returnLauncher = view.getByTestId(returnWide ? "toggle-chat" : "mobile-agent");
-      testing.fireEvent.click(close);
-      await until(() => view.queryByTestId("chat-panel") === null, "the agent panel to close");
-      expect(document.activeElement === returnLauncher).toBe(true);
+  async function runAgentCloseFocus(wide: boolean, returnWide: boolean) {
+    mediaMatches = wide;
+    studio();
+    const view = renderWorkspace();
+    await openBook(view);
+    const launcher = view.getByTestId(wide ? "toggle-chat" : "mobile-agent");
+    launcher.focus();
+    testing.fireEvent.click(launcher);
+    const chat = await view.findByTestId("chat-panel");
+    const close = testing.within(chat).getByRole("button", { name: "Close the writing agent" });
+    close.focus();
+    await testing.act(async () => {
+      mediaMatches = returnWide;
+      for (const listener of mediaListeners) listener();
     });
+    const returnLauncher = view.getByTestId(returnWide ? "toggle-chat" : "mobile-agent");
+    testing.fireEvent.click(close);
+    await until(() => view.queryByTestId("chat-panel") === null, "the agent panel to close");
+    expect(document.activeElement === returnLauncher).toBe(true);
   }
+  test("opens from desktop and restores the desktop launcher", async () => {
+    await runAgentCloseFocus(true, true);
+  });
+  test("opens from compact Agent and restores the compact Agent launcher", async () => {
+    await runAgentCloseFocus(false, false);
+  });
+  test("opens from desktop and restores the compact Agent launcher", async () => {
+    await runAgentCloseFocus(true, false);
+  });
+  test("opens from compact Agent and restores the desktop launcher", async () => {
+    await runAgentCloseFocus(false, true);
+  });
 });
 
 describe("compact Agent sheet layout contract", () => {
