@@ -11,7 +11,25 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { isDeepStrictEqual } from "node:util";
 import { CHAT_FIXTURE, installCompactChatPort } from "./fixtures/compact-chat-port.mjs";
-import { measureSharedDialogClose } from "./jmc542-dialog-close-proof.mjs";
+import { observeSharedDialogClose } from "./jmc542-dialog-close-proof.mjs";
+
+// Finite diagnostics are evidence of refusal only. Never serialize DOM text,
+// raw errors, source, arbitrary CSS or unbounded geometry from the renderer.
+async function checkedDialogCloseObservation(page,dialog,close,phase) {
+  const { proof,diagnostic } = await observeSharedDialogClose(page,dialog,close);
+  if (proof === null) {
+    const codes = new Set(["admission","heading-owner","visible-owner","svg-visible","svg-shapes","safe-area","native-size",
+      "glyph-box","glyph-containment","heading-containment","dialog-containment","frame-containment","safe-containment","ink-matrix","ink-containment","center",
+      "target-hit","glyph-hit","ink-hit","final-occurrence","observation-error",
+      ...["target","glyph","ink"].flatMap(prefix=>["unknown","owner","visible","transform","overflow","box","clip-x","clip-y"].map(reason=>`${prefix}-ancestor-${reason}`))]);
+    const code = diagnostic && codes.has(diagnostic.code) ? diagnostic.code : "unknown";
+    const numbers = diagnostic && Array.isArray(diagnostic.numbers) && diagnostic.numbers.length <= 4 &&
+      diagnostic.numbers.every(n=>Number.isFinite(n)&&n>=0&&n<=8192) ? diagnostic.numbers.map(n=>Math.round(n*1000)/1000) : [];
+    const observedPhase = ["initial","after-image","before-click"].includes(phase) ? phase : "unknown";
+    console.error(`[compact-chat-close-refusal] ${observedPhase} ${code} ${JSON.stringify(numbers)}`);
+  }
+  return proof;
+}
 
 const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
 const SCRIPT="scripts/jmc541-compact-chat-capture.mjs";
@@ -26,7 +44,9 @@ const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
 const same=isDeepStrictEqual;
 const MATRIX=[{width:480,height:280},{width:568,height:260}],THEMES=["light","dark"];
 const key=(size,theme)=>size.width+"x"+size.height+"-"+theme;
-const PHASES=["empty-refusal","populated","draft","dialog-close","active-stop"];
+const CHAT_ONLY=process.env.CAPTURE_SCOPE==="chat-only";
+const PHASES=CHAT_ONLY?["empty-refusal","populated","draft","active-stop"]:["empty-refusal","populated","draft","dialog-close","active-stop"];
+const FRAME_COUNT=4*PHASES.length;
 let stage="admission",cell="none";
 
 const TYPES = {
@@ -408,7 +428,7 @@ async function runChat(page,size,theme,populated){
     const shot=await chatShot(page,size,theme,"empty-refusal");
     await checkedClick(page,'button[aria-label="Close the writing agent"]');
     await page.getByTestId("chat-panel").waitFor({state:"detached"});
-    return {shots:[shot],scrollChanged:false,focusReturned:false,terminalConfirmed:false,composerRetained:false,initialListeners:null,finalPort:null,postClosePort:null};
+    return {shots:[shot],scrollChanged:false,focusReturned:false,terminalConfirmed:false,composerRetained:false,initialListeners:null,finalPort:null,postClosePort:null,...(CHAT_ONLY?{closeObservation:"not-opened"}:{})};
   }
   await page.getByText(CHAT_FIXTURE.messages.at(-1).parts[0].text,{exact:true}).waitFor();
   let receipt=await readPort(page);refuse(receipt.phase==="idle"&&receipt.calls.start===0&&receipt.calls.stop===0&&receipt.calls.read===1&&receipt.calls.list===1&&receipt.listenerCount===initialListeners+1,"fixture-port");
@@ -421,7 +441,7 @@ async function runChat(page,size,theme,populated){
 
   const input=await single(page,'textarea[data-testid="chat-input"]'),options=await single(page,'button[data-testid="agent-turn-options"]'),
     group=await single(page,".chat-sheet-input-group");
-  let dialog=null,close=null;
+  let dialog=null,close=null,closeObservation=null;
   try{
     const mode=page.getByTestId("agent-mode");
     await mode.selectOption("edit");
@@ -441,13 +461,20 @@ async function runChat(page,size,theme,populated){
     const locator=page.getByRole("dialog",{name:"Turn options",exact:true});
     await locator.waitFor({state:"visible"});refuse(await locator.count()===1,"dialog-owner");
     dialog=await locator.elementHandle();refuse(dialog,"dialog-owner");close=await single(page,'button[aria-label="Close"]',dialog);
-    await stableFrame(page);const closeProof=await measureSharedDialogClose(page,dialog,close);
-    refuse(closeProof,"dialog-close-geometry");
-    const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
-    await stableFrame(page);refuse(same(closeProof,await measureSharedDialogClose(page,dialog,close)),"unstable-frame");
-    shots.push({phase:"dialog-close",png,evidence:closeProof});
-    refuse(same(closeProof,await measureSharedDialogClose(page,dialog,close)),"dialog-close-geometry");
-    await close.click({timeout:10000});await locator.waitFor({state:"detached"});
+    if(CHAT_ONLY){
+      // Distinct chat-only scope: no Close action or visual qualification.
+      await stableFrame(page);
+      closeObservation=await checkedDialogCloseObservation(page,dialog,close,"initial")?"initial-geometry-observed-not-qualified":"initial-geometry-refused";
+      await page.keyboard.press("Escape");await locator.waitFor({state:"detached"});
+    }else{
+      await stableFrame(page);const closeProof=await checkedDialogCloseObservation(page,dialog,close,"initial");
+      refuse(closeProof,"dialog-close-geometry");
+      const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+      await stableFrame(page);refuse(same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
+      shots.push({phase:"dialog-close",png,evidence:closeProof});
+      refuse(same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"before-click")),"dialog-close-geometry");
+      await close.click({timeout:10000});await locator.waitFor({state:"detached"});
+    }
     refuse(await dialog.evaluate(n=>!n.isConnected),"dialog-owner");
     await page.waitForFunction(n=>n.isConnected&&document.activeElement===n,options);
     refuse(await input.evaluate((n,{prompt,selection})=>n.isConnected&&document.querySelectorAll('textarea[data-testid="chat-input"]').length===1&&
@@ -479,7 +506,7 @@ async function runChat(page,size,theme,populated){
   await page.waitForFunction(count=>window.compactChatFixture?.snapshot().listenerCount===count,initialListeners);
   await stableFrame(page);const postClosePort=await readPort(page);
   refuse(same(postClosePort,{...receipt,listenerCount:initialListeners}),"fixture-port");
-  return {shots,scrollChanged:true,focusReturned:true,terminalConfirmed:true,composerRetained:true,initialListeners,finalPort:receipt,postClosePort};
+  return {shots,scrollChanged:true,focusReturned:true,terminalConfirmed:true,composerRetained:true,initialListeners,finalPort:receipt,postClosePort,...(CHAT_ONLY?{closeObservation}:{})};
 }
 
 async function contextCase(browser,port,size,theme,commit,populated){
@@ -566,7 +593,7 @@ async function contextCase(browser,port,size,theme,commit,populated){
   safe();return result;
 }
 async function main(){
-  refuse(same(process.argv.slice(2),["--capture-only"]),"source-admission");
+  refuse(same(process.argv.slice(2),["--capture-only"])&&["full","chat-only"].includes(process.env.CAPTURE_SCOPE),"source-admission");
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}"),clean=()=>git("status","--porcelain","--untracked-files=no")==="";
   refuse(/^[a-f0-9]{40}$/.test(commit)&&/^[a-f0-9]{40}$/.test(tree)&&clean()&&process.env.GITHUB_SHA===commit&&
     process.env.EXPECTED_COMMIT===commit&&process.env.EXPECTED_TREE===tree&&process.env.GITHUB_REF==="refs/heads/main","source-admission");
@@ -587,7 +614,7 @@ async function main(){
         cases.push({cell,size,theme,populated,...result});
         for(const {phase,png,evidence} of shots){
           const name=cell+"-"+phase+".png",digest=sha256(png),pixel=verifyPng(png,size,total);
-          refuse(captures.length<20&&!raw.has(digest)&&!pixels.has(pixel)&&!captures.some(c=>c.name===name),"capture-distinct");
+          refuse(captures.length<FRAME_COUNT&&!raw.has(digest)&&!pixels.has(pixel)&&!captures.some(c=>c.name===name),"capture-distinct");
           raw.add(digest);pixels.add(pixel);total+=png.length;
           await writeFile(join(OUTPUT,name),png,{flag:"wx",mode:0o600});
           captures.push({name,cell,phase,size,theme,bytes:png.length,sha256:digest,pixelsSha256:pixel,evidence});
@@ -598,14 +625,14 @@ async function main(){
   stage="custody";cell="none";const names=captures.map(c=>c.name).sort();
   refuse((await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
     sha256(await readCaptureFile(lockPath,await lstat(lockPath,{bigint:true}),512*1024))===lockSha256&&same(await scriptIdentity(),scripts),"source-changed");
-  refuse(cases.length===8&&captures.length===20&&same((await readdir(OUTPUT)).sort(),names),"capture-custody");
+  refuse(cases.length===8&&captures.length===FRAME_COUNT&&same((await readdir(OUTPUT)).sort(),names),"capture-custody");
   for(const c of captures){const file=join(OUTPUT,c.name),info=await lstat(file,{bigint:true});
     const bytes=await readCaptureFile(file,info,c.bytes);refuse(sha256(bytes)===c.sha256&&verifyPng(bytes,c.size,0)===c.pixelsSha256,"capture-custody");}
-  const manifest={version:"compact-chat-browser-v1",commit,tree,scripts,lockSha256,artifact:{digest:build.digest,files:build.files},browserVersion,
+  const manifest={version:CHAT_ONLY?"compact-chat-only-browser-v1":"compact-chat-browser-v1",commit,tree,scripts,lockSha256,artifact:{digest:build.digest,files:build.files},browserVersion,
     fixtureDigest:sha256(JSON.stringify([CHAT_FIXTURE,BODY])),cases,captures,qualified:true,
-    notRun:["Native/macOS/iOS","Live voice/provider/model","IME device","Focus-ring migration"]};
+    notRun:["Native/macOS/iOS","Live voice/provider/model","IME device","Focus-ring migration",...(CHAT_ONLY?["Shared Close action and visual qualification"]:[])]};
   stage="publication";await publishManifest("receipt.json",manifest,names);
-  console.log("[compact-chat] qualified 8 contexts 20 unique frames");
+  console.log(CHAT_ONLY?"[compact-chat] chat-only qualified 8 contexts 16 unique frames; shared Close NOT qualified":"[compact-chat] qualified 8 contexts 20 unique frames");
 }
 main().catch(error=>{
   const stages=new Set(["admission","build","launch","empty-refusal","populated","custody","publication"]);

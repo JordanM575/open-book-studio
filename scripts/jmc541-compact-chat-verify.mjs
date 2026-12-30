@@ -15,7 +15,8 @@ const blob=b=>createHash("sha1").update("blob "+b.length+"\0").update(b).digest(
 const need=x=>{if(!x)throw new Error("refused");},refuse=need;
 const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max,hex=(v,n)=>typeof v==="string"&&v.length===n&&/^[a-f0-9]+$/.test(v);
 const keys=(o,k)=>o&&typeof o==="object"&&!Array.isArray(o)&&same(Object.keys(o).sort(),k.slice().sort());
-const phases=["empty-refusal","populated","draft","dialog-close","active-stop"],themes=["light","dark"],sizes=[{width:480,height:280},{width:568,height:260}];
+const chatOnly=process.env.CAPTURE_SCOPE==="chat-only";
+const phases=chatOnly?["empty-refusal","populated","draft","active-stop"]:["empty-refusal","populated","draft","dialog-close","active-stop"],themes=["light","dark"],sizes=[{width:480,height:280},{width:568,height:260}];
 const cells=themes.flatMap(theme=>sizes.map(size=>({theme,size,cell:size.width+"x"+size.height+"-"+theme})));
 const scripts=["scripts/jmc541-compact-chat-capture.mjs","scripts/fixtures/compact-chat-port.mjs","scripts/jmc542-dialog-close-proof.mjs","scripts/jmc541-compact-chat-verify.mjs"];
 const body="The ferry crossed.\nThe lantern burned.\n"+Array.from({length:22},(_,i)=>"Synthetic passage "+(i+3)+". The quiet harbor waited.").join("\n")+"\n";
@@ -110,7 +111,7 @@ async function read(path,max){
   return bytes;
 }
 async function main(){
-  need(same(process.argv.slice(2),["--verify-only"])&&process.env.GITHUB_REF==="refs/heads/main");
+  need(same(process.argv.slice(2),["--verify-only"])&&process.env.GITHUB_REF==="refs/heads/main"&&["full","chat-only"].includes(process.env.CAPTURE_SCOPE));
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
   need(hex(commit,40)&&hex(tree,40)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
   const pins=JSON.parse(process.env.CAPTURE_PINS??"null");
@@ -126,10 +127,10 @@ async function main(){
   need(await realpath(out)===out&&(await lstat(out)).isDirectory());
   const r=JSON.parse((await read(join(out,"receipt.json"),1024*1024)).toString("utf8"));
   need(keys(r,["version","commit","tree","scripts","lockSha256","artifact","browserVersion","fixtureDigest","cases","captures","qualified","notRun"])&&
-    r.version==="compact-chat-browser-v1"&&r.commit===commit&&r.tree===tree&&r.qualified===true&&
+    r.version===(chatOnly?"compact-chat-only-browser-v1":"compact-chat-browser-v1")&&r.commit===commit&&r.tree===tree&&r.qualified===true&&
     typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){2,3}$/.test(r.browserVersion)&&
     r.fixtureDigest===sha256(JSON.stringify([CHAT_FIXTURE,body]))&&
-    same(r.notRun,["Native/macOS/iOS","Live voice/provider/model","IME device","Focus-ring migration"]));
+    same(r.notRun,["Native/macOS/iOS","Live voice/provider/model","IME device","Focus-ring migration",...(chatOnly?["Shared Close action and visual qualification"]:[])]));
   need(r.lockSha256===sha256(await read(join(root,"bun.lock"),512*1024)));
   need(Array.isArray(r.scripts)&&r.scripts.length===scripts.length);
   for(let i=0;i<scripts.length;i++){
@@ -148,13 +149,14 @@ async function main(){
   }
   await walk(dist);actual.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
   need(actual.some(f=>f.path==="index.html")&&same(actual,r.artifact.files)&&r.artifact.digest===sha256(JSON.stringify(actual)));
-  need(Array.isArray(r.cases)&&r.cases.length===8&&Array.isArray(r.captures)&&r.captures.length===20);
+  need(Array.isArray(r.cases)&&r.cases.length===8&&Array.isArray(r.captures)&&r.captures.length===cells.length*phases.length);
   for(let i=0;i<cells.length;i++)for(let j=0;j<2;j++){
     const c=r.cases[i*2+j],expected=cells[i],populated=j===1;
-    need(keys(c,["cell","size","theme","populated","scrollChanged","focusReturned","terminalConfirmed","composerRetained","initialListeners","finalPort","postClosePort","sourceUnchanged","coldUnchanged","originalRefusal","chapterHash","version"])&&
+    need(keys(c,["cell","size","theme","populated","scrollChanged","focusReturned","terminalConfirmed","composerRetained","initialListeners","finalPort","postClosePort","sourceUnchanged","coldUnchanged","originalRefusal","chapterHash","version",...(chatOnly?["closeObservation"]:[])])&&
       c.cell===expected.cell&&same(c.size,expected.size)&&c.theme===expected.theme&&c.populated===populated&&
       c.scrollChanged===populated&&c.focusReturned===populated&&c.terminalConfirmed===populated&&c.composerRetained===populated&&c.sourceUnchanged===true&&c.coldUnchanged===true&&c.originalRefusal===true&&
       hex(c.chapterHash,64)&&integer(c.version,1,Number.MAX_SAFE_INTEGER));
+    if(chatOnly)need(populated?["initial-geometry-refused","initial-geometry-observed-not-qualified"].includes(c.closeObservation):c.closeObservation==="not-opened");
     if(populated){const p=c.finalPort;need(integer(c.initialListeners,1,15)&&keys(p,["phase","calls","events","listenerCount","originalOtherPorts"])&&p.phase==="stopped"&&
       same(p.calls,{list:1,read:2,start:1,stop:1,refused:0})&&same(p.events,["text","stopped"])&&p.listenerCount===c.initialListeners+1&&p.originalOtherPorts===true&&
       same(c.postClosePort,{...p,listenerCount:c.initialListeners}));}
@@ -170,6 +172,6 @@ async function main(){
     total+=bytes.length;hashes.add(c.sha256);pixels.add(c.pixelsSha256);names.push(name);
   }
   need(same((await readdir(out)).sort(),[...names,"receipt.json"].sort())&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&git("status","--porcelain","--untracked-files=no")==="");
-  console.log("[compact-chat-verifier] qualified 20 distinct original PNGs; exact source/build/receipt custody");
+  console.log(chatOnly?"[compact-chat-verifier] chat-only qualified 16 distinct original PNGs; shared Close NOT qualified":"[compact-chat-verifier] qualified 20 distinct original PNGs; exact source/build/receipt custody");
 }
 main().catch(()=>{console.error("[compact-chat-verifier] refused");process.exitCode=1;});
