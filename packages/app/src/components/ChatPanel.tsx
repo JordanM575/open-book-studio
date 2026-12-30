@@ -2314,7 +2314,7 @@ export function ChatPanel({
                   <span>Stop</span>
                 </PromptInputSubmit>
               ) : (
-                <PromptInputSubmit variant="secondary" className="chat-sheet-submit chat-sheet-send bg-foreground text-card hover:bg-[color-mix(in_srgb,var(--foreground)_88%,var(--card))] disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled={!input.trim() || guidanceTooLong} aria-label="Send" title="Send message" data-testid="chat-send">
+                <PromptInputSubmit variant="secondary" className="chat-sheet-submit chat-sheet-send bg-foreground text-card enabled:[--focus-indicator:var(--card)] hover:bg-[color-mix(in_srgb,var(--foreground)_88%,var(--card))] disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled={!input.trim() || guidanceTooLong} aria-label="Send" title="Send message" data-testid="chat-send">
                   <Send size={18} aria-hidden="true" />
                   <span className="chat-sheet-send-label">Send</span>
                 </PromptInputSubmit>

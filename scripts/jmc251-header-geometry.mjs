@@ -28,7 +28,7 @@ export async function measureJmc264ShortReadingHeader(page, expected) {
 async function measureJmc251HeaderForSizes(page, expected, sizes, shortReading = false) {
   if (!sizes.some(s=>s.width===expected.width && s.height===expected.height) ||
       !["light","dark"].includes(expected.theme) || !JMC251_STATES.includes(expected.state) ||
-      !["absent","selection","armed","focused-disabled"].includes(expected.replace) ||
+      !["absent","selection","armed","focused-mic"].includes(expected.replace) ||
       expected.micLabel!==(expected.state==="recording"?"Stop dictation":
         expected.state==="transcribing"||expected.state==="cancelling"?"Stop transcription":"Start dictation") ||
       ![expected.chapterLabel,expected.wordLabel,expected.lineLabel,expected.title,expected.firstLine,expected.secondLine]
@@ -297,8 +297,8 @@ async function measureJmc251HeaderForSizes(page, expected, sizes, shortReading =
       labelRects.every(r=>Math.abs((r.y+r.height/2)-(labelRects[0].y+labelRects[0].height/2))<=1);
     if(compact&&!shortCounts&&idle&&e.layout==="candidate"&&(!oneRow||!metaRect||metaRect.height>micRect.height+2))reasons.push("compact-idle-metadata-wrapped");
     const metaBox=meta.getBoundingClientRect(),metaStyle=getComputedStyle(meta);
-    const inlineMarker=[...meta.querySelectorAll(".manuscript-replace-control,.manuscript-voice-inline-visible")];
-    const inlineRequired=e.replace!=="absent"||e.status!==null||e.receipt!==null||
+    const inlineMarker=[...meta.querySelectorAll(".manuscript-voice-inline-visible")];
+    const inlineRequired=e.status!==null||e.receipt!==null||
       ["requesting","recording","transcribing","cancelling","retained-receipt"].includes(e.state);
     const actualInline=inlineMarker.length>0;
     // VoiceButton retains exactly one empty permission announcement when idle.
@@ -317,14 +317,22 @@ async function measureJmc251HeaderForSizes(page, expected, sizes, shortReading =
     const ordinaryCount=ordinaryUltra?{fit:["qualified","refused","pending"].includes(fit)?fit:"unknown",owner:ordinaryShape,
       fallbackRects,portalOwner,inlineCount:inlineNodes.length===1,lineHidden:hideLine&&semanticallyHidden(line)}:null;
     if([page,meta,counts,outer].some(n=>n.scrollWidth>n.clientWidth+1))reasons.push("manuscript-header-horizontal-overflow");
-    const replaces=[...meta.querySelectorAll('[data-testid="replace-selection"]')].filter(visible);
-    const replace=replaces.length===1?replaces[0]:null,replaceRect=rect(replace);
-    if(e.replace==="absent"?replaces.length!==0:!replace||replaceRect.width<44||replaceRect.height<44||
-      (wantControls&&(!inside(replaceRect,clipFor(replace.parentElement,chromeClip))||!sample(replace,replaceRect)))||
-      replace.getAttribute("aria-pressed")!==(e.replace==="armed"?"true":"false")||
-      (e.replace==="focused-disabled"?replace.getAttribute("aria-disabled")!=="true"||document.activeElement!==replace:
-        replace.getAttribute("aria-disabled")==="true"))reasons.push("contextual-replace-state");
-    if(replaceRect&&micRect&&overlap(replaceRect,micRect))reasons.push("replace-mic-overlap");
+    const oldControls=[...document.querySelectorAll('[data-testid="replace-selection"],.manuscript-replace-control')];
+    const menus=[...document.querySelectorAll('[data-testid="dictation-selection-menu"],[data-testid="dictation-selection-action"]')];
+    const desc=mic?.getAttribute("aria-describedby")??null;
+    const hint=desc&&document.querySelectorAll("#"+CSS.escape(desc)).length===1?document.getElementById(desc):null;
+    const expectedHint=e.replace==="armed"?"Next dictation is set to replace the selected words. Hold or open the context menu to cancel.":
+      e.replace==="selection"?"Hold the microphone or open its context menu for selection options.":null;
+    const active=["requesting","recording","transcribing","cancelling","retained-receipt"].includes(e.state);
+    const armed=mic?.getAttribute("data-dictation-replace-armed")??null;
+    const replacement={noPill:oldControls.length===0,menuClosed:menus.length===0,armed:armed==="true",
+      hint:expectedHint?!!(hint&&hint.tagName==="SPAN"&&meta.contains(hint)&&hint.classList.contains("sr-only")&&semanticallyHidden(hint)&&hint.textContent===expectedHint):
+        active?null:desc===null,
+      focusedMic:e.replace==="focused-mic"?document.activeElement===mic:null};
+    if(!replacement.noPill||!replacement.menuClosed||armed!==(e.replace==="armed"?"true":null)||
+      (!active&&replacement.hint!==true)||(e.replace==="focused-mic"&&replacement.focusedMic!==true))
+      reasons.push("contextual-replace-state");
+    const replaceRect=null;
     const alerts=[...page.querySelectorAll('[role="alert"]')].filter(n=>visible(n)&&!!n.textContent?.trim());
     const noticeMatches=e.notice===null?alerts.length===0:alerts.length===1&&alerts[0].textContent===e.notice;
     const noticeExposed=noticeMatches&&(e.notice===null||fullText(alerts[0],chromeClip).length>0);
@@ -344,7 +352,7 @@ async function measureJmc251HeaderForSizes(page, expected, sizes, shortReading =
     return {viewport:{width:innerWidth,height:innerHeight},theme:e.theme,state:e.state,fixtureDigest:e.fixtureDigest,
       commit:e.commit,layout:e.layout,frame:e.frame,scrollFrom:e.scrollFrom,
       safe,outerScrollTop:outer.scrollTop,outerScroll:client(outer),meta:metaRect,countPlacement,...(ordinaryUltra?{ordinaryCount}:{}),chapterRects,wordRects,
-      lineCountVisuallyHidden:hideLine&&semanticallyHidden(line),lineRects,title:titleRect,mic:micRect,replace:replaceRect,
+      lineCountVisuallyHidden:hideLine&&semanticallyHidden(line),lineRects,title:titleRect,mic:micRect,replace:replaceRect,replacement,
       firstProse:firstBounds[0]?.[0]??null,firstTwoReadable:firstBounds.map(r=>r.length>0),oneRow,
       titleReachable,micReachable,micSemantics,noticeExposed,statusExposed,receiptExposed,voiceRail,
       reasons:[...new Set(reasons)].sort()};

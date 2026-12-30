@@ -7,11 +7,10 @@ import { normalizeBody } from "@ai-book-studio/core/markdown";
 import { createSharedEvidencePort } from "@ai-book-studio/core/review/shared-verifier";
 import { type InlineSpan, inlineSpanKey } from "@ai-book-studio/core/review/inline/overlap";
 import { isWellFormedScalarText } from "@ai-book-studio/core/unicode";
-import { Button } from "@ai-book-studio/ui/button";
 import { pushHistory, redoHistory, undoHistory } from "../lib/editor-history";
 import { countWords, formatCount, formatWords, pluralize, savedTime } from "../lib/utils";
 import { checkedUltrashortCountText } from "../lib/chapter-counts-header-fit";
-import { VoiceButton, type LocalDictationIdleRegistration } from "./VoiceButton";
+import { VoiceButton, type DictationSelectionOption, type LocalDictationIdleRegistration } from "./VoiceButton";
 import { InlineReviewControls, InlineTextSurface } from "./inline-editor/InlineTextSurface";
 import type { InlineEditor } from "./inline-editor/editor";
 import { isExactCurrent } from "./inline-editor/contracts";
@@ -197,7 +196,6 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   };
   const [selectionEmpty, setSelectionEmpty] = useState(true);
   const [replaceArmed, setReplaceArmed] = useState(false);
-  const [replaceControlFocused, setReplaceControlFocused] = useState(false);
   const [editor, setEditor] = useState<InlineEditor | null>(null);
   const [review, setReview] = useState<ReviewPresentation | null>(null);
   const reviewLabelRef = useRef(reviewLabel);
@@ -215,7 +213,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const editorRef = useRef<InlineEditor | null>(null);
   const pendingSavedNewline = useRef<{ editor: InlineEditor; submitted: string; savedBase: Base } | null>(null);
   /** The armed replace is read at transcript time. useDictation keeps the onText it saw at start. */
-  const replaceArmRef = useRef<{ revision: number; anchor: number; head: number } | null>(null);
+  const replaceArmRef = useRef<{ editor: InlineEditor; viewGeneration: string; sourceEpoch: number; revision: number; anchor: number; head: number } | null>(null);
   const surface = useRef<HTMLDivElement | null>(null);
   const localDictationIdle = useRef<LocalDictationIdleRegistration | null>(null);
   // Each committed physical target transition owns a distinct visit, including A→B→A.
@@ -804,22 +802,29 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     setReplaceArmed(false);
   };
 
-  /** Arm the next transcript only, for the revision and selection offsets at this moment. */
-  const toggleReplaceSelection = (): void => {
-    if (replaceArmRef.current) {
-      disarmReplace();
-      return;
-    }
+  /** An explicit option owns this exact selection; opening it does not arm or dictate. */
+  const readSelectionOption = (): DictationSelectionOption | null => {
     const current = editorRef.current;
-    if (!current) return;
+    if (!current) return null;
+    const existing = replaceArmRef.current;
+    if (existing) return { kind: "disarm", apply: () => {
+      if (editorRef.current !== current || replaceArmRef.current !== existing) return false;
+      disarmReplace();
+      return true;
+    } };
     const snapshot = current.getSnapshot();
-    if (snapshot.selection.anchor === snapshot.selection.head) return;
-    replaceArmRef.current = {
-      revision: snapshot.revision,
-      anchor: snapshot.selection.anchor,
-      head: snapshot.selection.head
-    };
-    setReplaceArmed(true);
+    if (snapshot.destroyed || snapshot.composing || snapshot.held || !snapshot.available || snapshot.selection.anchor === snapshot.selection.head) return null;
+    return { kind: "arm", apply: () => {
+      if (editorRef.current !== current || replaceArmRef.current) return false;
+      const now = current.getSnapshot();
+      if (now.destroyed || now.composing || now.held || !now.available || now.viewGeneration !== snapshot.viewGeneration ||
+          now.sourceEpoch !== snapshot.sourceEpoch || now.revision !== snapshot.revision ||
+          now.selection.anchor !== snapshot.selection.anchor || now.selection.head !== snapshot.selection.head) return false;
+      replaceArmRef.current = { editor: current, viewGeneration: now.viewGeneration, sourceEpoch: now.sourceEpoch,
+        revision: now.revision, anchor: now.selection.anchor, head: now.selection.head };
+      setReplaceArmed(true);
+      return true;
+    } };
   };
 
   /**
@@ -840,8 +845,17 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     if (arm) {
       disarmReplace();
       const selection = snapshot.selection;
-      const matches = snapshot.revision === arm.revision && selection.anchor === arm.anchor && selection.head === arm.head;
-      if (!matches) {
+      const sameSelection = current === arm.editor && !snapshot.destroyed && snapshot.available &&
+        snapshot.viewGeneration === arm.viewGeneration && snapshot.sourceEpoch === arm.sourceEpoch &&
+        selection.anchor === arm.anchor && selection.head === arm.head;
+      // The real hold explicitly invalidates the editor revision even for an
+      // unchanged source and selection. Report that busy state without writing;
+      // all stale owner/source/range and writable revision checks still refuse.
+      if (sameSelection && snapshot.held) {
+        showVoiceError("The transcript could not be inserted while the editor is busy. Dictate again when it is ready.");
+        return;
+      }
+      if (!sameSelection || snapshot.revision !== arm.revision) {
         showVoiceError("The manuscript or selection changed. Select the passage and dictate again.");
         return;
       }
@@ -1061,25 +1075,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
             </span>
           )}
           <span className="ml-auto inline-flex max-w-full flex-wrap items-center gap-2">
-            {/* Keep an armed or focused action available; a background selection change must
-                neither silently disarm a replacement nor strand keyboard focus. */}
-            {!selectionEmpty || replaceArmed || replaceControlFocused ? (
-              <Button
-                type="button"
-                variant={replaceArmed ? "primary" : "outline"}
-                size="sm"
-                className="manuscript-replace-control h-11 min-w-11 aria-disabled:opacity-40"
-                aria-pressed={replaceArmed}
-                aria-disabled={selectionEmpty && !replaceArmed ? true : undefined}
-                data-testid="replace-selection"
-                onFocus={() => setReplaceControlFocused(true)}
-                onBlur={() => setReplaceControlFocused(false)}
-                onClick={toggleReplaceSelection}
-              >
-                Replace selection
-              </Button>
-            ) : null}
             <VoiceButton
+              selectionOptionAvailable={!selectionEmpty || replaceArmed}
+              selectionReplaceArmed={replaceArmed}
+              readSelectionOption={readSelectionOption}
               onText={insertTranscript}
               onError={(error) => showVoiceError(error.message)}
               onAttempt={() => setVoiceError(null)}

@@ -263,6 +263,9 @@ describe("ultrashort landscape chat sheet", () => {
       expect(idleSend).toHaveProperty("disabled", true);
       expect(idleSend.classList.contains("bg-foreground")).toBe(true);
       expect(idleSend.classList.contains("text-card")).toBe(true);
+      // The inverse enabled Send needs the inverse integrated focus marker. This is the
+      // unchanged native control; forced colors remain owned by the shared focus rule.
+      expect(idleSend.classList.contains("enabled:[--focus-indicator:var(--card)]")).toBe(true);
       expect(idleSend.classList.contains("disabled:bg-muted")).toBe(true);
       expect(idleSend.classList.contains("disabled:text-muted-foreground")).toBe(true);
       expect(idleSend.classList.contains("disabled:opacity-100")).toBe(true);
@@ -292,6 +295,7 @@ describe("ultrashort landscape chat sheet", () => {
       testing.fireEvent.change(input, { target: { value: "Draft first line\nSecond line" } });
       expect(view.getByTestId("chat-send")).toBe(idleSend);
       expect(idleSend).toHaveProperty("disabled", false);
+      expect(idleSend.classList.contains("enabled:[--focus-indicator:var(--card)]")).toBe(true);
       input.focus();
       input.setSelectionRange(2, 8);
       await openTurnOptions(view);
