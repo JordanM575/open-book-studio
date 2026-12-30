@@ -863,14 +863,14 @@ describe("mounted editor surface", () => {
         expect(checkedProvisionalHeaderTrial(current)).toBe(false);
         launcher.disabled = false;
         const replacement = launcher.cloneNode(true);
-        launcher.replaceWith(replacement);
+        header.replaceChild(replacement, launcher);
         expect(checkedProvisionalHeaderTrial(current)).toBe(false);
-        replacement.replaceWith(launcher);
+        header.replaceChild(launcher, replacement);
         const prior = navTargets[0]!;
         const other = prior.cloneNode(true);
-        prior.replaceWith(other);
+        nav.replaceChild(other, prior);
         expect(checkedProvisionalHeaderTrial(current)).toBe(false);
-        other.replaceWith(prior);
+        nav.replaceChild(prior, other);
         nav.append(prior);
         expect(checkedProvisionalHeaderTrial(current)).toBe(false);
         nav.prepend(prior);
