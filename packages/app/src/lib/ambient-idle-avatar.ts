@@ -126,7 +126,8 @@ function compactRegion(workspace: HTMLElement, header: HTMLElement, view: Window
 /** A side gutter is outside the entire actual editable/reading surface, not a blank
  * painted paragraph or an assumed page width. The browser's current scrollport supplies
  * the visible physical space; no extra layout row, padding, or writing reflow is created. */
-function detachedGutters(source: ManuscriptRegion, header: VoicePlacementRect, view: Window): CompactRegion[] {
+function detachedGutters(source: ManuscriptRegion, header: VoicePlacementRect, view: Window,
+  topBandHeight: number): CompactRegion[] {
   const { main, page, region, title, body, inner, outer, text } = source;
   const pageBox = visibleRect(page, view), mainBox = visibleRect(main, view), outerBox = clientBox(outer);
   const metaBox = visibleRect(region, view), bodyBox = visibleRect(body, view), innerBox = visibleRect(inner, view);
@@ -154,7 +155,16 @@ function detachedGutters(source: ManuscriptRegion, header: VoicePlacementRect, v
   for (const box of regions) {
     if (box.width <= 0) continue;
     const available = clippedRegion(box, outer, view);
-    if (available) result.push({ ...source, available, kind: "detached-gutter" });
+    if (available) {
+      // Prefer a fully measured top band that does not change when removing the
+      // ordinary bottom launcher expands the same scrollport. The complete slot
+      // is still checked against every actual protected rectangle and painted hit.
+      // Keep the full gutter as a separate alternative if this band cannot fit.
+      if (available.height > topBandHeight) {
+        result.push({ ...source, available: { ...available, height: topBandHeight }, kind: "detached-gutter" });
+      }
+      result.push({ ...source, available, kind: "detached-gutter" });
+    }
   }
   return result;
 }
@@ -379,7 +389,7 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
       detachedSource = { ...detachedSource, sourceNodes: [...detachedSource.sourceNodes, launcher] };
       const margin = Math.max(clearance, detachedClearance);
       const pretitle = compactRegion(workspace, header, view, true, detachedSource);
-      const alternatives = [...(pretitle ? [pretitle] : []), ...detachedGutters(detachedSource, headerRect, view)];
+      const alternatives = [...(pretitle ? [pretitle] : []), ...detachedGutters(detachedSource, headerRect, view, target + 2 * margin)];
       for (const detached of alternatives) {
         const result = slot(detached.available, detached.kind === "detached-gutter" ? detached.outer : detached.region, detached, margin);
         if (result.kind === "placed" && result.geometry.placement.rect.y >= headerRect.y + headerRect.height + margin) {
