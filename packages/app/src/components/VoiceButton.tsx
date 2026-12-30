@@ -39,6 +39,9 @@ interface Props {
 }
 
 type Availability = "checking" | "ready" | "unavailable";
+type SuppressedIdleClick = Readonly<{ button: HTMLButtonElement; at: number }>;
+type SelectionMenu = Readonly<{ button: HTMLButtonElement; option: DictationSelectionOption }>;
+type TouchMenuFocus = { menu: SelectionMenu; release: SuppressedIdleClick; content: HTMLDivElement | null; remove: () => void };
 
 function elapsed(ms: number): string {
   const total = Math.floor(ms / 1000);
@@ -104,14 +107,35 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
   const permissionStatusId = useId();
   const selectionHintId = useId();
   const ownsSpace = useRef<HTMLButtonElement | null>(null);
-  const [selectionMenu, setSelectionMenu] = useState<{ button: HTMLButtonElement; option: DictationSelectionOption } | null>(null);
-  const selectionMenuRef = useRef<typeof selectionMenu>(null);
-  const touchContext = useRef<{ button: HTMLButtonElement; pointerId: number; x: number; y: number; at: number; option: DictationSelectionOption | null; cancelled: boolean; secondary: boolean } | null>(null);
-  const suppressIdleClick = useRef<{ button: HTMLButtonElement; at: number } | null>(null);
+  const [selectionMenu, setSelectionMenu] = useState<SelectionMenu | null>(null);
+  const selectionMenuRef = useRef<SelectionMenu | null>(null);
+  const selectionMenuContent = useRef<HTMLDivElement>(null);
+  const touchContext = useRef<{ button: HTMLButtonElement; pointerId: number; x: number; y: number; at: number; option: DictationSelectionOption | null; cancelled: boolean; secondary: boolean; trusted: boolean } | null>(null);
+  const suppressIdleClick = useRef<SuppressedIdleClick | null>(null);
+  const touchMenuFocus = useRef<TouchMenuFocus | null>(null);
+  const retireTouchMenuFocus = useCallback(() => {
+    const pending = touchMenuFocus.current;
+    touchMenuFocus.current = null;
+    pending?.remove();
+  }, []);
+  useLayoutEffect(() => retireTouchMenuFocus, [retireTouchMenuFocus]);
+  const bindNativeButton = useCallback((button: HTMLButtonElement | null) => {
+    if (buttonRef.current !== button) retireTouchMenuFocus();
+    buttonRef.current = button;
+  }, [retireTouchMenuFocus]);
+  const bindSelectionMenuContent = useCallback((content: HTMLDivElement | null) => {
+    const pending = touchMenuFocus.current;
+    if (pending) {
+      if (pending.content && pending.content !== content) retireTouchMenuFocus();
+      else if (content) pending.content = content;
+    }
+    selectionMenuContent.current = content;
+  }, [retireTouchMenuFocus]);
   const closeSelectionMenu = useCallback(() => {
+    retireTouchMenuFocus();
     selectionMenuRef.current = null;
     setSelectionMenu(null);
-  }, []);
+  }, [retireTouchMenuFocus]);
   const contextLifecycle = useRef<{ state: typeof state; disabled: boolean; target: typeof buttonPortalTarget } | null>(null);
   useLayoutEffect(() => {
     const previous = contextLifecycle.current;
@@ -153,16 +177,36 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
   const unavailable = availability !== "ready" || disabled;
   const contextCurrent = (button: HTMLButtonElement) => state === "idle" && !disabled && readLocalIdle() &&
     buttonRef.current === button && button.isConnected && (!buttonPortalTarget || canStartPortaled?.(button) === true);
-  const openSelectionMenu = (button: HTMLButtonElement, option: DictationSelectionOption | null | undefined): boolean => {
+  const openSelectionMenu = (button: HTMLButtonElement, option: DictationSelectionOption | null | undefined, release?: SuppressedIdleClick): boolean => {
     if (!option || !contextCurrent(button) || selectionMenuRef.current) return false;
+    retireTouchMenuFocus();
     const menu = { button, option };
     selectionMenuRef.current = menu;
+    // The browser may focus the exact touch opener again after the nonmodal
+    // menu auto-focuses, before the already-suppressed compatibility click.
+    // This presentation-only allowance belongs to one admitted native release.
+    if (release && release.button === button && suppressIdleClick.current === release) {
+      const doc = button.ownerDocument;
+      const pending: TouchMenuFocus = {
+        menu, release, content: null,
+        remove: () => {
+          doc.removeEventListener("pointerdown", newInput, true);
+          doc.removeEventListener("keydown", newInput, true);
+        }
+      };
+      function newInput() {
+        if (touchMenuFocus.current === pending) retireTouchMenuFocus();
+      }
+      touchMenuFocus.current = pending;
+      doc.addEventListener("pointerdown", newInput, true);
+      doc.addEventListener("keydown", newInput, true);
+    }
     setSelectionMenu(menu);
     return true;
   };
   const nativeButton = (
       <Button
-        ref={buttonRef}
+        ref={bindNativeButton}
         type="button"
         variant={recording ? "danger" : state === "idle" && selectionReplaceArmed ? "primary" : "outline"}
         size="icon"
@@ -184,6 +228,7 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
         data-dictation-replace-armed={selectionReplaceArmed ? "true" : undefined}
         onBlur={() => { ownsSpace.current = null; if (touchContext.current) touchContext.current.cancelled = true; }}
         onPointerDown={(event) => {
+          retireTouchMenuFocus();
           const previous = touchContext.current;
           if (!event.isPrimary) {
             if (previous?.button === event.currentTarget) previous.cancelled = true;
@@ -198,7 +243,8 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
           // An idle-ineligible or active touch must not become a new Start when the phase
           // changes before release. Active Stop still takes priority in the native click.
           touchContext.current = { button: event.currentTarget, pointerId: event.pointerId,
-            x: event.clientX, y: event.clientY, at: event.timeStamp, option, cancelled: !current, secondary: false };
+            x: event.clientX, y: event.clientY, at: event.timeStamp, option, cancelled: !current, secondary: false,
+            trusted: event.nativeEvent.isTrusted };
         }}
         onPointerMove={(event) => {
           const touch = touchContext.current;
@@ -220,9 +266,11 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
             Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 8 || !Number.isFinite(duration) || duration < 0;
           if (!cancelled && !touch.secondary && duration < 500) return;
           // Keep the retired matching gesture even if release precedes an idle transition.
-          suppressIdleClick.current = { button: event.currentTarget, at: event.timeStamp };
+          const release = { button: event.currentTarget, at: event.timeStamp };
+          suppressIdleClick.current = release;
           if (state !== "idle") return;
-          if (!cancelled && (touch.secondary || duration >= 500) && !openSelectionMenu(event.currentTarget, touch.option))
+          if (!cancelled && (touch.secondary || duration >= 500) &&
+              !openSelectionMenu(event.currentTarget, touch.option, touch.trusted && event.nativeEvent.isTrusted ? release : undefined))
             onError(new Error("The manuscript or selection changed. Select the passage and try again."));
         }}
         onContextMenu={(event) => {
@@ -239,6 +287,7 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
           if (contextCurrent(event.currentTarget) && openSelectionMenu(event.currentTarget, readSelectionOption?.())) event.preventDefault();
         }}
         onKeyDown={(event) => {
+          retireTouchMenuFocus();
           const activation = event.key === "ContextMenu" || event.key === "F10" && event.shiftKey || event.key === " " || event.key === "Enter";
           if (!event.repeat && activation && (recording || transcribing || cancelling || contextCurrent(event.currentTarget))) {
             touchContext.current = null;
@@ -267,6 +316,7 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
           ownsSpace.current = null;
         }}
         onClick={(event) => {
+          retireTouchMenuFocus();
           if (requesting) return;
           if (recording) stop();
           else if (transcribing || cancelling) cancel();
@@ -301,8 +351,39 @@ export function VoiceButton({ onText, onError, onAttempt, selectionOptionAvailab
       <span id={selectionHintId} className="sr-only">{selectionReplaceArmed ? "Next dictation is set to replace the selected words. Hold or open the context menu to cancel." :
         selectionOptionAvailable ? "Hold the microphone or open its context menu for selection options." : ""}</span>
       <Dialog modal={false} open={selectionMenu !== null} onOpenChange={(open) => { if (!open) closeSelectionMenu(); }}>
-        {selectionMenu ? <DialogContent title="Dictation options" description="A regular microphone tap keeps selected words unless replacement is explicitly armed."
+        {selectionMenu ? <DialogContent ref={bindSelectionMenuContent} title="Dictation options" description="A regular microphone tap keeps selected words unless replacement is explicitly armed."
           className="w-[320px] p-3 [&_[data-slot=dialog-heading-row]>button]:min-h-11 [&_[data-slot=dialog-heading-row]>button]:min-w-11" data-testid="dictation-selection-menu"
+          onFocusOutside={(event) => {
+            const pending = touchMenuFocus.current;
+            if (!pending || pending.menu !== selectionMenu) return;
+            // One use, even when the outside focus is refused. Fresh input,
+            // menu close and every lifecycle change already retire this receipt.
+            retireTouchMenuFocus();
+            const original = event.detail.originalEvent;
+            const button = selectionMenu.button, content = selectionMenuContent.current;
+            const previous = original.relatedTarget, doc = button.ownerDocument;
+            const elapsed = original.timeStamp - pending.release.at;
+            if (event.defaultPrevented || !original.isTrusted || original.type !== "focusin" ||
+                original.target !== button || doc.activeElement !== button || pending.release.button !== button ||
+                suppressIdleClick.current !== pending.release || !Number.isFinite(elapsed) || elapsed < 0 || elapsed > 1000 ||
+                selectionMenuRef.current !== selectionMenu || !contextCurrent(button) || !content?.isConnected ||
+                pending.content !== content || content.ownerDocument !== doc || doc.querySelectorAll('[data-testid="dictation-selection-menu"]').length !== 1 ||
+                doc.querySelector('[data-testid="dictation-selection-menu"]') !== content ||
+                !(previous instanceof HTMLElement) || !previous.isConnected || previous.ownerDocument !== doc ||
+                !content.contains(previous) || previous.tabIndex < 0 || previous.matches(':disabled,[aria-disabled="true"]') ||
+                previous.closest('[hidden],[inert],[aria-hidden="true"]')) return;
+            // Prevent only this exact trailing focus event's dismissal. Restore
+            // the actual element the menu had focused, never a new or guessed one.
+            event.preventDefault();
+            try { previous.focus({ preventScroll: true }); } catch {
+              if (selectionMenuRef.current === selectionMenu) closeSelectionMenu();
+              return;
+            }
+            if (selectionMenuRef.current === selectionMenu &&
+                (doc.activeElement !== previous || selectionMenuContent.current !== content ||
+                  !content.isConnected || !content.contains(previous) || !contextCurrent(button)))
+              closeSelectionMenu();
+          }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const button = selectionMenu.button, landed = button.ownerDocument.activeElement;
