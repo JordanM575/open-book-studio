@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { isScalarBoundary, REVIEW_LIMITS, utf8Bytes } from "../../src/review/contract";
 import { admitCampaignSynthesis, planReviewCampaign } from "../../src/review/campaign-planner";
 import { aggregateCampaignCoverage } from "../../src/review/campaign-coverage";
@@ -245,6 +246,91 @@ describe("explicit campaign planning", () => {
     const large = await planned(await campaignInput("a".repeat(REVIEW_RECORD_LIMITS.bytes)));
     expect(large.persistence.reasons).toContain("campaign-source-byte-limit");
     expect(first(aggregateCampaignCoverage(large, completed(large)).coverage).completedUtf16).toBe(REVIEW_RECORD_LIMITS.bytes + 1);
+  }, 30_000);
+
+  test("position-balanced synthetic decisive requests keep exact distinct citations and refuse summary-only or corrected stale evidence", async () => {
+    // This is a scripted request/citation contract, not a token measurement or
+    // model-quality comparison. Both alternatives have the same predeclared
+    // maximum planning calls and serialized request-byte envelope.
+    const cap = { calls: 32, requestBytes: 2 * 1024 * 1024 };
+    const locked = "The signed transit card stayed locked until dawn.";
+    const punched = "Before dawn, the same signed transit card was punched.";
+    const clean = "Before dawn, an explicit spare transit card was punched.";
+    const unrelated = "The brass key lay beneath the ledger.";
+    const neutral = "A lantern stood by the pier.\n";
+    const make = async (firstPosition: number, secondPosition: number, corrected: boolean, includeSecond: boolean) => {
+      const input = await campaignInput();
+      const template = first(input.sources);
+      input.request.prompt = "Review continuity without editing; cite two distinct exact original passages for a contradiction.";
+      input.sources = Array.from({ length: 22 }, (_, i) => {
+        const position = i + 1;
+        const passage = position === firstPosition ? locked : position === secondPosition ? corrected ? clean : punched :
+          position === 22 ? unrelated : "The tide rolled quietly.";
+        const body = neutral + passage + "\n";
+        return { ...template, sourceId: "source-" + position, title: "Synthetic chapter " + position, position,
+          saved: { ...template.saved, chapterId: "ch_" + String(position).padStart(6, "0"),
+            version: template.saved.version + (corrected && position === secondPosition ? 1 : 0),
+            hash: createHash("sha256").update(body).digest("hex"), body },
+          ranges: [{ start: 0, end: body.length }] };
+      });
+      const chosen = includeSecond ? [firstPosition, secondPosition, 22] : [firstPosition, 22];
+      input.policy.synthesis = { fanIn: 4, summaryBytes: 256, evidence: chosen.map(position => {
+        const selected = input.sources[position - 1];
+        if (!selected) throw new Error("Missing synthetic position");
+        return { sourceId: selected.sourceId, ranges: [{ start: neutral.length, end: selected.saved.body.length - 1 }] };
+      }) };
+      const plan = await planned(input);
+      const requests = [];
+      for (const stage of plan.stages) {
+        requests.push(stage.kind === "range" ? stage.envelope : await admitCampaignSynthesis(plan, stage.stageId,
+          stage.dependencies.map(stageId => ({ stageId, planDigest: plan.digest, status: "completed" as const,
+            text: locked + " " + punched }))));
+      }
+      const decisive = requests.at(-1);
+      if (!decisive) throw new Error("Missing actual admitted synthesis request");
+      const onePass = await buildReviewEnvelope({ ...input.request, contractVersion: 1, kind: "reader-review",
+        requestId: "one-pass-synthetic", capturedAt: input.plannedAt, profile: input.profile, sources: plan.sources });
+      const actualBytes = (values: readonly typeof onePass[]) => values.reduce((sum, envelope) =>
+        sum + utf8Bytes(serializeProviderRequest(envelope)), 0);
+      expect(requests.length).toBeLessThanOrEqual(cap.calls);
+      expect(actualBytes(requests)).toBeLessThanOrEqual(cap.requestBytes);
+      expect(actualBytes([onePass])).toBeLessThanOrEqual(cap.requestBytes);
+      expect(plan.sources.map(s => s.position)).toEqual(Array.from({ length: 22 }, (_, i) => i + 1));
+      expect(aggregateCampaignCoverage(plan, completed(plan)).sourceCoverageComplete).toBe(true);
+      expect(decisive.sources.map(s => s.sourceId)).toEqual(chosen.map(position => "source-" + position));
+      const citation = (position: number, quote: string) => {
+        const source = plan.sources[position - 1];
+        if (!source) throw new Error("Missing synthetic citation source");
+        return { kind: "chapter", sourceId: source.sourceId, identity: source.identity,
+          start: neutral.length, end: neutral.length + quote.length, quote };
+      };
+      return { decisive, onePass, citation };
+    };
+
+    for (const [firstPosition, secondPosition] of [[2, 5], [9, 12], [17, 20]] as const) {
+      const planted = await make(firstPosition, secondPosition, false, true);
+      const a = planted.citation(firstPosition, locked), b = planted.citation(secondPosition, punched);
+      const independent = planted.citation(22, unrelated);
+      expect(a.identity.chapterId).not.toBe(b.identity.chapterId);
+      for (const envelope of [planted.onePass, planted.decisive]) {
+        expect(verifyReviewCitation(envelope, a).status).toBe("verified-captured");
+        expect(verifyReviewCitation(envelope, b).status).toBe("verified-captured");
+        expect(verifyReviewCitation(envelope, independent).status).toBe("verified-captured");
+      }
+      const omitted = await make(firstPosition, secondPosition, false, false);
+      // Actual original retrieval retained all 22; the decisive request omitted
+      // one passage. Derived summaries repeat it but cannot supply citation authority.
+      expect(verifyReviewCitation(omitted.onePass, b).status).toBe("verified-captured");
+      expect(verifyReviewCitation(omitted.decisive, a).status).toBe("verified-captured");
+      expect(verifyReviewCitation(omitted.decisive, b)).toEqual({ status: "invalid", reason: "source" });
+      const corrected = await make(firstPosition, secondPosition, true, true);
+      const fixed = corrected.citation(secondPosition, clean);
+      for (const envelope of [corrected.onePass, corrected.decisive]) {
+        expect(verifyReviewCitation(envelope, b)).toEqual({ status: "invalid", reason: "revision" });
+        expect(verifyReviewCitation(envelope, fixed).status).toBe("verified-captured");
+        expect(verifyReviewCitation(envelope, independent).status).toBe("verified-captured");
+      }
+    }
   }, 30_000);
 
   test("profile versions and content digests remain immutable in every stage", async () => {
