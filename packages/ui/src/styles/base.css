@@ -446,6 +446,15 @@
   margin-bottom: 0;
 }
 
+/* During an ultrashort header probe, the ordinary inline count remains until
+ * actual live text fits. An empty/refused probe restores the saved aggregate. */
+.workspace-ultrashort-counts-probe > [data-testid="workspace-chapter-counts-target"]:empty {
+  display: none;
+}
+.workspace-ultrashort-counts-probe > [data-testid="workspace-chapter-counts-target"]:not(:empty) + [data-testid="workspace-chapter-summary-fallback"] {
+  display: none;
+}
+
 /* Keep chapter selection and its actions in separate hit areas at every viewport width. */
 .chapter-rail-item {
   display: flex;
