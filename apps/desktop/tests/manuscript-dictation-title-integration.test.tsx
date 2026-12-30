@@ -193,7 +193,13 @@ function dictationControl(name: "Start dictation" | "Stop dictation" | "Stop tra
   return button;
 }
 function mic(): HTMLElement { return dictationControl("Start dictation"); }
-function replace(): HTMLElement { return manuscript().getByTestId("replace-selection"); }
+async function armReplace(microphone: HTMLElement): Promise<void> {
+  testing.fireEvent.keyDown(microphone, { key: "ContextMenu" });
+  const action = await scope().findByRole("button", { name: "Replace selected words with next dictation" });
+  testing.fireEvent.click(action);
+  await testing.waitFor(() => expect(scope().queryByTestId("dictation-selection-menu")).toBeNull());
+  expect(microphone.getAttribute("data-dictation-replace-armed")).toBe("true");
+}
 
 async function selectRange(editor: HTMLTextAreaElement, anchor: number, head: number): Promise<void> {
   await testing.act(async () => {
@@ -267,7 +273,8 @@ test("default mounted dictation retains the selected words and saves one checked
   const editor = surface(), microphone = mic();
   const anchor = BODY.indexOf("old"), head = anchor + 3;
   await selectRange(editor, anchor, head);
-  expect(replace().getAttribute("aria-pressed")).toBe("false");
+  expect(microphone.hasAttribute("data-dictation-replace-armed")).toBe(false);
+  expect(scope().queryByTestId("dictation-selection-menu")).toBeNull();
   await startAndStop(microphone);
   await waitIdle(microphone);
   const expected = "One new old two 🌊.\n";
@@ -292,8 +299,7 @@ test("late transcript with another selection cannot fall back to insert, then re
   const editor = surface(), microphone = mic();
   const anchor = BODY.indexOf("old");
   await selectRange(editor, anchor, anchor + 3);
-  testing.fireEvent.click(replace());
-  expect(replace().getAttribute("aria-pressed")).toBe("true");
+  await armReplace(microphone);
   await startAndStop(microphone);
   await testing.waitFor(() => expect(f.transcribe).toHaveBeenCalledTimes(1));
   expect(dictationControl("Stop transcription") === microphone).toBe(true);
@@ -313,8 +319,7 @@ test("late transcript with another selection cannot fall back to insert, then re
 
   const scalar = BODY.indexOf("🌊");
   await selectRange(editor, scalar + "🌊".length, scalar);
-  testing.fireEvent.click(replace());
-  expect(replace().getAttribute("aria-pressed")).toBe("true");
+  await armReplace(microphone);
   await startAndStop(microphone);
   await waitIdle(microphone);
   const expected = "One old two new.\n";

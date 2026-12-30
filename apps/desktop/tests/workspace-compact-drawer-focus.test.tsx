@@ -3190,11 +3190,44 @@ describe("compact Agent sheet layout contract", () => {
       expect(Reflect.set(manuscript, "selectionStart", 0)).toBe(true);
       expect(Reflect.set(manuscript, "selectionEnd", 1)).toBe(true);
     });
-    expect(view.getByTestId("replace-selection").getAttribute("aria-pressed")).toBe("false");
+    expect(view.queryByTestId("replace-selection")).toBeNull();
+    expect(editor.querySelector(".manuscript-replace-control")).toBeNull();
+    expect(view.getByRole("button", { name: "Start dictation" })).toBe(dictation);
+    expect(dictation.parentElement).toBe(target);
+    expect(dictation.hasAttribute("data-dictation-replace-armed")).toBe(false);
+    const hintId = dictation.getAttribute("aria-describedby");
+    if (!hintId) throw new Error("The current selected-range dictation option needs an accessible hint.");
+    const hint = document.getElementById(hintId);
+    expect(hint?.textContent).toBe("Hold the microphone or open its context menu for selection options.");
+    expect(hint?.classList.contains("sr-only")).toBe(true);
+    expect(editor.querySelector(".manuscript-meta")?.contains(hint)).toBe(true);
+
+    // The current physical header microphone owns the selected-range option;
+    // the option no longer adds another persistent control or manuscript row.
+    dictation.focus();
+    testing.fireEvent.keyDown(dictation, { key: "ContextMenu" });
+    const selectionMenu = await view.findByRole("dialog", { name: "Dictation options" });
+    const replaceAction = testing.within(selectionMenu).getByRole("button", { name: "Replace selected words with next dictation" });
+    expect(replaceAction).toBe(testing.within(selectionMenu).getByTestId("dictation-selection-action"));
+    expect(replaceAction.tagName).toBe("BUTTON");
+    expect(replaceAction.classList.contains("min-h-11")).toBe(true);
+    expect(replaceAction).toHaveProperty("disabled", false);
+    expect(dictation.hasAttribute("data-dictation-replace-armed")).toBe(false);
+    expect(workspace.querySelectorAll('button[aria-label="Start dictation"]').length).toBe(1);
+    expect(Reflect.get(manuscript, "selectionStart")).toBe(0);
+    expect(Reflect.get(manuscript, "selectionEnd")).toBe(1);
+    testing.fireEvent.click(testing.within(selectionMenu).getByRole("button", { name: "Close" }));
+    await until(() => view.queryByTestId("dictation-selection-menu") === null, "the dictation options to close");
+    await until(() => document.activeElement === dictation, "the physical dictation control to regain focus");
+    expect(view.getByTestId("manuscript-text")).toBe(manuscript);
+
     await testing.act(async () => {
       expect(Reflect.set(manuscript, "selectionEnd", 0)).toBe(true);
     });
     expect(view.queryByTestId("replace-selection")).toBeNull();
+    expect(dictation.getAttribute("aria-describedby")).toBeNull();
+    expect(dictation.hasAttribute("data-dictation-replace-armed")).toBe(false);
+    expect(dictation.parentElement).toBe(target);
     expect(view.getByRole("button", { name: "Start dictation" })).toBe(dictation);
 
     testing.fireEvent.click(view.getByTestId("mobile-agent"));

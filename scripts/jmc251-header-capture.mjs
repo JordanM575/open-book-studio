@@ -25,7 +25,7 @@ const VIEWS = ["idle","selected","armed","armed-collapsed","focused-collapsed","
 // Fixed refusal telemetry only; never log source, browser errors, or partial evidence.
 const ABORT_CELLS=["none","light-320x568","dark-320x568","light-393x852","dark-393x852","light-568x320","dark-568x320","light-844x390","dark-844x390","light-744x1133","dark-744x1133","light-1440x900","dark-1440x900"];
 const ABORT_STAGES=["admission","build","launch","setup","idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal","cold-readback","capture-custody","source-custody","publication"];
-const ABORT_REASONS=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-count-placement","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-voice-rail","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-rail-grouped","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
+const ABORT_REASONS=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-count-placement","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-replacement","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-voice-rail","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-rail-grouped","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-context-menu-owner","header-context-menu-geometry","header-context-selection","header-context-menu-no-start","header-touch-gesture","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
 let producerCell="none",producerStage="admission";
 const finite=(value,allowed,fallback)=>allowed.includes(value)?value:fallback;
 const VOICE_REFUSAL = "Voice provider preferences are available in the desktop app only.";
@@ -227,6 +227,224 @@ async function click44(locator, reason) {
   });
   refuse(checked, reason + "-target");
   await locator.click();
+}
+
+async function readSelectionMenuProof(page,mh,ah,ch,label) {
+  return page.evaluate(({menu,action,close,label})=>{
+      const rect=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
+      const inside=(a,b)=>a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+      const clip=n=>{
+        const v=visualViewport;if(!v||v.scale!==1||v.offsetLeft!==0||v.offsetTop!==0)return null;
+        let l=0,t=0,r=v.width,b=v.height;
+        for(let p=n;p;p=p.parentElement){
+          const s=getComputedStyle(p);
+          if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)===0||
+            [s.transform,s.scale,s.rotate,s.translate,s.clipPath,s.maskImage].some(x=>x&&x!=="none")||
+            p.matches('[hidden],[inert],[aria-hidden=true]'))return null;
+          const q=p.getBoundingClientRect(),x=q.x+p.clientLeft,y=q.y+p.clientTop;
+          if(![s.overflowX,s.overflowY].every(x=>["visible","hidden","clip","auto","scroll"].includes(x)))return null;
+          if(["hidden","clip","auto","scroll"].includes(s.overflowX)){l=Math.max(l,x);r=Math.min(r,x+p.clientWidth);}
+          if(["hidden","clip","auto","scroll"].includes(s.overflowY)){t=Math.max(t,y);b=Math.min(b,y+p.clientHeight);}
+        }
+        return r>l&&b>t?{x:l,y:t,width:r-l,height:b-t}:null;
+      };
+      const control=n=>{
+        const q=rect(n),c=clip(n.parentElement);
+        const cx=q.x+q.width/2,cy=q.y+q.height/2;
+        const points=[[cx,cy],[q.x+2,cy],[q.x+q.width-2,cy],[cx,q.y+2],[cx,q.y+q.height-2],
+          ...[q.x+q.width/4,q.x+q.width*3/4].flatMap(x=>[q.y+q.height/4,q.y+q.height*3/4].map(y=>[x,y]))];
+        const hits=points.every(([x,y])=>n.contains(document.elementFromPoint(x,y)));
+        return {box:q,clip:c,native:n instanceof HTMLButtonElement&&!n.disabled&&n.tabIndex>=0&&!n.matches('[aria-disabled=true]')&&
+          !n.closest('[hidden],[inert],[aria-hidden=true]')&&n.isConnected&&menu.contains(n),
+          hits,contained:!!c&&inside(q,c)&&inside(q,rect(menu))&&q.width>=44&&q.height>=44};
+      };
+      const mic=document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]');
+      const actionBox=control(action),range=document.createRange();
+      range.selectNodeContents(action);
+      const text=[...range.getClientRects()].map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
+      const ownClient={x:actionBox.box.x+action.clientLeft,y:actionBox.box.y+action.clientTop,width:action.clientWidth,height:action.clientHeight};
+      const ownClip=clip(action),closeBox=control(close),style=getComputedStyle(close);
+      const circle=Math.abs(closeBox.box.width-closeBox.box.height)<=0.5&&
+        [style.borderTopLeftRadius,style.borderTopRightRadius,style.borderBottomLeftRadius,style.borderBottomRightRadius].every(v=>
+          v.split(" ").every(s=>/^\d+(?:\.\d+)?(?:e[+-]?\d+)?px$/i.test(s)?Number.parseFloat(s)>=Math.min(closeBox.box.width,closeBox.box.height)/2:
+            /^\d+(?:\.\d+)?%$/.test(s)&&Number.parseFloat(s)>=50));
+      const svgs=[...close.querySelectorAll("svg")],svg=svgs.length===1?svgs[0]:null,glyph=svg?rect(svg):null;
+      const paintVisible=n=>{
+        for(let p=n;p;p=p.parentElement){
+          const s=getComputedStyle(p),opacity=Number(s.opacity);
+          if(s.display==="none"||s.visibility!=="visible"||!Number.isFinite(opacity)||opacity<=0||
+            [s.transform,s.scale,s.rotate,s.translate,s.clipPath,s.maskImage].some(v=>v&&v!=="none"))return false;
+          if(p===close)return true;
+        }
+        return false;
+      };
+      // Accept only the actual resolved nontransparent RGB(A) CSS stroke,
+      // not an unknown paint server, transparent value, or hidden SVG ancestor.
+      const visibleStroke=value=>{
+        const match=/^rgb(a)?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*((?:\d+(?:\.\d+)?|\.\d+)))?\s*\)$/i.exec(value);
+        return !!match&&[match[2],match[3],match[4]].every(v=>Number(v)<=255)&&!!match[1]===!!match[5]&&
+          (match[5]===undefined||(Number(match[5])>0&&Number(match[5])<=1));
+      };
+      const inkNodes=svg?[...svg.querySelectorAll("path,line,polyline")]:[];
+      const svgVisible=!!svg&&paintVisible(svg)&&!!glyph&&glyph.width===16&&glyph.height===16;
+      const strokeVisible=inkNodes.length>=2&&inkNodes.length<=4&&inkNodes.every(n=>{
+        const p=getComputedStyle(n),opacity=Number(p.strokeOpacity),width=Number.parseFloat(p.strokeWidth);
+        return paintVisible(n)&&visibleStroke(p.stroke)&&Number.isFinite(opacity)&&opacity>0&&opacity<=1&&Number.isFinite(width)&&width>0;
+      });
+      const ink=strokeVisible?inkNodes.map(rect):[];
+      const cx=closeBox.box.x+closeBox.box.width/2,cy=closeBox.box.y+closeBox.box.height/2;
+      const closePaint={circle,glyph,ink,svgVisible,strokeVisible,centered:!!glyph&&Math.abs(glyph.x+glyph.width/2-cx)<=0.5&&Math.abs(glyph.y+glyph.height/2-cy)<=0.5,
+        hit:!!glyph&&close.contains(document.elementFromPoint(cx,cy))};
+      const buttons=[...menu.querySelectorAll("button")];
+      return {dialog:rect(menu),dialogClip:clip(menu),owned:menu.isConnected&&menu.getAttribute("role")==="dialog"&&
+        menu.getAttribute("aria-modal")!=="true"&&buttons.length===2&&buttons.includes(action)&&buttons.includes(close)&&
+        document.querySelectorAll('[data-testid="dictation-selection-menu"]').length===1&&document.querySelector('[data-testid="dictation-selection-menu"]')===menu&&
+        document.querySelectorAll('[data-testid="dictation-selection-action"]').length===1&&document.querySelector('[data-testid="dictation-selection-action"]')===action&&
+        action.textContent===label&&close.getAttribute("aria-label")==="Close"&&!!mic&&
+        !mic.closest('[inert],[aria-hidden=true]'),action:actionBox,close:closeBox,actionText:text,actionClient:ownClient,actionClip:ownClip,closePaint,
+        actionTextExposed:!!actionBox.clip&&!!ownClip&&text.length>0&&text.length<=8&&text.every(r=>r.width>0&&r.height>0&&inside(r,actionBox.box)&&
+          inside(r,actionBox.clip)&&inside(r,ownClient)&&inside(r,ownClip)&&action.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))};
+    },{menu:mh,action:ah,close:ch,label});
+}
+function requireSelectionMenuProof(proof) {
+  const inside=(a,b)=>!!a&&!!b&&a.width>0&&a.height>0&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+  const paint=proof.closePaint;
+  refuse(proof.owned&&proof.actionTextExposed&&proof.dialogClip&&proof.dialog.width>0&&proof.dialog.height>0&&
+    [proof.action,proof.close].every(x=>x.native&&x.hits&&x.contained)&&paint.circle&&paint.centered&&paint.hit&&paint.svgVisible&&paint.strokeVisible&&
+    inside(paint.glyph,proof.close.box)&&paint.glyph.width===16&&paint.glyph.height===16&&paint.ink.length>=2&&paint.ink.length<=4&&paint.ink.every(r=>inside(r,paint.glyph))&&
+    !(proof.action.box.x<proof.close.box.x+proof.close.box.width&&proof.action.box.x+proof.action.box.width>proof.close.box.x&&
+      proof.action.box.y<proof.close.box.y+proof.close.box.height&&proof.action.box.y+proof.action.box.height>proof.close.box.y),"header-context-menu-geometry");
+}
+async function selectionMenuProof(page, label) {
+  const menu=page.getByRole("dialog",{name:"Dictation options",exact:true});
+  await menu.waitFor({state:"visible"});
+  await stableFrame(page);
+  const action=menu.getByRole("button",{name:label,exact:true}),close=menu.getByRole("button",{name:"Close",exact:true});
+  refuse(await menu.count()===1&&await page.getByRole("dialog").count()===1&&await action.count()===1&&await close.count()===1&&
+    await menu.getAttribute("data-testid")==="dictation-selection-menu"&&await action.getAttribute("data-testid")==="dictation-selection-action","header-context-menu-owner");
+  const mh=await menu.elementHandle(),ah=await action.elementHandle(),ch=await close.elementHandle();
+  refuse(mh&&ah&&ch,"header-context-menu-owner");
+  try {
+    const proof=await readSelectionMenuProof(page,mh,ah,ch,label);
+    requireSelectionMenuProof(proof);
+    return {menu,mh,ah,ch,proof};
+  } catch(error) {
+    for(const handle of [mh,ah,ch]) await handle.dispose();
+    throw error;
+  }
+}
+async function contextQuiet(page) {
+  return page.evaluate(()=>{
+    const owner=document.querySelector('[data-testid="manuscript-editor"]'),meta=owner?.querySelector(".manuscript-meta");
+    return !!owner&&!!meta&&window.jmc251MicrophoneGuard?.()===0&&
+      [...owner.querySelectorAll('[role="alert"]')].every(n=>!n.textContent?.trim())&&
+      [...meta.querySelectorAll('[role="status"],[data-testid="voice-receipt"]')].every(n=>!n.textContent?.trim());
+  });
+}
+async function contextAction(page,mic,kind,gesture) {
+  const before=await occurrence(page);
+  const label=kind==="arm"?"Replace selected words with next dictation":"Cancel selected-word replacement";
+  const micHandle=await mic.elementHandle();
+  refuse(micHandle,"header-context-menu-owner");
+  try {
+    refuse(await micHandle.evaluate(n=>n.isConnected&&window.jmc251Occurrence?.read().sameMic===true&&
+      document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]')===n),"header-context-menu-owner");
+    if(gesture==="keyboard")await micHandle.press("Shift+F10");
+    else if(gesture==="mouse")await micHandle.click({button:"right"});
+    else refuse(gesture==="touch","header-context-menu-owner");
+  } finally { await micHandle.dispose(); }
+  const {menu,mh,ah,ch,proof}=await selectionMenuProof(page,label);
+  let during,finalProof;
+  try {
+    during=await occurrence(page);
+    refuse(during.start===before.start&&during.end===before.end,"header-context-selection");
+    await idlePort(page);
+    refuse(await contextQuiet(page),"header-context-menu-no-start");
+    refuse(await page.evaluate(({menu,action,close})=>menu.isConnected&&action.isConnected&&close.isConnected&&menu.contains(action)&&menu.contains(close)&&
+      document.querySelector('[data-testid="dictation-selection-menu"]')===menu&&document.querySelector('[data-testid="dictation-selection-action"]')===action,
+      {menu:mh,action:ah,close:ch}),"header-context-menu-owner");
+    finalProof=await readSelectionMenuProof(page,mh,ah,ch,label);
+    requireSelectionMenuProof(finalProof);
+    refuse(isDeepStrictEqual(proof,finalProof),"header-context-menu-geometry");
+    if(gesture==="touch")await ah.tap();else await ah.click();
+  } finally { for(const handle of [mh,ah,ch]) await handle.dispose(); }
+  await menu.waitFor({state:"detached"});
+  await page.waitForFunction(()=>{const n=document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]');return n&&document.activeElement===n;});
+  const after=await occurrence(page);
+  refuse(after.start===before.start&&after.end===before.end&&
+    await mic.getAttribute("data-dictation-replace-armed")===(kind==="arm"?"true":null)&&await idlePort(page)&&
+    await contextQuiet(page),"header-context-selection");
+  return {kind,gesture,proof,finalProof,before,during,after,closed:true,focused:true,quiet:true,armed:kind==="arm"};
+}
+
+async function trustedTouchHold(context,page,mic,size,theme,commit) {
+  const handle=await mic.elementHandle();refuse(handle,"header-touch-gesture");
+  let session;
+  try{
+    session=await context.newCDPSession(page);
+    const {geometry:preHeader,current:before}=await measureFrame(page,expectedCase(size,theme,commit,"selected","selection",null),false);
+    refuse(preHeader.reasons.length===0&&preHeader.micReachable&&preHeader.micSemantics&&preHeader.replacement?.hint&&
+      before.start===0&&before.end===LINES[0].length,"header-touch-gesture");
+    const point=await handle.evaluate((n,expected)=>{
+      const b=n.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+      const nodeRect={x:b.x,y:b.y,width:b.width,height:b.height},v=visualViewport;
+      if(!(n instanceof HTMLButtonElement&&n.isConnected&&!n.disabled&&n.tabIndex>=0&&n.getAttribute("aria-pressed")==="false"&&
+        n.getAttribute("aria-disabled")===null&&n.getAttribute("aria-label")==="Start dictation"&&
+        window.jmc251Occurrence?.read().sameMic===true&&
+        document.querySelectorAll('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]').length===1&&
+        document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]')===n&&v&&v.scale===1&&
+        v.offsetLeft===0&&v.offsetTop===0&&b.width===44&&b.height===44&&
+        ["x","y","width","height"].every(k=>nodeRect[k]===expected.mic[k])))return null;
+      let l=expected.safe.x,t=expected.safe.y,r=l+expected.safe.width,bottom=t+expected.safe.height;
+      for(let p=n;p;p=p.parentElement){
+        const s=getComputedStyle(p),q=p.getBoundingClientRect(),px=q.x+p.clientLeft,py=q.y+p.clientTop;
+        if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)===0||s.pointerEvents==="none"||
+          p.matches('[hidden],[inert],[aria-hidden=true]')||[s.transform,s.scale,s.rotate,s.translate,s.clipPath,s.maskImage].some(z=>z&&z!=="none")||
+          ![s.overflowX,s.overflowY].every(z=>["visible","hidden","clip","auto","scroll"].includes(z)))return null;
+        if(p!==n&&s.overflowX!=="visible"){l=Math.max(l,px);r=Math.min(r,px+p.clientWidth);}
+        if(p!==n&&s.overflowY!=="visible"){t=Math.max(t,py);bottom=Math.min(bottom,py+p.clientHeight);}
+      }
+      const clip={x:l,y:t,width:r-l,height:bottom-t};
+      const points=[[x,y],[b.x+2,y],[b.right-2,y],[x,b.y+2],[x,b.bottom-2],
+        ...[b.x+b.width/4,b.x+b.width*3/4].flatMap(px=>[b.y+b.height/4,b.y+b.height*3/4].map(py=>[px,py]))];
+      if(!(b.x>=l&&b.y>=t&&b.right<=r&&b.bottom<=bottom&&points.every(([px,py])=>n.contains(document.elementFromPoint(px,py)))))return null;
+      const events=[];let downAt=null,upAt=null,unknown=false;
+      const onEvent=e=>{
+        if(events.length>=8){unknown=true;return;}
+        if(!e.isTrusted){unknown=true;return;}
+        if(e.type==="pointerdown"||e.type==="pointerup"||e.type==="pointercancel"){
+          if(e.pointerType!=="touch"||!e.isPrimary){unknown=true;return;}
+          if(e.type==="pointerdown")downAt=e.timeStamp;
+          if(e.type==="pointerup")upAt=e.timeStamp;
+        }
+        events.push(e.type);
+      };
+      for(const name of ["pointerdown","pointerup","pointercancel","contextmenu","click"])n.addEventListener(name,onEvent,{capture:true,passive:true});
+      Object.defineProperty(window,"jmc251TouchReceipt",{configurable:false,value:()=>{
+        for(const name of ["pointerdown","pointerup","pointercancel","contextmenu","click"])n.removeEventListener(name,onEvent,true);
+        return {events:[...events],trusted:!unknown,duration:downAt!==null&&upAt!==null&&Number.isFinite(upAt-downAt)&&upAt-downAt>=500};
+      }});
+      return {x,y,target:{box:nodeRect,clip,hits:true,native:true}};
+    },preHeader);
+    refuse(point,"header-touch-gesture");
+    await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:point.x,y:point.y,id:1}]});
+    // The only delay is the prescribed physical hold gesture, never a retry or menu readiness poll.
+    await new Promise(resolve=>setTimeout(resolve,650));
+    const earlyMenuClosed=await page.getByTestId("dictation-selection-menu").count()===0;
+    // Always release the synthetic touch once; an early menu is a refusal, never a replay.
+    await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
+    refuse(earlyMenuClosed,"header-touch-gesture");
+    await page.getByRole("dialog",{name:"Dictation options",exact:true}).waitFor({state:"visible"});
+    await stableFrame(page);
+    const trace=await page.evaluate(()=>window.jmc251TouchReceipt?.()??null);
+    const after=await occurrence(page);
+    refuse(trace&&trace.trusted&&trace.duration&&trace.events[0]==="pointerdown"&&
+      trace.events.filter(x=>x==="pointerdown").length===1&&trace.events.filter(x=>x==="pointerup").length===1&&
+      trace.events.filter(x=>x==="contextmenu").length<=1&&trace.events.filter(x=>x==="click").length<=1&&
+      !trace.events.includes("pointercancel")&&trace.events.every(x=>["pointerdown","pointerup","contextmenu","click"].includes(x))&&
+      before.start===after.start&&before.end===after.end,"header-touch-gesture");
+    return {trace,before,after,earlyMenuClosed,preHeader,target:point.target};
+  } finally { await session?.detach();await handle.dispose(); }
 }
 
 async function flowClosure(page) {
@@ -508,7 +726,7 @@ async function measureFrame(page,e,joint) {
 }
 // Diagnose only an already rejected exact frame. Never print measured values or
 // use this categorization to admit a different screenshot.
-const HEADER_STABILITY_FIELDS=[["geometry",[["viewport","header-unstable-geometry-viewport"],["theme","header-unstable-geometry-theme"],["state","header-unstable-geometry-state"],["fixtureDigest","header-unstable-geometry-fixture-digest"],["commit","header-unstable-geometry-commit"],["layout","header-unstable-geometry-layout"],["frame","header-unstable-geometry-frame"],["scrollFrom","header-unstable-geometry-scroll-from"],["safe","header-unstable-geometry-safe"],["outerScrollTop","header-unstable-geometry-outer-scroll-top"],["outerScroll","header-unstable-geometry-outer-scroll"],["meta","header-unstable-geometry-meta"],["countPlacement","header-unstable-geometry-count-placement"],["chapterRects","header-unstable-geometry-chapter-rects"],["wordRects","header-unstable-geometry-word-rects"],["lineCountVisuallyHidden","header-unstable-geometry-line-count-visually-hidden"],["lineRects","header-unstable-geometry-line-rects"],["title","header-unstable-geometry-title"],["mic","header-unstable-geometry-mic"],["replace","header-unstable-geometry-replace"],["firstProse","header-unstable-geometry-first-prose"],["firstTwoReadable","header-unstable-geometry-first-two-readable"],["oneRow","header-unstable-geometry-one-row"],["titleReachable","header-unstable-geometry-title-reachable"],["micReachable","header-unstable-geometry-mic-reachable"],["micSemantics","header-unstable-geometry-mic-semantics"],["noticeExposed","header-unstable-geometry-notice-exposed"],["statusExposed","header-unstable-geometry-status-exposed"],["receiptExposed","header-unstable-geometry-receipt-exposed"],["voiceRail","header-unstable-geometry-voice-rail"],["reasons","header-unstable-geometry-reasons"]]],["current",[["sameEditor","header-unstable-current-same-editor"],["sameOwner","header-unstable-current-same-owner"],["sameMic","header-unstable-current-same-mic"],["sameTitle","header-unstable-current-same-title"],["sameBody","header-unstable-current-same-body"],["sameTitleValue","header-unstable-current-same-title-value"],["sameVoice","header-unstable-current-same-voice"],["start","header-unstable-current-start"],["end","header-unstable-current-end"]]],["combined",[["mode","header-unstable-combined-mode"],["qualified","header-unstable-combined-qualified"],["closure","header-unstable-combined-closure"],["railGrouped","header-unstable-combined-rail-grouped"],["avatarTarget","header-unstable-combined-avatar-target"],["firstTwoReadable","header-unstable-combined-first-two-readable"],["titleVisibleRect","header-unstable-combined-title-visible-rect"],["geometryRed","header-unstable-combined-geometry-red"]]]];
+const HEADER_STABILITY_FIELDS=[["geometry",[["viewport","header-unstable-geometry-viewport"],["theme","header-unstable-geometry-theme"],["state","header-unstable-geometry-state"],["fixtureDigest","header-unstable-geometry-fixture-digest"],["commit","header-unstable-geometry-commit"],["layout","header-unstable-geometry-layout"],["frame","header-unstable-geometry-frame"],["scrollFrom","header-unstable-geometry-scroll-from"],["safe","header-unstable-geometry-safe"],["outerScrollTop","header-unstable-geometry-outer-scroll-top"],["outerScroll","header-unstable-geometry-outer-scroll"],["meta","header-unstable-geometry-meta"],["countPlacement","header-unstable-geometry-count-placement"],["chapterRects","header-unstable-geometry-chapter-rects"],["wordRects","header-unstable-geometry-word-rects"],["lineCountVisuallyHidden","header-unstable-geometry-line-count-visually-hidden"],["lineRects","header-unstable-geometry-line-rects"],["title","header-unstable-geometry-title"],["mic","header-unstable-geometry-mic"],["replace","header-unstable-geometry-replace"],["replacement","header-unstable-geometry-replacement"],["firstProse","header-unstable-geometry-first-prose"],["firstTwoReadable","header-unstable-geometry-first-two-readable"],["oneRow","header-unstable-geometry-one-row"],["titleReachable","header-unstable-geometry-title-reachable"],["micReachable","header-unstable-geometry-mic-reachable"],["micSemantics","header-unstable-geometry-mic-semantics"],["noticeExposed","header-unstable-geometry-notice-exposed"],["statusExposed","header-unstable-geometry-status-exposed"],["receiptExposed","header-unstable-geometry-receipt-exposed"],["voiceRail","header-unstable-geometry-voice-rail"],["reasons","header-unstable-geometry-reasons"]]],["current",[["sameEditor","header-unstable-current-same-editor"],["sameOwner","header-unstable-current-same-owner"],["sameMic","header-unstable-current-same-mic"],["sameTitle","header-unstable-current-same-title"],["sameBody","header-unstable-current-same-body"],["sameTitleValue","header-unstable-current-same-title-value"],["sameVoice","header-unstable-current-same-voice"],["start","header-unstable-current-start"],["end","header-unstable-current-end"]]],["combined",[["mode","header-unstable-combined-mode"],["qualified","header-unstable-combined-qualified"],["closure","header-unstable-combined-closure"],["railGrouped","header-unstable-combined-rail-grouped"],["avatarTarget","header-unstable-combined-avatar-target"],["firstTwoReadable","header-unstable-combined-first-two-readable"],["titleVisibleRect","header-unstable-combined-title-visible-rect"],["geometryRed","header-unstable-combined-geometry-red"]]]];
 const HEADER_STABILITY_COUNTS=[["beforeinput","header-unstable-current-count-beforeinput"],["input","header-unstable-current-count-input"],["change","header-unstable-current-count-change"],["compositionstart","header-unstable-current-count-compositionstart"],["compositionupdate","header-unstable-current-count-compositionupdate"],["compositionend","header-unstable-current-count-compositionend"],["keydown","header-unstable-current-count-keydown"],["pointerdown","header-unstable-current-count-pointerdown"]];
 function unstableHeaderField(before,after) {
   for(const [part,fields] of HEADER_STABILITY_FIELDS) {
@@ -588,9 +806,9 @@ async function captureView(page,size,theme,commit,view,state,replace,notice,shot
   const top=await snap(page,e,joint,view,"top",shot,initial.current,initial.geometry.reasons);
   return {view,paired:false,qualified:top.geometry.reasons.length===0&&(!joint||top.combined?.qualified===true)};
 }
-async function walkHeader(browser,port,size,theme,commit) {
+async function walkHeader(browser,port,size,theme,commit,touchOnly=false) {
   const origin="http://127.0.0.1:"+port;
-  const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
+  const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false,hasTouch:touchOnly});
   let unsafe=false,pageError=false,page,result;
   const shots=[],views=[];
   try {
@@ -656,8 +874,37 @@ async function walkHeader(browser,port,size,theme,commit) {
       views.push(result);
       safe();
     };
-    const replace=page.getByTestId("replace-selection");
+    const menuActions=[];
     const mic=page.getByRole("button",{name:"Start dictation",exact:true});
+    if(touchOnly){
+      producerStage="selected";
+      await first.click();
+      await editor.press("Control+Home");await editor.press("Shift+End");
+      const selected=await occurrence(page);
+      refuse(selected.start===0&&selected.end===LINES[0].length,"header-exact-real-selection");
+      await returnTop(page);
+      const touch=await trustedTouchHold(context,page,mic,size,theme,commit);
+      producerStage="armed";
+      const arm=await contextAction(page,mic,"arm","touch");
+      await first.click();await editor.press("ArrowRight");
+      const collapsed=await occurrence(page);
+      refuse(collapsed.start===collapsed.end&&await mic.getAttribute("data-dictation-replace-armed")==="true","header-arm-retained");
+      await returnTop(page);
+      producerStage="focused-collapsed";
+      const disarm=await contextAction(page,mic,"disarm","keyboard");
+      const finalOccurrence=await occurrence(page);
+      producerStage="cold-readback";
+      const after=await readSyntheticBook(page,fixture);
+      refuse(await voiceRefusal(page)&&await noConnections(page)&&await idlePort(page)&&isDeepStrictEqual(before,after),"header-source-after-actions");
+      await page.reload();
+      await page.getByTestId("library-view").waitFor();
+      const coldBuild=await verifyBuild(page,commit),cold=await readSyntheticBook(page,fixture);
+      refuse(coldBuild&&isDeepStrictEqual(before,cold)&&await genuineRefusal(page,fixture.bookId)&&
+        await voiceRefusal(page)&&await noConnections(page)&&await page.evaluate(()=>!window.jmc251Occurrence&&!window.jmc251TouchReceipt),"header-cold-source");
+      safe();
+      result={shots,views,touch,menuActions:[arm,disarm],buildIdentity,coldBuild,chapterHash:before.chapterHash,version:before.version,
+        unchanged:true,coldUnchanged:true,coldRefusal:true,finalOccurrence,qualified:true};
+    }else{
     producerStage="idle";
     await grab("idle","idle","absent");
     producerStage="selected";
@@ -669,24 +916,24 @@ async function walkHeader(browser,port,size,theme,commit) {
     await grab("selected","selected","selection");
     producerStage="armed";
     await returnTop(page);
-    await click44(replace,"header-arm");
-    refuse(await replace.getAttribute("aria-pressed")==="true","header-arm-state");
+    menuActions.push(await contextAction(page,mic,"arm","keyboard"));
+    refuse(await mic.getAttribute("data-dictation-replace-armed")==="true","header-arm-state");
     await grab("armed","armed","armed");
     producerStage="armed-collapsed";
     await first.click();
     await editor.press("ArrowRight");
     let collapsed=await occurrence(page);
-    refuse(collapsed.start===collapsed.end&&await replace.getAttribute("aria-pressed")==="true","header-arm-retained");
+    refuse(collapsed.start===collapsed.end&&await mic.getAttribute("data-dictation-replace-armed")==="true","header-arm-retained");
     await grab("armed-collapsed","armed","armed");
     producerStage="focused-collapsed";
     await returnTop(page);
-    await click44(replace,"header-disarm");
-    refuse(await replace.getAttribute("aria-pressed")==="false"&&await replace.getAttribute("aria-disabled")==="true"&&
-      await replace.evaluate(n=>n.ownerDocument.activeElement===n),"header-contextual-focused");
-    await grab("focused-collapsed","focused-collapsed","focused-disabled");
+    menuActions.push(await contextAction(page,mic,"disarm","mouse"));
+    refuse(await mic.getAttribute("data-dictation-replace-armed")===null&&
+      await mic.evaluate(n=>n.ownerDocument.activeElement===n),"header-contextual-focused");
+    await grab("focused-collapsed","focused-collapsed","focused-mic");
     producerStage="restored-idle";
     await first.click();
-    await replace.waitFor({state:"detached"});
+    refuse(await page.getByTestId("replace-selection").count()===0&&await mic.getAttribute("aria-describedby")===null,"header-contextual-focused");
     await grab("restored-idle","idle","absent");
     producerStage="refusal";
     refuse(await voiceRefusal(page),"header-before-real-refusal");
@@ -710,8 +957,9 @@ async function walkHeader(browser,port,size,theme,commit) {
     const restoredFlow=!!idle&&!!restored&&["meta","countPlacement","title","mic","firstProse","outerScroll","voiceRail"].every(key=>
       isDeepStrictEqual(idle.geometry[key],restored.geometry[key]))&&
       isDeepStrictEqual(idle.combined?.closure,restored.combined?.closure);
-    result={shots,views,buildIdentity,coldBuild,chapterHash:before.chapterHash,version:before.version,
+    result={shots,views,menuActions,buildIdentity,coldBuild,chapterHash:before.chapterHash,version:before.version,
       unchanged:true,coldUnchanged:true,coldRefusal:true,finalOccurrence,restoredFlow,qualified:restoredFlow&&views.every(v=>v.qualified)};
+    }
   } finally { await context.close(); }
   refuse(!unsafe&&!pageError,"unsafe-header-browser-close");
   return result;
@@ -727,7 +975,7 @@ async function main(){
   await mkdir(OUTPUT,{mode:0o700});refuse(await realpath(OUTPUT)===OUTPUT,"header-output-path");
   const server=serveCapture(build.assets);
   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
-  const captures=[],scenarios=[];let browser,browserVersion,total=0;
+  const captures=[],scenarios=[];let browser,browserVersion,total=0,touchScenario;
   try{
     producerStage="launch";
     browser=await chromium.launch({args:["--disable-background-networking"]});browserVersion=browser.version();
@@ -745,6 +993,10 @@ async function main(){
         captures.push({name,view,frame,theme,viewport:size,bytes:png.length,sha256:sha256(png),pixelsSha256,...evidence});
       }
     }
+    producerCell="light-393x852";producerStage="setup";
+    const {shots:touchShots,views:touchViews,...touch}=await walkHeader(browser,server.address().port,{width:393,height:852},"light",commit,true);
+    refuse(touchShots.length===0&&touchViews.length===0&&touch.qualified,"header-touch-gesture");
+    touchScenario={size:{width:393,height:852},theme:"light",...touch};
   }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
   producerCell="none";
   producerStage="source-custody";
@@ -761,9 +1013,9 @@ async function main(){
   refuse(isDeepStrictEqual(expected.sort(),names),"header-complete-frames");
   for(const c of captures){const file=join(OUTPUT,c.name),info=await lstat(file,{bigint:true});
     refuse(info.isFile()&&!info.isSymbolicLink()&&info.size===BigInt(c.bytes)&&sha256(await readCaptureFile(file,info,c.bytes))===c.sha256,"header-png-custody");}
-  const qualified=scenarios.every(s=>s.qualified);
+  const qualified=scenarios.every(s=>s.qualified)&&touchScenario?.qualified===true;
   const manifest={commit,tree,lockSha256,scripts,fixtureDigest,artifact:{digest:build.digest,files:build.files},browserVersion,
-    status:qualified?"passed":"not-qualified-diagnostic",qualified,expectedCells:12,views:VIEWS,captures,scenarios,
+    status:qualified?"passed":"not-qualified-diagnostic",qualified,expectedCells:12,views:VIEWS,captures,scenarios,touchScenario,
     notRun:["Native/macOS/iOS","Dynamic Type","Recording/transcription/cancellation/retained charge receipt","Real audio/provider/model","Measured old-source baseline"]};
   producerStage="publication";
   await publishManifest(qualified?"receipt.json":"diagnostic.json",manifest,names);
