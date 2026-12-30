@@ -121,6 +121,8 @@ interface Props {
   chapterCountsHeaderTarget?: HTMLElement | null;
   /** Ordinary ultrashort layout must positively paint count text before removing inline counts. */
   requireChapterCountsHeaderFit?: boolean;
+  /** Current Workspace-owned compact rail/chat covers the optional ultrashort projection. */
+  suspendChapterCountsHeaderFit?: boolean;
   /** Opaque library identity for the review source facts; one studio library unless a host says otherwise. */
   libraryId?: string;
   /** The mounted plain-text leaf, for the editor mount's parity tests. */
@@ -176,6 +178,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     dictationHeaderTarget,
     chapterCountsHeaderTarget,
     requireChapterCountsHeaderFit = false,
+    suspendChapterCountsHeaderFit = false,
     libraryId = "studio-local",
     onEditorReady,
     reviewRequest,
@@ -968,8 +971,12 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const countText = `${chapterLabel} · ${wordLabel}`;
   const [countProbeRevision, setCountProbeRevision] = useState(0);
   const [countFit, setCountFit] = useState<{ target: HTMLElement; text: string; revision: number; fits: boolean } | null>(null);
-  const fitCurrent = !!countFit && countFit.target === structuralCountsTarget && countFit.text === countText && countFit.revision === countProbeRevision;
-  const countProbeTarget = requireChapterCountsHeaderFit && structuralCountsTarget && (!fitCurrent || countFit.fits)
+  // Only the current owned compact panel lifecycle permits a new probe after
+  // a covered header. Unknown or foreign obstruction still requires a fresh
+  // positive full physical check; closing a panel alone proves no geometry.
+  const countFitSuspended = requireChapterCountsHeaderFit && suspendChapterCountsHeaderFit;
+  const fitCurrent = !countFitSuspended && !!countFit && countFit.target === structuralCountsTarget && countFit.text === countText && countFit.revision === countProbeRevision;
+  const countProbeTarget = requireChapterCountsHeaderFit && !countFitSuspended && structuralCountsTarget && (!fitCurrent || countFit.fits)
     ? structuralCountsTarget : null;
   const countsPortal = structuralCountsTarget && (!requireChapterCountsHeaderFit || fitCurrent && countFit.fits)
     ? structuralCountsTarget : null;
@@ -977,7 +984,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   // Unknown/failed geometry retains inline counts and the original aggregate.
   // A new actual text, viewport or physical owner can propose a fresh probe.
   useLayoutEffect(() => {
-    if (!requireChapterCountsHeaderFit || !structuralCountsTarget) { setCountFit(null); return; }
+    if (!requireChapterCountsHeaderFit || countFitSuspended || !structuralCountsTarget) { setCountFit(null); return; }
     const view = structuralCountsTarget.ownerDocument.defaultView;
     if (!view) return;
     const reprobe = () => setCountProbeRevision(revision => revision + 1);
@@ -989,7 +996,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       view.visualViewport?.removeEventListener("resize", reprobe);
       structuralCountsTarget.ownerDocument.fonts?.removeEventListener("loadingdone", reprobe);
     };
-  }, [requireChapterCountsHeaderFit, structuralCountsTarget]);
+  }, [requireChapterCountsHeaderFit, countFitSuspended, structuralCountsTarget]);
   useLayoutEffect(() => {
     if (!countProbeTarget) return;
     const header = countProbeTarget.closest<HTMLElement>('[data-testid="workspace-header"]');
