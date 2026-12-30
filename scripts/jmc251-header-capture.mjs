@@ -28,7 +28,9 @@ const ABORT_STAGES=["admission","build","launch","setup","idle","selected","arme
 const ABORT_REASONS=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-count-placement","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-replacement","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-voice-rail","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-rail-grouped","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-context-menu-owner","header-context-menu-geometry","header-context-selection","header-context-menu-no-start","header-touch-gesture","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
 const CONTEXT_OPERATIONS=["return-top","context-before-occurrence","context-mic-handle","context-mic-owner","context-gesture","context-mic-dispose","context-menu-visible","context-menu-stable","context-menu-owner","context-menu-handles","context-initial-proof","context-during-occurrence","context-idle","context-quiet","context-final-owner","context-final-proof","context-action","context-menu-dispose","context-menu-detached","context-focus-return","context-after-occurrence","context-after-state","context-armed-state","context-armed-capture","context-disarmed-state","context-disarmed-capture"];
 const CONTEXT_EXCEPTION_KINDS=["timeout","type-error","reference-error","range-error","syntax-error","error","non-error"];
-let producerCell="none",producerStage="admission",producerOperation="none";
+const SELECTED_OPERATIONS=["first-click","home-key","end-key","selected-occurrence","return-top","initial-stable","initial-geometry","initial-occurrence","initial-idle","initial-joint","pair-wheel","pair-return","pair-prose-wheel","snap-stable","convergence-stable","convergence-geometry","convergence-occurrence","convergence-idle","convergence-joint","before-stable","before-geometry","before-occurrence","before-idle","before-joint","screenshot","after-stable","after-geometry","after-occurrence","after-idle","after-joint","touch-hold","context-close","browser-close","server-close"];
+let producerCell="none",producerStage="admission",producerOperation="none",producerSelectedOperation="none",producerKeyDetail="";
+const selectedMark=operation=>{if(producerStage==="selected"&&SELECTED_OPERATIONS.includes(operation))producerSelectedOperation=operation;};
 const finite=(value,allowed,fallback)=>allowed.includes(value)?value:fallback;
 const VOICE_REFUSAL = "Voice provider preferences are available in the desktop app only.";
 const TITLE = "Synthetic Floating Conversation";
@@ -419,12 +421,13 @@ function logContextKey(value){
   if(!value||!validState(value.initial)||!validState(value.final)||
     (value.atKey!==null&&!validState(value.atKey))||!fields.every(k=>typeof value[k]==="boolean")||
     ![0,1,2].includes(value.count)||![0,1,2].includes(value.initialMenu)||![0,1,2].includes(value.currentMenu)){
-    console.error("[header-context-key] unavailable");return;
+    producerKeyDetail="key=unavailable";return;
   }
   const flags=n=>n?stateKeys.map(k=>n[k]?1:0).join(""):"none";
-  console.error(`[header-context-key] initial ${flags(value.initial)} key ${flags(value.atKey)} final ${flags(value.final)} count ${value.count} menu ${value.initialMenu}-${value.currentMenu} flags ${fields.map(k=>value[k]?1:0).join("")}`);
+  producerKeyDetail=`key=${flags(value.initial)},${flags(value.atKey)},${flags(value.final)},${value.count},${value.initialMenu}-${value.currentMenu},${fields.map(k=>value[k]?1:0).join("")}`;
 }
 async function contextAction(page,mic,kind,gesture) {
+  producerKeyDetail="";
   producerOperation="context-before-occurrence";
   const before=await occurrence(page);
   const label=kind==="arm"?"Replace selected words with next dictation":"Cancel selected-word replacement";
@@ -834,12 +837,17 @@ function expectedCase(size,theme,commit,state,replace,notice,frame="top",scrollF
     wordLabel:"292 words",lineLabel:"24 lines",title:CHAPTER,firstLine:LINES[0],secondLine:LINES[1],
     notice,status:null,receipt:null,layout:"candidate",requireTop:frame==="top",frame,scrollFrom};
 }
-async function measureFrame(page,e,joint) {
+async function measureFrame(page,e,joint,selectedPhase=""){
+  selectedMark(selectedPhase+"-stable");
   await stableFrame(page);
+  selectedMark(selectedPhase+"-geometry");
   const geometry=await measureJmc251Header(page,e);
   refuse(Array.isArray(geometry.reasons) && geometry.commit===e.commit && geometry.fixtureDigest===fixtureDigest,"header-geometry-shape");
+  selectedMark(selectedPhase+"-occurrence");
   const current=await occurrence(page);
+  selectedMark(selectedPhase+"-idle");
   await idlePort(page);
+  selectedMark(selectedPhase+"-joint");
   const combined=joint?await jointAvatar(page,{width:e.width,height:e.height},e.theme,geometry):null;
   return {geometry,current,combined};
 }
@@ -869,7 +877,7 @@ async function convergeSelectedHeader(page,e,initialOccurrence,initialReasons) {
     if(remaining<=0)break;
     let timer;
     const current=await Promise.race([
-      measureFrame(page,e,false),
+      measureFrame(page,e,false,"convergence"),
       new Promise((_,reject)=>{timer=setTimeout(()=>reject(new CaptureRefusal("header-pre-capture-not-converged")),remaining);})
     ]).finally(()=>clearTimeout(timer));
     if(performance.now()>deadline)break;
@@ -886,19 +894,22 @@ async function convergeSelectedHeader(page,e,initialOccurrence,initialReasons) {
   throw new CaptureRefusal("header-pre-capture-not-converged");
 }
 async function snap(page,e,joint,view,frame,shot,initialOccurrence,initialReasons=null) {
+  selectedMark("snap-stable");
   await stableFrame(page);
-  const before=view==="selected"&&!joint?await convergeSelectedHeader(page,e,initialOccurrence,initialReasons):await measureFrame(page,e,joint);
+  const before=view==="selected"&&!joint?await convergeSelectedHeader(page,e,initialOccurrence,initialReasons):await measureFrame(page,e,joint,"before");
+  selectedMark("screenshot");
   const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
-  const after=await measureFrame(page,e,joint);
+  const after=await measureFrame(page,e,joint,"after");
   if(!isDeepStrictEqual(before,after))throw new CaptureRefusal(unstableHeaderField(before,after));
   shot.push({view,frame,png,...before});
   return before;
 }
 async function captureView(page,size,theme,commit,view,state,replace,notice,shot) {
+  selectedMark("return-top");
   await returnTop(page);
   const joint=state==="idle";
   const e=expectedCase(size,theme,commit,state,replace,notice);
-  const initial=await measureFrame(page,e,joint);
+  const initial=await measureFrame(page,e,joint,"initial");
   // A short non-idle frame whose controls truly fit but prose is below them may use
   // two actual changed outer-scroll positions; never substitute a pair for semantic red.
   const mayPair=!joint && size.height<=480 &&
@@ -906,11 +917,14 @@ async function captureView(page,size,theme,commit,view,state,replace,notice,shot
     initial.geometry.micReachable===true && initial.geometry.noticeExposed===true &&
     initial.geometry.statusExposed===true && initial.geometry.receiptExposed===true;
   if (mayPair) {
+    selectedMark("pair-wheel");
     const down=await wheel(page,80);
     if(down.after!==down.before) {
+      selectedMark("pair-return");
       const up=await wheel(page,-1000);
       if(up.after===0&&up.before!==up.after) {
         const controls=await snap(page,expectedCase(size,theme,commit,state,replace,notice,"controls",up.before),false,view,"controls",shot,initial.current);
+        selectedMark("pair-prose-wheel");
         const proseScroll=await wheel(page,Math.min(120,Math.max(44,Math.floor(size.height/3))));
         if(proseScroll.after!==proseScroll.before) {
           const prose=await snap(page,expectedCase(size,theme,commit,state,replace,notice,"prose",proseScroll.before),false,view,"prose",shot,initial.current);
@@ -920,6 +934,7 @@ async function captureView(page,size,theme,commit,view,state,replace,notice,shot
         throw new CaptureRefusal("header-pair-prose-scroll");
       }
     }
+    selectedMark("return-top");
     await returnTop(page);
   }
   const top=await snap(page,e,joint,view,"top",shot,initial.current,initial.geometry.reasons);
@@ -997,11 +1012,18 @@ async function walkHeader(browser,port,size,theme,commit,touchOnly=false) {
     const mic=page.getByRole("button",{name:"Start dictation",exact:true});
     if(touchOnly){
       producerStage="selected";
+      selectedMark("first-click");
       await first.click();
-      await editor.press("Control+Home");await editor.press("Shift+End");
+      selectedMark("home-key");
+      await editor.press("Control+Home");
+      selectedMark("end-key");
+      await editor.press("Shift+End");
+      selectedMark("selected-occurrence");
       const selected=await occurrence(page);
       refuse(selected.start===0&&selected.end===LINES[0].length,"header-exact-real-selection");
+      selectedMark("return-top");
       await returnTop(page);
+      selectedMark("touch-hold");
       const touch=await trustedTouchHold(context,page,mic,size,theme,commit);
       producerStage="armed";
       const arm=await contextAction(page,mic,"arm","touch");
@@ -1027,9 +1049,13 @@ async function walkHeader(browser,port,size,theme,commit,touchOnly=false) {
     producerStage="idle";
     await grab("idle","idle","absent");
     producerStage="selected";
+    selectedMark("first-click");
     await first.click();
+    selectedMark("home-key");
     await editor.press("Control+Home");
+    selectedMark("end-key");
     await editor.press("Shift+End");
+    selectedMark("selected-occurrence");
     let selected=await occurrence(page);
     refuse(selected.start===0&&selected.end===LINES[0].length&&selected.counts.keydown>=2&&selected.counts.pointerdown>=1,"header-exact-real-selection");
     await grab("selected","selected","selection");
@@ -1087,7 +1113,12 @@ async function walkHeader(browser,port,size,theme,commit,touchOnly=false) {
     result={shots,views,menuActions,buildIdentity,coldBuild,chapterHash:before.chapterHash,version:before.version,
       unchanged:true,coldUnchanged:true,coldRefusal:true,finalOccurrence,restoredFlow,qualified:restoredFlow&&views.every(v=>v.qualified)};
     }
-  } finally { await context.close(); }
+  } finally {
+    const prior=producerSelectedOperation;
+    selectedMark("context-close");
+    await context.close();
+    producerSelectedOperation=prior;
+  }
   refuse(!unsafe&&!pageError,"unsafe-header-browser-close");
   return result;
 }
@@ -1124,7 +1155,19 @@ async function main(){
     const {shots:touchShots,views:touchViews,...touch}=await walkHeader(browser,server.address().port,{width:393,height:852},"light",commit,true);
     refuse(touchShots.length===0&&touchViews.length===0&&touch.qualified,"header-touch-gesture");
     touchScenario={size:{width:393,height:852},theme:"light",...touch};
-  }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
+  }finally{
+    try{
+      const prior=producerSelectedOperation;
+      selectedMark("browser-close");
+      await browser?.close();
+      producerSelectedOperation=prior;
+    }finally{
+      const prior=producerSelectedOperation;
+      selectedMark("server-close");
+      await new Promise(resolve=>server.close(resolve));
+      producerSelectedOperation=prior;
+    }
+  }
   producerCell="none";
   producerStage="source-custody";
   refuse((await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
@@ -1153,12 +1196,18 @@ main().catch(error=>{
   // Existing explicit refusals stay precise. Only an otherwise unknown
   // contextual exception reports the bounded operation and fixed error class.
   let reason=error instanceof CaptureRefusal?finite(error.message,ABORT_REASONS,"unknown"):"unknown";
-  if(reason==="unknown"&&["armed","focused-collapsed"].includes(producerStage)&&CONTEXT_OPERATIONS.includes(producerOperation)){
+  const contextual=["armed","focused-collapsed"].includes(producerStage);
+  const operation=contextual&&CONTEXT_OPERATIONS.includes(producerOperation)?producerOperation:
+    producerStage==="selected"&&SELECTED_OPERATIONS.includes(producerSelectedOperation)?"selected-"+producerSelectedOperation:null;
+  if(reason==="unknown"&&operation){
     const kind=error instanceof playwrightErrors.TimeoutError?"timeout":error instanceof TypeError?"type-error":
       error instanceof ReferenceError?"reference-error":error instanceof RangeError?"range-error":
       error instanceof SyntaxError?"syntax-error":error instanceof Error?"error":"non-error";
-    if(CONTEXT_EXCEPTION_KINDS.includes(kind))reason="header-"+producerOperation+"-"+kind;
+    if(CONTEXT_EXCEPTION_KINDS.includes(kind))reason="header-"+operation+"-"+kind;
   }
-  console.error("[jmc251-header-abort] "+finite(producerCell,ABORT_CELLS,"none")+" "+finite(producerStage,ABORT_STAGES,"admission")+" "+reason);
+  const keyDetail=contextual&&/^(?:key=unavailable|key=[01]{6},(?:[01]{6}|none),[01]{6},[0-2],[0-2]-[0-2],[01]{10})$/.test(producerKeyDetail)&&
+    (["header-context-menu-owner","header-context-menu-geometry"].includes(reason)||
+      CONTEXT_OPERATIONS.some(op=>CONTEXT_EXCEPTION_KINDS.some(kind=>reason==="header-"+op+"-"+kind)))?" "+producerKeyDetail:"";
+  console.error("[jmc251-header-abort] "+finite(producerCell,ABORT_CELLS,"none")+" "+finite(producerStage,ABORT_STAGES,"admission")+" "+reason+keyDetail);
   process.exitCode=1;
 });
