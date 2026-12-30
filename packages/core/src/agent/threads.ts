@@ -18,6 +18,7 @@ import type {
 import { assertBookWritable } from "../library/schema-guard";
 import { noteMovedPrefix, noteRemovedFiles, noteWrittenFiles } from "../sync/journal";
 import {
+  agentMessageSchema,
   agentThreadSchema,
   lastMessageText,
   type AgentApprovalStatus,
@@ -25,6 +26,7 @@ import {
   type AgentPlan,
   type AgentThread
 } from "./messages";
+import { shouldReuseUserRequest } from "./history";
 import {
   AGENT_PLAN_LIMITS,
   applyAgentPlanEvent,
@@ -200,6 +202,71 @@ export class ThreadStore {
     return this.withBook(parsed.bookId, async () => {
       const current = await this.readDocument(parsed.bookId, parsed.id);
       return this.writeDocument(parsed, "save", baseHash, current);
+    });
+  }
+
+  /**
+   * Prepare one user submission from the exact saved thread the local caller
+   * captured. On a hosted store selection and the possible append share the
+   * existing per-book write queue; a hostless store runs directly and still
+   * uses the existing checked append CAS. Reuse is an exact read receipt, not
+   * an atomic read lock or dispatch authority against another writer. A stale
+   * pre-admission base is not a whole-document save
+   * conflict: nothing has been attempted and the caller still owns its draft.
+   * This receipt is storage evidence only, not permission to send to a model.
+   */
+  async prepareUserMessage(
+    bookId: string,
+    threadId: string,
+    userMessage: AgentMessage,
+    options: { expectedBaseHash: string; ownerCurrent: () => boolean; forceNew?: boolean }
+  ): Promise<{ thread: AgentThread; baseHash: string; reused: boolean }> {
+    assertBookId(bookId);
+    assertThreadId(threadId);
+    const expectedBaseHash = options?.expectedBaseHash;
+    const owner = options?.ownerCurrent;
+    const forceNew = options?.forceNew;
+    if (typeof expectedBaseHash !== "string" || expectedBaseHash.length !== 64 || !/^[0-9a-f]{64}$/.test(expectedBaseHash)) {
+      throw new ThreadStoreError("missing-base", "Prepare a request from the exact conversation copy you read.");
+    }
+    if (typeof owner !== "function" || (forceNew !== undefined && typeof forceNew !== "boolean")) {
+      throw new ThreadStoreError("conflict", "The current conversation request owner could not be confirmed.");
+    }
+    // The trusted local callback is an observation, not a token issued by this store.
+    const ownerCurrent = () => {
+      try { return owner() === true; } catch { return false; }
+    };
+    // Detach the caller's message before waiting on the book queue.
+    const request = agentMessageSchema.parse(structuredClone(userMessage));
+    const text = request.parts[0], guidance = request.parts[1];
+    if (request.role !== "user" || text?.type !== "text" || !text.text || text.text.trim() !== text.text ||
+        request.parts.length > 2 || (guidance !== undefined && guidance.type !== "guidance")) {
+      throw new ThreadStoreError("corrupt", "Prepare one nonempty trimmed user request with optional guidance.");
+    }
+    const requestGuidance = guidance?.type === "guidance" ? guidance.text : undefined;
+    assertPreparationOwner(ownerCurrent);
+    return this.withBook(bookId, async () => {
+      assertPreparationOwner(ownerCurrent);
+      const current = await this.readDocument(bookId, threadId);
+      assertPreparationOwner(ownerCurrent);
+      if (!current) throw new ThreadStoreError("not-found", "That conversation no longer exists.");
+      if (current.sha256 !== expectedBaseHash) {
+        throw new ThreadStoreError("conflict", "That conversation changed before the request was prepared. Nothing was written.");
+      }
+      // Bind the adapter's receipt to its exact raw bytes, independently of
+      // any cached hash or equal decoded message count.
+      const rawHash = await this.runtime.sha256(current.bytes);
+      assertPreparationOwner(ownerCurrent);
+      if (rawHash !== current.sha256) {
+        throw new ThreadStoreError("corrupt", "The exact conversation read could not be verified.");
+      }
+      if (shouldReuseUserRequest(current.thread.messages, text.text, request.mode, requestGuidance, forceNew)) {
+        return { thread: current.thread, baseHash: current.sha256, reused: true };
+      }
+      const next = { ...current.thread, messages: [...current.thread.messages, request] };
+      const prepared = await this.writeDocumentReceipt(next, "save", current.sha256, current, ownerCurrent);
+      // Use the verified publication hash, not a mutable cache or another read.
+      return { ...prepared, reused: false };
     });
   }
 
@@ -564,6 +631,16 @@ export class ThreadStore {
     baseHash?: string,
     currentInput?: ThreadDocument | null
   ): Promise<AgentThread> {
+    return (await this.writeDocumentReceipt(thread, mode, baseHash, currentInput)).thread;
+  }
+
+  private async writeDocumentReceipt(
+    thread: AgentThread,
+    mode: "create" | "save",
+    baseHash?: string,
+    currentInput?: ThreadDocument | null,
+    beforePort?: () => boolean
+  ): Promise<{ thread: AgentThread; baseHash: string }> {
     const parsed = agentThreadSchema.parse(thread);
     const path = this.filePath(parsed.bookId, parsed.id);
     const key = threadKey(parsed.bookId, parsed.id);
@@ -585,6 +662,7 @@ export class ThreadStore {
 
     // A book another device upgraded to a newer schema gets no new conversation file either.
     await assertBookWritable(this.storage, parsed.bookId);
+    if (beforePort) assertPreparationOwner(beforePort);
     const built = buildThreadDocument(
       mode === "save" ? current : null,
       parsed,
@@ -593,11 +671,11 @@ export class ThreadStore {
     );
     if (mode === "save" && built.unchanged && current) {
       this.hashes.set(key, current.sha256);
-      return current.thread;
+      return { thread: current.thread, baseHash: current.sha256 };
     }
 
     const expected: FileExpectation = current ? { kind: "sha256", value: current.sha256 } : { kind: "absent" };
-    const result = await this.commit(path, built.bytes, expected);
+    const result = await this.commit(path, built.bytes, expected, beforePort);
     if (result.status === "changed") {
       if (result.publication === "uncertain") {
         return this.uncertain(parsed, built.bytes, "publication");
@@ -615,7 +693,7 @@ export class ThreadStore {
     if (!this.host) {
       await this.noteFiles({ written: [libraryPathToArchivePath(path)], removed: [] });
     }
-    return agentThreadSchema.parse(built.raw);
+    return { thread: agentThreadSchema.parse(built.raw), baseHash: result.snapshot.sha256 };
   }
 
   /** Keep the caller's whole intended document beside the active file and report where it went. */
@@ -720,8 +798,10 @@ export class ThreadStore {
     return work();
   }
 
-  private commit(path: LibraryPath, bytes: Uint8Array, expected: FileExpectation): Promise<CommitFileResult> {
-    return this.host ? this.host.commitFile(path, bytes, expected) : this.storage.commitFile(path, bytes, expected);
+  private commit(path: LibraryPath, bytes: Uint8Array, expected: FileExpectation, beforePort?: () => boolean): Promise<CommitFileResult> {
+    if (!beforePort) return this.host ? this.host.commitFile(path, bytes, expected) : this.storage.commitFile(path, bytes, expected);
+    assertPreparationOwner(beforePort);
+    return this.host ? this.host.commitFile(path, bytes, expected, beforePort) : this.storage.commitFile(path, bytes, expected);
   }
 
   private moveFile(from: LibraryPath, to: LibraryPath): Promise<void> {
@@ -776,6 +856,12 @@ export class ThreadStore {
     assertBookId(bookId);
     assertThreadId(threadId);
     return toLibraryFilePath([...threadsPath(bookId), `${threadId}.json`]);
+  }
+}
+
+function assertPreparationOwner(ownerCurrent: () => boolean): void {
+  if (!ownerCurrent()) {
+    throw new ThreadStoreError("conflict", "The current conversation request owner changed before preparation.");
   }
 }
 

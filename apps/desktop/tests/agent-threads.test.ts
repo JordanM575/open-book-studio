@@ -616,6 +616,190 @@ describe("base-bound saves (review F1/F2)", () => {
   });
 });
 
+describe("expected-base user request preparation", () => {
+  const at = "2026-12-29T00:00:00.000Z";
+  const user = (id: string, text: string) => agentMessageSchema.parse({
+    id, role: "user", mode: "edit", createdAt: at, parts: [{ type: "text", text }]
+  });
+  const ownerCurrent = () => true;
+  const seed = async () => {
+    const thread = await store.create(BOOK, "Base A", [user("msg_prepare001", "Synthetic request"),
+      agentMessageSchema.parse({ id: "msg_prepare002", role: "assistant", createdAt: at,
+        parts: [{ type: "error", code: "provider-error", message: "Synthetic failure" }] })]);
+    const path = threadPath(thread.id);
+    const raw = JSON.parse(await readFile(path, "utf8"));
+    raw.futureThread = { retained: true };
+    raw.messages[0].futureMessage = "keep";
+    raw.messages[1].parts[0].futureError = 42;
+    await writeFile(path, JSON.stringify(raw, null, 2) + "\n");
+    const snapshot = await store.readSnapshot(BOOK, thread.id);
+    if (!snapshot) throw new Error("Missing synthetic thread snapshot");
+    return { thread, path, snapshot };
+  };
+
+  test("reuse is byte-identical and append returns its own verified raw base with all prior history", async () => {
+    const { thread, path, snapshot } = await seed();
+    const service = await LibraryService.open(env);
+    const base = service.writeHost;
+    let activeWrites = 0;
+    const hosted = new ThreadStore(env.storage, env.runtime, { ...base,
+      commitFile: async (file, bytes, expected, beforePort) => {
+        if (file.join("/") === [...threadsPath(BOOK), thread.id + ".json"].join("/")) activeWrites++;
+        return base.commitFile(file, bytes, expected, beforePort);
+      }
+    });
+    const before = await readFile(path);
+    const reused = await hosted.prepareUserMessage(BOOK, thread.id, user("msg_retry0001", "Synthetic request"),
+      { expectedBaseHash: snapshot.baseHash, ownerCurrent });
+    expect(reused).toEqual({ thread: snapshot.thread, baseHash: snapshot.baseHash, reused: true });
+    expect(reused.thread.updatedAt).toBe(snapshot.thread.updatedAt);
+    expect(await readFile(path)).toEqual(before);
+    expect(activeWrites).toBe(0);
+    const next = user("msg_append001", "Synthetic request");
+    const appended = await hosted.prepareUserMessage(BOOK, thread.id, next,
+      { expectedBaseHash: reused.baseHash, ownerCurrent, forceNew: true });
+    expect(appended.reused).toBe(false);
+    expect(appended.thread.messages).toEqual([...snapshot.thread.messages, next]);
+    expect(appended.thread.futureThread).toEqual({ retained: true });
+    expect(activeWrites).toBe(1);
+    const raw = JSON.parse(await readFile(path, "utf8"));
+    expect(raw.messages[0].futureMessage).toBe("keep");
+    expect(raw.messages[1].parts[0].futureError).toBe(42);
+    const reopened = new ThreadStore(env.storage, env.runtime);
+    expect(await reopened.readSnapshot(BOOK, thread.id)).toEqual({ thread: appended.thread, baseHash: appended.baseHash });
+    expect(appended.baseHash).toBe(await env.runtime.sha256(await readFile(path)));
+    expect(appended.baseHash).not.toBe(snapshot.baseHash);
+  });
+
+  test("a same-size external edit and missing source refuse before any preparation write", async () => {
+    const { thread, path, snapshot } = await seed();
+    const service = await LibraryService.open(env);
+    const base = service.writeHost;
+    let writes = 0;
+    const hosted = new ThreadStore(env.storage, env.runtime, { ...base,
+      commitFile: async (...args) => { writes++; return base.commitFile(...args); }
+    });
+    const before = await readFile(path, "utf8");
+    const malformedRequest = user("msg_invalid001", "Synthetic request");
+    await expect(hosted.prepareUserMessage(BOOK, thread.id, malformedRequest,
+      { expectedBaseHash: snapshot.baseHash + "\n", ownerCurrent })).rejects.toMatchObject({ code: "missing-base" });
+    expect(await readFile(path, "utf8")).toBe(before);
+    expect(writes).toBe(0);
+    const external = before.replace('"Base A"', '"Base B"');
+    expect(external.length).toBe(before.length);
+    expect(external).not.toBe(before);
+    await writeFile(path, external);
+    const request = user("msg_stale0001", "Synthetic request");
+    await expect(hosted.prepareUserMessage(BOOK, thread.id, request,
+      { expectedBaseHash: snapshot.baseHash, ownerCurrent })).rejects.toMatchObject({ code: "conflict", savedAs: undefined });
+    expect(await readFile(path, "utf8")).toBe(external);
+    expect(writes).toBe(0);
+    await rm(path);
+    await expect(hosted.prepareUserMessage(BOOK, thread.id, request,
+      { expectedBaseHash: snapshot.baseHash, ownerCurrent })).rejects.toMatchObject({ code: "not-found" });
+    expect(writes).toBe(0);
+  });
+
+  test("owner loss while genuinely queued or immediately before the hosted commit refuses", async () => {
+    const { thread, path, snapshot } = await seed();
+    const service = await LibraryService.open(env);
+    const base = service.writeHost;
+    const before = await readFile(path);
+    let current = true, writes = 0, release!: () => void, entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { entered = resolve; });
+    const hold = base.withBook(BOOK, async () => { entered(); await gate; });
+    await ready;
+    const hosted = new ThreadStore(env.storage, env.runtime, { ...base,
+      commitFile: async (...args) => { writes++; return base.commitFile(...args); }
+    });
+    const request = user("msg_owner0001", "Another request");
+    const waiting = hosted.prepareUserMessage(BOOK, thread.id, request,
+      { expectedBaseHash: snapshot.baseHash, ownerCurrent: () => current });
+    const refusal = waiting.catch((error: unknown) => error);
+    try { current = false; } finally { release(); }
+    await hold;
+    expect(await refusal).toMatchObject({ code: "conflict" });
+    expect(writes).toBe(0);
+    expect(await readFile(path)).toEqual(before);
+    current = true;
+    const late = new ThreadStore(env.storage, env.runtime, { ...base,
+      commitFile: async (file, bytes, expected, beforePort) => {
+        writes++;
+        expect(typeof beforePort).toBe("function");
+        current = false;
+        return base.commitFile(file, bytes, expected, beforePort);
+      }
+    });
+    await expect(late.prepareUserMessage(BOOK, thread.id, request,
+      { expectedBaseHash: snapshot.baseHash, ownerCurrent: () => current })).rejects.toMatchObject({
+        code: "invalid", message: "The checked write owner is no longer current."
+      });
+    expect(writes).toBe(1);
+    expect(await readFile(path)).toEqual(before);
+  });
+
+  test("actual checked CAS conflict retains the intended append copy without replay", async () => {
+    const { thread, path, snapshot } = await seed();
+    const service = await LibraryService.open(env);
+    const base = service.writeHost;
+    const before = await readFile(path, "utf8");
+    const external = before.replace('"Base A"', '"Base B"');
+    let activeWrites = 0, copyWrites = 0;
+    const racing = new ThreadStore(env.storage, env.runtime, { ...base,
+      commitFile: async (file, bytes, expected, beforePort) => {
+        if (file.join("/") === [...threadsPath(BOOK), thread.id + ".json"].join("/")) {
+          activeWrites++;
+          await writeFile(path, external);
+        } else copyWrites++;
+        return base.commitFile(file, bytes, expected, beforePort);
+      }
+    });
+    const request = user("msg_race00001", "Another request");
+    const outcome = await racing.prepareUserMessage(BOOK, thread.id, request,
+      { expectedBaseHash: snapshot.baseHash, ownerCurrent }).catch((error: unknown) => error);
+    if (!(outcome instanceof ThreadStoreError) || !outcome.savedAs) throw new Error("Expected synthetic kept preparation copy.");
+    expect(outcome.code).toBe("conflict");
+    expect(outcome.savedAs).toContain("external-edit");
+    expect(activeWrites).toBe(1);
+    expect(copyWrites).toBe(1);
+    expect(await readFile(path, "utf8")).toBe(external);
+    const copy = JSON.parse(await readFile(join(root, ...libraryPathFromArchivePath(outcome.savedAs)), "utf8"));
+    expect(copy.messages.map((entry: AgentMessage) => entry.id)).toEqual([...snapshot.thread.messages.map(entry => entry.id), request.id]);
+  });
+
+  test("a modeled uncertain publication after real write is not success and is never replayed", async () => {
+    const { thread, path, snapshot } = await seed();
+    const service = await LibraryService.open(env);
+    const base = service.writeHost;
+    let activeWrites = 0, copyWrites = 0;
+    const uncertain = new ThreadStore(env.storage, env.runtime, { ...base,
+      commitFile: async (file, bytes, expected, beforePort) => {
+        const result = await base.commitFile(file, bytes, expected, beforePort);
+        if (file.join("/") === [...threadsPath(BOOK), thread.id + ".json"].join("/")) {
+          activeWrites++;
+          if (result.status !== "written") throw new Error("Synthetic publication did not write.");
+          return { status: "changed", current: result.snapshot, publication: "uncertain" };
+        }
+        copyWrites++;
+        return result;
+      }
+    });
+    const request = user("msg_uncertain1", "Another request");
+    const outcome = await uncertain.prepareUserMessage(BOOK, thread.id, request,
+      { expectedBaseHash: snapshot.baseHash, ownerCurrent }).catch((error: unknown) => error);
+    if (!(outcome instanceof ThreadStoreError) || !outcome.savedAs) throw new Error("Expected synthetic kept preparation copy.");
+    expect(outcome.code).toBe("uncertain");
+    expect(outcome.savedAs).toBeTruthy();
+    expect(activeWrites).toBe(1);
+    expect(copyWrites).toBe(1);
+    const reopened = new ThreadStore(env.storage, env.runtime);
+    const current = await reopened.readSnapshot(BOOK, thread.id);
+    expect(current?.thread.messages).toEqual([...snapshot.thread.messages, request]);
+    expect(await readFile(path)).toEqual(await readFile(join(root, ...libraryPathFromArchivePath(outcome.savedAs))));
+  });
+});
+
 describe("generated titles at a Unicode boundary (review P2)", () => {
   test("a prompt that ends a 60-unit title in an emoji keeps a readable conversation", async () => {
     const service = await LibraryService.open(env);
