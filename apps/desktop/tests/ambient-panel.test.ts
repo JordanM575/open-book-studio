@@ -3506,6 +3506,9 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     wideBodyExpanded = false;
     // Actual Workspace rail markers replace the old detached search, even though a
     // measured manuscript gutter is still available. Keep the physical mic native.
+    // Mirror the actual Workspace native header, including its programmatic
+    // focus-return tabindex; the old synthetic fixture omitted this attribute.
+    header.tabIndex = -1;
     header.append(voiceRail);
     dictationTarget.append(mic);
     mic.setAttribute("aria-label", "Start dictation");
@@ -3513,6 +3516,18 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     expect(topLine?.region === avatarSlot).toBe(true);
     expect(topLine?.placement.rect).toEqual({ x: 704, y: 6, width: 44, height: 44 });
     expect(topLine?.sourceNodes.includes(mic)).toBe(true);
+    header.focus();
+    expect(doc.activeElement === header).toBe(true);
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.blur();
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    header.tabIndex = 0;
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.tabIndex = -1;
+    header.setAttribute("role", "button");
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.removeAttribute("role");
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
     // A tiny foreign fixed control overlaps the avatar corner, but not its five
     // center/cardinal samples. Full protected-rectangle collection must refuse it.
     foreignRect = new DOMRect(704, 6, 8, 8);
@@ -3533,6 +3548,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     mic.removeAttribute("aria-label");
     actions.append(mic);
     voiceRail.remove();
+    header.removeAttribute("tabindex");
     wideLandscape = false;
     hamburger.hidden = true;
     override(window, "innerWidth", { value: 393 });

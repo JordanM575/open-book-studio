@@ -242,9 +242,10 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
       protectedRects[role].push({ x, y, width: Math.min(box.x + box.width, available.x + available.width) - x,
         height: Math.min(box.y + box.height, available.y + available.height) - y });
     };
-    const collect = (role: VoicePlacementProtectedRole, selector: string, within: ParentNode = workspace!) => {
+    const collect = (role: VoicePlacementProtectedRole, selector: string, within: ParentNode = workspace!,
+      exactStructuralContainer?: HTMLElement) => {
       for (const element of within.querySelectorAll(selector)) {
-        if (portalHost?.contains(element)) continue;
+        if (element === exactStructuralContainer || portalHost?.contains(element)) continue;
         add(role, visibleRect(element, view!));
       }
     };
@@ -303,7 +304,16 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
       collect("prose", "main");
       // A known header rail slot must protect even a tiny document-level foreign
       // control that does not intersect the center or cardinal hit samples.
-      if (region !== header) collect("editorControls", controlSelector, doc);
+      if (region !== header) {
+        // Workspace uses a programmatically focusable native header as the route
+        // focus fallback. Its whole structural box is not an interactive target;
+        // the exact current header descendants and actual focus remain protected.
+        // Do not exempt any other tabindex node or an actionable header.
+        const structuralHeader = header!.tagName === "HEADER" && header!.getAttribute("tabindex") === "-1" &&
+          !header!.matches("[role],[contenteditable],[aria-label],[aria-labelledby],[aria-haspopup],[aria-expanded],[aria-pressed],[aria-disabled],[aria-controls],[href],[onclick]")
+          ? header! : undefined;
+        collect("editorControls", controlSelector, doc, structuralHeader);
+      }
     }
     collect("notice", '[role="alert"],[role="status"]', doc);
     collect("editorControls", `main :is(${controlSelector})`);
