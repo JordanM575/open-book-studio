@@ -173,6 +173,41 @@ export function finishEditorialMetricsRun(
   return Object.freeze({ kind: "complete" as const, request: run.request, bundle: result.value });
 }
 
+/** Display-only state transitions for the same retained report visit. The caller
+ * must own the current report, bridge, visit and exact saved readback. */
+export type EditorialMetricsSourceState = {
+  readonly outcome: EditorialMetricsOutcome;
+  readonly freshness: EditorialMetricsFreshness | { readonly status: "checking" } |
+    { readonly status: "unavailable"; readonly reason: "read" | "evidence" };
+};
+
+export type EditorialMetricsSourceCheck =
+  | { readonly kind: "checking" }
+  | { readonly kind: "unavailable"; readonly reason: "read" | "evidence" }
+  | { readonly kind: "checked"; readonly source: ReviewSourceSnapshot; readonly expectedOutcome: EditorialMetricsOutcome | undefined };
+
+/** Exact object identity, including absence, captured before an asynchronous read. */
+export function retainsEditorialMetricsOutcome(
+  retained: EditorialMetricsSourceState | undefined, expected: EditorialMetricsOutcome | undefined
+): boolean {
+  return retained?.outcome === expected;
+}
+
+/** Retain the exact outcome; only an explicit same-owner saved-source read may
+ * upgrade source freshness. Never infer it from ordinary finding navigation,
+ * create a missing outcome, restart a worker, or grant evidence authority. */
+export function transitionEditorialMetricsSource(
+  report: ReviewReportResult, retained: EditorialMetricsSourceState | undefined, check: EditorialMetricsSourceCheck
+): EditorialMetricsSourceState | undefined {
+  if (retained === undefined) return undefined;
+  if (check.kind === "checked" && !retainsEditorialMetricsOutcome(retained, check.expectedOutcome)) return retained;
+  const freshness: EditorialMetricsSourceState["freshness"] = check.kind === "checked"
+    ? checkEditorialMetricsFreshness(report, check.source)
+    : check.kind === "checking" ? { status: "checking" }
+      : { status: "unavailable", reason: check.reason };
+  return Object.freeze({ outcome: retained.outcome, freshness: Object.freeze(freshness) });
+}
+
 /** Compare a metric-bearing report's original source references with a newly checked saved
  * snapshot. A new capture timestamp is allowed, but scope, row order and multiplicity must
  * match exactly. This is separate from the ordinary report badge, and does not prove worker

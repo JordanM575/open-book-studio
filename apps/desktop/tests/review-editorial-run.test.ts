@@ -4,7 +4,7 @@ import { buildEditorialMetrics } from "@ai-book-studio/core/review/editorial-met
 import { NAMED_WORD_FREQUENCY_LIMITS } from "@ai-book-studio/core/review/word-frequency";
 import {
   beginEditorialMetricsRun, captureEditorialMetricsRequest, checkEditorialMetricsFreshness, finishEditorialMetricsRun,
-  type EditorialMetricsOutcome, type EditorialMetricsRun
+  retainsEditorialMetricsOutcome, transitionEditorialMetricsSource, type EditorialMetricsOutcome, type EditorialMetricsRun
 } from "@ai-book-studio/app/lib/review-editorial-run";
 
 const CAPTURED = "2026-12-29T12:00:00.000Z";
@@ -234,6 +234,66 @@ describe("run-local editorial metric receipts", () => {
     }
     expect(checkEditorialMetricsFreshness(report, { ...source, capturedAt: FRESH, scope: { kind: "book", bookId: "another-book" } }))
       .toEqual({ status: "stale", reason: "scope" });
+  });
+
+  test("retained metric outcome survives ordinary display transitions without acquiring new authority", () => {
+    const report = reportOf(source);
+    const run = requested(beginEditorialMetricsRun(captureEditorialMetricsRequest({ namedWord: "alpha", paragraphLengths: true }), source));
+    const outcome = finishEditorialMetricsRun(run, report, { run, result: { status: "complete", value: buildEditorialMetrics(source, run.request) } });
+    if (outcome.kind !== "complete") throw new Error("Expected exact run-bound synthetic outcome");
+    const retained = { outcome, freshness: { status: "current" as const } };
+    const checking = transitionEditorialMetricsSource(report, retained, { kind: "checking" });
+    if (!checking) throw new Error("Expected retained checking state");
+    expect(checking.outcome === outcome).toBe(true);
+    expect(checking.freshness.status).toBe("checking");
+    const withheld = transitionEditorialMetricsSource(report, checking, { kind: "unavailable", reason: "evidence" });
+    if (!withheld) throw new Error("Expected retained unavailable state");
+    expect(withheld.outcome === outcome).toBe(true);
+    expect(withheld.freshness).toEqual({ status: "unavailable", reason: "evidence" });
+    const current = transitionEditorialMetricsSource(report, withheld, { kind: "checked", expectedOutcome: outcome, source: { ...source, capturedAt: FRESH } });
+    if (!current) throw new Error("Expected retained current state after checked read");
+    expect(current.outcome === outcome).toBe(true);
+    expect(current.freshness.status).toBe("current");
+    expect(Object.isFrozen(current) && Object.isFrozen(current.freshness)).toBe(true);
+    expect(retained.freshness.status).toBe("current");
+    const changed = source.chapters[0];
+    if (changed?.status !== "saved") throw new Error("Expected saved synthetic source");
+    const stale = transitionEditorialMetricsSource(report, current, { kind: "checked", expectedOutcome: outcome, source: {
+      ...source, capturedAt: FRESH, chapters: [{ ...changed, hash: "b".repeat(64) }, ...source.chapters.slice(1)]
+    } });
+    if (!stale) throw new Error("Expected retained stale state");
+    expect(stale.outcome === outcome).toBe(true);
+    expect(stale.freshness).toEqual({ status: "stale", reason: "source-references" });
+    const skipped = transitionEditorialMetricsSource(report, current, { kind: "checked", expectedOutcome: outcome, source: {
+      ...source, capturedAt: FRESH, chapters: source.chapters.slice(0, 2)
+    } });
+    if (!skipped) throw new Error("Expected retained stale multiplicity state");
+    expect(skipped.freshness).toEqual({ status: "stale", reason: "source-references" });
+    expect(transitionEditorialMetricsSource(report, undefined, { kind: "checking" }) === undefined).toBe(true);
+    expect(transitionEditorialMetricsSource(report, undefined, { kind: "checked", expectedOutcome: undefined, source }) === undefined).toBe(true);
+  });
+
+  test("an old source read cannot promote a replacement or newly present outcome on the same ordinary report", () => {
+    const report = reportOf(source);
+    const firstRun = requested(beginEditorialMetricsRun(captureEditorialMetricsRequest({ namedWord: "alpha", paragraphLengths: false }), source));
+    const first = finishEditorialMetricsRun(firstRun, report, { run: firstRun, result: { status: "complete", value: buildEditorialMetrics(source, firstRun.request) } });
+    const secondRun = requested(beginEditorialMetricsRun(captureEditorialMetricsRequest({ namedWord: "alpha", paragraphLengths: false }), source));
+    const second = finishEditorialMetricsRun(secondRun, report, { run: secondRun, result: { status: "complete", value: buildEditorialMetrics(source, secondRun.request) } });
+    if (first.kind !== "complete" || second.kind !== "complete") throw new Error("Expected separate exact run-bound outcomes");
+    expect(first === second).toBe(false);
+    const replacement = { outcome: second, freshness: { status: "checking" as const } };
+    expect(retainsEditorialMetricsOutcome(replacement, first)).toBe(false);
+    expect(retainsEditorialMetricsOutcome(replacement, undefined)).toBe(false);
+    expect(retainsEditorialMetricsOutcome(undefined, undefined)).toBe(true);
+    expect(retainsEditorialMetricsOutcome(undefined, first)).toBe(false);
+    for (const expectedOutcome of [first, undefined]) {
+      const late = transitionEditorialMetricsSource(report, replacement, { kind: "checked", expectedOutcome, source });
+      expect(late === replacement).toBe(true);
+      expect(late?.freshness.status).toBe("checking");
+    }
+    expect(transitionEditorialMetricsSource(report, undefined, { kind: "checked", expectedOutcome: first, source }) === undefined).toBe(true);
+    const fresh = transitionEditorialMetricsSource(report, replacement, { kind: "checked", expectedOutcome: second, source });
+    expect(fresh?.outcome === second && fresh.freshness.status === "current").toBe(true);
   });
 
   test("oversized chapter identity input is not projected and cannot produce a complete/current metric outcome", () => {
