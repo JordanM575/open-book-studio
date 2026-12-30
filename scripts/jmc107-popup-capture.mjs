@@ -488,6 +488,38 @@ function reportSubstrateRefusal(phase,step,expected=null,observed=null){
   const mismatch=expected===null?"none":observed===null?"missing":keys.filter(k=>!same(expected[k],observed[k])).join(",")||"none";
   console.error("[popup-substrate-refusal] phase="+(phases.has(phase)?phase:"unknown")+" step="+(steps.has(step)?step:"unknown")+" mismatch="+mismatch);
 }
+// Failure-only aggregate localization over exact decoded frame coordinates.
+// Never publish image data, coordinates, colors or arbitrary labels.
+function reportRestoredPixelDifference(before,after,evidence,phase){
+  const {width,height}=before;
+  if(width!==after.width||height!==after.height||!MATRIX.some(size=>size.width===width&&size.height===height)||
+    before.data.length!==4*width*height||after.data.length!==before.data.length){
+    console.error("[popup-restored-pixels] phase="+(phase==="open"||phase==="scrolled"?phase:"unknown")+" geometry=invalid");
+    return;
+  }
+  const counts={word:0,target:0,heading:0,body:0,footer:0,dialog:0,frame:0,outside:0};
+  let rgbOnly=0,alphaOnly=0,both=0;
+  const inside=(x,y,r)=>x>=r.x&&y>=r.y&&x<r.x+r.width&&y<r.y+r.height;
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const p=4*(y*width+x),a=before.data,b=after.data;
+    const rgb=a[p]!==b[p]||a[p+1]!==b[p+1]||a[p+2]!==b[p+2],alpha=a[p+3]!==b[p+3];
+    if(!rgb&&!alpha)continue;
+    if(rgb&&alpha)both++;else if(rgb)rgbOnly++;else alphaOnly++;
+    // Use pixel centers against the same already-checked original geometry.
+    const px=x+.5,py=y+.5;
+    const region=evidence.text.regions.some(r=>inside(px,py,r))?"word":
+      inside(px,py,evidence.text.box)?"target":
+      inside(px,py,evidence.heading)?"heading":
+      inside(px,py,evidence.body)?"body":
+      inside(px,py,evidence.footer)?"footer":
+      inside(px,py,evidence.dialog)?"dialog":
+      inside(px,py,evidence.frame)?"frame":"outside";
+    counts[region]++;
+  }
+  console.error("[popup-restored-pixels] phase="+(phase==="open"||phase==="scrolled"?phase:"unknown")+
+    " "+Object.entries(counts).map(([region,count])=>region+"="+count).join(" ")+
+    " rgb="+rgbOnly+" alpha="+alphaOnly+" both="+both);
+}
 function requireSubstrateEvidence(expected,observed,phase,step){
   const accepted=same(expected,observed);
   if(!accepted)reportSubstrateRefusal(phase,step,expected,observed);
@@ -566,6 +598,7 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
     try{
       const beforePixels=PNG.sync.read(original,{checkCRC:true}),afterPixels=PNG.sync.read(after,{checkCRC:true});
       imageStep=beforePixels.width===afterPixels.width&&beforePixels.height===afterPixels.height&&Buffer.from(beforePixels.data).equals(Buffer.from(afterPixels.data))?"restored-image-bytes":"restored-image-pixels";
+      if(imageStep==="restored-image-pixels")reportRestoredPixelDifference(beforePixels,afterPixels,evidence,phase);
     }catch{/* diagnostic only; still refuse the original byte mismatch */}
     reportSubstrateRefusal(phase,imageStep);
   }
