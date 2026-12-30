@@ -1,0 +1,795 @@
+#!/usr/bin/env node
+/** Actual browser-only popup material/density proof. Exact local synthetic port, no inference. */
+import { createServer } from "node:http";
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { link, lstat, mkdir, mkdtemp, open, readdir, realpath, rmdir, unlink, writeFile } from "node:fs/promises";
+import { extname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { PNG } from "pngjs";
+import { isDeepStrictEqual } from "node:util";
+import { CHAT_FIXTURE, installCompactChatPort } from "./fixtures/compact-chat-port.mjs";
+import { observeSharedDialogClose } from "./jmc542-dialog-close-proof.mjs";
+
+// Finite diagnostics are evidence of refusal only. Never serialize DOM text,
+// raw errors, source, arbitrary CSS or unbounded geometry from the renderer.
+async function checkedDialogCloseObservation(page,dialog,close,phase) {
+  const { proof,diagnostic } = await observeSharedDialogClose(page,dialog,close);
+  if (proof === null) {
+    const codes = new Set(["admission","heading-owner","visible-owner","svg-visible","svg-shapes","safe-area","native-size",
+      "glyph-box","glyph-containment","heading-containment","dialog-containment","frame-containment","safe-containment","ink-matrix","ink-containment","center",
+      "target-hit","glyph-hit","ink-hit","final-occurrence","observation-error",
+      ...["target","glyph","ink"].flatMap(prefix=>["unknown","owner","visible","transform","overflow","box","clip-x","clip-y"].map(reason=>`${prefix}-ancestor-${reason}`))]);
+    const code = diagnostic && codes.has(diagnostic.code) ? diagnostic.code : "unknown";
+    const numbers = diagnostic && Array.isArray(diagnostic.numbers) && diagnostic.numbers.length <= 4 &&
+      diagnostic.numbers.every(n=>Number.isFinite(n)&&n>=0&&n<=8192) ? diagnostic.numbers.map(n=>Math.round(n*1000)/1000) : [];
+    const observedPhase = ["initial","after-image","before-click"].includes(phase) ? phase : "unknown";
+    const hits = diagnostic?.hits;
+    const hitPattern = ["target-hit","glyph-hit","ink-hit"].includes(code) && hits &&
+      typeof hits.pattern === "string" && /^[0-5]{9}$/.test(hits.pattern) &&
+      ["uniform-full-round","other-or-unknown"].includes(hits.round) ? ` ${hits.pattern} ${hits.round}` : "";
+    console.error(`[compact-chat-close-refusal] ${observedPhase} ${code} ${JSON.stringify(numbers)}${hitPattern}`);
+  }
+  return proof;
+}
+
+const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
+const SCRIPT="scripts/jmc107-popup-capture.mjs";
+const SOURCE_PATHS=[SCRIPT,"scripts/fixtures/compact-chat-port.mjs","scripts/jmc542-dialog-close-proof.mjs","scripts/jmc107-popup-verify.mjs"];
+const dist=resolve(root,"apps","web","dist"),OUTPUT=resolve(root,"jmc107-popup-output");
+const TITLE=CHAT_FIXTURE.title,CHAPTER=CHAT_FIXTURE.chapter;
+const BODY="The ferry crossed.\nThe lantern burned.\n"+Array.from({length:22},(_,i)=>"Synthetic passage "+(i+3)+". The quiet harbor waited.").join("\n")+"\n";
+const BROWSER_REFUSAL="The writing agent is not available in the browser build yet. Use the desktop app.";
+const VOICE_REFUSAL="Voice provider preferences are available in the desktop app only.";
+const sha256=bytes=>createHash("sha256").update(bytes).digest("hex");
+const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
+const same=isDeepStrictEqual;
+const MATRIX=[{width:480,height:280},{width:568,height:260}],THEMES=["light","dark"];
+const MODES=["normal","reduced-transparency","contrast-more","forced-colors"];
+const key=(size,theme,mode)=>size.width+"x"+size.height+"-"+theme+"-"+mode;
+const PHASES=["baseline","open","scrolled","closed"];
+const FRAME_COUNT=16*PHASES.length;
+let stage="admission",cell="none";
+
+const TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8"
+};
+
+// A bounded descriptor read: no symlink or FIFO follow, exact inode/size/time before and after.
+async function readCaptureFile(file, info, maximum) {
+  if (typeof constants.O_NOFOLLOW !== "number" || typeof constants.O_NONBLOCK !== "number" ||
+      !info.isFile() || info.size < 0n || info.size > BigInt(maximum)) {
+    throw new Error("unexpected capture file");
+  }
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const same = (s) => s.isFile() && s.dev === info.dev && s.ino === info.ino &&
+      s.size === info.size && s.mtimeNs === info.mtimeNs && s.ctimeNs === info.ctimeNs;
+    if (!same(await handle.stat({ bigint: true }))) throw new Error("capture file changed");
+    const bytes = Buffer.alloc(Number(info.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error("capture file changed");
+      offset += bytesRead;
+    }
+    if (!same(await handle.stat({ bigint: true }))) throw new Error("capture file changed");
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+// Snapshot a bounded, regular-file-only build. Serve this exact byte image from memory.
+async function captureBuild() {
+  const base = await realpath(dist);
+  if (base !== dist || !(await lstat(base)).isDirectory()) throw new Error("unexpected web build path");
+  const assets = new Map();
+  let total = 0;
+  let visited = 0;
+  async function walk(dir) {
+    for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      if (++visited > 1024) throw new Error("web artifact entry limit");
+      const file = join(dir, entry.name);
+      const info = await lstat(file, { bigint: true });
+      if (info.isSymbolicLink() || !file.startsWith(base + sep) || await realpath(file) !== file) {
+        throw new Error("unexpected web artifact path");
+      }
+      if (info.isDirectory()) { await walk(file); continue; }
+      if (!info.isFile() || assets.size >= 512 || info.size > BigInt(32 * 1024 * 1024) || info.size > BigInt(64 * 1024 * 1024 - total)) {
+        throw new Error("web artifact byte limit");
+      }
+      const bytes = await readCaptureFile(file, info, Math.min(32 * 1024 * 1024, 64 * 1024 * 1024 - total));
+      total += bytes.length;
+      assets.set(relative(base, file).split(sep).join("/"), bytes);
+    }
+  }
+  await walk(base);
+  if (!assets.has("index.html")) throw new Error("missing web build");
+  const files = [...assets].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: sha256(bytes) }));
+  return { assets, files, digest: sha256(JSON.stringify(files)) };
+}
+
+function serveCapture(assets) {
+  return createServer((request, response) => {
+    let path;
+    try { path = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname); }
+    catch { response.writeHead(400).end(); return; }
+    const key = path === "/" ? "index.html" : path.slice(1);
+    if (!["GET", "HEAD"].includes(request.method) || !assets.has(key)) {
+      response.writeHead(404).end();
+      return;
+    }
+    const bytes = assets.get(key);
+    response.writeHead(200, {
+      "content-type": TYPES[extname(key)] ?? "application/octet-stream",
+      "content-length": bytes.length
+    });
+    response.end(request.method === "HEAD" ? undefined : bytes);
+  });
+}
+async function readSyntheticBook(page, fixture) {
+  return page.evaluate(async ({ bookId, chapterId, title, chapterTitle, body }) => {
+    if (window.studio.platform !== "web") throw new Error("not disposable browser storage");
+    const listing = await window.studio.books.listWithIssues();
+    const opened = await window.studio.books.open(bookId);
+    const conflicts = await window.studio.conflicts.list(bookId);
+    if (!listing.ok || listing.data.bookReadIssues.length || listing.data.books.length !== 1 ||
+        listing.data.books[0]?.id !== bookId || listing.data.books[0]?.title !== title ||
+        listing.data.books[0]?.chapterCount !== 1 || !opened.ok || opened.data.chapterReadIssues.length ||
+        opened.data.book.id !== bookId || opened.data.book.title !== title || opened.data.chapters.length !== 1 ||
+        !conflicts.ok || conflicts.data.length !== 0) throw new Error("synthetic fixture differs");
+    const chapter = opened.data.chapters[0];
+    if (chapter.id !== chapterId || chapter.title !== chapterTitle || chapter.content !== body ||
+        !Number.isSafeInteger(chapter.version) || chapter.version <= 0 ||
+        !/^[0-9a-f]{64}$/.test(chapter.hash)) throw new Error("synthetic chapter differs");
+    return { projection: JSON.stringify(opened.data), chapterHash: chapter.hash, version: chapter.version };
+  }, { ...fixture, title: TITLE, chapterTitle: CHAPTER, body: BODY });
+}
+
+
+class CaptureRefusal extends Error {}
+const refuse = (condition, reason) => { if (!condition) throw new CaptureRefusal(reason); };
+
+async function scriptIdentity() {
+  refuse(fileURLToPath(import.meta.url) === join(root, SCRIPT), "tracked-script-path");
+  const identities = [];
+  for (const path of SOURCE_PATHS) {
+    const file = join(root, path);
+    refuse(await realpath(file) === file, "tracked-source-path");
+    const info = await lstat(file, { bigint: true });
+    const bytes = await readCaptureFile(file, info, 256 * 1024);
+    const blob = createHash("sha1").update("blob " + bytes.length + "\0").update(bytes).digest("hex");
+    refuse(git("rev-parse", "HEAD:" + path) === blob, "tracked-source-bytes");
+    identities.push({ path, bytes: bytes.length, sha256: sha256(bytes), gitBlob: blob });
+  }
+  return identities;
+}
+
+async function verifyBuild(page, commit) {
+  return page.evaluate(async expected => {
+    const info = await window.studio.app.info();
+    return window.studio.platform === "web" && info.ok && info.data.target === "web" &&
+      info.data.platform === "web" && info.data.commit === expected && /^[a-f0-9]{40}$/.test(info.data.commit)
+      ? { target: "web", platform: "web", commit: info.data.commit } : null;
+  }, commit);
+}
+
+async function noConnections(page) {
+  return page.evaluate(async () => {
+    const listing = await window.studio.connections.list();
+    return listing.ok && Array.isArray(listing.data) && listing.data.length === 0;
+  });
+}
+async function genuineRefusal(page, bookId) {
+  return page.evaluate(async ({ bookId, refusal }) => {
+    if (window.studio.platform !== "web" || window.compactChatFixture) return false;
+    const list = await window.studio.agent.threads.list(bookId);
+    const read = await window.studio.agent.threads.read(bookId, "thread_chatqa0001");
+    return [list, read].every(result => !result.ok && result.error.code === "invalid" && result.error.message === refusal);
+  }, { bookId, refusal: BROWSER_REFUSAL });
+}
+
+async function stableFrame(page) {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+function verifyPng(png, size, total) {
+  refuse(png.length >= 57 && png.length <= 8 * 1024 * 1024 && png.length <= 256 * 1024 * 1024 - total &&
+    png.subarray(0,8).toString("hex") === "89504e470d0a1a0a" &&
+    png.readUInt32BE(16) === size.width && png.readUInt32BE(20) === size.height, "invalid-png");
+  // No text/metadata/foreign bytes; all real pixel bytes remain unmasked.
+  let offset = 8, chunks = 0, dataChunks = 0, ended = false;
+  while (offset + 12 <= png.length) {
+    const length = png.readUInt32BE(offset), type = png.toString("ascii",offset+4,offset+8);
+    refuse(++chunks <= 1024 && length <= png.length - offset - 12 &&
+      ["IHDR","IDAT","IEND"].includes(type) && (chunks === 1 ? type === "IHDR" && length === 13 : type !== "IHDR"),
+      "unexpected-png-chunk");
+    offset += 12 + length;
+    if (type === "IDAT") dataChunks++;
+    if (type === "IEND") { refuse(length === 0, "invalid-png-end"); ended = true; break; }
+  }
+  refuse(ended && dataChunks > 0 && offset === png.length, "incomplete-png-chunks");
+  const decoded = PNG.sync.read(png,{ checkCRC: true });
+  refuse(decoded.width === size.width && decoded.height === size.height &&
+    decoded.data.length === size.width * size.height * 4, "invalid-png-decode");
+  return sha256(decoded.data);
+}
+
+async function publishManifest(name, manifest, names) {
+  refuse(name === "receipt.json" || name === "diagnostic.json", "unexpected-manifest-name");
+  const staging = await mkdtemp(join(root,".jmc107-manifest-"));
+  const temporary = join(staging,"manifest.tmp"), destination = join(OUTPUT,name);
+  const bytes = Buffer.from(JSON.stringify(manifest,null,2) + "\n");
+  let identity = null, linked = false;
+  try {
+    refuse(await realpath(staging) === staging, "manifest-temp-path");
+    await writeFile(temporary,bytes,{ flag:"wx",mode:0o600 });
+    identity = await lstat(temporary,{ bigint:true });
+    refuse(identity.isFile() && !identity.isSymbolicLink() && identity.size === BigInt(bytes.length) &&
+      sha256(await readCaptureFile(temporary,identity,bytes.length)) === sha256(bytes), "manifest-temp-bytes");
+    refuse(isDeepStrictEqual((await readdir(OUTPUT)).sort(),names), "unexpected-output-before-publication");
+    await link(temporary,destination);
+    linked = true;
+    const published = await lstat(destination,{ bigint:true });
+    refuse(published.isFile() && published.dev === identity.dev && published.ino === identity.ino &&
+      published.size === BigInt(bytes.length) &&
+      sha256(await readCaptureFile(destination,published,bytes.length)) === sha256(bytes) &&
+      isDeepStrictEqual((await readdir(OUTPUT)).sort(),[...names,name].sort()), "unexpected-output-after-publication");
+    await unlink(temporary);
+    await rmdir(staging);
+  } catch (error) {
+    if (linked && identity) {
+      const current = await lstat(destination,{ bigint:true }).catch(() => null);
+      if (current && current.dev === identity.dev && current.ino === identity.ino) await unlink(destination).catch(() => {});
+    }
+    await unlink(temporary).catch(() => {});
+    await rmdir(staging).catch(() => {});
+    throw error;
+  }
+}
+
+async function voiceRefusal(page) {
+  return page.evaluate(async expected => {
+    const result = await window.studio.voice.settings();
+    return window.studio.platform === "web" && !result.ok &&
+      result.error.code === "unsupported" && result.error.message === expected &&
+      window.jmc251MicrophoneGuard?.() === 0;
+  }, VOICE_REFUSAL);
+}
+async function proof(page,button,selector,container=null){
+  if(!button)return null;
+  return page.evaluate(({button,selector,container})=>{
+    const unique=(root,sel)=>[...root.querySelectorAll(sel)].filter(n=>n instanceof HTMLElement&&n.isConnected&&
+      n.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&n.getClientRects().length>0);
+    const nodes=unique(container??document,selector);
+    if(!button.isConnected||!(button instanceof HTMLButtonElement)||nodes.length!==1||nodes[0]!==button||
+      (container&&!container.isConnected)||button.disabled||button.matches(":disabled,[aria-disabled=true]")||button.tabIndex<0||
+      button.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],fieldset[disabled]'))return null;
+    const app=document.getElementById("root"),vv=window.visualViewport;
+    if(!app||!vv||vv.scale!==1||vv.offsetTop!==0||vv.offsetLeft!==0||vv.width!==innerWidth||vv.height!==innerHeight)return null;
+    const st=getComputedStyle(app),px=s=>/^\d+(?:\.\d+)?px$/.test(s.trim())?Number.parseFloat(s):NaN;
+    const safe={left:px(st.paddingLeft),top:px(st.paddingTop),right:innerWidth-px(st.paddingRight),bottom:innerHeight-px(st.paddingBottom)};
+    const r=button.getBoundingClientRect();
+    if(![safe.left,safe.top,safe.right,safe.bottom,r.x,r.y,r.width,r.height].every(Number.isFinite)||
+      r.width<44||r.height<44||r.left<safe.left||r.top<safe.top||r.right>safe.right||r.bottom>safe.bottom)return null;
+    const clips=new Set(["auto","scroll","hidden","clip","overlay"]);
+    for(let node=button;node;node=node.parentElement){
+      const s=getComputedStyle(node),opacity=Number(s.opacity);
+      if(!Number.isFinite(opacity)||opacity<=0||s.display==="none"||["hidden","collapse"].includes(s.visibility)||
+        [s.clipPath,s.maskImage,s.scale,s.rotate].some(v=>v&&v!=="none"))return null;
+      // A real centered modal may use visual translation, which preserves
+      // client-box dimensions. Refuse every transform except a pure translation.
+      if(s.transform&&s.transform!=="none"){
+        let m;try{m=new DOMMatrixReadOnly(s.transform);}catch{return null;}
+        if(!m.is2D||m.a!==1||m.b!==0||m.c!==0||m.d!==1)return null;
+      }
+      if(node===button)continue;
+      const a=node.getBoundingClientRect(),x=a.left+node.clientLeft,y=a.top+node.clientTop;
+      if(clips.has(s.overflowX||s.overflow)&&(node.clientWidth<=0||r.left<x||r.right>x+node.clientWidth))return null;
+      if(clips.has(s.overflowY||s.overflow)&&(node.clientHeight<=0||r.top<y||r.bottom>y+node.clientHeight))return null;
+    }
+    const cx=r.left+r.width/2,cy=r.top+r.height/2;
+    if(![[cx,cy],[r.left+2,cy],[r.right-2,cy],[cx,r.top+2],[cx,r.bottom-2]].every(([x,y])=>{
+      const hit=document.elementFromPoint(x,y);return !!hit&&button.contains(hit);
+    }))return null;
+    return {x:r.x,y:r.y,width:r.width,height:r.height};
+  },{button,selector,container});
+}
+async function clickChecked(page,button,selector,container=null){
+  refuse(await proof(page,button,selector,container),"action-target");
+  try{await button.click({timeout:10000});}catch{throw new CaptureRefusal("action-click");}
+}
+
+async function single(page,selector,within=null){
+  const nodes=within?await within.$$(selector):await page.$$(selector);
+  if(nodes.length!==1){for(const n of nodes)await n.dispose();throw new CaptureRefusal("unique-owner");}
+  return nodes[0];
+}
+async function checkedClick(page,selector,within=null){
+  const handle=await single(page,selector,within);
+  try{await clickChecked(page,handle,selector,within);}finally{await handle.dispose();}
+}
+
+async function readPort(page){
+  const receipt=await page.evaluate(()=>window.compactChatFixture?.snapshot()??null);
+  refuse(receipt&&receipt.originalOtherPorts&&receipt.calls.refused===0&&receipt.listenerCount>=0&&receipt.listenerCount<=16,"fixture-port");
+  return receipt;
+}
+async function mediaReceipt(page,theme,mode){
+  const value=await page.evaluate(()=>({
+    dark:matchMedia("(prefers-color-scheme: dark)").matches,
+    reduced:matchMedia("(prefers-reduced-transparency: reduce)").matches,
+    contrast:matchMedia("(prefers-contrast: more)").matches,
+    forced:matchMedia("(forced-colors: active)").matches
+  }));
+  refuse(same(value,{dark:theme==="dark",reduced:mode==="reduced-transparency",contrast:mode==="contrast-more",forced:mode==="forced-colors"}),"media-preference");
+  return value;
+}
+async function popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,substrate=false){
+  const result=await page.evaluate(({dialog,close,field,retainedTitle,owners,mode,phase,substrate})=>{
+    const one=(root,selector)=>{const a=root.querySelectorAll(selector);return a.length===1?a[0]:null;};
+    const frame=dialog.parentElement,heading=one(dialog,':scope > [data-slot="dialog-heading-row"]'),body=one(dialog,':scope > [data-slot="dialog-scroll-body"]'),footer=one(dialog,':scope > [data-slot="dialog-footer-frame"]');
+    const title=heading&&one(heading,'[data-slot="dialog-title"]'),desc=heading&&one(heading,'[data-slot="dialog-description"]'),overlay=one(document,'[data-slot="dialog-overlay"]');
+    if(!dialog.isConnected||one(document,'[role="dialog"]')!==dialog||!frame||frame.dataset.slot!=="dialog-safe-frame"||!body||!heading||!footer||!title||!desc||!overlay||
+      title!==retainedTitle||!heading.contains(close)||!body.contains(field)||document.querySelectorAll('[data-testid="agent-guidance"]').length!==1||document.querySelector('[data-testid="agent-guidance"]')!==field)return null;
+    const chain=n=>{const out=[];for(let a=n;a;a=a.parentElement){if(out.length>=16)return null;out.push(a);}return out;};
+    const exactChain=(n,prior)=>{const now=chain(n);return !!now&&Array.isArray(prior)&&now.length===prior.length&&now.every((a,i)=>a===prior[i]);};
+    if(!retainedTitle.isConnected||!field.isConnected||!exactChain(retainedTitle,owners.title)||!exactChain(field,owners.field)||!(field instanceof HTMLTextAreaElement))return null;
+    const fieldSelection={start:field.selectionStart,end:field.selectionEnd,direction:field.selectionDirection};
+    const expectedLength=phase==="open"?0:19;
+    if(field.value!==(phase==="open"?"":"Synthetic guidance.")||fieldSelection.start!==expectedLength||fieldSelection.end!==expectedLength||!["none","forward","backward"].includes(fieldSelection.direction))return null;
+    const rect=n=>{const r=n.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height};};
+    const good=b=>[b.x,b.y,b.width,b.height].every(Number.isFinite)&&b.width>0&&b.height>0;
+    const inside=(a,b)=>good(a)&&good(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+    const viewport={x:0,y:0,width:innerWidth,height:innerHeight};
+    const clip=(n,b,self=false)=>{
+      if(!inside(b,viewport))return false;
+      for(let a=n;a;a=a.parentElement){
+        const s=getComputedStyle(a),r=a.getBoundingClientRect(),x=r.left+a.clientLeft,y=r.top+a.clientTop;
+        if(s.visibility!=="visible"||s.display==="none"||Number(s.opacity)!==1||[s.clipPath,s.maskImage,s.rotate,s.scale,s.transform,s.translate].some(v=>v&&v!=="none"))return false;
+        if(!["visible","auto","scroll","hidden","clip","overlay"].includes(s.overflowX)||!["visible","auto","scroll","hidden","clip","overlay"].includes(s.overflowY))return false;
+        if((a!==n||self)&&s.overflowX!=="visible"&&(b.x<x||b.x+b.width>x+a.clientWidth))return false;
+        if((a!==n||self)&&s.overflowY!=="visible"&&(b.y<y||b.y+b.height>y+a.clientHeight))return false;
+      }
+      return true;
+    };
+    const rgba=v=>{
+      const canvas=document.createElement("canvas");canvas.width=canvas.height=1;
+      const c=canvas.getContext("2d",{willReadFrequently:true});if(!c||!CSS.supports("color",v))return null;
+      c.clearRect(0,0,1,1);c.fillStyle=v;c.fillRect(0,0,1,1);return [...c.getImageData(0,0,1,1).data];
+    };
+    const surface=getComputedStyle(dialog),scrim=getComputedStyle(overlay);
+    const dialogRGBA=rgba(surface.backgroundColor),scrimRGBA=rgba(scrim.backgroundColor);
+    const normal=mode==="normal",supported=CSS.supports("background: color-mix(in srgb, white 94%, transparent)")&&(CSS.supports("backdrop-filter: blur(12px)")||CSS.supports("-webkit-backdrop-filter: blur(12px)"));
+    if(normal&&!supported)return null;
+    if(!dialogRGBA||!scrimRGBA||scrim.backdropFilter!=="none"||scrim.webkitBackdropFilter&&scrim.webkitBackdropFilter!=="none")return null;
+    const filter=surface.backdropFilter||surface.webkitBackdropFilter||"none";
+    if(normal&&supported?(dialogRGBA[3]<238||dialogRGBA[3]>242||scrimRGBA[3]<139||scrimRGBA[3]>142||filter!=="blur(12px) saturate(1.15)"):
+      (dialogRGBA[3]!==255||scrimRGBA[3]!==255||filter!=="none"))return null;
+    let forcedSystem=null;
+    if(mode==="forced-colors"){
+      const canvas=rgba("Canvas"),canvasText=rgba("CanvasText"),foreground=rgba(surface.color),border=rgba(surface.borderTopColor);
+      const equal=(a,b)=>!!a&&!!b&&a.length===b.length&&a.every((x,i)=>x===b[i]);
+      if(surface.forcedColorAdjust!=="auto"||surface.borderTopWidth!=="1px"||surface.borderTopStyle!=="solid"||surface.boxShadow!=="none"||!equal(dialogRGBA,canvas)||!equal(scrimRGBA,canvas)||!equal(foreground,canvasText)||!equal(border,canvasText)||!equal(rgba(getComputedStyle(desc).color),canvasText))return null;
+      forcedSystem={canvas,canvasText,foreground,border,shadowNone:true};
+    }
+    const titleStyle=getComputedStyle(title),headStyle=getComputedStyle(title.parentElement),footerStyle=getComputedStyle(footer);
+    const nestedFooter=one(footer,':scope > [data-slot="dialog-footer"]');if(!nestedFooter)return null;
+    const density={titleSize:titleStyle.fontSize,titleLeading:titleStyle.lineHeight,titleGap:headStyle.rowGap,paddingTop:surface.paddingTop,paddingBottom:surface.paddingBottom,paddingLeft:surface.paddingLeft,paddingRight:surface.paddingRight,footerGap:footerStyle.marginTop,footerPadding:footerStyle.paddingTop,innerFooterGap:getComputedStyle(nestedFooter).marginTop};
+    const expectedDensity={titleSize:"17px",titleLeading:"22px",titleGap:"4px",paddingTop:"8px",paddingBottom:"8px",paddingLeft:"12px",paddingRight:"12px",footerGap:"8px",footerPadding:"4px",innerFooterGap:"0px"};
+    if(!Object.keys(expectedDensity).every(k=>density[k]===expectedDensity[k]))return null;
+    const d=rect(dialog),f=rect(frame),h=rect(heading),b=rect(body),ft=rect(footer);
+    if(!inside(d,f)||!inside(f,viewport)||!good(h)||!good(b)||!good(ft)||!clip(dialog,d))return null;
+    const sw=n=>({top:n.scrollTop,client:n.clientHeight,extent:n.scrollHeight});
+    const control=phase==="open"?title:field,cr=rect(control),owner=phase==="open"?dialog:field,ob=rect(owner);
+    if(!clip(control,cr)||!inside(cr,d))return null;
+    const st=getComputedStyle(control),fg=rgba(st.color);if(!fg||fg[3]!== (substrate?0:255))return null;
+    const sameRGBA=(a,b)=>!!a&&!!b&&a.length===b.length&&a.every((x,i)=>x===b[i]);
+    // A separate actual text-fill or decorative/stroked ink is not the
+    // foreground-only suppression this experiment is intended to measure.
+    if(st.textTransform!=="none"||st.textIndent!=="0px"||!sameRGBA(rgba(st.getPropertyValue("-webkit-text-fill-color")),fg)||st.getPropertyValue("-webkit-text-stroke-width")!=="0px"||st.textShadow!=="none"||st.textDecorationLine!=="none"||st.textEmphasisStyle!=="none")return null;
+    const paintProps=["background-color","background-image","background-attachment","background-blend-mode","background-clip","background-origin","background-position","background-repeat","background-size","border-image-source","border-top-left-radius","border-top-right-radius","border-bottom-left-radius","border-bottom-right-radius",
+      "box-shadow","filter","backdrop-filter","opacity","mix-blend-mode","isolation","clip-path","mask-image","transform","translate","rotate","scale","visibility","display","overflow-x","overflow-y","appearance","color-scheme","forced-color-adjust","scrollbar-color",
+      "font-family","font-size","font-style","font-weight","font-stretch","font-variant","font-kerning","font-feature-settings","font-variation-settings","line-height","letter-spacing","word-spacing","white-space","direction","writing-mode","text-align","text-indent","text-transform","text-shadow","text-decoration-line","text-emphasis-style","-webkit-text-stroke-width"];
+    // Only active border/outline color belongs to nonforeground paint. The
+    // inactive default outline and hidden caret may inherit foreground but
+    // cannot paint; every screenshot hides the caret, and selection is exact.
+    const paint=[];
+    for(const [index,node] of chain(control).entries()){
+      const cs=getComputedStyle(node);
+      if(cs.textShadow!=="none"||cs.textDecorationLine!=="none"||cs.textEmphasisStyle!=="none"||cs.getPropertyValue("-webkit-text-stroke-width")!=="0px"||cs.getPropertyValue("border-image-source")!=="none"||cs.backgroundImage!=="none"&&!/^(?:linear|radial|conic)-gradient\(/.test(cs.backgroundImage))return null;
+      const entries=paintProps.map(k=>[k,cs.getPropertyValue(k)]);
+      if(index!==0)entries.push(["color",cs.color]);
+      for(const side of ["top","right","bottom","left"]){
+        const width=cs.getPropertyValue("border-"+side+"-width"),style=cs.getPropertyValue("border-"+side+"-style");
+        entries.push(["border-"+side+"-width",width],["border-"+side+"-style",style]);
+        if(width!=="0px"&&style!=="none"&&style!=="hidden")entries.push(["border-"+side+"-color",cs.getPropertyValue("border-"+side+"-color")]);
+      }
+      entries.push(["outline-width",cs.outlineWidth],["outline-style",cs.outlineStyle],["outline-offset",cs.outlineOffset]);
+      if(cs.outlineWidth!=="0px"&&cs.outlineStyle!=="none"&&cs.outlineStyle!=="hidden")entries.push(["outline-color",cs.outlineColor]);
+      // Only bounded resolved values. An unresolved currentColor, external
+      // image/paint worklet, unknown declaration, or missing CSS property
+      // cannot establish a clean foreground-only experiment.
+      if(entries.some(([,v])=>typeof v!=="string"||v.length===0||v.length>1024||/currentcolor|url\s*\(|paint\s*\(|var\s*\(/i.test(v)))return null;
+      paint.push(entries);
+    }
+    const paintSignature=JSON.stringify(paint);
+    if(paintSignature.length>64*1024||!exactChain(retainedTitle,owners.title)||!exactChain(field,owners.field))return null;
+    const regions=[];
+    const addRegion=(range,hitOwner)=>{
+      // Integer CSS-pixel boxes with one ground column on either side of the
+      // actual word. All rows and all ink in these boxes are decoded, not sampled
+      // from a favourable remote blank part of the modal.
+      const x=Math.floor(range.left)-1,y=Math.floor(range.top),right=Math.ceil(range.right)+1,bottom=Math.ceil(range.bottom);
+      const word={x,y,width:right-x,height:bottom-y};
+      if(!good(word)||word.width<3||word.height<2||word.width>256||word.height>64||!inside(word,ob)||!inside(word,d)||!clip(hitOwner,word,true))return false;
+      let hits="";
+      for(let py=y;py<bottom;py++)for(let px=x;px<right;px++){
+        const hit=document.elementFromPoint(px+.5,py+.5);
+        if(!hitOwner.contains(hit)||close.contains(hit)||(phase==="open"&&hit!==dialog&&!heading.contains(hit)))return false;
+        hits+=control.contains(hit)?"1":"0";
+      }
+      regions.push({...word,hits});return true;
+    };
+    if(phase==="open"){
+      const n=title.firstChild;
+      if(title.childNodes.length!==1||n?.nodeType!==Node.TEXT_NODE||n.nodeValue!=="Turn options")return null;
+      for(const [from,to] of [[0,4],[5,12]]){
+        const range=document.createRange();range.setStart(n,from);range.setEnd(n,to);
+        const runs=[...range.getClientRects()];if(runs.length!==1||!clip(title,{x:runs[0].left,y:runs[0].top,width:runs[0].width,height:runs[0].height},true)||!addRegion(runs[0],dialog))return null;
+      }
+    }else{
+      // A textarea has no rendered DOM Range for its value. Admit only the
+      // actual known one-line input with exact native content box/font metrics.
+      if(!(field instanceof HTMLTextAreaElement)||field.value!=="Synthetic guidance."||field.scrollLeft!==0||field.scrollTop!==0||
+        st.direction!=="ltr"||st.writingMode!=="horizontal-tb"||!["left","start"].includes(st.textAlign)||!["normal","0px"].includes(st.letterSpacing)||
+        !["normal","0px"].includes(st.wordSpacing)||!CSS.supports("font",st.font))return null;
+      const px=v=>/^\d+(?:\.\d+)?px$/.test(v)?Number.parseFloat(v):NaN;
+      const [pl,pt,pr,pb,line]=[st.paddingLeft,st.paddingTop,st.paddingRight,st.paddingBottom,st.lineHeight].map(px);
+      if(![pl,pt,pr,pb,line].every(Number.isFinite)||line<=0||field.clientWidth<=pl+pr||field.clientHeight<pt+line+pb)return null;
+      const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");if(!ctx)return null;
+      ctx.font=st.font;ctx.direction="ltr";if(ctx.font==="10px sans-serif"&&st.fontSize!=="10px")return null;
+      const width=ctx.measureText(field.value).width,content={x:cr.x+field.clientLeft+pl,y:cr.y+field.clientTop+pt,width:field.clientWidth-pl-pr,height:field.clientHeight-pt-pb};
+      if(!Number.isFinite(width)||width<=0||width+2>content.width||!inside(content,cr)||!clip(field,content,true))return null;
+      for(const [from,to] of [[0,9],[10,19]]){
+        const left=content.x+ctx.measureText(field.value.slice(0,from)).width,right=content.x+ctx.measureText(field.value.slice(0,to)).width;
+        const word={left,top:content.y,right,bottom:content.y+line};
+        // The first word's adjacent left ground column may lie in its own
+        // native padding, but never outside the current textarea client box.
+        const client={x:cr.x+field.clientLeft,y:cr.y+field.clientTop,width:field.clientWidth,height:field.clientHeight};
+        if(!inside({x:Math.floor(left)-1,y:Math.floor(content.y),width:Math.ceil(right)-Math.floor(left)+2,height:Math.ceil(content.y+line)-Math.floor(content.y)},client)||!addRegion(word,field))return null;
+      }
+    }
+    if(regions.length!==2||regions[0].x+regions[0].width>regions[1].x)return null;
+    const model=one(body,'[data-testid="agent-turn-model"]');
+    if(!model||!desc.textContent.includes("Nothing is sent from this window.")||!body.textContent.includes("Discuss reads your book without changing it.")||!body.textContent.includes("They do not change permissions or the model."))return null;
+    const modelRect=rect(model),firstModelVisible=inside(modelRect,d)&&clip(model,modelRect);
+    return {dialog:d,frame:f,heading:h,body:b,footer:ft,scroll:{dialog:sw(dialog),body:sw(body)},material:{supported,dialogRGBA,scrimRGBA,filter:filter==="none"?"none":"light-blur",forcedSystem},density,firstModelVisible,
+      text:{role:phase==="open"?"title":"guidance",box:cr,owner:ob,fg,regions},fieldSelection,paintSignature,focused:phase==="scrolled"&&document.activeElement===field&&field.matches(":focus-visible")};
+  },{dialog,close,field,retainedTitle,owners,mode,phase,substrate});
+  if(!result)return null;
+  const {paintSignature,...evidence}=result;
+  // Bounded resolved CSS stays in this process solely to hash; the receipt
+  // never serializes raw selectors/styles or arbitrary source text.
+  refuse(typeof paintSignature==="string"&&Buffer.byteLength(paintSignature)<=64*1024,"popup-substrate");
+  return {...evidence,paintDigest:sha256(Buffer.from(paintSignature))};
+}
+function minimumContrast(png,substrate,text){
+  const actual=PNG.sync.read(png,{checkCRC:true}),ground=PNG.sync.read(substrate,{checkCRC:true});
+  refuse(actual.width===ground.width&&actual.height===ground.height&&actual.data.length===ground.data.length,"popup-contrast");
+  const linear=v=>{const c=v/255;return c<=.04045?c/12.92:((c+.055)/1.055)**2.4;},lum=rgb=>.2126*linear(rgb[0])+.7152*linear(rgb[1])+.0722*linear(rgb[2]);
+  const equal=(a,b)=>a.every((x,i)=>x===b[i]),counts=text.regions.map(()=>({inkPixels:0,minimum:Infinity}));
+  // Compare all frame pixels. A diagnostic foreground suppression may not
+  // change any pixel beyond the exact two hit-checked word regions.
+  for(let y=0;y<actual.height;y++)for(let x=0;x<actual.width;x++){
+    const p=4*(y*actual.width+x),ink=actual.data.subarray(p,p+4),bg=ground.data.subarray(p,p+4);
+    const i=text.regions.findIndex(r=>x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height);
+    if(i<0){refuse(equal(ink,bg),"popup-substrate");continue;}
+    refuse(ink[3]===255&&bg[3]===255,"popup-contrast");
+    if(!equal(ink,text.fg))continue;
+    const r=text.regions[i];
+    refuse(r.hits[(y-r.y)*r.width+x-r.x]==="1","popup-contrast");
+    const foreground=lum(ink),background=lum(bg),ratio=(Math.max(foreground,background)+.05)/(Math.min(foreground,background)+.05);
+    // A same-position substrate that equals the exact foreground is a ratio
+    // of 1, not an excuse to drop the pixel from the actual ink evidence.
+    refuse(Number.isFinite(ratio)&&ratio>=4.5,"popup-contrast");
+    counts[i].inkPixels++;counts[i].minimum=Math.min(counts[i].minimum,ratio);
+  }
+  refuse(counts.every(x=>x.inkPixels>0&&Number.isFinite(x.minimum)),"popup-contrast");
+  return counts;
+}
+async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,phase,original,evidence){
+  const target=phase==="open"?retainedTitle:field;
+  let style=null,restored=false,diagnostic=null,hiddenEvidence=null;
+  try{
+    // This is a separate named diagnostic, not a user-facing original. Only
+    // the exact current native text target's color declaration changes.
+    refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase)),"popup-substrate");
+    style=await page.evaluate(({n,dialog,field,title,owners,phase})=>{
+      const current=(el,prior)=>{let a=el;for(const p of prior){if(a!==p)return false;a=a.parentElement;}return a===null;};
+      if(!n.isConnected||!(n instanceof HTMLElement)||n!==(phase==="open"?title:field)||!dialog.contains(n)||dialog.querySelectorAll('[data-slot="dialog-title"]').length!==1||dialog.querySelector('[data-slot="dialog-title"]')!==title||dialog.querySelector('[data-testid="agent-guidance"]')!==field||!current(title,owners.title)||!current(field,owners.field))return null;
+      const before=n.getAttribute("style");
+      const other=()=>Array.from(n.style).filter(k=>k!=="color").sort().map(k=>[k,n.style.getPropertyValue(k),n.style.getPropertyPriority(k)]);
+      const first=JSON.stringify(other());n.style.setProperty("color","transparent","important");
+      const suppressed=n.getAttribute("style");
+      if(first!==JSON.stringify(other())||n.style.getPropertyValue("color")!=="transparent"||n.style.getPropertyPriority("color")!=="important"){
+        if(before===null)n.removeAttribute("style");else n.setAttribute("style",before);return null;
+      }
+      return {before,suppressed};
+    },{n:target,dialog,field,title:retainedTitle,owners,phase});
+    refuse(style!==null,"popup-substrate");
+    await stableFrame(page);
+    hiddenEvidence=await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true);
+    const hiddenExpected={...evidence,text:{...evidence.text,fg:[0,0,0,0]}};
+    refuse(same(hiddenEvidence,hiddenExpected),"popup-substrate");
+    diagnostic=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+    await stableFrame(page);
+    refuse(same(hiddenEvidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true)),"popup-substrate");
+  }finally{
+    if(style!==null)restored=await page.evaluate(({n,receipt,dialog,field,title,owners,phase})=>{
+        const current=(el,prior)=>{let a=el;for(const p of prior){if(a!==p)return false;a=a.parentElement;}return a===null;};
+        if(!n.isConnected||n!==(phase==="open"?title:field)||!dialog.contains(n)||dialog.querySelector('[data-slot="dialog-title"]')!==title||dialog.querySelector('[data-testid="agent-guidance"]')!==field||!current(title,owners.title)||!current(field,owners.field)||n.getAttribute("style")!==receipt.suppressed)return false;
+        if(receipt.before===null)n.removeAttribute("style");else n.setAttribute("style",receipt.before);
+        return n.getAttribute("style")===receipt.before;
+      },{n:target,receipt:style,dialog,field,title:retainedTitle,owners,phase});
+  }
+  refuse(restored&&diagnostic&&hiddenEvidence,"popup-substrate");
+  await stableFrame(page);
+  refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase)),"popup-substrate");
+  const after=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  await stableFrame(page);
+  refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase))&&sha256(after)===sha256(original),"popup-substrate");
+  return {contrast:minimumContrast(original,diagnostic,evidence.text),aux:[{phase,kind:"diagnostic-substrate",png:diagnostic,evidence:hiddenEvidence},{phase,kind:"restored-original",png:after,evidence}]};
+}
+async function focusedControl(page,dialog,n){
+  return page.evaluate(({dialog,n})=>{
+    if(!n.isConnected||!dialog.contains(n)||document.activeElement!==n||!n.matches(":focus-visible")||n.tabIndex<0||n.matches(":disabled,[aria-disabled=true]")||n.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
+    const proxy=n.matches('[data-testid="agent-background"]');
+    const target=proxy?n.closest('label[data-focus-proxy="native-choice"]'):n;
+    if(proxy&&(!(target instanceof HTMLLabelElement)||target.control!==n||!(n instanceof HTMLInputElement)||n.type!=="checkbox"))return false;
+    if(!target||!target.checkVisibility({checkVisibilityCSS:true,checkOpacity:true}))return false;
+    const r=target.getBoundingClientRect(),d=dialog.getBoundingClientRect();
+    if(r.width<44||r.height<44||r.left<d.left||r.right>d.right||r.top<d.top||r.bottom>d.bottom)return false;
+    for(let a=target;a;a=a.parentElement){const s=getComputedStyle(a),b=a.getBoundingClientRect(),x=b.left+a.clientLeft,y=b.top+a.clientTop;
+      if(s.visibility!=="visible"||s.display==="none"||Number(s.opacity)!==1||[s.clipPath,s.maskImage,s.rotate,s.scale,s.transform,s.translate].some(v=>v&&v!=="none"))return false;
+      if(a!==target&&(s.overflowX!=="visible"&&(r.left<x||r.right>x+a.clientWidth)||s.overflowY!=="visible"&&(r.top<y||r.bottom>y+a.clientHeight)))return false;}
+    return [[r.left+r.width/2,r.top+r.height/2],[r.left+2,r.top+r.height/2],[r.right-2,r.top+r.height/2],[r.left+r.width/2,r.top+2],[r.left+r.width/2,r.bottom-2]].every(([x,y])=>target.contains(document.elementFromPoint(x,y)))?{box:{x:r.x,y:r.y,width:r.width,height:r.height},kind:proxy?"implicit-label":"native",focusVisible:true}:null;
+  },{dialog,n});
+}
+async function runPopup(page,mode){
+  await page.waitForFunction(()=>window.compactChatFixture?.snapshot().listenerCount>0);
+  const initial=await readPort(page);refuse(initial.phase==="idle"&&initial.listenerCount<16&&initial.calls.list===0&&initial.calls.read===0&&initial.calls.start===0&&initial.calls.stop===0,"fixture-port");
+  await checkedClick(page,'button[data-testid="mobile-agent"]');
+  await page.getByTestId("chat-panel").waitFor({state:"visible"});
+  await page.getByText(CHAT_FIXTURE.messages.at(-1).parts[0].text,{exact:true}).waitFor();
+  const loaded=await readPort(page);refuse(loaded.phase==="idle"&&loaded.calls.start===0&&loaded.calls.stop===0&&loaded.calls.read===1&&loaded.calls.list===1&&loaded.listenerCount===initial.listenerCount+1,"fixture-port");
+  const input=await single(page,'textarea[data-testid="chat-input"]'),options=await single(page,'button[data-testid="agent-turn-options"]');
+  const handles=[input,options],shots=[],aux=[];let dialog,close,field,retainedTitle,owners;
+  const shot=async(phase,evidence=null)=>{await stableFrame(page);const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});return {phase,png,evidence};};
+  try{
+    await page.getByTestId("agent-mode").selectOption("discuss");
+    await input.click();await page.keyboard.insertText("Synthetic popup draft.");
+    const draft=await input.evaluate(n=>({value:n.value,start:n.selectionStart,end:n.selectionEnd}));
+    refuse(draft.value==="Synthetic popup draft."&&draft.start===draft.end,"draft-keyboard");
+    shots.push(await shot("baseline"));
+    await clickChecked(page,options,'button[data-testid="agent-turn-options"]');
+    const locator=page.getByRole("dialog",{name:"Turn options",exact:true});await locator.waitFor({state:"visible"});refuse(await locator.count()===1,"dialog-owner");
+    dialog=await locator.elementHandle();refuse(dialog,"dialog-owner");handles.push(dialog);
+    close=await single(page,'button[aria-label="Close"]',dialog);field=await single(page,'textarea[data-testid="agent-guidance"]',dialog);retainedTitle=await single(page,'[data-slot="dialog-title"]',dialog);handles.push(close,field,retainedTitle);
+    owners=await page.evaluateHandle(({title,field})=>{const chain=n=>{const result=[];for(let a=n;a;a=a.parentElement){if(result.length>=16)throw Error("owner chain");result.push(a);}return result;};return {title:chain(title),field:chain(field)};},{title:retainedTitle,field});handles.push(owners);
+    await stableFrame(page);
+    // A visually identical detached clone cannot stand in for the retained
+    // actual physical title. This does not modify the live modal or capture it.
+    const clone=await retainedTitle.evaluateHandle(n=>n.cloneNode(true));
+    try{refuse((await popupEvidence(page,dialog,close,field,clone,owners,mode,"open"))===null,"popup-owner-negative");}finally{await clone.dispose();}
+    const opened=await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open"),closeProof=await checkedDialogCloseObservation(page,dialog,close,"initial");
+    refuse(opened&&closeProof,"popup-open");
+    const openShot=await shot("open",{...opened,close:closeProof});
+    refuse(same(opened,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open"))&&same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
+    const openContrast=await captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,"open",openShot.png,opened);
+    refuse(same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
+    openShot.evidence.contrast=openContrast.contrast;aux.push(...openContrast.aux);shots.push(openShot);
+    const selectors=['button[data-testid="agent-turn-model"]','button[data-testid="open-task-preview"]','button[data-testid="open-hands-free"]','textarea[data-testid="agent-guidance"]','input[data-testid="agent-background"]','button[data-testid="agent-options-done"]','button[aria-label="Close"]'];
+    const names=["model","preview","hands-free","guidance","background","done","close"],targets=[];
+    for(const selector of selectors){const n=await single(page,selector,dialog);handles.push(n);targets.push(n);}
+    const clearLocator=locator.getByRole("button",{name:"Clear guidance",exact:true});refuse(await clearLocator.count()===1,"popup-controls");
+    const clear=await clearLocator.elementHandle();refuse(clear,"popup-controls");handles.push(clear);targets.push(clear);names.push("clear-guidance");
+    const visited=new Map();let filled=false;
+    await page.keyboard.press("Tab");
+    for(let i=0;i<24&&visited.size!==names.length;i++){
+      const index=await page.evaluate(({dialog,targets})=>dialog.contains(document.activeElement)?targets.indexOf(document.activeElement):-1,{dialog,targets});
+      if(index>=0){
+        const exposed=await focusedControl(page,dialog,targets[index]);refuse(exposed,"popup-focus");
+        if(!visited.has(names[index]))visited.set(names[index],exposed);
+        if(names[index]==="guidance"&&!filled){
+          await page.keyboard.insertText("Synthetic guidance.");
+          refuse(await field.evaluate(n=>n.value==="Synthetic guidance.")&&await locator.getByText("19 / 2,000 characters · This turn only",{exact:true}).count()===1,"popup-fill");
+          filled=true;await stableFrame(page);
+          const scrolled=await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"scrolled");refuse(scrolled&&scrolled.focused&&(scrolled.scroll.body.top>opened.scroll.body.top||scrolled.scroll.dialog.top>opened.scroll.dialog.top),"popup-scroll");
+          const scrollShot=await shot("scrolled",{...scrolled});refuse(same(scrolled,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"scrolled")),"unstable-frame");
+          const scrollContrast=await captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,"scrolled",scrollShot.png,scrolled);
+          scrollShot.evidence.contrast=scrollContrast.contrast;aux.push(...scrollContrast.aux);shots.push(scrollShot);
+        }
+      }
+      if(visited.size!==names.length)await page.keyboard.press("Tab");
+    }
+    refuse(filled&&visited.size===names.length,"popup-controls");
+    // Return to exact original Close through the real keyboard scroll/focus route.
+    for(let i=0;i<16&&!await close.evaluate(n=>document.activeElement===n);i++)await page.keyboard.press("Tab");
+    const closeAtEnd=await checkedDialogCloseObservation(page,dialog,close,"before-click");
+    refuse(await close.evaluate(n=>document.activeElement===n)&&closeAtEnd,"dialog-close-geometry");
+    const closeAction=mode==="normal"||mode==="contrast-more"?"pointer":"keyboard";
+    if(closeAction==="pointer")await close.click({timeout:10000});else await page.keyboard.press("Enter");
+    await locator.waitFor({state:"detached"});refuse(await dialog.evaluate(n=>!n.isConnected),"dialog-owner");
+    await page.waitForFunction(n=>n.isConnected&&document.activeElement===n,options);
+    refuse(await input.evaluate((n,d)=>n.isConnected&&document.querySelectorAll('textarea[data-testid="chat-input"]').length===1&&document.querySelector('textarea[data-testid="chat-input"]')===n&&n.value===d.value&&n.selectionStart===d.start&&n.selectionEnd===d.end,draft),"draft-return");
+    refuse(same(loaded,await readPort(page)),"fixture-port");
+    shots.push(await shot("closed"));
+    await checkedClick(page,'button[aria-label="Close the writing agent"]');
+    await page.getByTestId("chat-panel").waitFor({state:"detached"});
+    await page.waitForFunction(count=>window.compactChatFixture?.snapshot().listenerCount===count,initial.listenerCount);
+    const postClosePort=await readPort(page);
+    refuse(same(postClosePort,{...loaded,listenerCount:initial.listenerCount}),"fixture-port");
+    return {shots,aux,controls:[...visited].map(([name,proof])=>({name,...proof})),closeAtEnd,closeAction,ownerNegative:true,focusReturned:true,draftRetained:true,initialListeners:initial.listenerCount,postClosePort};
+  }finally{for(const n of handles)await n?.dispose();}
+}
+
+async function capturePins(){
+  const entries=JSON.parse(process.env.CAPTURE_PINS??"null");
+  refuse(Array.isArray(entries)&&entries.length===41&&new Set(entries.map(x=>x[0])).size===41,"source-admission");
+  for(const entry of entries){
+    refuse(Array.isArray(entry)&&entry.length===3&&/^(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]+$/.test(entry[0])&&!entry[0].split("/").some(x=>x==="."||x==="..")&&/^[a-f0-9]{40}$/.test(entry[1])&&Number.isSafeInteger(entry[2])&&entry[2]>0&&entry[2]<=512*1024,"source-admission");
+    const path=join(root,entry[0]);refuse(await realpath(path)===path,"tracked-source-path");const bytes=await readCaptureFile(path,await lstat(path,{bigint:true}),entry[2]);
+    refuse(bytes.length===entry[2]&&git("rev-parse","HEAD:"+entry[0])===entry[1]&&createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex")===entry[1],"tracked-source-bytes");
+  }
+  return entries;
+}
+async function contextCase(browser,port,size,theme,commit,mode){
+  const origin="http://127.0.0.1:"+port;
+  const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
+  let unsafe=false,pageError=false,page,result;
+  const safe=()=>refuse(!unsafe&&!pageError,"browser-unsafe");
+  try{
+    await context.addInitScript(()=>{
+      let mic=0,speech=0;
+      const devices=navigator.mediaDevices,synthesis=window.speechSynthesis;
+      if(devices&&typeof devices.getUserMedia==="function")Object.defineProperty(devices,"getUserMedia",{
+        configurable:false,writable:false,value:()=>{mic++;return Promise.reject(new DOMException("Capture microphone unavailable","NotAllowedError"));}
+      });
+      if(devices&&typeof devices.getDisplayMedia==="function")Object.defineProperty(devices,"getDisplayMedia",{
+        configurable:false,writable:false,value:()=>{mic++;return Promise.reject(new DOMException("Capture media unavailable","NotAllowedError"));}
+      });
+      if(synthesis&&typeof synthesis.speak==="function")Object.defineProperty(synthesis,"speak",{
+        configurable:false,writable:false,value:()=>{speech++;throw new Error("Capture speech refused");}
+      });
+      Object.defineProperty(window,"jmc251MicrophoneGuard",{configurable:false,value:()=>mic});
+      Object.defineProperty(window,"jmc264SpeechGuard",{configurable:false,value:()=>speech});
+    });
+    await context.route("**/*",async route=>{
+      const request=route.request();
+      if(new URL(request.url()).origin===origin&&["GET","HEAD"].includes(request.method()))await route.continue();
+      else{unsafe=true;await route.abort();}
+    });
+    await context.routeWebSocket("**/*",socket=>{unsafe=true;socket.close();});
+    page=await context.newPage();
+    const cdp=await context.newCDPSession(page);
+    await cdp.send("Emulation.setEmulatedMedia",{media:"screen",features:[{name:"prefers-color-scheme",value:theme},{name:"prefers-reduced-transparency",value:mode==="reduced-transparency"?"reduce":"no-preference"},{name:"prefers-contrast",value:mode==="contrast-more"?"more":"no-preference"},{name:"forced-colors",value:mode==="forced-colors"?"active":"none"}]});
+    context.on("page",p=>{if(p!==page){unsafe=true;void p.close().catch(()=>{});}});
+    page.on("download",d=>{unsafe=true;void d.cancel().catch(()=>{});});
+    page.on("dialog",d=>{unsafe=true;void d.dismiss().catch(()=>{});});
+    page.on("pageerror",()=>{pageError=true;});
+    page.setDefaultTimeout(8000);
+    await page.goto(origin+"/",{waitUntil:"domcontentloaded"});
+    await page.getByTestId("web-welcome").waitFor();
+    const media=await mediaReceipt(page,theme,mode);
+    refuse(await verifyBuild(page,commit),"source-admission");
+    await page.getByTestId("use-browser-storage").click();await page.getByTestId("library-view").waitFor();
+    refuse(await noConnections(page)&&await voiceRefusal(page),"original-refusal");
+    const fixture=await page.evaluate(async ({title,chapterTitle,body})=>{
+      if(window.studio.platform!=="web")throw new Error("not disposable");
+      const empty=await window.studio.books.listWithIssues();
+      if(!empty.ok||empty.data.books.length||empty.data.bookReadIssues.length)throw new Error("not empty");
+      const book=await window.studio.books.create({title});
+      if(!book.ok)throw new Error("book refused");
+      const chapter=await window.studio.chapters.create(book.data.id,{title:chapterTitle,content:body});
+      if(!chapter.ok||chapter.data.content!==body)throw new Error("chapter refused");
+      return {bookId:book.data.id,chapterId:chapter.data.id};
+    },{title:TITLE,chapterTitle:CHAPTER,body:BODY});
+    await page.reload();await page.getByTestId("library-view").waitFor();
+    refuse(await verifyBuild(page,commit)&&await genuineRefusal(page,fixture.bookId)&&await voiceRefusal(page)&&await noConnections(page),"original-refusal");
+    const before=await readSyntheticBook(page,fixture);
+    await page.evaluate(installCompactChatPort,{...fixture,fixture:CHAT_FIXTURE});
+    const card=page.getByTestId("book-card").filter({has:page.getByRole("heading",{name:TITLE,exact:true})});
+    refuse(await page.getByTestId("book-card").count()===1&&await card.count()===1,"fixture-source");
+    await card.click();await page.getByTestId("workspace-view").waitFor({state:"visible"});
+    await page.getByTestId("manuscript-text").waitFor({state:"visible"});
+    await page.waitForFunction(body=>{const e=document.querySelector('[data-testid="manuscript-text"]');return e&&Reflect.get(e,"value")===body;},BODY);
+    // Actual stable provisional narrow native navigation, not a forced route.
+    await page.getByTestId("mobile-agent").waitFor({state:"visible"});
+    await page.waitForFunction(theme=>document.documentElement.dataset.theme===theme,theme);
+    const editor=await single(page,'[data-testid="manuscript-text"]');
+    let value;
+    try{
+      const initial=await editor.evaluate(n=>({selectionStart:n.selectionStart,selectionEnd:n.selectionEnd,value:n.value}));
+      safe();value=await runPopup(page,mode);
+      const unchanged=await editor.evaluate((n,initial)=>n.isConnected&&document.querySelectorAll('[data-testid="manuscript-text"]').length===1&&
+        document.querySelector('[data-testid="manuscript-text"]')===n&&n.value===initial.value&&
+        n.selectionStart===initial.selectionStart&&n.selectionEnd===initial.selectionEnd,initial);
+      refuse(unchanged,"editor-owner");
+    }finally{await editor.dispose();}
+    const after=await readSyntheticBook(page,fixture);
+    refuse(same(before,after)&&await voiceRefusal(page)&&await noConnections(page)&&
+      await page.evaluate(()=>window.jmc251MicrophoneGuard?.()===0&&window.jmc264SpeechGuard?.()===0),"fixture-source");
+    const final=await readPort(page);refuse(same(final,value.postClosePort),"fixture-port");
+    safe();await page.reload();await page.getByTestId("library-view").waitFor();
+    const cold=await readSyntheticBook(page,fixture);
+    refuse(same(before,cold)&&await verifyBuild(page,commit)&&await genuineRefusal(page,fixture.bookId)&&
+      await voiceRefusal(page)&&await noConnections(page)&&await page.evaluate(()=>window.jmc251MicrophoneGuard?.()===0&&window.jmc264SpeechGuard?.()===0&&!window.compactChatFixture),"cold-source");
+    refuse(same(media,await mediaReceipt(page,theme,mode)),"media-preference");
+    safe();result={...value,media,sourceUnchanged:true,coldUnchanged:true,originalRefusal:true,chapterHash:before.chapterHash,version:before.version};
+  }finally{await context.close();}
+  safe();return result;
+}
+async function main(){
+  refuse(same(process.argv.slice(2),["--capture-only"]),"source-admission");
+  const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}"),clean=()=>git("status","--porcelain","--untracked-files=no")==="";
+  refuse(/^[a-f0-9]{40}$/.test(commit)&&/^[a-f0-9]{40}$/.test(tree)&&clean()&&process.env.GITHUB_SHA===commit&&
+    process.env.EXPECTED_COMMIT===commit&&process.env.EXPECTED_TREE===tree&&process.env.GITHUB_REF==="refs/heads/main","source-admission");
+  stage="build";const pins=await capturePins(),scripts=await scriptIdentity(),lockPath=join(root,"bun.lock"),lockInfo=await lstat(lockPath,{bigint:true}),
+    lockSha256=sha256(await readCaptureFile(lockPath,lockInfo,512*1024)),build=await captureBuild();
+  await mkdir(OUTPUT,{mode:0o700});refuse(await realpath(OUTPUT)===OUTPUT,"output-admission");
+  const server=serveCapture(build.assets);await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  const captures=[],diagnostics=[],cases=[];let browser,browserVersion,total=0;
+  try{
+    stage="launch";browser=await chromium.launch({args:["--disable-background-networking"]});browserVersion=browser.version();
+    for(const theme of THEMES)for(const size of MATRIX)for(const mode of MODES){
+      cell=key(size,theme,mode);
+      stage="popup";
+      const {shots,aux,...result}=await contextCase(browser,server.address().port,size,theme,commit,mode);
+      refuse(same(shots.map(x=>x.phase),PHASES),"capture-custody");
+      cases.push({cell,size,theme,mode,...result});
+      refuse(same(aux.map(x=>[x.phase,x.kind]),[["open","diagnostic-substrate"],["open","restored-original"],["scrolled","diagnostic-substrate"],["scrolled","restored-original"]]),"capture-custody");
+        for(const {phase,png,evidence} of shots){
+          const name=cell+"-"+phase+".png",digest=sha256(png),pixel=verifyPng(png,size,total);
+          refuse(captures.length<FRAME_COUNT&&!captures.some(c=>c.name===name),"capture-distinct");
+          total+=png.length;
+          await writeFile(join(OUTPUT,name),png,{flag:"wx",mode:0o600});
+          captures.push({name,cell,phase,size,theme,mode,bytes:png.length,sha256:digest,pixelsSha256:pixel,evidence});
+        }
+        for(const {phase,kind,png,evidence} of aux){
+          const name=cell+"-"+phase+"-"+kind+".png",digest=sha256(png),pixel=verifyPng(png,size,total);
+          refuse(diagnostics.length<FRAME_COUNT&&!diagnostics.some(c=>c.name===name),"capture-distinct");total+=png.length;
+          await writeFile(join(OUTPUT,name),png,{flag:"wx",mode:0o600});
+          diagnostics.push({name,cell,phase,kind,size,theme,mode,bytes:png.length,sha256:digest,pixelsSha256:pixel,evidence});
+        }
+    }
+  }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
+  stage="custody";cell="none";const names=[...captures,...diagnostics].map(c=>c.name).sort();
+  refuse((await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
+    sha256(await readCaptureFile(lockPath,await lstat(lockPath,{bigint:true}),512*1024))===lockSha256&&same(await scriptIdentity(),scripts)&&same(await capturePins(),pins),"source-changed");
+  refuse(cases.length===16&&captures.length===FRAME_COUNT&&diagnostics.length===FRAME_COUNT&&same((await readdir(OUTPUT)).sort(),names),"capture-custody");
+  for(const c of [...captures,...diagnostics]){const file=join(OUTPUT,c.name),info=await lstat(file,{bigint:true});
+    const bytes=await readCaptureFile(file,info,c.bytes);refuse(sha256(bytes)===c.sha256&&verifyPng(bytes,c.size,0)===c.pixelsSha256,"capture-custody");}
+  const manifest={version:"popup-material-browser-v4",commit,tree,pins,scripts,lockSha256,artifact:{digest:build.digest,files:build.files},browserVersion,
+    fixtureDigest:sha256(JSON.stringify([CHAT_FIXTURE,BODY])),cases,captures,diagnostics,qualified:true,
+    notRun:["Native/macOS/iOS","Live voice/provider/model","IME device","Whole-popup contrast beyond sampled title and guidance","Controlled prior-build comparison"]};
+  stage="publication";await publishManifest("receipt.json",manifest,names);
+  console.log("[popup] qualified 16 contexts, 64 original phases plus 32 separate substrate diagnostics and 32 restored-original occurrences");
+}
+main().catch(error=>{
+  const stages=new Set(["admission","build","launch","popup","custody","publication"]);
+  const cells=new Set(["none",...THEMES.flatMap(theme=>MATRIX.flatMap(size=>MODES.map(mode=>key(size,theme,mode))))]);
+  const reasons=new Set(["source-admission","output-admission","source-changed","original-refusal","fixture-source","browser-unsafe","fixture-port",
+    "cold-source","editor-owner","unique-owner","action-target","action-click","chat-geometry","chat-palette-canvas","chat-palette-roles","chat-palette-controls","chat-palette-pointer","chat-palette-transition-settle","chat-composer-proportion","chat-palette-pixels","unstable-frame","plan-target","draft-keyboard",
+    "draft-selection","dialog-owner","dialog-close-geometry","draft-return","terminal-composer","capture-custody","capture-distinct","invalid-png","unexpected-png-chunk",
+    "invalid-png-end","incomplete-png-chunks","invalid-png-decode","tracked-script-path","tracked-source-path","tracked-source-bytes",
+    "popup-open","popup-contrast","popup-substrate","popup-owner-negative","popup-focus","popup-fill","popup-scroll","popup-controls","media-preference","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication"]);
+  const reason=error instanceof CaptureRefusal&&reasons.has(error.message)?error.message:"unknown";
+  console.error("[popup-abort] "+(cells.has(cell)?cell:"none")+" "+(stages.has(stage)?stage:"admission")+" "+reason);
+  process.exitCode=1;
+});
