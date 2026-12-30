@@ -1054,7 +1054,7 @@ export function AmbientPanel({
             </Button>
             <input
               ref={floatingOpenCurrent ? floatingComposerRef : undefined}
-              className={`min-w-0 flex-1 rounded-[var(--corner-md)] border border-border bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size) outline-none focus-visible:ring-2 focus-visible:ring-[var(--primary)] ${floatingOpenCurrent ? "min-h-11" : ""}`}
+              className={`min-w-0 flex-1 rounded-[var(--corner-md)] border border-border bg-[var(--secondary)] px-3 py-2 text-(length:--text-subheadline-size) outline-none ${floatingOpenCurrent ? "min-h-11" : ""}`}
               data-voice-layer-target={floatingOpenCurrent ? "composer" : undefined}
               placeholder="Type what you want"
               value={input}

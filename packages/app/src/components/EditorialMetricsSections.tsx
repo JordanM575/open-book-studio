@@ -18,7 +18,7 @@ interface Props {
 
 const copyClass = "min-w-0 break-words [overflow-wrap:anywhere] text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)]";
 const mutedClass = copyClass + " text-muted-foreground";
-const disclosureClass = "min-h-11 cursor-pointer rounded-[var(--corner-md)] py-3 font-medium focus-visible:outline-2 focus-visible:outline-[var(--ring)]";
+const disclosureClass = "min-h-11 cursor-pointer rounded-[var(--corner-md)] py-3 font-medium";
 const count = (value: number) => value.toLocaleString("en-US");
 type MetricCoverage = {
   source: ReviewSourceReference;

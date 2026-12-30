@@ -1160,6 +1160,7 @@ describe("mounted editor surface", () => {
     }
     const replacements = [{ getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) }, Recorder, Decoder];
     const release = Promise.withResolvers<void>();
+    const releaseStale = Promise.withResolvers<void>();
     let holding: Promise<void> | null = null;
     const arm = async () => {
       await testing.act(async () => { expect(editor.setSelection(selection)).toBe(true); });
@@ -1181,9 +1182,14 @@ describe("mounted editor surface", () => {
         Object.defineProperty(target, key, { configurable: true, value: replacements[index] });
       });
       const microphone = await arm();
+      const beforeHold = editor.getSnapshot();
       holding = handle.hold(() => release.promise);
       const armed = editor.getSnapshot();
       expect(armed.held).toBe(true);
+      expect(armed.revision).toBeGreaterThan(beforeHold.revision);
+      expect(armed.sourceEpoch).toBe(beforeHold.sourceEpoch);
+      expect(armed.viewGeneration).toBe(beforeHold.viewGeneration);
+      expect(armed.body).toBe(beforeHold.body);
       expect(armed.selection).toEqual(selection);
       await dictate();
       expect(transcribe).toHaveBeenCalledTimes(1);
@@ -1201,10 +1207,27 @@ describe("mounted editor surface", () => {
       expect(mounted.setDraft).not.toHaveBeenCalled();
       expect(mounted.save).not.toHaveBeenCalled();
 
+      // A held editor with a genuinely different range is still stale, not a
+      // matching busy selection. Neither refusal can write or retain the arm.
+      await arm();
+      holding = handle.hold(() => releaseStale.promise);
+      const moved = { anchor: selection.head, head: selection.head };
+      await testing.act(async () => { expect(editor.setSelection(moved)).toBe(true); });
+      expect(editor.getSnapshot()).toMatchObject({ held: true, selection: moved });
+      await dictate();
+      expect(transcribe).toHaveBeenCalledTimes(2);
+      expect(microphone.hasAttribute("data-dictation-replace-armed")).toBe(false);
+      expect(scope.getByRole("alert").textContent).toBe("The manuscript or selection changed. Select the passage and dictate again.");
+      expect(editorText()).toBe(CHAPTER.content);
+      expect(mounted.setDraft).not.toHaveBeenCalled();
+      expect(mounted.save).not.toHaveBeenCalled();
+      releaseStale.resolve();
+      await holding;
+
       await arm();
       expect(editor.getSnapshot().held).toBe(false);
       await dictate();
-      expect(transcribe).toHaveBeenCalledTimes(2);
+      expect(transcribe).toHaveBeenCalledTimes(3);
       const expected = CHAPTER.content.slice(0, selection.anchor) + transcript + CHAPTER.content.slice(selection.head);
       expect(editorText()).toBe(expected);
       expect(scope.getByRole("alert").textContent).toBe("");
@@ -1214,6 +1237,7 @@ describe("mounted editor surface", () => {
       });
     } finally {
       release.resolve();
+      releaseStale.resolve();
       await holding;
       mediaDescriptors.forEach(([target, key], index) => {
         const original = originals[index];

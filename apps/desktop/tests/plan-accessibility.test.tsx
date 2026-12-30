@@ -1,6 +1,7 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import React from "react";
+import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
 import {
   agentThreadSchema,
@@ -1282,6 +1283,13 @@ describe("plan accessibility", () => {
     for (const node of [card.getByTestId("plan-card"), editor]) {
       expect(node.className).not.toMatch(effectPattern);
     }
-    expect(card.getByTestId("plan-guidance-field").className).toContain("focus-visible:outline-2");
+    const guidanceField = card.getByTestId("plan-guidance-field");
+    expect(guidanceField.tagName).toBe("TEXTAREA");
+    guidanceField.focus();
+    expect(document.activeElement).toBe(guidanceField);
+    expect(guidanceField.className).not.toMatch(/\bfocus-visible:(?:outline|ring)-/);
+    const focusCss = readFileSync(new URL("../../../packages/ui/src/styles/base.css", import.meta.url), "utf8");
+    expect(focusCss).toContain(":focus-visible:not(:is(");
+    expect(focusCss).toContain("background-image: linear-gradient(var(--focus-indicator), var(--focus-indicator));");
   });
 });

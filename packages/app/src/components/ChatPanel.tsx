@@ -1977,7 +1977,7 @@ export function ChatPanel({
                         ) : null}
                         {message.guidance ? (
                           <details className="mb-2 text-xs text-muted-foreground">
-                            <summary className="cursor-pointer rounded-sm focus-visible:outline-2">Guidance for this turn</summary>
+                            <summary className="cursor-pointer rounded-sm">Guidance for this turn</summary>
                             <p className="whitespace-pre-wrap">{message.guidance}</p>
                           </details>
                         ) : null}
@@ -2260,7 +2260,7 @@ export function ChatPanel({
                     onChange={(event) => setMode(agentModeSchema.parse(event.target.value))}
                     disabled={running}
                     data-testid="agent-mode"
-                    className="min-h-11 min-w-11 rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 text-sm text-foreground focus-visible:outline-2"
+                    className="min-h-11 min-w-11 rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 text-sm text-foreground"
                   >
                     <option value="discuss">Discuss</option>
                     <option value="edit">Edit</option>
@@ -2474,7 +2474,7 @@ export function ChatPanel({
                 aria-describedby="agent-guidance-limit"
                 data-testid="agent-guidance"
                 rows={3}
-                className="mt-1 block w-full resize-y rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] p-2 text-foreground focus-visible:outline-2"
+                className="mt-1 block w-full resize-y rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] p-2 text-foreground"
               />
             </label>
             <p id="agent-guidance-limit" className="text-xs text-muted-foreground">{guidance.length.toLocaleString()} / 2,000 characters · This turn only</p>
@@ -2482,7 +2482,7 @@ export function ChatPanel({
             <Button variant="ghost" size="sm" disabled={running || !guidance} onClick={() => setGuidance("")}>Clear guidance</Button>
             {guidanceTooLong ? <p role="alert">Shorten guidance to 2,000 characters before sending. Your text is kept.</p> : null}
             <Hint label="Keep the turn running after the window closes and notify you when it finishes">
-              <label className="relative flex w-fit cursor-pointer items-center rounded-[var(--corner-md)] focus-within:ring-2 focus-within:ring-[var(--ring)] has-disabled:cursor-not-allowed">
+              <label data-focus-proxy="native-choice" className="relative flex w-fit cursor-pointer items-center rounded-[var(--corner-md)] has-disabled:cursor-not-allowed">
                 <input
                   type="checkbox"
                   checked={background}
@@ -2587,7 +2587,7 @@ export function ChatPanel({
                         aria-label="Conversation title"
                         data-testid="agent-rename-input"
                         autoFocus
-                        className="min-w-0 flex-1 rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-(length:--text-subheadline-size) outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+                        className="min-w-0 flex-1 rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-(length:--text-subheadline-size) outline-none"
                       />
                       <Button type="submit" size="sm" disabled={!renameValue.trim()} data-testid="agent-rename-save">
                         Save
@@ -2615,7 +2615,7 @@ export function ChatPanel({
                           button.focus();
                         }}
                         onClick={() => void loadThread(thread.id)}
-                        className="min-w-0 flex-1 rounded-[var(--corner-sm)] px-1.5 py-1 text-left transition-colors hover:bg-[var(--accent)] focus-visible:outline-2"
+                        className="min-w-0 flex-1 rounded-[var(--corner-sm)] px-1.5 py-1 text-left transition-colors hover:bg-[var(--accent)]"
                       >
                         <span className="flex items-baseline justify-between gap-2">
                           <span className="truncate text-(length:--text-subheadline-size) font-medium">

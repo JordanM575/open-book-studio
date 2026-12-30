@@ -213,7 +213,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const editorRef = useRef<InlineEditor | null>(null);
   const pendingSavedNewline = useRef<{ editor: InlineEditor; submitted: string; savedBase: Base } | null>(null);
   /** The armed replace is read at transcript time. useDictation keeps the onText it saw at start. */
-  const replaceArmRef = useRef<{ editor: InlineEditor; viewGeneration: string; revision: number; anchor: number; head: number } | null>(null);
+  const replaceArmRef = useRef<{ editor: InlineEditor; viewGeneration: string; sourceEpoch: number; revision: number; anchor: number; head: number } | null>(null);
   const surface = useRef<HTMLDivElement | null>(null);
   const localDictationIdle = useRef<LocalDictationIdleRegistration | null>(null);
   // Each committed physical target transition owns a distinct visit, including A→B→A.
@@ -820,8 +820,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       if (now.destroyed || now.composing || now.held || !now.available || now.viewGeneration !== snapshot.viewGeneration ||
           now.sourceEpoch !== snapshot.sourceEpoch || now.revision !== snapshot.revision ||
           now.selection.anchor !== snapshot.selection.anchor || now.selection.head !== snapshot.selection.head) return false;
-      replaceArmRef.current = { editor: current, viewGeneration: now.viewGeneration, revision: now.revision,
-        anchor: now.selection.anchor, head: now.selection.head };
+      replaceArmRef.current = { editor: current, viewGeneration: now.viewGeneration, sourceEpoch: now.sourceEpoch,
+        revision: now.revision, anchor: now.selection.anchor, head: now.selection.head };
       setReplaceArmed(true);
       return true;
     } };
@@ -845,9 +845,17 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     if (arm) {
       disarmReplace();
       const selection = snapshot.selection;
-      const matches = current === arm.editor && snapshot.viewGeneration === arm.viewGeneration && snapshot.revision === arm.revision &&
+      const sameSelection = current === arm.editor && !snapshot.destroyed && snapshot.available &&
+        snapshot.viewGeneration === arm.viewGeneration && snapshot.sourceEpoch === arm.sourceEpoch &&
         selection.anchor === arm.anchor && selection.head === arm.head;
-      if (!matches) {
+      // The real hold explicitly invalidates the editor revision even for an
+      // unchanged source and selection. Report that busy state without writing;
+      // all stale owner/source/range and writable revision checks still refuse.
+      if (sameSelection && snapshot.held) {
+        showVoiceError("The transcript could not be inserted while the editor is busy. Dictate again when it is ready.");
+        return;
+      }
+      if (!sameSelection || snapshot.revision !== arm.revision) {
         showVoiceError("The manuscript or selection changed. Select the passage and dictate again.");
         return;
       }
@@ -1100,7 +1108,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           spellCheck={false}
           aria-label="Chapter title"
           placeholder="Untitled chapter"
-          className="chapter-title w-full bg-transparent px-0 tracking-[-0.2px] focus-visible:-outline-offset-2 placeholder:text-muted-foreground/60"
+          className="chapter-title w-full bg-transparent px-0 tracking-[-0.2px] placeholder:text-muted-foreground/60"
         />
 
         <div ref={surface} className="manuscript-body manuscript thin-scroll mt-3 min-[700px]:mt-5">
@@ -1260,7 +1268,7 @@ function ReviewFindingsAside({
                     if (editor.getLayer() !== layer) return;
                     if (!editor.inspectSpan(first)) editor.inspectAt(first.from);
                   }}
-                  className={`${rowClass} focus-visible:outline-2 focus-visible:outline-[var(--primary)] aria-[current=true]:border-[var(--primary)]`}
+                  className={`${rowClass} aria-[current=true]:border-[var(--primary)]`}
                 >
                   {details}
                 </button>

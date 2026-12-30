@@ -87,7 +87,7 @@ const OPEN_PLAN_STATUSES: ReadonlySet<AgentPlan["status"]> = new Set([
 ]);
 
 const fieldClass =
-  "mt-1 block w-full rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-sm text-foreground focus-visible:outline-2 disabled:opacity-50";
+  "mt-1 block w-full rounded-[var(--corner-sm)] border border-[var(--input)] bg-[var(--card)] px-2 py-1.5 text-sm text-foreground disabled:opacity-50";
 
 export function PlanFirstControl({
   mode,

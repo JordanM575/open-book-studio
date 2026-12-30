@@ -977,7 +977,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                 onChange={(event) => setKeyLabel(event.target.value)}
                 placeholder="Label (optional)"
                 maxLength={80}
-                className="h-9 min-w-0 flex-1 rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                className="h-9 min-w-0 flex-1 rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground"
               />
             </div>
             {keyProvider === "meta" ? (
@@ -987,7 +987,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                 onChange={(event) => setKeyBaseUrl(event.target.value)}
                 placeholder="Base URL from Meta's developer console"
                 maxLength={500}
-                className="h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                className="h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground"
               />
             ) : null}
             <div className="flex gap-2">
@@ -999,7 +999,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                 placeholder="Paste the API key"
                 autoComplete="off"
                 spellCheck={false}
-                className="h-9 min-w-0 flex-1 rounded-[var(--corner-md)] bg-card px-3 font-(family-name:--font-code) text-(length:--text-caption-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:font-(family-name:--font-ui) placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                className="h-9 min-w-0 flex-1 rounded-[var(--corner-md)] bg-card px-3 font-(family-name:--font-code) text-(length:--text-caption-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:font-(family-name:--font-ui) placeholder:text-muted-foreground"
               />
               <Button
                 type="submit"
