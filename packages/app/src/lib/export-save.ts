@@ -1,5 +1,5 @@
 import type { ManuscriptExportOutcome, ManuscriptExportReceipt } from "@ai-book-studio/core/ipc";
-import type { SaveStatus } from "../components/ManuscriptEditor";
+import type { SaveStatus } from "./editor-save-status";
 
 export type { ManuscriptExportOutcome, ManuscriptExportReceipt } from "@ai-book-studio/core/ipc";
 

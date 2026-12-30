@@ -4,7 +4,7 @@ import type {
 import { EDITORIAL_METRICS_VERSION, type EditorialMetricsBundle, type EditorialMetricsRequest } from "@ai-book-studio/core/review/editorial-metrics";
 import { NAMED_WORD_FREQUENCY_LIMITS, scanNamedWordFrequency } from "@ai-book-studio/core/review/word-frequency";
 import { PARAGRAPH_LENGTH_LIMITS } from "@ai-book-studio/core/review/paragraph-length";
-import type { SaveStatus } from "../components/ManuscriptEditor";
+import type { SaveStatus } from "./editor-save-status";
 import { runAfterReviewSave, type ReviewSaveDecision, type ReviewSaveGateResult } from "./review-save-gate";
 
 const referenceLimit = Math.min(NAMED_WORD_FREQUENCY_LIMITS.chapters, PARAGRAPH_LENGTH_LIMITS.chapters);

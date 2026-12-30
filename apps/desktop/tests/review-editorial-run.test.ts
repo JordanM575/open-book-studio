@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { analyzeReviewCoverage, buildReviewReport, type ReviewReportResult, type ReviewSourceSnapshot } from "@ai-book-studio/core/review";
 import { buildEditorialMetrics } from "@ai-book-studio/core/review/editorial-metrics";
 import { NAMED_WORD_FREQUENCY_LIMITS } from "@ai-book-studio/core/review/word-frequency";
+import type { SaveStatus } from "@ai-book-studio/app/lib/editor-save-status";
 import {
   beginEditorialMetricsRun, captureEditorialMetricsRequest, checkEditorialMetricsFreshness, finishEditorialMetricsRun,
   retainsEditorialMetricsOutcome, transitionEditorialMetricsSource, EditorialPreparationGate,
@@ -45,8 +46,8 @@ describe("unactivated explicit editorial preparation owner seam", () => {
   const ownerFor = (report = reportOf(source)) => Object.freeze({
     visit: {}, bridge: {}, report, generation: 1, bookId: source.scope.bookId, libraryRoot: "synthetic"
   });
-  const saved = { kind: "saved" as const, at: 1 };
-  const dirty = { kind: "dirty" as const };
+  const saved = { kind: "saved" as const, at: 1 } satisfies SaveStatus;
+  const dirty = { kind: "dirty" as const } satisfies SaveStatus;
   const defer = <T>() => {
     let resolve!: (value: T) => void;
     const promise = new Promise<T>(done => { resolve = done; });
