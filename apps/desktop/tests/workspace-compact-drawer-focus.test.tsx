@@ -870,19 +870,28 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         // viewport. Restore the original physical More
         // despite the refusal, without opening or minting a provisional menu ticket.
         const beforePreviewEpoch = workspace.getAttribute("data-landscape-close-receipt");
+        const beforeWarningMain = workspace.querySelector<HTMLElement>("main.workspace-main")?.getBoundingClientRect().height;
+        expect(beforeWarningMain).toBe(landscapeHeight - 56 - 63);
         await beginPreview(() => {
           visualHeight -= 1;
           window.dispatchEvent(new Event("resize"));
           visualHeight += 1;
           window.dispatchEvent(new Event("resize"));
         });
-        await testing.waitFor(() => expect(notice.mock.calls.some(([error]) => error instanceof Error &&
-          error.message === "Compact navigation could not be opened. Use the ordinary workspace actions.")).toBe(true));
+        const warning = view.getByTestId("provisional-navigation-status");
         await testing.waitFor(() => expect(document.activeElement === ordinaryMore).toBe(true));
         stillOrdinary();
         expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(beforePreviewEpoch);
         expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true);
         expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+        // The old accepted request must not latch a warning into the new
+        // viewport visit, even after numerical ABA and ordinary focus return.
+        expect(warning.getAttribute("data-provisional-refusal")).toBeNull();
+        expect(warning.textContent).toBe("");
+        expect(testing.within(ordinaryMore).queryByTestId("provisional-navigation-warning") === null).toBe(true);
+        expect(ordinaryMore.hasAttribute("aria-describedby")).toBe(false);
+        await readAvatar();
+        expect(workspace.querySelector<HTMLElement>("main.workspace-main")?.getBoundingClientRect().height).toBe(beforeWarningMain);
         await testing.act(async () => landscape());
 
         // Keep a real modeled protected status over the previously qualified
@@ -965,8 +974,38 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         testing.fireEvent.click(testing.within(menu).getByRole("button", { name: "Chapters" }));
         await waitPreviewClosed(menu);
         expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(priorEpoch + ":action-paint");
+        expect(warning.getAttribute("data-provisional-refusal")).toBe("action-paint");
+        const message = "Compact navigation could not fit without covering current controls. Use the ordinary workspace actions.";
+        expect(warning.textContent).toBe(message);
+        expect(warning.getAttribute("role")).toBe("status");
+        expect(warning.getAttribute("aria-live")).toBe("polite");
+        expect(warning.classList.contains("sr-only")).toBe(true);
+        expect(ordinaryMore.getAttribute("aria-describedby")).toBe(warning.id);
+        expect(ordinaryMore.getAttribute("title")).toBe(message);
+        expect(testing.within(ordinaryMore).getByTestId("provisional-navigation-warning")).toBeTruthy();
+        expect(notice.mock.calls.some(([error]) => error instanceof Error && error.message === message)).toBe(false);
+        expect(workspace.querySelector<HTMLElement>("main.workspace-main")?.getBoundingClientRect().height).toBe(beforeWarningMain);
         expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
         coveredProvisionalLabel = false;
+        // A genuine same-visit refusal is immediate. Reopening ordinary More
+        // shows its full text; focused native Dismiss returns to the same modal.
+        ordinaryMore.focus();
+        testing.fireEvent.click(ordinaryMore);
+        const warningMore = await view.findByRole("dialog", { name: "More" });
+        expect(testing.within(warningMore).getByTestId("more-provisional-refusal").textContent).toContain(message);
+        const dismiss = testing.within(warningMore).getByRole("button", { name: "Dismiss compact navigation warning" });
+        const closeWarningMore = testing.within(warningMore).getByRole("button", { name: "Close" });
+        dismiss.focus();
+        expect(document.activeElement === dismiss).toBe(true);
+        testing.fireEvent.click(dismiss);
+        await testing.waitFor(() => expect(warning.textContent).toBe(""));
+        expect(document.activeElement === closeWarningMore || document.activeElement === warningMore).toBe(true);
+        expect(testing.within(ordinaryMore).queryByTestId("provisional-navigation-warning") === null).toBe(true);
+        testing.fireEvent.click(closeWarningMore);
+        await testing.waitFor(() => expect(warningMore.isConnected).toBe(false));
+        await testing.waitFor(() => expect(document.activeElement === ordinaryMore).toBe(true));
+        stillOrdinary();
+        await readAvatar();
 
         menu = await openPreview();
         // Whole Range exceeds the modeled label client clip, even though every
@@ -977,7 +1016,19 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         await waitPreviewClosed(menu);
         expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(clippedEpoch + ":action-paint");
         expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+        expect(warning.getAttribute("data-provisional-refusal")).toBe("action-paint");
         clippedProvisionalLabel = false;
+        await testing.act(async () => {
+          visualHeight -= 1;
+          window.dispatchEvent(new Event("resize"));
+          visualHeight += 1;
+          window.dispatchEvent(new Event("resize"));
+        });
+        await testing.waitFor(() => expect(warning.textContent).toBe(""));
+        expect(testing.within(ordinaryMore).queryByTestId("provisional-navigation-warning") === null).toBe(true);
+        expect(ordinaryMore.hasAttribute("aria-describedby")).toBe(false);
+        stillOrdinary();
+        await readAvatar();
 
         menu = await openPreview();
         // A real current accepted destination cannot replay after resize ABA

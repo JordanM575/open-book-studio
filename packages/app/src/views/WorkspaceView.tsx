@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, Menu as MenuIcon, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, Type, Volume2, type LucideIcon } from "lucide-react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { BookOpen, Bot, ChevronLeft, Cpu, Download, FileSearch, FileText, History, Image as ImageIcon, List, Menu as MenuIcon, MessageSquare, Monitor, Moon, MoreHorizontal, Plus, Search, Settings2, Sun, TriangleAlert, Type, Volume2, type LucideIcon } from "lucide-react";
 import type {
   BookDetail,
   Chapter,
@@ -272,6 +272,7 @@ interface LandscapeMenuTicket {
   readonly provisional?: ProvisionalLandscapeOwner;
   readonly provisionalViewportVisit?: object;
   readonly provisionalAvatar?: ProvisionalIdleAvatar;
+  readonly provisionalMoreEpoch?: number;
   disposition: { kind: "open" } | { kind: "accepted-close"; destination: LandscapeDestination; menu: HTMLDivElement;
     control: HTMLButtonElement; frame: LandscapeMenuFrame; shortViewport: ShortLandscapeViewport | null; provisionalViewportVisit?: object } |
     { kind: "cancelled-close" };
@@ -317,6 +318,28 @@ interface ProvisionalLandscapeRequest {
   readonly owner: ProvisionalLandscapeOwner;
   readonly viewportVisit: object;
   readonly avatarAnchor: HTMLElement | null;
+}
+type ProvisionalRefusalCode =
+  "return-current" | "return-focus" | "return-nav" | "return-idle" | "return-avatar-timeout" |
+  "return-frame" | "return-nav-overlap" | "return-avatar-changed" | "return-frame-changed" | "return-expired" |
+  "menu-owner" | "menu-viewport" | "menu-nav" | "menu-nav-overlap" | "menu-avatar" | "menu-idle" | "initial-frame" |
+  "paint-owner" | "paint-box" | "paint-native" | "paint-targets" | "paint-overlap" | "paint-title" | "paint-heading" | "paint-row" | "paint-label" |
+  "refresh-frame" | "refresh-target" | "action-safety" | "action-paint" | "destination-safety" | "destination-return";
+interface ProvisionalRefusal {
+  readonly identity: string;
+  readonly chapterId: string | null;
+  readonly moreEpoch: number;
+  readonly workspace: HTMLElement;
+  readonly visit: object;
+  readonly code: ProvisionalRefusalCode;
+}
+interface ProvisionalPaintObservation { failure: ProvisionalRefusalCode | null }
+function provisionalRefusalMessage(code: ProvisionalRefusalCode): string {
+  if (code === "return-idle" || code === "menu-idle" || code === "action-safety" || code === "destination-safety")
+    return "Finish or resolve current hands-free controls and microphone activity before opening another workspace window.";
+  if (code.startsWith("paint-") || code === "initial-frame" || code === "refresh-frame" || code === "refresh-target" || code === "action-paint")
+    return "Compact navigation could not fit without covering current controls. Use the ordinary workspace actions.";
+  return "Compact navigation could not be opened. Use the ordinary workspace actions.";
 }
 interface ProvisionalIdleAvatar {
   readonly anchor: HTMLElement;
@@ -669,44 +692,46 @@ function sameLandscapeFrame(a: LandscapeMenuFrame | null, b: LandscapeMenuFrame 
   return !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
-function checkedLandscapeMenuPaint(menu: HTMLElement, frame: LandscapeMenuFrame, ticket: LandscapeMenuTicket): boolean {
+function checkedLandscapeMenuPaint(menu: HTMLElement, frame: LandscapeMenuFrame, ticket: LandscapeMenuTicket, observation?: ProvisionalPaintObservation): boolean {
+  const fail = (code: ProvisionalRefusalCode): false => { if (observation) observation.failure = code; return false; };
   if (!menu.isConnected || menu.getAttribute("data-landscape-menu-epoch") !== String(ticket.epoch) ||
-      menu.getAttribute("data-state") !== "open" || menu.closest("[hidden],[inert],[aria-hidden=true]")) return false;
+      menu.getAttribute("data-state") !== "open" || menu.closest("[hidden],[inert],[aria-hidden=true]")) return fail("paint-owner");
   const box = menu.getBoundingClientRect();
   const minWidth = ticket.provisional ? PROVISIONAL_LANDSCAPE_WIDTH : 196;
   const minHeight = ticket.provisional ? PROVISIONAL_LANDSCAPE_MIN_HEIGHT : LANDSCAPE_MENU_MIN_HEIGHT;
   if (![box.left, box.top, box.right, box.bottom, box.width, box.height].every(Number.isFinite) ||
       box.width < minWidth || box.height < minHeight || box.left < frame.x - 0.5 || box.top < frame.y - 0.5 ||
-      box.right > frame.x + frame.width + 0.5 || box.bottom > frame.y + frame.height + 0.5) return false;
+      box.right > frame.x + frame.width + 0.5 || box.bottom > frame.y + frame.height + 0.5) return fail("paint-box");
   const close = menu.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
   const controls = [...menu.querySelectorAll<HTMLButtonElement>('button[data-testid^="landscape-menu-"]')];
   const expected = ["landscape-menu-chapters", "landscape-menu-search", "landscape-menu-agent", "landscape-menu-more"];
   const exposed = !!close && !!checkedAmbientExposedTarget(close) && controls.length === expected.length &&
     expected.every(id => controls.filter(control => control.getAttribute("data-testid") === id).length === 1) &&
     controls.every(control => !!checkedAmbientExposedTarget(control));
-  if (!exposed || !ticket.provisional) return exposed;
+  if (!exposed) return fail("paint-native");
+  if (!ticket.provisional) return true;
   const targets = landscapeMenuTargetNodes(menu);
-  if (!targets || !targets.every(target => menu.contains(target))) return false;
+  if (!targets || !targets.every(target => menu.contains(target))) return fail("paint-targets");
   const boxes = targets.map(target => checkedAmbientExposedTarget(target));
-  if (boxes.some(rect => !rect)) return false;
+  if (boxes.some(rect => !rect)) return fail("paint-native");
   for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
     const a = boxes[i]!, b = boxes[j]!;
-    if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) return false;
+    if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) return fail("paint-overlap");
   }
   const heading = menu.querySelectorAll<HTMLElement>('[data-slot="dialog-heading-row"]');
   const title = menu.querySelectorAll<HTMLElement>('[data-slot="dialog-title"]');
   const row = heading.length === 1 ? heading[0] : null;
   const label = title.length === 1 ? title[0] : null;
-  if (!row || !label || !row.contains(label) || !row.contains(targets[0]!) || !checkedProvisionalText(label, label, label.getBoundingClientRect(), "Workspace menu")) return false;
+  if (!row || !label || !row.contains(label) || !row.contains(targets[0]!) || !checkedProvisionalText(label, label, label.getBoundingClientRect(), "Workspace menu")) return fail("paint-title");
   const rowBox = row.getBoundingClientRect(), titleBox = label.getBoundingClientRect(), closeBox = boxes[0]!;
   if (![rowBox.left, rowBox.right, rowBox.top, rowBox.bottom, titleBox.left, titleBox.right, titleBox.top, titleBox.bottom].every(Number.isFinite) ||
       titleBox.width <= 0 || titleBox.height <= 0 || titleBox.left < rowBox.left || titleBox.right > closeBox.left ||
       titleBox.top < rowBox.top || titleBox.bottom > rowBox.bottom || closeBox.top < rowBox.top || closeBox.bottom > rowBox.bottom ||
-      closeBox.right > rowBox.right || rowBox.left < box.left || rowBox.right > box.right || rowBox.top < box.top || rowBox.bottom > box.bottom) return false;
+      closeBox.right > rowBox.right || rowBox.left < box.left || rowBox.right > box.right || rowBox.top < box.top || rowBox.bottom > box.bottom) return fail("paint-heading");
   const first = boxes[1]!;
-  return boxes.slice(1).every((box, index) => !!box && box.top >= rowBox.bottom &&
-    box.top === first.top && box.bottom === first.bottom && (index === 0 || box.left >= boxes[index]!.right)) &&
-    controls.every(control => checkedProvisionalLabel(control, ["Chapters", "Search", "Agent", "More"][expected.indexOf(control.getAttribute("data-testid") ?? "")] ?? ""));
+  if (!boxes.slice(1).every((box, index) => !!box && box.top >= rowBox.bottom &&
+    box.top === first.top && box.bottom === first.bottom && (index === 0 || box.left >= boxes[index]!.right))) return fail("paint-row");
+  return controls.every(control => checkedProvisionalLabel(control, ["Chapters", "Search", "Agent", "More"][expected.indexOf(control.getAttribute("data-testid") ?? "")] ?? "")) || fail("paint-label");
 }
 
 /** A fully exposed native target alone does not prove its label fits. Check the
@@ -1013,6 +1038,8 @@ export function WorkspaceView({
   const chapterDeleteFocus = useRef<ChapterDeleteFocus | null>(null);
   const [shortLandscape, setShortLandscape] = useState(false);
   const [ultrashortCountsCandidate, setUltrashortCountsCandidate] = useState(false);
+  const ultrashortCountsCurrent = useRef(ultrashortCountsCandidate);
+  ultrashortCountsCurrent.current = ultrashortCountsCandidate;
   const shortLandscapeCurrent = useRef(shortLandscape);
   shortLandscapeCurrent.current = shortLandscape;
   const landscapeSafetyReader = useRef<LandscapeSafetyRegistration | null>(null);
@@ -1039,6 +1066,40 @@ export function WorkspaceView({
   const provisionalViewportVisit = useRef<object | null>(null);
   const provisionalMoreOrigin = useRef<ProvisionalMoreOrigin | null>(null);
   const provisionalAdmissionCancel = useRef<(() => void) | null>(null);
+  const [provisionalRefusal, setProvisionalRefusal] = useState<ProvisionalRefusal | null>(null);
+  const provisionalRefusalId = useId();
+  const reportProvisionalRefusal = useCallback((code: ProvisionalRefusalCode, epoch: number | undefined,
+    source: { identity: string; chapterId: string | null }, workspace: HTMLElement | null | undefined, visit: object | undefined) => {
+    const { identity, chapterId } = landscapeSafetyScope.current;
+    if (epoch === undefined || epoch !== moreMenuEpoch.current || source.identity !== identity || source.chapterId !== chapterId ||
+        !visit || visit !== provisionalViewportVisit.current || !workspace?.isConnected ||
+        workspaceHeader.current?.closest('[data-testid="workspace-view"]') !== workspace ||
+        !ultrashortCountsCurrent.current || isShortLandscapeActive()) return;
+    setProvisionalRefusal({ identity, chapterId, moreEpoch: epoch, workspace, visit, code });
+  }, [isShortLandscapeActive]);
+  const returnProvisionalWarningFocus = useCallback((trigger?: HTMLButtonElement): boolean => {
+    const more = ambientMoreMenu.current;
+    if (!more?.isConnected || more.getAttribute("data-state") !== "open" || more.getAttribute("role") !== "dialog" ||
+        more.closest('[hidden],[inert],[aria-hidden="true"]') || !isRendered(more) ||
+        more.getAttribute("data-more-menu-epoch") !== String(moreMenuEpoch.current)) return !trigger;
+    const dismissals = more.querySelectorAll<HTMLButtonElement>('button[data-testid="dismiss-provisional-warning"]');
+    const dismissal = dismissals.length === 1 ? dismissals[0] : null;
+    if (trigger && dismissal !== trigger) return false;
+    if (!dismissal || more.ownerDocument.activeElement !== dismissal) return true;
+    const closes = more.querySelectorAll<HTMLButtonElement>('button[aria-label="Close"]');
+    const close = closes.length === 1 ? closes[0] : null;
+    if (close && checkedAmbientExposedTarget(close)) close.focus({ preventScroll: true });
+    if ((more.ownerDocument.activeElement === dismissal || more.ownerDocument.activeElement === more.ownerDocument.body) &&
+        more.isConnected && ambientMoreMenu.current === more && more.getAttribute("data-state") === "open" &&
+        more.getAttribute("data-more-menu-epoch") === String(moreMenuEpoch.current)) more.focus({ preventScroll: true });
+    const active = more.ownerDocument.activeElement;
+    return more.isConnected && ambientMoreMenu.current === more &&
+      more.getAttribute("data-more-menu-epoch") === String(moreMenuEpoch.current) && (!!close && active === close || active === more);
+  }, []);
+  const retireProvisionalRefusal = useCallback(() => {
+    returnProvisionalWarningFocus();
+    setProvisionalRefusal(null);
+  }, [returnProvisionalWarningFocus]);
   const [moreOpen, setMoreOpen] = useState(false);
   const [ambientMoreUnavailable, setAmbientMoreUnavailable] = useState(false);
   const ambientMoreMenu = useRef<HTMLDivElement | null>(null);
@@ -1171,6 +1232,7 @@ export function WorkspaceView({
     provisionalLandscapeRequest.current = null;
     provisionalMoreOrigin.current = null;
     provisionalAdmissionCancel.current?.();
+    setProvisionalRefusal(null);
     setToolWindow(null);
     setReaderReviewOpen(false);
     moreMenuEpoch.current++;
@@ -1222,13 +1284,17 @@ export function WorkspaceView({
     const doc = workspace?.ownerDocument, view = doc?.defaultView;
     if (!ticket || ticket.disposition.kind !== "open" || !menu || !workspace || !doc || !view || !landscapeMenuFrame) return;
     // An alternate frame may only continue the same exact local owner and physical menu.
-    const provisionalCurrent = () => !ticket.provisional || (
-      ticket.identity === renderedIdentity.current && ticket.chapterId === landscapeSafetyScope.current.chapterId &&
-      !!ticket.safetyOwner && ticket.safetyOwner === landscapeSafetyReader.current &&
-      ticket.diagnosticRoot === workspace && ticket.launcher === ticket.provisional.targets[3] &&
-      ticket.provisionalViewportVisit === provisionalViewportVisit.current && !isShortLandscapeActive() && checkedProvisionalLandscapeOwner(workspace, ticket.provisional) &&
-      provisionalFrameDisjoint(ticket.provisional, landscapeMenuFrame) && sameProvisionalIdleAvatar(workspace, ticket.provisionalAvatar) &&
-      landscapeAdjustmentSafetyRead.current?.() === true);
+    const provisionalFailure = (): ProvisionalRefusalCode | null => {
+      if (!ticket.provisional) return null;
+      if (ticket.identity !== renderedIdentity.current || ticket.chapterId !== landscapeSafetyScope.current.chapterId ||
+          !ticket.safetyOwner || ticket.safetyOwner !== landscapeSafetyReader.current ||
+          ticket.diagnosticRoot !== workspace || ticket.launcher !== ticket.provisional.targets[3]) return "menu-owner";
+      if (ticket.provisionalViewportVisit !== provisionalViewportVisit.current || isShortLandscapeActive()) return "menu-viewport";
+      if (!checkedProvisionalLandscapeOwner(workspace, ticket.provisional)) return "menu-nav";
+      if (!provisionalFrameDisjoint(ticket.provisional, landscapeMenuFrame)) return "menu-nav-overlap";
+      if (!sameProvisionalIdleAvatar(workspace, ticket.provisionalAvatar)) return "menu-avatar";
+      return landscapeAdjustmentSafetyRead.current?.() === true ? null : "menu-idle";
+    };
     const adjustmentOwnerCurrent = () => !ticket.provisional && landscapeMenuTicket.current === ticket && ticket.disposition.kind === "open" &&
       ticket.epoch === landscapeMenuEpoch.current && ticket.identity === renderedIdentity.current &&
       ticket.chapterId === landscapeSafetyScope.current.chapterId && !!ticket.safetyOwner &&
@@ -1247,15 +1313,18 @@ export function WorkspaceView({
       sameLandscapeFrame(pending.frame, landscapeMenuFrame));
     const actualFrame = measureLandscapeMenuFrame(workspace, menu, landscapeMenuFrame, undefined, false, !!ticket.provisional);
     const frameMatches = sameLandscapeFrame(actualFrame, landscapeMenuFrame);
-    const paintMatches = frameMatches && checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket);
+    const paintObservation: ProvisionalPaintObservation | undefined = ticket.provisional ? { failure: null } : undefined;
+    const paintMatches = frameMatches && checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket, paintObservation);
     // A genuine cancellation can retire the pending physical menu during a reentrant
     // geometry/paint read. Its existing controlled close owns retirement; never republish.
     if ((pending || ticket.provisional) && (landscapeMenuTicket.current !== ticket || ticket.disposition.kind !== "open")) return;
-    if (!provisionalCurrent() || !adjustmentCurrent() || !frameMatches || !paintMatches) {
+    const provisionalReason = provisionalFailure();
+    if (provisionalReason || !adjustmentCurrent() || !frameMatches || !paintMatches) {
       recordLandscapeClose(ticket, frameMatches ? "initial-target" : "initial-frame");
       ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
-      onNotice(new Error("The workspace menu did not fit without covering current controls."));
+      if (ticket.provisional) reportProvisionalRefusal(provisionalReason ?? (!frameMatches ? "initial-frame" : paintObservation?.failure ?? "paint-owner"), ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit);
+      else onNotice(new Error("The workspace menu did not fit without covering current controls."));
       return;
     }
     landscapeMenuPaint.current = { ticket, menu, frame: landscapeMenuFrame, targets };
@@ -1312,7 +1381,8 @@ export function WorkspaceView({
         setLandscapeMenuFrame(next);
         return;
       }
-      if (!provisionalCurrent() || !frameMatches ||
+      const provisionalReason = provisionalFailure();
+      if (provisionalReason || !frameMatches ||
           (ticket.provisional && (!proof || proof.ticket !== ticket || proof.menu !== menu || !sameLandscapeTargets(proof.targets, landscapeMenuTargetNodes(menu)))) ||
           !checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket)) {
         recordLandscapeClose(ticket, frameMatches ? "refresh-target" : "refresh-frame");
@@ -1321,7 +1391,8 @@ export function WorkspaceView({
         setLandscapeMenuQualified(false);
         ticket.disposition = { kind: "cancelled-close" };
         setLandscapeMenuOpen(false);
-        onNotice(new Error("The workspace menu no longer fits without covering current controls."));
+        if (ticket.provisional) reportProvisionalRefusal(provisionalReason ?? (frameMatches ? "refresh-target" : "refresh-frame"), ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit);
+        else onNotice(new Error("The workspace menu no longer fits without covering current controls."));
       }
     };
     const schedule = () => { if (!frame) frame = view.requestAnimationFrame(refresh); };
@@ -1352,13 +1423,20 @@ export function WorkspaceView({
       view.visualViewport?.removeEventListener("resize", schedule);
       view.visualViewport?.removeEventListener("scroll", schedule);
     };
-  }, [landscapeMenuOpen, landscapeMenuFrame, landscapeMenuNode, onNotice, isShortLandscapeActive]);
+  }, [landscapeMenuOpen, landscapeMenuFrame, landscapeMenuNode, onNotice, isShortLandscapeActive, reportProvisionalRefusal]);
   const detailIdentity = useRef<string | null>(null);
   const shownLibraryRoot = useRef(libraryRoot);
   shownLibraryRoot.current = libraryRoot;
   const editorRef = useRef<EditorHandle>(null);
   const selected = detailIdentity.current === identity ? detail?.chapters.find((chapter) => chapter.id === selectedId) ?? null : null;
   const ambientMoreChapterId = selected?.id ?? null;
+  const activeProvisionalRefusal = provisionalRefusal?.identity === identity && provisionalRefusal.chapterId === ambientMoreChapterId &&
+    provisionalRefusal.visit === provisionalViewportVisit.current && provisionalRefusal.workspace.isConnected &&
+    workspaceHeader.current?.closest('[data-testid="workspace-view"]') === provisionalRefusal.workspace &&
+    ultrashortCountsCandidate && !shortLandscape ? provisionalRefusal : null;
+  useLayoutEffect(() => {
+    setProvisionalRefusal(current => current && (current.identity !== identity || current.chapterId !== ambientMoreChapterId) ? null : current);
+  }, [identity, ambientMoreChapterId]);
   const landscapeSafetyScope = useRef({ identity, chapterId: ambientMoreChapterId, bookId, busy, chatOpen,
     emptyCheckedBook: !!detail && detailIdentity.current === identity && detail.chapters.length === 0 });
   landscapeSafetyScope.current = { identity, chapterId: ambientMoreChapterId, bookId, busy, chatOpen,
@@ -1436,7 +1514,7 @@ export function WorkspaceView({
     if (!workspace || !view || !viewport || !media || typeof viewport.addEventListener !== "function" ||
         typeof viewport.removeEventListener !== "function" || typeof media.addEventListener !== "function" ||
         typeof media.removeEventListener !== "function") return;
-    const retire = () => { provisionalViewportVisit.current = {}; provisionalAdmissionCancel.current?.(); };
+    const retire = () => { retireProvisionalRefusal(); provisionalViewportVisit.current = {}; provisionalAdmissionCancel.current?.(); };
     retire();
     view.addEventListener("resize", retire);
     view.addEventListener("orientationchange", retire);
@@ -1454,7 +1532,7 @@ export function WorkspaceView({
       viewport.removeEventListener("scroll", retire);
       media.removeEventListener("change", retire);
     };
-  }, [identity]);
+  }, [identity, retireProvisionalRefusal]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: exact editor, workspace and panel transitions retry a previously unqualified layout.
   useLayoutEffect(() => {
     const media = window.matchMedia?.(SHORT_LANDSCAPE_WORKSPACE);
@@ -1480,8 +1558,11 @@ export function WorkspaceView({
       // the editor may independently prove its header count text while that nav stays visible.
       const nav = workspace.querySelectorAll<HTMLElement>(':scope > nav[aria-label="Workspace actions"]');
       const ordinaryNav = nav.length === 1 ? nav[0] : null;
-      setUltrashortCountsCandidate(eligible && !capable && observation.bounds === "height" && width < 700 &&
-        !!ordinaryNav?.isConnected && isRendered(ordinaryNav));
+      const nextUltrashort = eligible && !capable && observation.bounds === "height" && width < 700 &&
+        !!ordinaryNav?.isConnected && isRendered(ordinaryNav);
+      if (!nextUltrashort && ultrashortCountsCurrent.current) retireProvisionalRefusal();
+      ultrashortCountsCurrent.current = nextUltrashort;
+      setUltrashortCountsCandidate(nextUltrashort);
       // Initial short presentation requires a positive actual current local Ambient owner.
       // Later active/unknown work retains the current layout but refuses modal destinations.
       const provisional = landscapeMenuTicket.current?.provisional;
@@ -1520,7 +1601,7 @@ export function WorkspaceView({
       view.screen.orientation?.removeEventListener("change", update);
       view.visualViewport?.removeEventListener("resize", schedule);
     };
-  }, [landscapeSafetyEpoch, readLandscapeModalSafety, ordinaryEditorReadyEpoch, identity, ambientMoreChapterId, busy, chatOpen]);
+  }, [landscapeSafetyEpoch, readLandscapeModalSafety, ordinaryEditorReadyEpoch, identity, ambientMoreChapterId, busy, chatOpen, retireProvisionalRefusal]);
   // This observation licenses only continued paint of the already exposed idle avatar
   // alongside this exact nonmodal navigation owner. It is not a modal admission or action receipt.
   const readCheckedLandscapeMenu = useCallback((): HTMLElement | null => {
@@ -3080,6 +3161,7 @@ export function WorkspaceView({
         event.currentTarget.getAttribute("data-testid") !== "more-provisional-navigation" ||
         !checkedAmbientExposedTarget(event.currentTarget) || pendingTool.current || pendingAmbientMore.current ||
         shortMoreLink.current || landscapeMenuTicket.current) return;
+    setProvisionalRefusal(null);
     provisionalLandscapeRequest.current = { epoch: moreMenuEpoch.current, focusEpoch: moreFocusEpoch.current,
       identity: renderedIdentity.current, chapterId: landscapeSafetyScope.current.chapterId,
       safetyOwner, workspace, more, owner, viewportVisit, avatarAnchor: origin.avatar === "required" ? origin.anchor : null };
@@ -3105,7 +3187,8 @@ export function WorkspaceView({
       recordLandscapeActionSafety(ticket, safetyObservation.failure ?? "unknown");
       ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
-      onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
+      if (ticket.provisional) reportProvisionalRefusal("action-safety", ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit);
+      else onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
       return;
     }
     const workspace = ticket.launcher.closest<HTMLElement>('[data-testid="workspace-view"]');
@@ -3122,7 +3205,8 @@ export function WorkspaceView({
       recordLandscapeClose(ticket, "action-paint");
       ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
-      onNotice(new Error("The workspace menu moved or is no longer reachable. Open it again to continue."));
+      if (ticket.provisional) reportProvisionalRefusal("action-paint", ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit);
+      else onNotice(new Error("The workspace menu moved or is no longer reachable. Open it again to continue."));
       return;
     }
     const shortViewport = destination === "more" && !ticket.provisional ? readShortLandscapeViewport(workspace?.ownerDocument.defaultView) : null;
@@ -3195,10 +3279,14 @@ export function WorkspaceView({
       if (ticket.provisional && (stillLandscape || closing.isConnected || launcher !== ticket.launcher || !ticket.diagnosticRoot ||
           ticket.provisionalViewportVisit !== provisionalViewportVisit.current || accepted.provisionalViewportVisit !== provisionalViewportVisit.current ||
           !checkedProvisionalLandscapeOwner(ticket.diagnosticRoot, ticket.provisional) ||
-          !provisionalFrameDisjoint(ticket.provisional, accepted.frame) || !sameProvisionalIdleAvatar(ticket.diagnosticRoot, ticket.provisionalAvatar) || !sameLandscapeFrame(measureLandscapeMenuFrame(ticket.diagnosticRoot, null, accepted.frame, undefined, true, true), accepted.frame))) return;
+          !provisionalFrameDisjoint(ticket.provisional, accepted.frame) || !sameProvisionalIdleAvatar(ticket.diagnosticRoot, ticket.provisionalAvatar) || !sameLandscapeFrame(measureLandscapeMenuFrame(ticket.diagnosticRoot, null, accepted.frame, undefined, true, true), accepted.frame))) {
+        reportProvisionalRefusal("destination-return", ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit);
+        return;
+      }
       if (!ticket.safetyOwner || ticket.safetyOwner !== landscapeSafetyReader.current ||
           ticket.chapterId !== landscapeSafetyScope.current.chapterId || !readLandscapeModalSafety()) {
-        onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
+        if (ticket.provisional) reportProvisionalRefusal("destination-safety", ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit);
+        else onNotice(new Error("Finish or resolve the current hands-free controls and microphone activity before opening another workspace window."));
         return;
       }
       if (ticket.provisional && (ticket.provisionalViewportVisit !== provisionalViewportVisit.current ||
@@ -3318,17 +3406,22 @@ export function WorkspaceView({
             landed.isConnected && isRendered(landed) && !more.contains(landed)) return;
         launcher.focus({ preventScroll: true });
         if (doc.activeElement !== launcher) return;
-        const unavailable = () => onNotice(new Error("Compact navigation could not be opened. Use the ordinary workspace actions."));
+        const unavailable = (code: ProvisionalRefusalCode) => reportProvisionalRefusal(code, provisional.epoch, provisional, workspace, provisional.viewportVisit);
         const routeCurrent = () => provisional.epoch === moreMenuEpoch.current && provisional.focusEpoch === moreFocusEpoch.current &&
           provisional.identity === renderedIdentity.current && provisional.chapterId === landscapeSafetyScope.current.chapterId &&
           provisional.safetyOwner === landscapeSafetyReader.current && provisional.viewportVisit === provisionalViewportVisit.current &&
           !landscapeMenuTicket.current && !isShortLandscapeActive() &&
           currentMoreLauncher() === launcher && workspaceHeader.current?.closest('[data-testid="workspace-view"]') === workspace;
-        const ownerReady = () => routeCurrent() && doc.activeElement === launcher &&
-          checkedProvisionalLandscapeOwner(workspace, owner) && readLandscapeModalSafety();
-        if (!ownerReady()) { unavailable(); return; }
+        const ownerFailure = (): ProvisionalRefusalCode | null => {
+          if (!routeCurrent()) return "return-current";
+          if (doc.activeElement !== launcher) return "return-focus";
+          if (!checkedProvisionalLandscapeOwner(workspace, owner)) return "return-nav";
+          return readLandscapeModalSafety() ? null : "return-idle";
+        };
+        const initialFailure = ownerFailure();
+        if (initialFailure) { unavailable(initialFailure); return; }
         const view = doc.defaultView;
-        if (!view) { unavailable(); return; }
+        if (!view) { unavailable("return-current"); return; }
         // The ordinary modal legitimately revokes an idle avatar's old paint.
         // If one was physically exposed before More, observe its new current
         // committed presentation before opening Preview. This is one accepted
@@ -3346,33 +3439,38 @@ export function WorkspaceView({
           doc.removeEventListener("focusin", focusChanged, true);
         };
         const focusChanged = (event: FocusEvent) => { if (event.target !== launcher) cancel(); };
-        const refuse = () => {
+        const refuse = (code: ProvisionalRefusalCode) => {
           const notify = live && doc.activeElement === launcher && provisional.epoch === moreMenuEpoch.current &&
             provisional.identity === renderedIdentity.current;
           cancel();
-          if (notify) unavailable();
+          if (notify) unavailable(code);
         };
         const observeAdmission = () => {
           raf = 0;
           if (!live) return;
-          if (!ownerReady()) { refuse(); return; }
+          const currentFailure = ownerFailure();
+          if (currentFailure) { refuse(currentFailure); return; }
           if (!live) return;
           const avatar = provisional.avatarAnchor ? readProvisionalIdleAvatar(workspace, provisional.avatarAnchor) : null;
           if (!live) return;
           if (provisional.avatarAnchor && !avatar) {
-            if (++samples >= 8 || view.performance.now() - started >= 1000) { refuse(); return; }
+            if (++samples >= 8 || view.performance.now() - started >= 1000) { refuse("return-avatar-timeout"); return; }
             raf = view.requestAnimationFrame(observeAdmission);
             return;
           }
           const frame = measureLandscapeMenuFrame(workspace, null, null, undefined, false, true);
-          if (!frame || !provisionalFrameDisjoint(owner, frame) || !sameProvisionalIdleAvatar(workspace, avatar ?? undefined) ||
-              !ownerReady() || !sameLandscapeFrame(measureLandscapeMenuFrame(workspace, null, null, undefined, false, true), frame) ||
-              !routeCurrent() || doc.activeElement !== launcher) { refuse(); return; }
-          if (!live || provisionalAdmissionCancel.current !== cancel || view.performance.now() - started >= 1000) { refuse(); return; }
+          if (!frame) { refuse("return-frame"); return; }
+          if (!provisionalFrameDisjoint(owner, frame)) { refuse("return-nav-overlap"); return; }
+          if (!sameProvisionalIdleAvatar(workspace, avatar ?? undefined)) { refuse("return-avatar-changed"); return; }
+          const recheckFailure = ownerFailure();
+          if (recheckFailure) { refuse(recheckFailure); return; }
+          if (!sameLandscapeFrame(measureLandscapeMenuFrame(workspace, null, null, undefined, false, true), frame)) { refuse("return-frame-changed"); return; }
+          if (!routeCurrent() || doc.activeElement !== launcher) { refuse("return-current"); return; }
+          if (!live || provisionalAdmissionCancel.current !== cancel || view.performance.now() - started >= 1000) { refuse("return-expired"); return; }
           cancel();
           const ticket: LandscapeMenuTicket = { epoch: ++landscapeMenuEpoch.current, identity: provisional.identity,
             chapterId: provisional.chapterId, safetyOwner: provisional.safetyOwner, launcher, provisional: owner,
-            provisionalViewportVisit: provisional.viewportVisit, ...(avatar ? { provisionalAvatar: avatar } : {}),
+            provisionalViewportVisit: provisional.viewportVisit, provisionalMoreEpoch: provisional.epoch, ...(avatar ? { provisionalAvatar: avatar } : {}),
             disposition: { kind: "open" }, diagnosticRoot: workspace, pendingCancelSignals: [], closeReasons: [],
             closeReasonOverflow: false, interacted: false, adjustedFrame: false, pendingAdjustment: null };
           landscapeMenuTicket.current = ticket;
@@ -3384,7 +3482,7 @@ export function WorkspaceView({
         provisionalAdmissionCancel.current = cancel;
         for (const name of inputEvents) doc.addEventListener(name, cancel, { capture: true, passive: true });
         doc.addEventListener("focusin", focusChanged, true);
-        timeout = view.setTimeout(refuse, 1000);
+        timeout = view.setTimeout(() => refuse("return-avatar-timeout"), 1000);
         observeAdmission();
       }, 0);
       return;
@@ -5347,6 +5445,14 @@ export function WorkspaceView({
         onNotice={onNotice}
       />
 
+      {/* Optional compact-preview refusal is announced without adding a visible
+          manuscript row. The existing More button carries the visible warning;
+          the complete message is also shown in its ordinary dialog on reopen. */}
+      <span id={provisionalRefusalId} role="status" aria-live="polite" aria-atomic="true" className="sr-only top-0 left-0"
+        data-testid="provisional-navigation-status" data-provisional-refusal={activeProvisionalRefusal?.code}
+        data-provisional-more-epoch={activeProvisionalRefusal?.moreEpoch}>
+        {activeProvisionalRefusal ? provisionalRefusalMessage(activeProvisionalRefusal.code) : ""}
+      </span>
       {!shortLandscape ? <nav
         className="workspace-mobile-actions glass mx-3 mb-3 flex items-center justify-around gap-2 rounded-[var(--corner-xl)] px-1.5 py-1.5 min-[700px]:hidden"
         aria-label="Workspace actions"
@@ -5354,7 +5460,8 @@ export function WorkspaceView({
         <MobileTab icon={List} label="Chapters" testid="mobile-chapters" onClick={openRail} />
         <MobileTab icon={Search} label="Search" testid="mobile-search" onClick={() => setSearchOpen(true)} />
         <MobileTab icon={MessageSquare} label="Agent" testid="mobile-agent" active={chatOpen} onClick={() => setChatOpen((open) => !open)} />
-        <MobileTab icon={MoreHorizontal} label="More" testid="mobile-more" onClick={openMore} />
+        <MobileTab icon={MoreHorizontal} label="More" testid="mobile-more" onClick={openMore}
+          warning={activeProvisionalRefusal ? { id: provisionalRefusalId, message: provisionalRefusalMessage(activeProvisionalRefusal.code) } : undefined} />
       </nav> : null}
 
       <Dialog modal={false} open={landscapeMenuOpen} onOpenChange={closeLandscapeMenu}>
@@ -5609,6 +5716,16 @@ export function WorkspaceView({
               <Bot size={16} />
               Agent
             </Button>
+            {activeProvisionalRefusal ? <div className="rounded-md bg-secondary px-2 py-1" data-testid="more-provisional-refusal">
+              <p className="text-sm text-foreground">{provisionalRefusalMessage(activeProvisionalRefusal.code)}</p>
+              <Button type="button" variant="ghost" className="h-auto min-h-11 w-full justify-start whitespace-normal wrap-anywhere px-1 text-left"
+                data-testid="dismiss-provisional-warning" onClick={(event) => {
+                  if (returnProvisionalWarningFocus(event.currentTarget))
+                    setProvisionalRefusal(current => current === activeProvisionalRefusal ? null : current);
+                }}>
+                Dismiss compact navigation warning
+              </Button>
+            </div> : null}
             {ultrashortCountsCandidate && !shortLandscape ? (
               <Button variant="ghost" className="justify-start" data-testid="more-provisional-navigation" onClick={chooseProvisionalLandscape}>
                 <MenuIcon size={16} aria-hidden="true" /> Preview compact navigation
@@ -5973,25 +6090,29 @@ function MobileTab({
   label,
   onClick,
   active = false,
-  testid
+  testid,
+  warning
 }: {
   icon: LucideIcon;
   label: string;
   onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   active?: boolean;
   testid?: string;
+  warning?: { id: string; message: string } | undefined;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       aria-pressed={active}
+      aria-describedby={warning?.id}
+      title={warning?.message}
       data-testid={testid}
       className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-[var(--corner-md)] px-1 py-1.5 text-[10px] font-medium transition-colors duration-[var(--duration-fast)] ${
         active ? "bg-[var(--rail-item-selected)] text-[var(--primary)]" : "text-muted-foreground hover:bg-[var(--accent)]"
       }`}
     >
-      <Icon size={19} />
+      {warning ? <TriangleAlert size={19} aria-hidden="true" className="text-[var(--warning)]" data-testid="provisional-navigation-warning" /> : <Icon size={19} />}
       <span className="truncate">{label}</span>
     </button>
   );
