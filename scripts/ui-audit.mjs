@@ -401,6 +401,16 @@ if (a11y.headings.h1 !== 1) {
 
 // The keyboard still has to work. Prove the actual integrated, non-ring focus
 // cue on the same physical target, not just a computed class or a new selector.
+// The preceding no-model refusal is intentionally tested above. Its app notice
+// expires naturally and may be in the tab order (inline on the phone, overlay
+// on desktop). Do not grab a transient node while that prior interaction retires.
+try {
+  await page.locator('[data-testid="chat-panel"]').waitFor({ state: "detached", timeout: waitTimeout });
+  await page.locator('[data-testid="app-notice"]').waitFor({ state: "detached", timeout: waitTimeout });
+} catch (error) {
+  if (!(error instanceof playwright.errors.TimeoutError)) throw error;
+  problem("accessibility", "the preceding chat or transient app notice did not detach before the keyboard audit");
+}
 await page.evaluate(() => document.body.focus());
 await page.keyboard.press("Tab");
 const focusTarget = await page.evaluateHandle(() => document.activeElement);
@@ -410,6 +420,7 @@ const readKeyboardCue = () => page.evaluate((el) => {
   const semantic = {
     tag: ["html", "body", "button", "a", "input", "select", "textarea", "div", "span", "label", "summary"].includes(tag) ? tag : "other",
     role: role === null ? "none" : ["button", "link", "textbox", "switch", "checkbox", "radio", "slider", "combobox", "tab", "status", "dialog", "menuitem", "option", "listbox"].includes(role) ? role : "other",
+    notice: el instanceof Element && !!el.closest('[data-testid="app-notice"]') ? "notice" : "not-notice",
   };
   const fail = reason => ({ failure: reason, semantic });
   if (el === null) return fail("target-null");
@@ -537,7 +548,7 @@ const stableKeyboardFrame = async () => {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const before = await readKeyboardCue();
   const observation = (stage, reading) =>
-    `${stage}:${reading?.failure ?? "unknown"}:${reading?.semantic?.tag ?? "unknown"}:${reading?.semantic?.role ?? "unknown"}`;
+    `${stage}:${reading?.failure ?? "unknown"}:${reading?.semantic?.tag ?? "unknown"}:${reading?.semantic?.role ?? "unknown"}:${reading?.semantic?.notice ?? "unknown"}`;
   if (!before || before.failure) {
     keyboardObservation = observation("before", before);
     return null;
@@ -553,11 +564,11 @@ const stableKeyboardFrame = async () => {
     const fields = ["semantic", "current", "focusVisible", "r", "hitBox", "physical", "paintedIsTarget", "width", "height",
       "outlineNone", "shadows", "outlines", "borders", "targetShadow", "factor", "cue", "markerColor", "styleCue", "exposed"];
     const field = fields.find(key => JSON.stringify(before[key]) !== JSON.stringify(after[key])) ?? "unknown";
-    keyboardObservation = `changed:${field}:${before.semantic.tag}:${before.semantic.role}`;
+    keyboardObservation = `changed:${field}:${before.semantic.tag}:${before.semantic.role}:${before.semantic.notice}`;
     return null;
   }
   const status = !before.current ? "not-current" : !before.focusVisible ? "not-focus-visible" : "focused";
-  keyboardObservation = `stable:${status}:${before.semantic.tag}:${before.semantic.role}`;
+  keyboardObservation = `stable:${status}:${before.semantic.tag}:${before.semantic.role}:${before.semantic.notice}`;
   return { facts: before, png };
 };
 const rgb = value => {
