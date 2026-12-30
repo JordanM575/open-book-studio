@@ -111,15 +111,31 @@ export async function observeSharedDialogClose(page, dialog, close) {
         y:Math.abs(target.y+target.height/2-ink.y-ink.height/2)
       };
       if ([centerDelta.x,centerDelta.y,inkCenterDelta.x,inkCenterDelta.y].some(n => !Number.isFinite(n) || n > 0.5)) return fail("center",[centerDelta.x,centerDelta.y,inkCenterDelta.x,inkCenterDelta.y]);
-      // Record the same nine actual hit points in row-major order. Sampling
-      // the remaining points after any refusal is diagnostic only; all nine
-      // must still hit the exact native owner. Never log a node or CSS value.
-      const hitBox = box => {
+      const targetShape = () => {
+        const style = getComputedStyle(close);
+        const radii = [style.borderTopLeftRadius,style.borderTopRightRadius,style.borderBottomRightRadius,style.borderBottomLeftRadius];
+        // The 44px square border box has already passed exact full clip. Only
+        // a positively verified uniform computed full radius permits the
+        // circle's actual inside points instead of the enclosing box corners.
+        const radius = /^(\d+(?:\.\d+)?(?:e[+-]?\d+)?)(px|%)$/i.exec(radii[0]);
+        return radius && radii.every(item => item === radii[0]) && Number.isFinite(Number(radius[1])) &&
+          Number(radius[1]) >= (radius[2] === "%" ? 50 : 22) ? "uniform-full-round" : "other-or-unknown";
+      };
+      const round = targetShape();
+      const hitBox = (box, circle = false) => {
         const dx = Math.min(1,box.width/4),dy = Math.min(1,box.height/4);
+        const xs = [box.x+dx,box.x+box.width/2,box.x+box.width-dx];
+        const ys = [box.y+dy,box.y+box.height/2,box.y+box.height-dy];
         let accepted = true;
         let pattern = "";
-        for (const y of [box.y+dy,box.y+box.height/2,box.y+box.height-dy]) {
-          for (const x of [box.x+dx,box.x+box.width/2,box.x+box.width-dx]) {
+        for (let row = 0; row < 3; row++) {
+          for (let col = 0; col < 3; col++) {
+            // Keep the exact outer cardinal and center points. Only the four
+            // circular corners become strict interior quarter points; each is
+            // sqrt(11²+11²) < radius 22 in the admitted 44px square.
+            const corner = circle && row !== 1 && col !== 1;
+            const x = corner ? box.x+box.width*(col===0 ? .25 : .75) : xs[col];
+            const y = corner ? box.y+box.height*(row===0 ? .25 : .75) : ys[row];
             const hit = doc.elementFromPoint(x,y);
             if (!hit || !close.contains(hit)) accepted = false;
             pattern += !hit ? "0" : hit === close ? "1" : svg.contains(hit) ? "2" : close.contains(hit) ? "3" : dialog.contains(hit) ? "4" : "5";
@@ -127,17 +143,8 @@ export async function observeSharedDialogClose(page, dialog, close) {
         }
         return { accepted, pattern };
       };
-      const hitRefusal = (code, hit) => {
-        const style = getComputedStyle(close);
-        const radii = [style.borderTopLeftRadius,style.borderTopRightRadius,style.borderBottomRightRadius,style.borderBottomLeftRadius];
-        // A uniform computed radius at least half a 44px side is consistent
-        // with the intended circular control. This is not an admission rule.
-        const radius = /^(\d+(?:\.\d+)?(?:e[+-]?\d+)?)(px|%)$/i.exec(radii[0]);
-        const round = radius && radii.every(item => item === radii[0]) && Number.isFinite(Number(radius[1])) &&
-          Number(radius[1]) >= (radius[2] === "%" ? 50 : 22) ? "uniform-full-round" : "other-or-unknown";
-        return fail(code,[],{ pattern:hit.pattern, round });
-      };
-      const targetHit = hitBox(target);
+      const hitRefusal = (code, hit) => fail(code,[],{ pattern:hit.pattern, round });
+      const targetHit = hitBox(target, round === "uniform-full-round");
       if (!targetHit.accepted) return hitRefusal("target-hit",targetHit);
       const glyphHit = hitBox(glyph);
       if (!glyphHit.accepted) return hitRefusal("glyph-hit",glyphHit);
@@ -147,8 +154,9 @@ export async function observeSharedDialogClose(page, dialog, close) {
           doc.getElementById("root") !== root || close.parentElement !== headings[0] || close.firstElementChild !== svg || dialog.getAttribute("data-state") !== "open" ||
           dialog.querySelectorAll('button[aria-label="Close"]').length !== 1 || dialog.querySelector('button[aria-label="Close"]') !== close ||
           Array.from(doc.querySelectorAll('[role="dialog"],[role="alertdialog"]')).filter(visible).some(node => node !== dialog) ||
-          !inside(rect(close),target) || !inside(target,rect(close)) || !inside(rect(svg),glyph) || !inside(glyph,rect(svg))) return fail("final-occurrence");
-      return { proof:{ target,glyph,ink,centerDelta,inkCenterDelta,hit:true,clip:true }, diagnostic:null };
+          !inside(rect(close),target) || !inside(target,rect(close)) || !inside(rect(svg),glyph) || !inside(glyph,rect(svg)) ||
+          targetShape() !== round) return fail("final-occurrence");
+      return { proof:{ target,glyph,ink,centerDelta,inkCenterDelta,targetShape:round,targetHits:targetHit.pattern,hit:true,clip:true }, diagnostic:null };
     }, { dialog, close });
   } catch {
     return { proof:null, diagnostic:{ code:"observation-error", numbers:[] } };

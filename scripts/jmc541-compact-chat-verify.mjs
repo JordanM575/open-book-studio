@@ -107,7 +107,8 @@ function palettePixels(bytes,e,c){
 
 function geometry(e,c){
   const frame={x:0,y:0,...c.size};
-  if(c.phase==="dialog-close")return keys(e,["target","glyph","ink","centerDelta","inkCenterDelta","hit","clip"])&&
+  if(c.phase==="dialog-close")return keys(e,["target","glyph","ink","centerDelta","inkCenterDelta","targetShape","targetHits","hit","clip"])&&
+    ["uniform-full-round","other-or-unknown"].includes(e.targetShape)&&typeof e.targetHits==="string"&&/^[123]{9}$/.test(e.targetHits)&&
     e.hit===true&&e.clip===true&&exactInside(e.target,frame)&&e.target.width===44&&e.target.height===44&&
     exactInside(e.glyph,e.target)&&exactInside(e.ink,e.glyph)&&center(e.target,e.glyph,e.centerDelta)&&center(e.target,e.ink,e.inkCenterDelta);
   if(!keys(e,["pane","header","transcript","composer","group","input","tools","controls","inputTarget","warning","messages","scroll","draft","selection","sameRow","palette"])||
