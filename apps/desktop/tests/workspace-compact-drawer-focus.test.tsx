@@ -531,7 +531,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     let pendingPaintInteraction: { height: number; run: (menu: HTMLElement) => void } | null = null;
     let preferredObstacle: "left" | "clear" = "clear", preferredObstacleReads = 0;
     let shortReadingReturnObstacle: DOMRect | null = null;
-    let coveredProvisionalLabel = false, clippedProvisionalLabel = false;
+    let coveredProvisionalLabel = false, clippedProvisionalLabel = false, fragmentedProvisionalTitle = false;
     let blockProvisionalAvatar = false, holdPreviewAdmission = false, previewAdmissionCancelled = false;
     const pendingAdmissionFrame: { current: { id: number; callback: FrameRequestCallback } | null } = { current: null };
     function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
@@ -679,7 +679,15 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         const original = range.getClientRects?.bind(range);
         Object.defineProperty(range, "getClientRects", { configurable: true, value: () => {
           const node = range.startContainer;
-          if (node instanceof HTMLElement && (node.hasAttribute("data-provisional-label") || node.getAttribute("data-slot") === "dialog-title")) return [fixtureRect(node)];
+          if (node instanceof HTMLElement && (node.hasAttribute("data-provisional-label") || node.getAttribute("data-slot") === "dialog-title")) {
+            const box = fixtureRect(node);
+            // Model multiple client rects even though the single-line style is
+            // requested: it must not waive the actual complete Range proof.
+            if (fragmentedProvisionalTitle && node.getAttribute("data-slot") === "dialog-title")
+              return [new DOMRect(box.left, box.top, box.width / 2, box.height),
+                new DOMRect(box.left + box.width / 2, box.top, box.width / 2, box.height)];
+            return [box];
+          }
           return original ? original() : [];
         } });
         return range;
@@ -842,6 +850,11 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           expect(menu.querySelectorAll("button").length).toBe(5);
           const heading = menu.querySelector<HTMLElement>('[data-slot="dialog-heading-row"]');
           if (!heading) throw new Error("Expected actual provisional heading row");
+          const headingTitle = testing.within(heading).getByRole("heading", { name: /^Workspace menu$/ });
+          expect(headingTitle.getAttribute("data-slot")).toBe("dialog-title");
+          expect(menu.classList.contains("[&_[data-slot=dialog-title]]:whitespace-nowrap")).toBe(true);
+          expect(menu.classList.contains("[&_[data-slot=dialog-title]]:text-(length:--text-headline-size)")).toBe(true);
+          expect(menu.classList.contains("[&_[data-slot=dialog-title]]:leading-[var(--text-headline-leading)]")).toBe(true);
           const headingBox = heading.getBoundingClientRect();
           const closeBox = testing.within(menu).getByRole("button", { name: "Close" }).getBoundingClientRect();
           expect(closeBox.right).toBe(headingBox.right);
@@ -895,6 +908,22 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         await readAvatar();
         expect(workspace.querySelector<HTMLElement>("main.workspace-main")?.getBoundingClientRect().height).toBe(beforeWarningMain);
         await testing.act(async () => landscape());
+
+        // The requested single-line style is not evidence that the complete
+        // title has one real Range. Refuse an actual two-fragment observation.
+        fragmentedProvisionalTitle = true;
+        try {
+          await beginPreview();
+          await testing.waitFor(() => expect(warning.getAttribute("data-provisional-refusal")).toBe("paint-title"));
+          expect(warning.getAttribute("data-provisional-target")).toBe("title");
+          expect(warning.getAttribute("data-provisional-detail")).toBe("range-count");
+          expect(workspace.getAttribute("data-landscape-close-receipt")?.endsWith(":initial-target")).toBe(true);
+          await testing.waitFor(() => expect(document.activeElement === ordinaryMore).toBe(true));
+          expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true);
+          expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+          stillOrdinary();
+        } finally { fragmentedProvisionalTitle = false; }
+        await readAvatar();
 
         // A genuine initial-paint refusal uses the same actual mounted label
         // proof. The finite detail identifies this modeled corner obstruction,
