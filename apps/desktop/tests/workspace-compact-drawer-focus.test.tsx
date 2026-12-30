@@ -3259,10 +3259,21 @@ describe("compact Agent sheet layout contract", () => {
     expect(short).toContain("min-height: 3rem;");
     expect(short).toContain("max-height: 3rem;");
     expect(short).toContain(".chat-sheet .chat-sheet-composer-body");
-    expect(short).not.toContain("display: none");
-    expect(short).not.toContain("visibility: hidden");
-    expect(short).not.toContain("overflow: hidden");
-    expect(short).not.toContain("max-height: 0");
+    // Only the redundant visual Send label may disappear in the compact composer:
+    // the same native action stays named, reachable, and explicitly 44px wide.
+    const send = testing.within(chat).getByRole("button", { name: "Send" });
+    expect(send.getAttribute("aria-label")).toBe("Send");
+    expect(send.getAttribute("title")).toBe("Send message");
+    expect(send.classList.contains("chat-sheet-send")).toBe(true);
+    expect(send.querySelector(".chat-sheet-send-label")?.textContent).toBe("Send");
+    expect(short).toContain(".chat-sheet .chat-sheet-send {\n    width: 2.75rem;\n    min-width: 2.75rem;");
+    const compactLabelRule = "  .chat-sheet .chat-sheet-send-label {\n    display: none;\n  }";
+    expect(short.split(compactLabelRule)).toHaveLength(2);
+    const structuralShort = short.replace(compactLabelRule, "");
+    expect(structuralShort).not.toContain("display: none");
+    expect(structuralShort).not.toContain("visibility: hidden");
+    expect(structuralShort).not.toContain("overflow: hidden");
+    expect(structuralShort).not.toContain("max-height: 0");
   });
 
   test("an active warning has one dismissible surface and does not overlay the Agent composer", async () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, ReactElement } from "react";
-import { ChevronDown, Cpu, GitBranch, History, ListChecks, Monitor, Pencil, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { ChevronDown, Cpu, GitBranch, History, ListChecks, Monitor, Pencil, Plus, Send, SlidersHorizontal, Square, Trash2, X } from "lucide-react";
 import type { AgentEvent, AgentPlanTurnRef, AgentTurnInput } from "@ai-book-studio/core/agent";
 import { agentModeSchema, agentThreadSchema, AGENT_PLAN_LIMITS, type AgentMode, type AgentPlan, type AgentThread } from "@ai-book-studio/core/agent/messages";
 import type { AgentPlanExpiry, AgentPlanRuntime, AgentThreadRead } from "@ai-book-studio/core/ipc";
@@ -1859,7 +1859,11 @@ export function ChatPanel({
 
   return (
     <aside
-      className={cn("glass flex w-[clamp(320px,30vw,400px)] shrink-0 flex-col overflow-hidden rounded-[var(--corner-xl)]", className)}
+      className={cn(
+        "relative isolate flex w-[clamp(320px,30vw,400px)] shrink-0 flex-col overflow-hidden rounded-[var(--corner-xl)] bg-card text-card-foreground shadow-[var(--elevation-1)]",
+        "[--bubble-author-bg:var(--secondary)] [--bubble-author-fg:var(--secondary-foreground)] [--bubble-agent-bg:var(--card)] [--bubble-agent-fg:var(--card-foreground)] [--muted-foreground:var(--glass-secondary-fg)] [--input:var(--glass-secondary-fg)] [&_a:not(.no-tint)]:text-[var(--glass-accent-fg)] [&_a:not(.no-tint)]:underline",
+        className
+      )}
       aria-label="Writing agent"
       data-testid="chat-panel"
     >
@@ -1872,7 +1876,7 @@ export function ChatPanel({
       >
         {planProposalAnnouncement}
       </p>
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--glass-outline)] px-3 py-2">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
         <div>
           <h2 className="text-(length:--text-headline-size) font-semibold">Writing agent</h2>
         </div>
@@ -1884,7 +1888,7 @@ export function ChatPanel({
               onClick={(event) => startNew(event.currentTarget)}
               disabled={running}
               aria-label="New conversation"
-              className="size-11 min-[1000px]:size-7"
+              className="size-11 min-[1000px]:size-7 disabled:text-muted-foreground disabled:opacity-100"
               data-testid="agent-new-thread"
             >
               <Plus size={15} />
@@ -1897,7 +1901,7 @@ export function ChatPanel({
               onClick={(event) => void openHistory(event.currentTarget)}
               disabled={running}
               aria-label="Conversation history"
-              className="size-11 min-[1000px]:size-7"
+              className="size-11 min-[1000px]:size-7 disabled:text-muted-foreground disabled:opacity-100"
               data-testid="agent-history"
             >
               <History size={15} />
@@ -1919,7 +1923,7 @@ export function ChatPanel({
 
       {notice}
       {browserUnavailableBookId === bookId ? (
-        <p role="status" data-testid="agent-browser-unavailable" className="shrink-0 border-b border-[var(--glass-outline)] px-3 py-1 text-xs text-muted-foreground wrap-anywhere">
+        <p role="status" data-testid="agent-browser-unavailable" className="shrink-0 border-b border-border px-3 py-1 text-xs text-muted-foreground wrap-anywhere">
           {BROWSER_AGENT_UNAVAILABLE}
         </p>
       ) : null}
@@ -2225,7 +2229,7 @@ export function ChatPanel({
         <ConversationScrollButton />
       </Conversation>
 
-      <div className="chat-sheet-composer flex shrink-0 flex-col border-t border-[var(--glass-outline)]">
+      <div className="chat-sheet-composer flex shrink-0 flex-col border-t border-border">
         <p role="status" className="sr-only">
           {running ? "The sent turn's mode and guidance are fixed. Stop it and send a new turn to change them." :
             mode === "discuss" ? "Read-only. Send a new turn in Edit mode to request changes." :
@@ -2278,7 +2282,7 @@ export function ChatPanel({
                   aria-describedby={guidanceTooLong ? "agent-turn-options-error" : undefined}
                   data-testid="agent-turn-options"
                 >
-                  <SlidersHorizontal size={16} aria-hidden="true" />
+                  <SlidersHorizontal size={18} aria-hidden="true" />
                   <span className="sr-only">{guidanceTooLong ? "Turn options · guidance too long" : "Turn options"}</span>
                 </Button>
                   {mode === "edit" ? (
@@ -2298,16 +2302,22 @@ export function ChatPanel({
                           changePlanFirstOpen(true);
                         }}
                       >
-                        <ListChecks size={16} aria-hidden="true" />
+                        <ListChecks size={18} aria-hidden="true" />
                         <span className="sr-only">{planAction === "propose" ? "Plan first · Proposing…" : "Plan first"}</span>
                       </Button>
                     </div>
                   ) : null}
               </div>
               {running ? (
-                <PromptInputSubmit className="chat-sheet-submit" status="streaming" onStop={() => void stop()} data-testid="chat-stop" />
+                <PromptInputSubmit className="chat-sheet-submit chat-sheet-stop" status="streaming" onStop={() => void stop()} data-testid="chat-stop">
+                  <Square size={18} aria-hidden="true" />
+                  <span>Stop</span>
+                </PromptInputSubmit>
               ) : (
-                <PromptInputSubmit className="chat-sheet-submit" disabled={!input.trim() || guidanceTooLong} data-testid="chat-send" />
+                <PromptInputSubmit variant="secondary" className="chat-sheet-submit chat-sheet-send bg-foreground text-card enabled:[--focus-indicator:var(--card)] hover:bg-[color-mix(in_srgb,var(--foreground)_88%,var(--card))] disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100" disabled={!input.trim() || guidanceTooLong} aria-label="Send" title="Send message" data-testid="chat-send">
+                  <Send size={18} aria-hidden="true" />
+                  <span className="chat-sheet-send-label">Send</span>
+                </PromptInputSubmit>
               )}
             </PromptInputFooter>
           </PromptInput>
