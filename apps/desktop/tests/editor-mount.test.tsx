@@ -122,7 +122,8 @@ interface Mounted {
 
 function mount(
   extra: Record<string, unknown> = {},
-  reply?: (input: { content: string }) => unknown
+  reply?: (input: { content: string }) => unknown,
+  container?: HTMLElement
 ): Mounted {
   const studio = studioWithSave(reply);
   let editor: InlineEditor | null = null;
@@ -141,7 +142,7 @@ function mount(
       },
       ...props
     });
-  const rendered = testing.render(element(extra));
+  const rendered = testing.render(element(extra), container ? { container } : undefined);
   const surface = () => testing.within(document.body).getByTestId("manuscript-text");
   return {
     ref,
@@ -359,6 +360,89 @@ describe("mounted editor surface", () => {
     const next = mount();
     expect(mountedHandle(next).readLocalDictationIdle?.()).toBe(true);
     expect(handle.readLocalDictationIdle?.()).toBe(false);
+  });
+
+  test("header microphone fences new Start and stale Space to its current editor-owned native target", async () => {
+    const workspace = document.createElement("div");
+    workspace.dataset.testid = "workspace-view";
+    const header = document.createElement("header");
+    header.dataset.testid = "workspace-header";
+    const rail = document.createElement("span");
+    rail.dataset.testid = "workspace-voice-rail";
+    const target = document.createElement("span");
+    target.dataset.testid = "workspace-dictation-target";
+    rail.append(target);
+    header.append(rail);
+    const container = document.createElement("div");
+    workspace.append(header, container);
+    document.body.append(workspace);
+    try {
+      const mounted = mount({ dictationHeaderTarget: target }, undefined, container);
+      const handle = mountedHandle(mounted);
+      const mic = testing.within(target).getByRole("button", { name: "Start dictation" });
+      const surface = mounted.surface();
+      expect(mic.parentElement).toBe(target);
+      expect(workspace.querySelectorAll('button[aria-label="Start dictation"]').length).toBe(1);
+      expect(handle.readLocalDictationIdle?.()).toBe(true);
+      mounted.rerender({ dictationHeaderTarget: target });
+      expect(testing.within(target).getByRole("button", { name: "Start dictation" })).toBe(mic);
+      expect(mounted.surface()).toBe(surface);
+      expect(handle.readLocalDictationIdle?.()).toBe(true);
+      const settings = mock(async () => ({ ok: false, error: { message: "Synthetic local refusal." } }));
+      Object.assign(window.studio, { voice: { settings } });
+      // A pending Space began on the old physical button. Replacing the target
+      // must retire that gesture even if the browser did not deliver blur.
+      testing.fireEvent.keyDown(mic, { key: " ", repeat: false });
+      const nextTarget = document.createElement("span");
+      nextTarget.dataset.testid = "workspace-dictation-target";
+      rail.replaceChild(nextTarget, target);
+      mounted.rerender({ dictationHeaderTarget: nextTarget });
+      const nextMic = testing.within(nextTarget).getByRole("button", { name: "Start dictation" });
+      const current = mountedHandle(mounted);
+      expect(nextMic === mic).toBe(false);
+      expect(handle.readLocalDictationIdle?.()).toBe(false);
+      expect(current.readLocalDictationIdle?.()).toBe(true);
+      const staleRelease = new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true });
+      testing.fireEvent(nextMic, staleRelease);
+      expect(staleRelease.defaultPrevented).toBe(true);
+      expect(settings).not.toHaveBeenCalled();
+      // A fresh ordinary activation reaches the actual local refusal boundary,
+      // not a provider or a permission prompt.
+      await testing.act(async () => { testing.fireEvent.click(nextMic); });
+      expect(settings).toHaveBeenCalledTimes(1);
+      expect(testing.within(container).getByRole("alert").textContent).toBe("Synthetic local refusal.");
+      expect(current.readLocalDictationIdle?.()).toBe(true);
+      // Do not pre-read idle: the attempted new Start itself must detect the
+      // relocated target, retire its registration, and refuse the restored ABA.
+      document.body.append(nextTarget);
+      await testing.act(async () => { testing.fireEvent.click(nextMic); });
+      expect(settings).toHaveBeenCalledTimes(1);
+      expect(current.readLocalDictationIdle?.()).toBe(false);
+      rail.append(nextTarget);
+      await testing.act(async () => { testing.fireEvent.click(nextMic); });
+      expect(settings).toHaveBeenCalledTimes(1);
+      expect(current.readLocalDictationIdle?.()).toBe(false);
+      // Reuse the original physical A target after B. The old A and B handles
+      // must never read or retire the fresh A registration (same element, new visit).
+      rail.replaceChild(target, nextTarget);
+      mounted.rerender({ dictationHeaderTarget: target });
+      const freshMic = testing.within(target).getByRole("button", { name: "Start dictation" });
+      const fresh = mountedHandle(mounted);
+      expect(freshMic === mic || freshMic === nextMic).toBe(false);
+      expect(handle.readLocalDictationIdle?.()).toBe(false);
+      expect(current.readLocalDictationIdle?.()).toBe(false);
+      expect(fresh.readLocalDictationIdle?.()).toBe(true);
+      await testing.act(async () => { testing.fireEvent.click(mic); testing.fireEvent.click(nextMic); });
+      expect(settings).toHaveBeenCalledTimes(1);
+      expect(fresh.readLocalDictationIdle?.()).toBe(true);
+      await testing.act(async () => { testing.fireEvent.click(freshMic); });
+      expect(settings).toHaveBeenCalledTimes(2);
+      expect(mounted.surface()).toBe(surface);
+      expect(mounted.save).not.toHaveBeenCalled();
+    } finally {
+      testing.cleanup();
+      workspace.remove();
+    }
   });
 
   test("keeps Replace selection contextual without remounting the mic or editor", async () => {

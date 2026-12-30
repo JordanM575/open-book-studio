@@ -242,9 +242,10 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
       protectedRects[role].push({ x, y, width: Math.min(box.x + box.width, available.x + available.width) - x,
         height: Math.min(box.y + box.height, available.y + available.height) - y });
     };
-    const collect = (role: VoicePlacementProtectedRole, selector: string, within: ParentNode = workspace!) => {
+    const collect = (role: VoicePlacementProtectedRole, selector: string, within: ParentNode = workspace!,
+      exactStructuralContainer?: HTMLElement) => {
       for (const element of within.querySelectorAll(selector)) {
-        if (portalHost?.contains(element)) continue;
+        if (element === exactStructuralContainer || portalHost?.contains(element)) continue;
         add(role, visibleRect(element, view!));
       }
     };
@@ -299,7 +300,21 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
         if (child === compact.title) break;
         if (child !== compact.region) add("editorControls", visibleRect(child, view!));
       }
-    } else collect("prose", "main");
+    } else {
+      collect("prose", "main");
+      // A known header rail slot must protect even a tiny document-level foreign
+      // control that does not intersect the center or cardinal hit samples.
+      if (region !== header) {
+        // Workspace uses a programmatically focusable native header as the route
+        // focus fallback. Its whole structural box is not an interactive target;
+        // the exact current header descendants and actual focus remain protected.
+        // Do not exempt any other tabindex node or an actionable header.
+        const structuralHeader = header!.tagName === "HEADER" && header!.getAttribute("tabindex") === "-1" &&
+          !header!.matches("[role],[contenteditable],[aria-label],[aria-labelledby],[aria-haspopup],[aria-expanded],[aria-pressed],[aria-disabled],[aria-controls],[href],[onclick]")
+          ? header! : undefined;
+        collect("editorControls", controlSelector, doc, structuralHeader);
+      }
+    }
     collect("notice", '[role="alert"],[role="status"]', doc);
     collect("editorControls", `main :is(${controlSelector})`);
     collect("stop", '[data-testid="chat-stop"],[data-testid="hands-free-stop"],[data-testid="hands-free-stop-turn"]');
@@ -333,14 +348,14 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
     // Preserve the established titlebar samples; require the full cardinal-edge samples
     // when using the compact metadata whitespace, as well as the post-paint full44 gate.
     const box = placement.rect, cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-    const samples = compact ? [[cx, cy], [box.x + 2, cy], [box.x + box.width - 2, cy],
+    const samples = compact || region !== header ? [[cx, cy], [box.x + 2, cy], [box.x + box.width - 2, cy],
       [cx, box.y + 2], [cx, box.y + box.height - 2]] as const : points(box);
     let obstructed = false;
     for (const [x, y] of samples) {
       let hit = doc.elementFromPoint(x, y);
       if (!hit) return { kind: "unqualified" };
       if (portalHost?.contains(hit)) {
-        if (!compact) continue; // Preserve the existing titlebar remeasurement contract.
+        if (!compact && region === header) continue; // Preserve the legacy titlebar remeasurement contract.
         // A painted portal can otherwise conceal a newly inserted underlying control.
         // Recheck the real background beneath it, not the old avatar itself.
         if (typeof doc.elementsFromPoint !== "function") return { kind: "unqualified" };
@@ -352,6 +367,7 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
           (compact.outer.contains(hit) && hit.contains(compact.page))) && !hit.matches(controlSelector)
         : compact ? hit === compact.page ||
           (region.contains(hit) && (hit === region || hit.tagName === "DIV" || hit.tagName === "SPAN") && !isControl(hit, region))
+          : region !== header ? hit === region || (region.contains(hit) && !hit.matches(controlSelector))
           : header!.contains(hit) && (hit === header || hit.tagName === "DIV" || hit.tagName === "SPAN") && !isControl(hit, header!);
       if (!background) obstructed = true;
     }
@@ -370,6 +386,30 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
     return { kind: "placed", geometry };
   }
 
+  // A real Workspace voice rail expresses the current top-line design. Never fall
+  // back to a distant manuscript slot when that rail is present but cannot fit.
+  const rails = header.querySelectorAll<HTMLElement>('[data-testid="workspace-voice-rail"]');
+  if (rails.length > 0) {
+    if (rails.length !== 1) return null;
+    const rail = rails[0]!;
+    const targetHost = only<HTMLElement>(rail, '[data-testid="workspace-dictation-target"]');
+    const avatarSlot = only<HTMLElement>(rail, '[data-testid="workspace-ambient-avatar-slot"]');
+    const mic = targetHost && only<HTMLButtonElement>(targetHost, 'button');
+    if (!targetHost || !avatarSlot || !mic || targetHost.parentElement !== rail || avatarSlot.parentElement !== rail ||
+        mic.parentElement !== targetHost || !["Start dictation", "Stop dictation", "Stop transcription"].includes(mic.getAttribute("aria-label") ?? "")) return null;
+    const micBox = checkedAmbientExposedTarget(mic);
+    const slotBox = visibleRect(avatarSlot, view);
+    const margin = px(rootStyle.getPropertyValue("--space-2"));
+    if (!micBox || !slotBox || margin === null || margin < 8) return null;
+    const clipped = clippedRegion(slotBox, avatarSlot, view);
+    if (!clipped || JSON.stringify(clipped) !== JSON.stringify(slotBox)) return null;
+    const result = slot(slotBox, avatarSlot, null);
+    if (result.kind !== "placed") return null;
+    const box = result.geometry.placement.rect;
+    if (box.x - (micBox.x + micBox.width) < margin || box.x - (micBox.x + micBox.width) > margin + 1 ||
+        Math.abs(box.y + box.height / 2 - (micBox.y + micBox.height / 2)) > 0.5) return null;
+    return { ...result.geometry, sourceNodes: [header, rail, targetHost, mic, avatarSlot] };
+  }
   const primary = slot(headerRect, header, null);
   // Never license another placement from unknown titlebar/native geometry.
   if (primary.kind === "unqualified") return null;

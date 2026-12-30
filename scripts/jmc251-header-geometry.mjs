@@ -146,8 +146,67 @@ export async function measureJmc251Header(page, expected) {
     if(title.value!==e.title||(e.frame==="top"&&!titleReachable)||
       (e.frame!=="top"&&titleVisible&&!sample(title,titleVisible)))reasons.push("full-native-title-unreachable");
     const micNodes=[...workspace.querySelectorAll('button[aria-label="Start dictation"],button[aria-label="Stop dictation"],button[aria-label="Stop transcription"]')].filter(visible);
-    const mic=micNodes.length===1&&meta.contains(micNodes[0])?micNodes[0]:null;
-    const micRect=rect(mic),micClip=mic&&clipFor(mic.parentElement,chromeClip);
+    const header=exact(workspace,':scope > [data-testid="workspace-header"]');
+    const rail=header&&exact(header,'[data-testid="workspace-voice-rail"]');
+    const target=rail&&exact(rail,':scope > [data-testid="workspace-dictation-target"]');
+    const slot=rail&&exact(rail,':scope > [data-testid="workspace-ambient-avatar-slot"]');
+    const inRail=e.layout==="candidate";
+    const mic=micNodes.length===1&&(inRail?micNodes[0].parentElement===target:meta.contains(micNodes[0]))?micNodes[0]:null;
+    const headerRect=rect(header),railRect=rect(rail),targetRect=rect(target),slotRect=rect(slot);
+    const back=header&&exact(header,'button[aria-label="Back to library"]');
+    const heading=header&&exact(header,"h1"),save=header&&exact(header,'[data-testid="save-status"]');
+    const backRect=rect(back),headingRect=rect(heading),saveRect=rect(save);
+    const headerClip=intersection(safe,headerRect);
+    const saveTextNodes=save?[...save.children].filter(n=>n.textContent?.trim()):[];
+    const saveTextGroups=saveTextNodes.map(n=>n.closest('[aria-hidden="true"],[inert]')?[]:fullText(n,headerClip));
+    const saveTextRects=saveTextGroups.flat();
+    const saveTextExposed=!!(save&&save.getAttribute("role")==="status"&&save.getAttribute("aria-label")?.trim()&&
+      save.textContent?.trim()&&saveTextNodes.length>0&&
+      saveTextNodes.map(n=>n.textContent).join("").trim()===save.textContent.trim()&&
+      saveTextGroups.every(rs=>rs.length>0)&&saveTextRects.every(r=>inside(r,saveRect)));
+    const headerControls=[backRect,headingRect,saveRect];
+    const headerDistinct=headerControls.every(r=>!!r)&&headerControls.every((r,i)=>headerControls.slice(i+1).every(other=>!overlap(r,other)));
+    const micRect=rect(mic),micClip=mic&&clipFor(mic.parentElement,inRail?headerClip:chromeClip);
+    const centerY=r=>r.y+r.height/2;
+    const maxHeader=e.width===744?108:e.width===1440?64:56;
+    const headingStyle=heading&&getComputedStyle(heading);
+    const untransformed=node=>{
+      for(let p=node;p;p=p.parentElement){
+        const s=getComputedStyle(p);
+        if([s.transform,s.scale,s.rotate,s.translate,s.clipPath,s.maskImage].some(v=>v&&v!=="none"))return false;
+      }
+      return !!node;
+    };
+    const headingText=heading?.firstChild;
+    let firstGlyph=null;
+    if(headingText?.nodeType===Node.TEXT_NODE&&headingText.textContent?.length){
+      const range=document.createRange();range.setStart(headingText,0);range.setEnd(headingText,1);
+      const r=range.getBoundingClientRect();
+      firstGlyph={x:r.x,y:r.y,width:r.width,height:r.height};
+    }
+    const validRail=!!(header&&rail&&target&&slot&&mic&&back&&heading&&save&&
+      headerRect&&railRect&&targetRect&&slotRect&&micRect&&backRect&&headingRect&&saveRect&&
+      rail.closest('[data-testid="workspace-view"]')===workspace&&target.parentElement===rail&&slot.parentElement===rail&&
+      [rail,target,slot,mic,back,heading,save].every(untransformed)&&
+      !rail.closest('[inert],[aria-hidden="true"]')&&!back.closest('[inert],[aria-hidden="true"]')&&
+      target.nextElementSibling===slot&&target.children.length===1&&slot.children.length===0&&slot.getAttribute("aria-hidden")==="true"&&
+      inside(railRect,clipFor(rail,headerClip))&&inside(targetRect,railRect)&&inside(slotRect,railRect)&&
+      inside(slotRect,clipFor(slot,headerClip))&&inside(micRect,targetRect)&&
+      targetRect.width===44&&targetRect.height===44&&slotRect.width===52&&slotRect.height===52&&
+      Math.abs(slotRect.x-(targetRect.x+targetRect.width)-4)<=0.5&&
+      Math.abs(centerY(targetRect)-centerY(slotRect))<=0.5&&Math.abs(centerY(railRect)-centerY(backRect))<=0.5&&
+      headerRect.height<=maxHeader&&header.scrollWidth<=header.clientWidth+1&&
+      backRect.width>=44&&backRect.height>=44&&inside(backRect,clipFor(back,headerClip))&&sample(back,backRect)&&
+      inside(headingRect,clipFor(heading,headerClip))&&headingStyle.textOverflow==="ellipsis"&&headingStyle.overflowX==="hidden"&&
+      firstGlyph&&firstGlyph.width>0&&firstGlyph.height>0&&inside(firstGlyph,clipFor(heading,headerClip))&&hit(heading,firstGlyph.x+firstGlyph.width/2,centerY(firstGlyph))&&
+      inside(saveRect,clipFor(save,headerClip))&&saveTextExposed&&headerDistinct&&
+      headerControls.every(r=>!overlap(r,railRect))&&
+      [...header.querySelectorAll("button")].filter(n=>n!==mic&&visible(n)).every(n=>!overlap(rect(n),railRect)));
+    if(inRail&&!validRail)reasons.push("workspace-voice-rail-unqualified");
+    if(inRail&&!saveTextExposed)reasons.push("workspace-save-text-unreachable");
+    if(inRail&&!headerDistinct)reasons.push("workspace-header-controls-overlap");
+    const voiceRail=inRail?{header:headerRect,rail:railRect,target:targetRect,slot:slotRect,back:backRect,
+      heading:headingRect,save:saveRect,saveTextRects,saveTextExposed,headerDistinct,valid:validRail}:null;
     const micReachable=!!mic&&inside(micRect,micClip)&&micRect.width>=44&&micRect.height>=44&&sample(mic,micRect);
     const micSemantics=!!mic&&mic.getAttribute("aria-label")===e.micLabel&&mic.disabled===false&&
       !mic.matches(":disabled")&&mic.tabIndex>=0&&mic.getAttribute("aria-pressed")===(e.state==="recording"?"true":"false")&&
@@ -157,7 +216,7 @@ export async function measureJmc251Header(page, expected) {
     const metaRect=rect(meta),labelRects=[...chapterRects,...wordRects,...lineRects];
     if(micRect&&labelRects.some(r=>overlap(r,micRect)))reasons.push("metadata-mic-overlap");
     const idle=e.state==="idle";
-    const oneRow=!!micRect&&labelRects.length>1&&labelRects.every(r=>r.y<micRect.y+micRect.height&&r.y+r.height>micRect.y)&&
+    const oneRow=!!micRect&&labelRects.length>1&&(inRail||labelRects.every(r=>r.y<micRect.y+micRect.height&&r.y+r.height>micRect.y))&&
       labelRects.every(r=>Math.abs((r.y+r.height/2)-(labelRects[0].y+labelRects[0].height/2))<=1);
     if(compact&&idle&&e.layout==="candidate"&&(!oneRow||!metaRect||metaRect.height>micRect.height+2))reasons.push("compact-idle-metadata-wrapped");
     if([page,meta,counts,outer].some(n=>n.scrollWidth>n.clientWidth+1))reasons.push("manuscript-header-horizontal-overflow");
@@ -190,7 +249,7 @@ export async function measureJmc251Header(page, expected) {
       safe,outerScrollTop:outer.scrollTop,outerScroll:client(outer),meta:metaRect,chapterRects,wordRects,
       lineCountVisuallyHidden:hideLine&&semanticallyHidden(line),lineRects,title:titleRect,mic:micRect,replace:replaceRect,
       firstProse:firstBounds[0]?.[0]??null,firstTwoReadable:firstBounds.map(r=>r.length>0),oneRow,
-      titleReachable,micReachable,micSemantics,noticeExposed,statusExposed,receiptExposed,
+      titleReachable,micReachable,micSemantics,noticeExposed,statusExposed,receiptExposed,voiceRail,
       reasons:[...new Set(reasons)].sort()};
   },expected);
 }
