@@ -1925,7 +1925,7 @@ export function ChatPanel({
       ) : null}
 
       <Conversation className="chat-sheet-conversation min-h-0 flex-1">
-        <ConversationContent>
+        <ConversationContent className="chat-sheet-transcript-content">
           {messages.map((message, index) => {
             const previousModel = messages
               .slice(0, index)
@@ -2236,7 +2236,7 @@ export function ChatPanel({
         <div className="chat-sheet-composer-body px-3 py-2">
           {guidanceTooLong ? <p id="agent-turn-options-error" role="alert" className="mb-1 text-xs text-destructive-text">Open Turn options and shorten guidance to 2,000 characters before sending. Your text is kept.</p> : null}
           <p id="chat-keyboard-help" className="sr-only">Enter sends · Shift Enter adds a line</p>
-          <PromptInput onSubmit={(event) => void send(event)} groupClassName="rounded-[var(--corner-lg)]">
+          <PromptInput onSubmit={(event) => void send(event)} groupClassName="chat-sheet-input-group rounded-[var(--corner-lg)]">
             <PromptInputTextarea
               ref={inputRef}
               value={input}
@@ -2248,7 +2248,7 @@ export function ChatPanel({
               aria-describedby="chat-keyboard-help"
               data-testid="chat-input"
             />
-            <PromptInputFooter className="flex-wrap items-center justify-between gap-1" onClick={(event) => {
+            <PromptInputFooter className="chat-sheet-input-tools flex-wrap items-center justify-between gap-1" onClick={(event) => {
               if (event.target instanceof Element && event.target.closest("button, select, label")) return;
               inputRef.current?.focus();
             }}>

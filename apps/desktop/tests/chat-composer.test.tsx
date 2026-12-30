@@ -79,6 +79,7 @@ function renderComposer(
     platform?: "darwin" | "web";
     onCommit?: React.ProfilerOnRenderCallback;
     presentNotices?: boolean;
+    chatSheet?: boolean;
     onChooseTurnModel?: (origin: import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin) => void;
   }
 ): ComposerMocks & {
@@ -152,6 +153,7 @@ function renderComposer(
     }
   };
   const panel = React.createElement(ChatPanel, {
+    ...(fixture?.chatSheet ? { className: "chat-sheet" } : {}),
     bookId: BOOK,
     chapterId: CHAPTER,
     chapters: CHAPTERS,
@@ -203,6 +205,124 @@ async function closeTurnOptions(view: ReturnType<typeof testing.within>): Promis
     expect(document.activeElement === view.getByTestId("agent-turn-options")).toBe(true);
   });
 }
+
+/** Synthetic viewport dimensions only: happy-dom cannot prove painted CSS
+ * geometry. Real browser capture must measure the transcript and controls. */
+async function withChatViewport(width: number, height: number, task: () => Promise<void>) {
+  const priorWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+  const priorHeight = Object.getOwnPropertyDescriptor(window, "innerHeight");
+  try {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+    await task();
+  } finally {
+    try { testing.cleanup(); } finally {
+      if (priorWidth) Object.defineProperty(window, "innerWidth", priorWidth);
+      else Reflect.deleteProperty(window, "innerWidth");
+      if (priorHeight) Object.defineProperty(window, "innerHeight", priorHeight);
+      else Reflect.deleteProperty(window, "innerHeight");
+    }
+  }
+}
+
+describe("ultrashort landscape chat sheet", () => {
+  test("480 × 280 saved conversation keeps one textarea, options, keyboard and acknowledged Stop", async () => {
+    await withChatViewport(480, 280, async () => {
+      const seed = emptyThread();
+      seed.messages = [
+        { id: "msg_landscape01", role: "user", mode: "discuss", parts: [{ type: "text", text: "Synthetic question" }], createdAt: AT },
+        { id: "msg_landscape02", role: "assistant", mode: "discuss", parts: [{ type: "text", text: "Synthetic saved reply" }], createdAt: AT }
+      ];
+      const mocks = renderComposer(null, null, null, seed, undefined, {
+        chatSheet: true, listThreads: async () => ({ ok: true, data: [{ id: seed.id, title: seed.title, createdAt: AT,
+          updatedAt: AT, messageCount: 2, preview: "" }] })
+      });
+      const { view } = composer();
+      const pane = view.getByTestId("chat-panel");
+      const transcript = pane.querySelector(".chat-sheet-transcript-content");
+      const group = pane.querySelector(".chat-sheet-input-group");
+      const tools = pane.querySelector(".chat-sheet-input-tools");
+      const input = view.getByTestId("chat-input") as HTMLTextAreaElement;
+      const reply = await view.findByText("Synthetic saved reply");
+      expect(pane.classList.contains("chat-sheet")).toBe(true);
+      expect(transcript?.contains(reply) === true && transcript.contains(view.getByText("Synthetic question"))).toBe(true);
+      expect(group?.contains(input) === true && group.contains(tools)).toBe(true);
+      expect(pane.querySelectorAll("textarea")).toHaveLength(1);
+      for (const id of ["agent-mode", "agent-turn-options", "chat-send"])
+        expect(tools?.contains(view.getByTestId(id)) === true).toBe(true);
+      expect(view.queryByTestId("agent-background") === null).toBe(true);
+      expect(view.queryByTestId("agent-guidance") === null).toBe(true);
+      testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "edit" } });
+      expect(tools?.contains(view.getByTestId("open-plan-first")) === true).toBe(true);
+      testing.fireEvent.change(view.getByTestId("agent-mode"), { target: { value: "discuss" } });
+      expect(view.getByTestId("chat-input") === input).toBe(true);
+      testing.fireEvent.change(input, { target: { value: "Draft first line\nSecond line" } });
+      input.focus();
+      input.setSelectionRange(2, 8);
+      await openTurnOptions(view);
+      await closeTurnOptions(view);
+      expect(view.getByTestId("chat-input") === input).toBe(true);
+      expect(input.value).toBe("Draft first line\nSecond line");
+      expect(input.selectionStart).toBe(2);
+      expect(input.selectionEnd).toBe(8);
+      await testing.act(async () => {
+        testing.fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+        testing.fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+      });
+      expect(mocks.start).not.toHaveBeenCalled();
+      expect(input.value).toBe("Draft first line\nSecond line");
+      testing.fireEvent.keyDown(input, { key: "Enter" });
+      await testing.waitFor(() => {
+        expect(view.getByTestId("chat-stop")).toBeDefined();
+        expect(view.queryByText("Reading and thinking…") === null).toBe(true);
+      });
+      expect(mocks.start).toHaveBeenCalledTimes(1);
+      expect(tools?.contains(view.getByTestId("chat-stop")) === true).toBe(true);
+      expect(view.queryByTestId("chat-send") === null).toBe(true);
+      await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-stop")); });
+      expect(mocks.stop).toHaveBeenCalledTimes(1);
+      expect(view.queryByTestId("chat-send") === null).toBe(true);
+      await testing.act(async () => {
+        mocks.fire({ type: "stopped", turnId: "turn_cmp000001", changed: 0, undoAvailable: false });
+      });
+      expect(view.getByTestId("chat-input") === input).toBe(true);
+      expect(tools?.contains(view.getByTestId("chat-send")) === true).toBe(true);
+    });
+  });
+
+  test("568 × 260 empty browser refusal leaves the composer and truthful status in the sheet", async () => {
+    await withChatViewport(568, 260, async () => {
+      const message = "The writing agent is not available in the browser build yet. Use the desktop app.";
+      const mocks = renderComposer(null, null, null, null, undefined, {
+        chatSheet: true, platform: "web", presentNotices: true,
+        listThreads: async () => ({ ok: false, error: { code: "invalid", message } })
+      });
+      const { view } = composer();
+      const pane = view.getByTestId("chat-panel");
+      const status = await view.findByTestId("agent-browser-unavailable");
+      const transcript = pane.querySelector(".chat-sheet-transcript-content");
+      const group = pane.querySelector(".chat-sheet-input-group");
+      const input = view.getByTestId("chat-input");
+      expect(status.textContent?.trim()).toBe(message);
+      expect(status.getAttribute("role")).toBe("status");
+      expect(pane.contains(status)).toBe(true);
+      expect(transcript !== null && pane.contains(transcript)).toBe(true);
+      expect(group?.contains(input) === true).toBe(true);
+      expect(pane.querySelectorAll("textarea")).toHaveLength(1);
+      expect(view.queryByTestId("app-notice") === null).toBe(true);
+      expect(pane.querySelector("[data-slot=conversation-empty-state]") === null).toBe(true);
+      expect(view.queryByTestId("agent-guidance") === null).toBe(true);
+      const options = await openTurnOptions(view);
+      expect(options.getByTestId("agent-guidance")).toBeDefined();
+      expect(options.queryByTestId("agent-browser-unavailable") === null).toBe(true);
+      await closeTurnOptions(view);
+      expect(view.getByTestId("chat-input") === input).toBe(true);
+      expect(view.getByTestId("agent-browser-unavailable") === status).toBe(true);
+      expect(mocks.start).not.toHaveBeenCalled();
+    });
+  });
+});
+
 
 describe("chat composer", () => {
   test("the exact browser refusal stays in the agent pane and never migrates into Turn options", async () => {
