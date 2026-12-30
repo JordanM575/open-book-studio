@@ -548,18 +548,57 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
 }
 async function focusedControl(page,dialog,n){
   return page.evaluate(({dialog,n})=>{
-    if(!n.isConnected||!dialog.contains(n)||document.activeElement!==n||!n.matches(":focus-visible")||n.tabIndex<0||n.matches(":disabled,[aria-disabled=true]")||n.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
+    const fail=(code,ancestor=null,point=null,hit=null)=>({proof:null,fault:{code,ancestor,point,hit}});
+    if(!n.isConnected)return fail("detached");
+    if(!dialog.contains(n))return fail("foreign-owner");
+    if(document.activeElement!==n)return fail("not-active");
+    if(!n.matches(":focus-visible"))return fail("not-focus-visible");
+    if(n.tabIndex<0)return fail("negative-tab");
+    if(n.matches(":disabled,[aria-disabled=true]"))return fail("disabled");
+    if(n.closest('[hidden],[inert],[aria-hidden="true"]'))return fail("hidden-owner");
     const proxy=n.matches('[data-testid="agent-background"]');
     const target=proxy?n.closest('label[data-focus-proxy="native-choice"]'):n;
-    if(proxy&&(!(target instanceof HTMLLabelElement)||target.control!==n||!(n instanceof HTMLInputElement)||n.type!=="checkbox"))return false;
-    if(!target||!target.checkVisibility({checkVisibilityCSS:true,checkOpacity:true}))return false;
+    if(proxy&&(!(target instanceof HTMLLabelElement)||target.control!==n||!(n instanceof HTMLInputElement)||n.type!=="checkbox"))return fail("invalid-proxy");
+    if(!target||!target.checkVisibility({checkVisibilityCSS:true,checkOpacity:true}))return fail("target-invisible");
     const r=target.getBoundingClientRect(),d=dialog.getBoundingClientRect();
-    if(r.width<44||r.height<44||r.left<d.left||r.right>d.right||r.top<d.top||r.bottom>d.bottom)return false;
-    for(let a=target;a;a=a.parentElement){const s=getComputedStyle(a),b=a.getBoundingClientRect(),x=b.left+a.clientLeft,y=b.top+a.clientTop;
-      if(s.visibility!=="visible"||s.display==="none"||Number(s.opacity)!==1||[s.clipPath,s.maskImage,s.rotate,s.scale,s.transform,s.translate].some(v=>v&&v!=="none"))return false;
-      if(a!==target&&(s.overflowX!=="visible"&&(r.left<x||r.right>x+a.clientWidth)||s.overflowY!=="visible"&&(r.top<y||r.bottom>y+a.clientHeight)))return false;}
-    return [[r.left+r.width/2,r.top+r.height/2],[r.left+2,r.top+r.height/2],[r.right-2,r.top+r.height/2],[r.left+r.width/2,r.top+2],[r.left+r.width/2,r.bottom-2]].every(([x,y])=>target.contains(document.elementFromPoint(x,y)))?{box:{x:r.x,y:r.y,width:r.width,height:r.height},kind:proxy?"implicit-label":"native",focusVisible:true}:null;
+    if(r.width<44)return fail("width-below-44");
+    if(r.height<44)return fail("height-below-44");
+    if(r.left<d.left)return fail("outside-dialog-left");
+    if(r.right>d.right)return fail("outside-dialog-right");
+    if(r.top<d.top)return fail("outside-dialog-top");
+    if(r.bottom>d.bottom)return fail("outside-dialog-bottom");
+    let depth=0;
+    for(let a=target;a;a=a.parentElement){
+      const s=getComputedStyle(a),b=a.getBoundingClientRect(),x=b.left+a.clientLeft,y=b.top+a.clientTop,ancestor=depth<=16?depth:"many";
+      if(s.visibility!=="visible")return fail("ancestor-visibility",ancestor);
+      if(s.display==="none")return fail("ancestor-display",ancestor);
+      if(Number(s.opacity)!==1)return fail("ancestor-opacity",ancestor);
+      const effects=[s.clipPath,s.maskImage,s.rotate,s.scale,s.transform,s.translate],effect=effects.findIndex(v=>v&&v!=="none");
+      if(effect!==-1)return fail(["ancestor-clip-path","ancestor-mask","ancestor-rotate","ancestor-scale","ancestor-transform","ancestor-translate"][effect],ancestor);
+      if(a!==target){
+        if(s.overflowX!=="visible"&&(r.left<x||r.right>x+a.clientWidth))return fail(r.left<x?"ancestor-clip-left":"ancestor-clip-right",ancestor);
+        if(s.overflowY!=="visible"&&(r.top<y||r.bottom>y+a.clientHeight))return fail(r.top<y?"ancestor-clip-top":"ancestor-clip-bottom",ancestor);
+      }
+      depth++;
+    }
+    const points=[[r.left+r.width/2,r.top+r.height/2],[r.left+2,r.top+r.height/2],[r.right-2,r.top+r.height/2],[r.left+r.width/2,r.top+2],[r.left+r.width/2,r.bottom-2]];
+    for(let i=0;i<points.length;i++){
+      const [x,y]=points[i],hit=document.elementFromPoint(x,y);
+      if(!target.contains(hit))return fail("point-hit",null,["center","left","right","top","bottom"][i],hit===null?"null":dialog.contains(hit)?"same-dialog":"foreign");
+    }
+    return {proof:{box:{x:r.x,y:r.y,width:r.width,height:r.height},kind:proxy?"implicit-label":"native",focusVisible:true},fault:null};
   },{dialog,n});
+}
+function reportPopupFocus(fault,name,step,filled,revisited){
+  const controls=["model","preview","hands-free","guidance","background","done","close","clear-guidance"];
+  const codes=["detached","foreign-owner","not-active","not-focus-visible","negative-tab","disabled","hidden-owner","invalid-proxy","target-invisible",
+    "width-below-44","height-below-44","outside-dialog-left","outside-dialog-right","outside-dialog-top","outside-dialog-bottom","ancestor-visibility","ancestor-display","ancestor-opacity",
+    "ancestor-clip-path","ancestor-mask","ancestor-rotate","ancestor-scale","ancestor-transform","ancestor-translate",
+    "ancestor-clip-left","ancestor-clip-right","ancestor-clip-top","ancestor-clip-bottom","point-hit"];
+  const control=controls.includes(name)?name:"unknown",code=codes.includes(fault?.code)?fault.code:"unknown";
+  const ancestor=fault?.ancestor==="many"?"many":Number.isInteger(fault?.ancestor)&&fault.ancestor>=0&&fault.ancestor<=16?String(fault.ancestor):"none";
+  const point=["center","left","right","top","bottom"].includes(fault?.point)?fault.point:"none",hit=["null","same-dialog","foreign"].includes(fault?.hit)?fault.hit:"none";
+  console.error("[popup-focus-refusal] "+control+" "+code+" step="+(Number.isInteger(step)&&step>=0&&step<24?step:"unknown")+" filled="+(filled===true?1:0)+" revisit="+(revisited===true?1:0)+" ancestor="+ancestor+" point="+point+" hit="+hit);
 }
 async function runPopup(page,mode){
   await page.waitForFunction(()=>window.compactChatFixture?.snapshot().listenerCount>0);
@@ -604,7 +643,10 @@ async function runPopup(page,mode){
     for(let i=0;i<24&&visited.size!==names.length;i++){
       const index=await page.evaluate(({dialog,targets})=>dialog.contains(document.activeElement)?targets.indexOf(document.activeElement):-1,{dialog,targets});
       if(index>=0){
-        const exposed=await focusedControl(page,dialog,targets[index]);refuse(exposed,"popup-focus");
+        const observation=await focusedControl(page,dialog,targets[index]);
+        const exposed=observation?.proof;
+        if(!exposed)reportPopupFocus(observation?.fault,names[index],i,filled,visited.has(names[index]));
+        refuse(exposed,"popup-focus");
         if(!visited.has(names[index]))visited.set(names[index],exposed);
         if(names[index]==="guidance"&&!filled){
           await page.keyboard.insertText("Synthetic guidance.");
