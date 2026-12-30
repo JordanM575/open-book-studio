@@ -184,29 +184,44 @@ export async function measureJmc251Header(page, expected) {
       const r=range.getBoundingClientRect();
       firstGlyph={x:r.x,y:r.y,width:r.width,height:r.height};
     }
-    const validRail=!!(header&&rail&&target&&slot&&mic&&back&&heading&&save&&
-      headerRect&&railRect&&targetRect&&slotRect&&micRect&&backRect&&headingRect&&saveRect&&
-      rail.closest('[data-testid="workspace-view"]')===workspace&&target.parentElement===rail&&slot.parentElement===rail&&
-      [rail,target,slot,mic,back,heading,save].every(untransformed)&&
-      !rail.closest('[inert],[aria-hidden="true"]')&&!back.closest('[inert],[aria-hidden="true"]')&&
-      target.nextElementSibling===slot&&target.children.length===1&&slot.children.length===0&&slot.getAttribute("aria-hidden")==="true"&&
-      inside(railRect,clipFor(rail,headerClip))&&inside(targetRect,railRect)&&inside(slotRect,railRect)&&
-      inside(slotRect,clipFor(slot,headerClip))&&inside(micRect,targetRect)&&
-      targetRect.width===44&&targetRect.height===44&&slotRect.width===52&&slotRect.height===52&&
-      Math.abs(slotRect.x-(targetRect.x+targetRect.width)-4)<=0.5&&
-      Math.abs(centerY(targetRect)-centerY(slotRect))<=0.5&&Math.abs(centerY(railRect)-centerY(backRect))<=0.5&&
-      headerRect.height<=maxHeader&&header.scrollWidth<=header.clientWidth+1&&
-      backRect.width>=44&&backRect.height>=44&&inside(backRect,clipFor(back,headerClip))&&sample(back,backRect)&&
-      inside(headingRect,clipFor(heading,headerClip))&&headingStyle.textOverflow==="ellipsis"&&headingStyle.overflowX==="hidden"&&
-      firstGlyph&&firstGlyph.width>0&&firstGlyph.height>0&&inside(firstGlyph,clipFor(heading,headerClip))&&hit(heading,firstGlyph.x+firstGlyph.width/2,centerY(firstGlyph))&&
-      inside(saveRect,clipFor(save,headerClip))&&saveTextExposed&&headerDistinct&&
-      headerControls.every(r=>!overlap(r,railRect))&&
-      [...header.querySelectorAll("button")].filter(n=>n!==mic&&visible(n)).every(n=>!overlap(rect(n),railRect)));
+    // A truncated heading has an intentional self-clip. Its border box must
+    // fit the parent clip; its actual first glyph must fit the heading's own
+    // client clip and hit. Integer client dimensions can be smaller than the
+    // fractional border rect even when the whole heading is exposed.
+    const railFailure=(()=>{
+      if(!(header&&rail&&target&&slot&&mic&&back&&heading&&save&&
+          headerRect&&railRect&&targetRect&&slotRect&&micRect&&backRect&&headingRect&&saveRect))return "missing-elements";
+      if(!(rail.closest('[data-testid="workspace-view"]')===workspace&&target.parentElement===rail&&slot.parentElement===rail))
+        return "owner";
+      if(![rail,target,slot,mic,back,heading,save].every(untransformed))return "transform";
+      if(rail.closest('[inert],[aria-hidden="true"]')||back.closest('[inert],[aria-hidden="true"]'))return "hidden";
+      if(!(target.nextElementSibling===slot&&target.children.length===1&&slot.children.length===0&&slot.getAttribute("aria-hidden")==="true"))
+        return "child-order";
+      if(!(inside(railRect,clipFor(rail,headerClip))&&inside(targetRect,railRect)&&inside(slotRect,railRect)&&
+          inside(slotRect,clipFor(slot,headerClip))&&inside(micRect,targetRect)))return "rail-clip";
+      if(!(targetRect.width===44&&targetRect.height===44&&slotRect.width===52&&slotRect.height===52))return "target-size";
+      if(!(Math.abs(slotRect.x-(targetRect.x+targetRect.width)-4)<=0.5))return "rail-gap";
+      if(!(Math.abs(centerY(targetRect)-centerY(slotRect))<=0.5&&Math.abs(centerY(railRect)-centerY(backRect))<=0.5))
+        return "rail-baseline";
+      if(!(headerRect.height<=maxHeader&&header.scrollWidth<=header.clientWidth+1))return "header-bounds";
+      if(!(backRect.width>=44&&backRect.height>=44&&inside(backRect,clipFor(back,headerClip))&&sample(back,backRect)))
+        return "back";
+      if(!inside(headingRect,clipFor(heading.parentElement,headerClip)))return "heading-border";
+      if(!(headingStyle.textOverflow==="ellipsis"&&headingStyle.overflowX==="hidden"&&
+          firstGlyph&&firstGlyph.width>0&&firstGlyph.height>0&&inside(firstGlyph,clipFor(heading,headerClip))&&
+          hit(heading,firstGlyph.x+firstGlyph.width/2,centerY(firstGlyph))))return "heading-glyph";
+      if(!(inside(saveRect,clipFor(save,headerClip))&&saveTextExposed&&headerDistinct))return "save";
+      if(!(headerControls.every(r=>!overlap(r,railRect))&&
+          [...header.querySelectorAll("button")].filter(n=>n!==mic&&visible(n)).every(n=>!overlap(rect(n),railRect))))
+        return "overlap";
+      return null;
+    })();
+    const validRail=railFailure===null;
     if(inRail&&!validRail)reasons.push("workspace-voice-rail-unqualified");
     if(inRail&&!saveTextExposed)reasons.push("workspace-save-text-unreachable");
     if(inRail&&!headerDistinct)reasons.push("workspace-header-controls-overlap");
     const voiceRail=inRail?{header:headerRect,rail:railRect,target:targetRect,slot:slotRect,back:backRect,
-      heading:headingRect,save:saveRect,saveTextRects,saveTextExposed,headerDistinct,valid:validRail}:null;
+      heading:headingRect,save:saveRect,saveTextRects,saveTextExposed,headerDistinct,valid:validRail,failure:railFailure}:null;
     const micReachable=!!mic&&inside(micRect,micClip)&&micRect.width>=44&&micRect.height>=44&&sample(mic,micRect);
     const micSemantics=!!mic&&mic.getAttribute("aria-label")===e.micLabel&&mic.disabled===false&&
       !mic.matches(":disabled")&&mic.tabIndex>=0&&mic.getAttribute("aria-pressed")===(e.state==="recording"?"true":"false")&&

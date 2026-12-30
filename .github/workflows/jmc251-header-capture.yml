@@ -35,7 +35,8 @@ jobs:
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
           test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = f6051aac129a35ea734237639707e2efc3584e5b
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 50435322e985d5fb745c8243d1bc3a94023cca99
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 8d8685305277d19e076cf96af0fbb403107424c1
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = b6692bae53c0f76588c31e400f0478e8d66311d6
           test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
           test ! -e jmc251-header-capture-output
@@ -46,6 +47,13 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Install Chromium
         run: bunx playwright install --with-deps chromium
+      - name: Verify exact header geometry regression
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = 8d8685305277d19e076cf96af0fbb403107424c1
+          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = b6692bae53c0f76588c31e400f0478e8d66311d6
+          node scripts/jmc251-header-geometry-regression.mjs
       - name: Build exact source
         run: |
           set -euo pipefail
@@ -78,7 +86,7 @@ jobs:
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
             ["scripts/jmc251-header-capture.mjs",54792,"f6051aac129a35ea734237639707e2efc3584e5b"],
-            ["scripts/jmc251-header-geometry.mjs",22408,"50435322e985d5fb745c8243d1bc3a94023cca99"],
+            ["scripts/jmc251-header-geometry.mjs",23264,"8d8685305277d19e076cf96af0fbb403107424c1"],
             ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
@@ -131,8 +139,10 @@ jobs:
                 inside(c.hamburger,{x:c.children[0].x,y:c.children[0].y,width:c.children[0].width,height:c.children[0].height})&&
                 inside(c.hamburger,{x:0,y:0,width:viewport.width,height:viewport.height})
               : c.hamburger===null&&(c.children.length===2?c.navigation==="hidden-nav":c.navigation==="bottom-nav"));
-          const railShape=v=>v&&same(Object.keys(v).sort(),["back","header","headerDistinct","heading","rail","save","saveTextExposed","saveTextRects","slot","target","valid"])&&
-            boolean(v.valid)&&boolean(v.headerDistinct)&&boolean(v.saveTextExposed)&&arrayBox(v.saveTextRects)&&
+          const railFailureCodes=["missing-elements","owner","transform","hidden","child-order","rail-clip","target-size","rail-gap","rail-baseline","header-bounds","back","heading-border","heading-glyph","save","overlap"];
+          const railShape=v=>v&&same(Object.keys(v).sort(),["back","failure","header","headerDistinct","heading","rail","save","saveTextExposed","saveTextRects","slot","target","valid"])&&
+            boolean(v.valid)&&v.valid===(v.failure===null)&&(v.failure===null||railFailureCodes.includes(v.failure))&&
+            boolean(v.headerDistinct)&&boolean(v.saveTextExposed)&&arrayBox(v.saveTextRects)&&
             ["back","header","heading","rail","save","slot","target"].every(k=>nullableBox(v[k]));
           const cy=b=>b.y+b.height/2;
           const overlap=(a,b)=>box(a)&&box(b)&&a.x<b.x+b.width&&a.x+a.width>b.x&&a.y<b.y+b.height&&a.y+a.height>b.y;

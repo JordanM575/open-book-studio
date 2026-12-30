@@ -433,6 +433,11 @@
   }
 }
 
+/* This dedicated rail keeps its 4px token gap even where general touch chrome uses 8px. */
+.titlebar-no-drag.workspace-voice-rail {
+  gap: var(--space-1);
+}
+
 /* Keep chapter selection and its actions in separate hit areas at every viewport width. */
 .chapter-rail-item {
   display: flex;
