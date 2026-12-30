@@ -192,7 +192,12 @@ describe("dialog safe-area frame", () => {
     const heading = dialog.querySelector(':scope > [data-slot="dialog-heading-row"]');
     const footer = dialog.querySelector(':scope > [data-slot="dialog-footer-frame"]');
     const guidance = view.getByRole("textbox", { name: "Guidance" });
-    expect(heading?.contains(view.getByRole("button", { name: "Close" }))).toBe(true);
+    const close = view.getByRole("button", { name: "Close" });
+    expect(heading?.contains(close)).toBe(true);
+    expect(close.tagName).toBe("BUTTON");
+    expect(close.querySelector(":scope > svg")).not.toBeNull();
+    for (const token of ["inline-flex", "shrink-0", "items-center", "justify-center", "rounded-full"])
+      expect(close.classList.contains(token)).toBe(true);
     expect(body?.contains(guidance)).toBe(true);
     expect(body?.contains(view.getByRole("button", { name: "Add step" }))).toBe(true);
     expect(body?.className).toContain("overflow-y-auto");
@@ -216,6 +221,7 @@ describe("dialog safe-area frame", () => {
     expect(compact).toContain('> [data-slot="dialog-scroll-body"] {\n    margin-top: var(--space-2);\n    min-inline-size: 0;\n    min-block-size: min(4.5rem, 28dvh);');
     expect(compact).toContain('> [data-slot="dialog-footer"] {\n    margin-top: 0;\n    flex-wrap: wrap;');
     expect(compact).toContain('[data-slot="dialog-footer-frame"] button {\n    min-block-size: var(--touch-target);');
+    expect(compact).toContain('[data-slot="dialog-heading-row"] > button[aria-label="Close"] {\n    flex-shrink: 0;\n    min-inline-size: var(--touch-target);\n    min-block-size: var(--touch-target);');
     expect(compact).toContain('max-block-size: 3.25rem;');
   });
 
