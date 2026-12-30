@@ -176,7 +176,23 @@ function surface(): HTMLTextAreaElement { return scope().getByTestId("manuscript
 function title(): HTMLInputElement { return scope().getByRole("textbox", { name: "Chapter title" }) as HTMLInputElement; }
 function saveStatus(): string { return scope().getByTestId("save-status").getAttribute("aria-label") ?? ""; }
 function manuscript() { return testing.within(scope().getByTestId("manuscript-editor")); }
-function mic(): HTMLElement { return manuscript().getByRole("button", { name: "Start dictation" }); }
+function dictationTarget(): HTMLElement {
+  const workspace = scope().getByTestId("workspace-view");
+  const header = testing.within(workspace).getByTestId("workspace-header");
+  const rail = testing.within(header).getByTestId("workspace-voice-rail");
+  const target = testing.within(rail).getByTestId("workspace-dictation-target");
+  expect(header.parentElement === workspace).toBe(true);
+  expect(target.parentElement === rail).toBe(true);
+  return target;
+}
+function dictationControl(name: "Start dictation" | "Stop dictation" | "Stop transcription"): HTMLElement {
+  const target = dictationTarget();
+  const button = testing.within(target).getByRole("button", { name });
+  expect(button.parentElement === target).toBe(true);
+  expect(scope().getAllByRole("button", { name })).toHaveLength(1);
+  return button;
+}
+function mic(): HTMLElement { return dictationControl("Start dictation"); }
 function replace(): HTMLElement { return manuscript().getByTestId("replace-selection"); }
 
 async function selectRange(editor: HTMLTextAreaElement, anchor: number, head: number): Promise<void> {
@@ -191,7 +207,8 @@ async function selectRange(editor: HTMLTextAreaElement, anchor: number, head: nu
 async function startAndStop(expectedMic: HTMLElement): Promise<void> {
   expect(mic() === expectedMic).toBe(true);
   await testing.act(async () => { testing.fireEvent.click(expectedMic); });
-  const stop = await manuscript().findByRole("button", { name: "Stop dictation" });
+  const stop = await testing.within(dictationTarget()).findByRole("button", { name: "Stop dictation" });
+  expect(dictationControl("Stop dictation") === stop).toBe(true);
   expect(stop === expectedMic).toBe(true);
   await testing.act(async () => { testing.fireEvent.click(stop); });
 }
@@ -279,7 +296,7 @@ test("late transcript with another selection cannot fall back to insert, then re
   expect(replace().getAttribute("aria-pressed")).toBe("true");
   await startAndStop(microphone);
   await testing.waitFor(() => expect(f.transcribe).toHaveBeenCalledTimes(1));
-  expect(manuscript().getByRole("button", { name: "Stop transcription" }) === microphone).toBe(true);
+  expect(dictationControl("Stop transcription") === microphone).toBe(true);
   const other = BODY.indexOf("two");
   await selectRange(editor, other, other + 3);
   expect(editor.value).toBe(BODY);

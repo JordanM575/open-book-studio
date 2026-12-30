@@ -820,6 +820,7 @@ export function WorkspaceView({
   const exportPending = useRef(false);
   const exportAttemptId = useRef<string | null>(null);
   const workspaceHeader = useRef<HTMLElement>(null);
+  const [dictationHeaderTarget, setDictationHeaderTarget] = useState<HTMLSpanElement | null>(null);
   const closeChatPanel = () => {
     restoreChatLauncher.current = true;
     setChatOpen(false);
@@ -4061,9 +4062,9 @@ export function WorkspaceView({
         ref={workspaceHeader}
         tabIndex={-1}
         data-testid="workspace-header"
-        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 ${shortLandscape ? "" : "min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-2 min-[700px]:pr-4"} ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
+        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 ${shortLandscape ? "" : "min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-1 min-[700px]:pr-4"} ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
       >
-        <div className={shortLandscape ? "flex min-w-0 flex-1 items-center gap-2" : "flex min-w-0 items-center gap-2 min-[700px]:min-w-44 min-[700px]:flex-1"}>
+        <div className={shortLandscape ? "flex min-w-0 flex-1 items-center gap-2" : "flex min-w-0 items-center gap-2 min-[700px]:flex-1"}>
           <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="titlebar-no-drag size-11 shrink-0">
             <ChevronLeft size={18} aria-hidden="true" />
           </Button>
@@ -4080,6 +4081,10 @@ export function WorkspaceView({
             className="titlebar-no-drag min-h-11 min-w-11 shrink-0" aria-label="Open workspace menu"
             aria-haspopup="dialog" aria-expanded={landscapeMenuOpen} data-testid="mobile-workspace-menu"
             onClick={openLandscapeMenu}><MenuIcon size={20} aria-hidden="true" /></Button> : null}
+          <span className="titlebar-no-drag flex shrink-0 items-center gap-1" data-testid="workspace-voice-rail">
+            <span ref={setDictationHeaderTarget} className="flex size-11 shrink-0 items-center justify-center" data-testid="workspace-dictation-target" />
+            <span className="size-[52px] shrink-0" data-testid="workspace-ambient-avatar-slot" aria-hidden="true" />
+          </span>
           <span
             className="titlebar-no-drag flex min-w-0 items-center gap-1.5 text-(length:--text-caption-size) text-muted-foreground"
             role="status"
@@ -4103,7 +4108,7 @@ export function WorkspaceView({
             {visibleStatus.kind === "error" && (!incompleteCharacter || deletedDraftCurrent) ? (
               // The reason the library gave; the full sentence, with the retry, is the status's label.
               <span
-                className="max-w-[16ch] truncate text-(length:--text-caption-2-size) min-[700px]:max-w-[34ch] min-[700px]:text-(length:--text-caption-size)"
+                className="max-w-[8ch] truncate text-(length:--text-caption-2-size) min-[480px]:max-w-[16ch] min-[700px]:max-w-[34ch] min-[700px]:text-(length:--text-caption-size)"
                 data-testid="save-problem"
               >
                 · {saveProblem(visibleStatus.message)}
@@ -4499,6 +4504,7 @@ export function WorkspaceView({
               onSaved={onSaved}
               onEditorReady={noteOrdinaryEditorReady}
               onLocalDictationIdleChange={notifyLandscapeSafety}
+              dictationHeaderTarget={dictationHeaderTarget}
               onTextSaved={onSuggestionTextSaved}
               onStatus={onEditorStatus}
               onStatusProvenance={onEditorStatusProvenance}

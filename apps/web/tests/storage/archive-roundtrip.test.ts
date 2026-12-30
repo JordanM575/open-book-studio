@@ -208,7 +208,7 @@ test("a late mixed-language saved edit survives an actual archive ZIP into an in
         expect(actual.byteLength).toBe(entry.size);
         expect(sha(actual)).toBe(entry.sha256);
       }
-      expect(must(archive[goalPath.join("/")])).toEqual(goalBytes.bytes);
+      expect(must(archive[goalPath.join("/")])).toEqual(new Uint8Array(goalBytes.bytes));
       expect(inventory(source)).toEqual(sourceBefore);
       return { expected, ordinary, savedGoal, goalProgress, goalPath, goalBytes, sourceBefore, sourceDevice: info.deviceId, sourceLibrary: info.root, name, manifest, zipped };
     })();
