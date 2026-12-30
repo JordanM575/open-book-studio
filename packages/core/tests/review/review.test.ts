@@ -325,6 +325,49 @@ describe("manuscript review core contracts", () => {
     expect(navigation).not.toHaveProperty("evidence");
   });
 
+  test("post-run freshness preserves repeated skipped rows and refuses ambiguous saved chapter identities", () => {
+    const skipped = source.chapters[2];
+    const prose = source.chapters[1];
+    if (skipped?.status !== "skipped" || prose?.status !== "saved") throw new Error("Synthetic source fixture missing.");
+    const repeated: ReviewSourceSnapshot = { ...source, chapters: [...source.chapters, { ...skipped }] };
+    const report: ReviewReportResult = {
+      ...buildReviewReport(repeated, analyzeReviewCoverage(repeated), {
+        requestedAt: repeated.capturedAt, completedAt: repeated.capturedAt
+      }),
+      findings: completedReport().findings
+    };
+    expect(reviewReportFreshness(report, { ...repeated, capturedAt: "2026-11-02T12:06:00.000Z" })).toEqual({ status: "current" });
+    expect(revalidateReviewEvidence(report, repeated, "finding-fixture", 0).status).toBe("ready");
+
+    const removed = reviewReportFreshness(report, source);
+    expect(removed).toEqual({ status: "stale", changes: [{ kind: "removed", fileName: skipped.fileName }] });
+    expect(revalidateReviewEvidence(report, source, "finding-fixture", 0)).toEqual(removed);
+    const added = reviewReportFreshness(completedReport(), repeated);
+    expect(added).toEqual({ status: "stale", changes: [{ kind: "added", fileName: skipped.fileName }] });
+    expect(revalidateReviewEvidence(completedReport(), repeated, "finding-fixture", 0)).toEqual(added);
+
+    const differentIssue = { ...skipped, reason: "Synthetic different read failure" };
+    const different: ReviewSourceSnapshot = { ...source, chapters: [...source.chapters, differentIssue] };
+    const differentReport = buildReviewReport(different, analyzeReviewCoverage(different), {
+      requestedAt: different.capturedAt, completedAt: different.capturedAt
+    });
+    expect(reviewReportFreshness(differentReport, different)).toEqual({ status: "current" });
+    expect(reviewReportFreshness(report, different)).toEqual({
+      status: "stale", changes: [{ kind: "changed", fileName: skipped.fileName }]
+    });
+    expect(reviewReportFreshness(differentReport, { ...source, chapters: [...source.chapters.slice(0, 2), differentIssue, skipped] }))
+      .toEqual({ status: "stale", changes: [{ kind: "changed", fileName: skipped.fileName }, { kind: "changed", fileName: skipped.fileName }] });
+
+    const duplicateSaved: ReviewSourceSnapshot = { ...repeated, chapters: [...repeated.chapters, { ...prose }] };
+    const duplicateReport: ReviewReportResult = {
+      ...report, source: { ...report.source, chapters: [...report.source.chapters,
+        { status: "saved", chapterId: prose.chapterId, title: prose.title, order: prose.order, version: prose.version, hash: prose.hash }] }
+    };
+    const ambiguous = reviewReportFreshness(duplicateReport, duplicateSaved);
+    expect(ambiguous.status).toBe("stale");
+    expect(revalidateReviewEvidence(duplicateReport, duplicateSaved, "finding-fixture", 0)).toEqual(ambiguous);
+  });
+
   test("exact evidence revalidation checks literal gaps, bounds, surrogate boundaries and location metadata", () => {
     const snapshot: ReviewSourceSnapshot = {
       scope: { kind: "book", bookId: "exact-evidence" }, capturedAt: "2026-11-02T12:00:00.000Z",
