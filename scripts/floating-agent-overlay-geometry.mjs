@@ -283,7 +283,8 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
     // CodeMirror body. Protect only actually visible fragments/field bounds.
     const pageOwner = editor?.closest(".manuscript-page");
     const pageMatches = all(".manuscript-page", workspace);
-    const metaMatches = pageOwner ? all(".manuscript-meta", pageOwner) : [];
+    const shortCounts=matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
+    const metaMatches = pageOwner ? (shortCounts?[...pageOwner.querySelectorAll(".manuscript-meta")]:all(".manuscript-meta", pageOwner)) : [];
     const titleMatches = pageOwner ? all('input.chapter-title[aria-label="Chapter title"]', pageOwner) : [];
     const meta = metaMatches.length === 1 ? metaMatches[0] : null;
     const chapterTitle = titleMatches.length === 1 ? titleMatches[0] : null;
@@ -322,8 +323,53 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
           }
           return false;
         };
+        let headerCountText = false;
+        if (shortCounts) {
+          const headers=[...workspace.querySelectorAll(':scope > [data-testid="workspace-header"]')];
+          const counts=[...workspace.querySelectorAll('[data-testid="workspace-chapter-counts-target"]')];
+          const groups=[...workspace.querySelectorAll('[data-testid="workspace-chapter-summary"]')];
+          const header=headers.length===1?headers[0]:null, count=counts.length===1?counts[0]:null;
+          const group=groups.length===1?groups[0]:null;
+          const headerClip=header&&rect(header)&&intersect(safe,rect(header));
+          const nativeMenu=header&&exact('button[data-testid="mobile-workspace-menu"]',header);
+          const owner=!!(header&&nativeMenu&&count&&visible(count)&&count.tagName==="P"&&group?.tagName==="SECTION"&&
+            group.getAttribute("role")===null&&group.getAttribute("aria-label")==="Saved book total: 1 chapter · 292 words"&&
+            group.children.length===1&&count.parentElement===group&&group.closest('[data-testid="workspace-header"]')===header&&
+            count.childNodes.length===1&&count.firstChild?.nodeType===Node.TEXT_NODE&&count.textContent==="Chapter 1 · 292 words"&&
+            !count.closest('[inert],[aria-hidden="true"]')&&
+            workspace.querySelectorAll('[data-testid="manuscript-chapter-counts"]').length===0&&
+            workspace.querySelectorAll('[data-testid="manuscript-line-count"]').length===1&&
+            meta.querySelectorAll(':scope > [data-testid="manuscript-line-count"]').length===1&&
+            meta.classList.contains("manuscript-meta--counts-portaled"));
+          if (owner&&headerClip) {
+            const line=meta.querySelector(':scope > [data-testid="manuscript-line-count"]');
+            const clipped=clippedLine(count,headerClip),range=document.createRange();
+            range.selectNodeContents(count);
+            const fragments=[...range.getClientRects()].map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
+            if (line?.textContent==="24 lines"&&screenReaderOnly(line)&&clipped.known&&clipped.clip&&fragments.length&&fragments.length<=128&&
+                fragments.every(r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0&&inside(r,clipped.clip)&&
+                  hit(count,r.x+r.width/2,r.y+r.height/2))) {
+              headerCountText=true;
+              metadataFragments+=fragments.length;
+              protectedRects.push(...fragments);
+            }
+          }
+          if(!headerCountText)reasons.push("missing-qualified-header-chapter-count");
+          const marker=[...meta.querySelectorAll(".manuscript-replace-control,.manuscript-voice-inline-visible")];
+          const mb=rect(meta),ms=getComputedStyle(meta);
+          // The one empty actual VoiceButton permission announcer is semantically
+          // screen-reader-only at idle. All other visible status/control nodes count.
+          const permissionNodes=[...meta.querySelectorAll(':scope > span.ml-auto.inline-flex.max-w-full.flex-wrap.items-center.gap-2 > span.inline-flex.min-w-0.items-center.gap-2 > span[role="status"][aria-live="polite"][id]')];
+          const permission=permissionNodes.length===1?permissionNodes[0]:null;
+          const emptyPermission=permission&&permission.childNodes.length===0&&permission.textContent===""&&
+            permission.id.length>0&&document.querySelectorAll("#"+CSS.escape(permission.id)).length===1&&
+            permission.classList.contains("sr-only")&&!permission.closest('[hidden],[inert],[aria-hidden="true"]')&&screenReaderOnly(permission)?permission:null;
+          const inlineControls=all('button,input,select,textarea,[role="button"],[role="status"],[data-testid="voice-receipt"]',meta).filter(node=>node!==emptyPermission);
+          const zero=mb&&mb.height===0&&ms.marginBottom==="0px"&&ms.marginTop==="0px"&&inlineControls.length===0;
+          if(marker.length?(!visible(meta)||!marker.every(visible)):!zero)reasons.push("unqualified-short-manuscript-count-row");
+        }
         const walker = document.createTreeWalker(meta, NodeFilter.SHOW_TEXT);
-        let node = walker.nextNode(), visited = 0, textNodes = 0;
+        let node = walker.nextNode(), visited = 0, textNodes = headerCountText ? 1 : 0;
         while (node) {
           if (++visited > 128) { reasons.push("metadata-text-bound"); break; }
           const parent = node.parentElement;

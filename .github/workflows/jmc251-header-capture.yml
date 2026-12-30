@@ -34,10 +34,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
           test -z "$(git status --porcelain --untracked-files=no)"
-          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = f6051aac129a35ea734237639707e2efc3584e5b
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = 8d8685305277d19e076cf96af0fbb403107424c1
-          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = b6692bae53c0f76588c31e400f0478e8d66311d6
-          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = d7c15f4619f986f81fb99fc205f1ca4afa55128d
+          test "$(git rev-parse HEAD:scripts/jmc251-header-capture.mjs)" = d899e2a1d240140b0cfc9fcabf1f2a453296e775
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = fefdb85f1f6135df55c6bab8f6e1971a65ff00d3
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 6f880ef5892fd1384ed2d6212242524c51baaee4
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
           test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
           test ! -e jmc251-header-capture-output
       - uses: oven-sh/setup-bun@v2
@@ -51,9 +52,12 @@ jobs:
         timeout-minutes: 2
         run: |
           set -euo pipefail
-          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = 8d8685305277d19e076cf96af0fbb403107424c1
-          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = b6692bae53c0f76588c31e400f0478e8d66311d6
+          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = fefdb85f1f6135df55c6bab8f6e1971a65ff00d3
+          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = 3cfec479f85370d2c3098357edf7f65aad7e295f
           node scripts/jmc251-header-geometry-regression.mjs
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = 6f880ef5892fd1384ed2d6212242524c51baaee4
+          test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
+          node --test scripts/floating-agent-overlay-prose-clip-check.mjs
       - name: Build exact source
         run: |
           set -euo pipefail
@@ -85,16 +89,16 @@ jobs:
           const integer=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
           const root=process.cwd(),output=join(root,"jmc251-header-capture-output");
           const scripts=[
-            ["scripts/jmc251-header-capture.mjs",54792,"f6051aac129a35ea734237639707e2efc3584e5b"],
-            ["scripts/jmc251-header-geometry.mjs",23264,"8d8685305277d19e076cf96af0fbb403107424c1"],
-            ["scripts/floating-agent-overlay-geometry.mjs",45144,"d7c15f4619f986f81fb99fc205f1ca4afa55128d"],
+            ["scripts/jmc251-header-capture.mjs",54914,"d899e2a1d240140b0cfc9fcabf1f2a453296e775"],
+            ["scripts/jmc251-header-geometry.mjs",28062,"fefdb85f1f6135df55c6bab8f6e1971a65ff00d3"],
+            ["scripts/floating-agent-overlay-geometry.mjs",49414,"6f880ef5892fd1384ed2d6212242524c51baaee4"],
             ["scripts/fixtures/floating-agent-overlay-port.mjs",4675,"ecda8f661c844e7ea8def2192674de2b72757b67"]
           ];
           const cells=[[320,568],[393,852],[568,320],[844,390],[744,1133],[1440,900]].flatMap(([width,height])=>
             ["light","dark"].map(theme=>({width,height,theme,key:theme+"-"+width+"x"+height})));
           const views=["idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal"];
           const states=["idle","selected","armed","armed","focused-collapsed","idle","refusal"];
-          const reasonCodes=["capture-build-identity","capture-owner-viewport-theme","capture-safe-area","chapter-or-word-label-not-fully-visible","compact-idle-metadata-wrapped","contextual-replace-state","exact-accessible-line-count","exact-chapter-or-word-label","exact-dictation-notice-not-visible","exact-dictation-status-or-receipt-not-visible","first-two-prose-lines-not-fully-readable","full-native-title-unreachable","initial-outer-scroll-not-top","line-count-responsive-semantics","manuscript-header-horizontal-overflow","metadata-mic-overlap","missing-physical-manuscript-header","missing-real-scroll-client-clip","ordinary-scroll-change-not-observed","persistent-dictation-control-unreachable","replace-mic-overlap","workspace-voice-rail-unqualified","workspace-save-text-unreachable","workspace-header-controls-overlap"];
+          const reasonCodes=["capture-build-identity","capture-owner-viewport-theme","capture-safe-area","chapter-or-word-label-not-fully-visible","compact-idle-metadata-wrapped","contextual-replace-state","exact-accessible-line-count","exact-chapter-or-word-label","exact-chapter-count-owner","short-chapter-count-row","exact-dictation-notice-not-visible","exact-dictation-status-or-receipt-not-visible","first-two-prose-lines-not-fully-readable","full-native-title-unreachable","initial-outer-scroll-not-top","line-count-responsive-semantics","manuscript-header-horizontal-overflow","metadata-mic-overlap","missing-physical-manuscript-header","missing-real-scroll-client-clip","ordinary-scroll-change-not-observed","persistent-dictation-control-unreachable","replace-mic-overlap","workspace-voice-rail-unqualified","workspace-save-text-unreachable","workspace-header-controls-overlap"];
           const lines=["The ferry crossed.","The lantern burned.",...Array.from({length:22},(_,i)=>
             "Synthetic passage "+(i+3)+". The quiet harbor waited as the keeper watched the lantern.")];
           const body=lines.join("\n")+"\n",fixtureDigest=hash(JSON.stringify(["Synthetic Floating Conversation","The Ferry",body]));
@@ -168,12 +172,22 @@ jobs:
             j.qualified===(j.mode==="floating-avatar"&&!!j.closure&&!j.geometryRed&&j.railGrouped)&&
             (!j.qualified||(railGood(g)&&box(j.avatarTarget)&&j.avatarTarget.width===44&&j.avatarTarget.height===44&&
               same(j.firstTwoReadable,[true,true])&&box(j.titleVisibleRect)));
+          const shortCountCell=v=>same([v.width,v.height],[568,320])||same([v.width,v.height],[844,390]);
+          const countShape=(p,v)=>p&&same(Object.keys(p).sort(),["aggregateExact","inlinePresent","inlineRequired","location","zeroRow"])&&
+            p.location===(shortCountCell(v)?"header":"manuscript")&&["aggregateExact","inlinePresent","inlineRequired","zeroRow"].every(k=>boolean(p[k]))&&
+            (shortCountCell(v)||["aggregateExact","inlinePresent","inlineRequired","zeroRow"].every(k=>p[k]===false));
+          const countGood=(g,view)=>!shortCountCell(g.viewport)||(
+            g.countPlacement.aggregateExact&&g.countPlacement.inlineRequired===["selected","armed","armed-collapsed","focused-collapsed"].includes(view)&&
+            g.countPlacement.inlinePresent===g.countPlacement.inlineRequired&&
+            (g.countPlacement.inlinePresent?box(g.meta)&&!g.countPlacement.zeroRow:g.meta===null&&g.countPlacement.zeroRow)&&
+            g.chapterRects.length>0&&g.wordRects.length>0&&g.oneRow===true&&
+            [...g.chapterRects,...g.wordRects].every(b=>inside(b,g.voiceRail.header)&&inside(b,g.safe)&&!overlap(b,g.voiceRail.rail)));
           const geometry=(g,c,r)=>g&&g.commit===r.commit&&g.fixtureDigest===fixtureDigest&&
             same(g.viewport,c.viewport)&&g.theme===c.theme&&g.state===states[views.indexOf(c.view)]&&g.layout==="candidate"&&
             g.frame===c.frame&&(g.frame==="top"?g.scrollFrom===null&&g.outerScrollTop===0:
               number(g.scrollFrom)&&g.scrollFrom>=0&&g.scrollFrom!==g.outerScrollTop)&&number(g.outerScrollTop)&&g.outerScrollTop>=0&&
             box(g.safe)&&box(g.outerScroll)&&nullableBox(g.meta)&&nullableBox(g.title)&&nullableBox(g.mic)&&nullableBox(g.replace)&&nullableBox(g.firstProse)&&
-            arrayBox(g.chapterRects)&&arrayBox(g.wordRects)&&arrayBox(g.lineRects)&&railShape(g.voiceRail)&&
+            arrayBox(g.chapterRects)&&arrayBox(g.wordRects)&&arrayBox(g.lineRects)&&railShape(g.voiceRail)&&countShape(g.countPlacement,c.viewport)&&
             ["lineCountVisuallyHidden","oneRow","titleReachable","micReachable","micSemantics","noticeExposed","statusExposed","receiptExposed"].every(k=>boolean(g[k]))&&
             Array.isArray(g.firstTwoReadable)&&g.firstTwoReadable.length<=2&&g.firstTwoReadable.every(boolean)&&
             Array.isArray(g.reasons)&&g.reasons.length<=reasonCodes.length&&same([...new Set(g.reasons)].sort(),g.reasons)&&
@@ -181,12 +195,13 @@ jobs:
           const controlsGood=g=>railGood(g)&&g.micSemantics===true&&g.micReachable===true&&box(g.mic)&&g.mic.width>=44&&g.mic.height>=44&&inside(g.mic,g.safe)&&
             g.noticeExposed===true&&g.statusExposed===true&&g.receiptExposed===true;
           const topGood=(g,view,compact)=>g.reasons.length===0&&controlsGood(g)&&g.titleReachable===true&&box(g.title)&&
-            g.chapterRects.length>0&&g.wordRects.length>0&&same(g.firstTwoReadable,[true,true])&&
-            g.lineCountVisuallyHidden===compact&&(!compact||g.lineRects.length===0)&&
-            (compact||g.lineRects.length>0)&&(!(compact&&(view==="idle"||view==="restored-idle"))||g.oneRow===true);
+            g.chapterRects.length>0&&g.wordRects.length>0&&same(g.firstTwoReadable,[true,true])&&countGood(g,view)&&
+            g.lineCountVisuallyHidden===(compact||shortCountCell(g.viewport))&&
+            (!(compact||shortCountCell(g.viewport))||g.lineRects.length===0)&&
+            (compact||shortCountCell(g.viewport)||g.lineRects.length>0)&&(!(compact&&(view==="idle"||view==="restored-idle"))||g.oneRow===true);
           const abortCells=["none","light-320x568","dark-320x568","light-393x852","dark-393x852","light-568x320","dark-568x320","light-844x390","dark-844x390","light-744x1133","dark-744x1133","light-1440x900","dark-1440x900"];
           const abortStages=["admission","build","launch","setup","idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal","cold-readback","capture-custody","source-custody","publication"];
-          const abortReasons=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-voice-rail","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-rail-grouped","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
+          const abortReasons=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-count-placement","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-voice-rail","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-rail-grouped","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
           let validationStage="source-admission",validationCell="none",producerAbort=null;
           try {
             need(git("rev-parse","HEAD")===process.env.EXPECTED_COMMIT&&process.env.EXPECTED_COMMIT===process.env.GITHUB_SHA&&
@@ -280,7 +295,7 @@ jobs:
                 let good;
                 if(v.paired){
                   need(!idle&&s.size.height<=480);const [a,b]=selected.map(c=>c.geometry);
-                  good=a.reasons.length===0&&b.reasons.length===0&&controlsGood(a)&&b.micSemantics===true&&same(b.firstTwoReadable,[true,true])&&
+                  good=a.reasons.length===0&&b.reasons.length===0&&controlsGood(a)&&countGood(a,v.view)&&countGood(b,v.view)&&b.micSemantics===true&&same(b.firstTwoReadable,[true,true])&&
                     a.outerScrollTop!==b.outerScrollTop&&b.scrollFrom===a.outerScrollTop&&(a.titleReachable||b.titleReachable);
                 }else{
                   const c=selected[0],g=c.geometry;
@@ -289,7 +304,7 @@ jobs:
                 need(v.qualified===good);
               }
               const a=local.find(x=>x.view==="idle"),b=local.find(x=>x.view==="restored-idle");
-              const restored=!!a&&!!b&&["meta","title","mic","firstProse","outerScroll","voiceRail"].every(k=>same(a.geometry[k],b.geometry[k]))&&same(a.combined.closure,b.combined.closure);
+              const restored=!!a&&!!b&&["meta","countPlacement","title","mic","firstProse","outerScroll","voiceRail"].every(k=>same(a.geometry[k],b.geometry[k]))&&same(a.combined.closure,b.combined.closure);
               need(s.restoredFlow===restored&&s.qualified===(restored&&s.views.every(v=>v.qualified)));
             }
             validationStage="final-output-custody";
