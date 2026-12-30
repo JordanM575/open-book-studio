@@ -348,14 +348,17 @@ export function AmbientPanel({
     return () => { statusRead.current++; };
   }, [refresh]);
 
-  // A saved change to the open chapter moves its word count, so the line follows it a moment later.
-  const savedContent = useRef(chapterContent);
+  // A saved change to the same open chapter moves its word count, so the line
+  // follows it a moment later. Scope changes already have their own immediate
+  // checked refresh above, including initial chapter hydration.
+  const savedContent = useRef({ bookId, chapterId, content: chapterContent });
   useEffect(() => {
-    if (savedContent.current === chapterContent) return;
-    savedContent.current = chapterContent;
+    const previous = savedContent.current;
+    savedContent.current = { bookId, chapterId, content: chapterContent };
+    if (previous.bookId !== bookId || previous.chapterId !== chapterId || previous.content === chapterContent) return;
     const timer = window.setTimeout(() => void refresh(), 600);
     return () => window.clearTimeout(timer);
-  }, [chapterContent, refresh]);
+  }, [bookId, chapterId, chapterContent, refresh]);
 
   // The agent's own voice, heard as it happens. It is reinstalled when the speaking function changes,
   // so the answer is spoken through the voice service once that has loaded.
