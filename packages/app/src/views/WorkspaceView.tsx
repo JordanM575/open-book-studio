@@ -51,7 +51,8 @@ import {
 import { RecoveryPanel } from "../components/RecoveryPanel";
 import { RetainedConflictSummary } from "../components/RetainedConflictSummary";
 import { ReviewGateDialog, type ReviewGateView } from "../components/ReviewGateDialog";
-import { ReviewReportDialog, type ReviewRunView } from "../components/ReviewReportDialog";
+import { ReviewReportDialog, type ReviewDisplayFreshness, type ReviewRunView } from "../components/ReviewReportDialog";
+import { retainsEditorialMetricsOutcome, transitionEditorialMetricsSource, type EditorialMetricsSourceCheck } from "../lib/review-editorial-run";
 import { reviewFailureCoverage } from "../lib/review-worker-validation";
 import { exportBlockedMessage, exportReceipt, isCancelledOutcome, type ManuscriptExportReceipt } from "../lib/export-save";
 import { runAfterReviewSave } from "../lib/review-save-gate";
@@ -88,6 +89,17 @@ export interface ChapterRequest {
   nonce: number;
   /** Drop unsent text and reload the chapter from disk instead of just selecting it. */
   revert: boolean;
+}
+
+/** Keep optional metrics on the exact report; ordinary freshness is not a
+ * substitute for their independent saved-source check. */
+function withReviewDisplayFreshness(
+  view: Extract<ReviewRunView, { kind: "report" }>,
+  freshness: ReviewDisplayFreshness,
+  metricsCheck: EditorialMetricsSourceCheck
+): Extract<ReviewRunView, { kind: "report" }> {
+  const editorialMetrics = transitionEditorialMetricsSource(view.report, view.editorialMetrics, metricsCheck);
+  return editorialMetrics === undefined ? { ...view, freshness } : { ...view, freshness, editorialMetrics };
 }
 
 type ReaderNavigationResult = "selected" | "stale" | "unavailable";
@@ -2269,8 +2281,9 @@ export function WorkspaceView({
     if (!keepReportLifetime) reportLifetime.current++;
     const hadRun = runController.current !== null;
     setReviewView((current) => {
-      if (current.kind === "report" && current.freshness.status === "checking") {
-        return { ...current, freshness: { status: "unavailable", reason: "read" } };
+      if (current.kind === "report" && (current.freshness.status === "checking" || current.editorialMetrics !== undefined)) {
+        return withReviewDisplayFreshness(current, current.freshness.status === "checking"
+          ? { status: "unavailable", reason: "read" } : current.freshness, { kind: "unavailable", reason: "read" });
       }
       return hadRun && current.kind === "running" ? { kind: "stopped" } : current;
     });
@@ -4201,23 +4214,50 @@ export function WorkspaceView({
       // until a new run, including across close/reopen.
       if (reviewView.freshness.status === "unavailable" && reviewView.freshness.reason === "evidence") return;
       const generation = reviewGeneration.current;
-      const current = () => generation === reviewGeneration.current &&
+      const visit = requestWorkspaceVisit.current, bridge = window.studio;
+      const expectedOutcome = reviewView.editorialMetrics?.outcome;
+      const retainsMetrics = expectedOutcome !== undefined;
+      const sameRun = () => generation === reviewGeneration.current &&
         shownBookId.current === bookId && shownLibraryRoot.current === libraryRoot;
+      const belongsToCheck = (view: ReviewGateView | ReviewRunView): view is Extract<ReviewRunView, { kind: "report" }> =>
+        sameRun() && view.kind === "report" && view.report === reviewView.report &&
+        retainsEditorialMetricsOutcome(view.editorialMetrics, expectedOutcome);
+      const ownerCurrent = () => sameRun() && (!retainsMetrics ||
+        (visit !== null && requestWorkspaceVisit.current === visit && window.studio === bridge));
+      const current = () => {
+        if (ownerCurrent()) return true;
+        if (sameRun()) {
+          // A retained metric check must not borrow a replacement bridge or leave
+          // its checking indicator waiting after owner loss.
+          setReviewView((view) => belongsToCheck(view)
+            ? withReviewDisplayFreshness(view, { status: "unavailable", reason: "read" }, { kind: "unavailable", reason: "read" }) : view);
+        }
+        return false;
+      };
       // The report is run-local; re-check it against the current saved chapters on every open.
-      setReviewView({ kind: "report", report: reviewView.report, freshness: { status: "checking", cancellableRun: false } });
+      setReviewView((view) => belongsToCheck(view)
+        ? ownerCurrent()
+          ? withReviewDisplayFreshness(view, { status: "checking", cancellableRun: false }, { kind: "checking" })
+          : withReviewDisplayFreshness(view, { status: "unavailable", reason: "read" }, { kind: "unavailable", reason: "read" })
+        : view);
       void (async () => {
         try {
-          const fresh = await must(window.studio.books.open(bookId));
           if (!current()) return;
+          const fresh = await must(bridge.books.open(bookId));
+          if (!current()) return;
+          if (retainsMetrics && fresh.book.id !== bookId) throw new Error("The saved review could not confirm the current book.");
           const snapshot = reviewSourceSnapshotFromBookDetail(fresh, new Date().toISOString());
           const freshness = reviewReportFreshness(reviewView.report, snapshot);
-          setReviewView((view) => current() && view.kind === "report" && view.report === reviewView.report
-            ? { kind: "report", report: view.report, freshness } : view);
+          setReviewView((view) => belongsToCheck(view)
+            ? ownerCurrent()
+              ? withReviewDisplayFreshness(view, freshness, { kind: "checked", source: snapshot, expectedOutcome })
+              : withReviewDisplayFreshness(view, { status: "unavailable", reason: "read" }, { kind: "unavailable", reason: "read" })
+            : view);
         } catch (error) {
           if (!current()) return;
           onNotice(error);
-          setReviewView((view) => current() && view.kind === "report" && view.report === reviewView.report
-            ? { kind: "report", report: view.report, freshness: { status: "unavailable", reason: "read" } } : view);
+          setReviewView((view) => belongsToCheck(view)
+            ? withReviewDisplayFreshness(view, { status: "unavailable", reason: "read" }, { kind: "unavailable", reason: "read" }) : view);
         }
       })();
       return;
@@ -4267,10 +4307,12 @@ export function WorkspaceView({
       const unavailable = () => onNotice(new Error("That passage cannot be selected while the editor has unsaved changes or is busy. Save or finish editing and try again."));
       if (!origin || !visit) { unavailable(); return; }
       runController.current = controller;
-      setReviewView({ kind: "report", report, freshness: { status: "checking", cancellableRun: false } });
+      // The ordinary occurrence check cannot verify the optional metric source.
+      // Retain its run-local outcome but withhold freshness until a checked reopen.
+      setReviewView(withReviewDisplayFreshness(reviewView, { status: "checking", cancellableRun: false }, { kind: "unavailable", reason: "evidence" }));
       const evidenceUnavailable = () => {
         setReviewView((view) => isCurrent() && view.kind === "report" && view.report === report
-          ? { kind: "report", report, freshness: { status: "unavailable", reason: "evidence" } } : view);
+          ? withReviewDisplayFreshness(view, { status: "unavailable", reason: "evidence" }, { kind: "unavailable", reason: "evidence" }) : view);
         onNotice(new Error("That passage could not be verified for this finding. Run the review again for current results."));
       };
       try {
@@ -4301,7 +4343,7 @@ export function WorkspaceView({
         }
         if (navigation.status === "ready") {
           setReviewView((view) => isCurrent() && view.kind === "report" && view.report === report
-            ? { kind: "report", report, freshness: { status: "current" } } : view);
+            ? withReviewDisplayFreshness(view, { status: "current" }, { kind: "unavailable", reason: "evidence" }) : view);
           const chapter = fresh.chapters.find((item) => item.id === navigation.evidence.chapterId);
           if (!chapter || editorRef.current !== origin || !origin.isEvidenceCurrent(visit)) { unavailable(); return; }
           const sameChapter = visit.chapterId === chapter.id;
@@ -4326,14 +4368,14 @@ export function WorkspaceView({
         }
         if (navigation.status === "stale") {
           setReviewView((view) => isCurrent() && view.kind === "report" && view.report === report
-            ? { kind: "report", report, freshness: navigation } : view);
+            ? withReviewDisplayFreshness(view, navigation, { kind: "unavailable", reason: "evidence" }) : view);
           return;
         }
         evidenceUnavailable();
       } catch (error) {
         if (!isCurrent()) return;
         setReviewView((view) => isCurrent() && view.kind === "report" && view.report === report
-          ? { kind: "report", report, freshness: { status: "unavailable", reason: "read" } } : view);
+          ? withReviewDisplayFreshness(view, { status: "unavailable", reason: "read" }, { kind: "unavailable", reason: "read" }) : view);
         onNotice(error);
       } finally {
         if (runController.current === controller) runController.current = null;
