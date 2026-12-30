@@ -409,10 +409,45 @@ async function measureChat(page,size,theme,phase,paletteRequired=false){
       const m=/^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(value);
       return m&&m.slice(1).every(x=>Number(x)<=255)?m.slice(1).map(x=>Number(x).toString(16).padStart(2,"0")).join(""):null;
     };
-    const paint=(node,background,foreground)=>{
+    // Preserve the existing paint checks and order; classify only the first refused field.
+    // Computed CSS stays in the page. Only a closed token category may enter a refusal log.
+    const colorKind=value=>{
+      if(value===null)return "non-rgb";
+      const token=Object.entries(colors).find(([,hex])=>hex===value);
+      return token?token[0]:value===(theme==="light"?"0071e3":"0a84ff")?"primary":
+        value===(theme==="light"?"ffffff":"070b1c")?"primary-foreground":value==="6e6e73"?"root-muted":"other-rgb";
+    };
+    const paintMismatch=(node,background,foreground)=>{
       const s=getComputedStyle(node);
-      return color(s.backgroundColor)===background&&color(s.color)===foreground&&s.backgroundImage==="none"&&
-        s.opacity==="1"&&s.filter==="none"&&s.backdropFilter==="none";
+      const bg=color(s.backgroundColor);
+      if(bg!==background)return {field:"background",observed:colorKind(bg)};
+      const fg=color(s.color);
+      if(fg!==foreground)return {field:"foreground",observed:colorKind(fg)};
+      const image=s.backgroundImage;
+      if(image!=="none")return {field:"background-image",observed:image.startsWith("linear-gradient(")?"gradient":"other"};
+      const opacity=s.opacity;
+      if(opacity!=="1")return {field:"opacity",observed:opacity==="0"?"zero":Number.isFinite(Number(opacity))&&Number(opacity)>0&&Number(opacity)<1?"fractional":"other"};
+      if(s.filter!=="none")return {field:"filter",observed:"other"};
+      if(s.backdropFilter!=="none")return {field:"backdrop-filter",observed:"other"};
+      return null;
+    };
+    const paint=(node,background,foreground)=>paintMismatch(node,background,foreground)===null;
+    // On an already-refused control only, observe current hover/focus and bounded transition
+    // identity. This never re-evaluates the paint predicate or admits a different frame.
+    const controlRefusal=(node,owner,field,observed)=>{
+      let hover=false,focus=false,transition="unknown";
+      if(node){
+        try{
+          hover=node.matches(":hover");focus=node.matches(":focus-visible");
+          const a=node.getAnimations();
+          if(a.length<=16&&typeof CSSTransition==="function"){
+            const properties=a.filter(x=>x instanceof CSSTransition&&(x.pending===true||x.playState==="running")).map(x=>x.transitionProperty);
+            const bg=properties.includes("background-color"),fg=properties.includes("color");
+            transition=bg&&fg?"both":bg?"background":fg?"foreground":properties.length?"other":"none";
+          }
+        }catch{/* Refusal remains sticky, diagnostic unknown. */}
+      }
+      return {...geometry,paletteFailure:"chat-palette-controls",paletteControlDiagnostic:{owner,field,observed,hover,focus,transition}};
     };
     const clearSurface=node=>{
       const s=getComputedStyle(node);
@@ -473,9 +508,13 @@ async function measureChat(page,size,theme,phase,paletteRequired=false){
     if((phase==="populated"||phase==="draft")&&!roles.some(r=>r.kind==="author"))return {...geometry,paletteFailure:"chat-palette-roles"};
     const submit=unique(pane,specs.submit[0]),submitBg=phase==="draft"?colors.body:phase==="active-stop"?colors.author:colors.disabled,
       submitFg=phase==="draft"?colors.canvas:phase==="active-stop"?colors.body:colors.muted;
-    if(!submit||!paint(submit,submitBg,submitFg))return {...geometry,paletteFailure:"chat-palette-controls"};
+    if(!submit)return controlRefusal(null,"submit","owner","missing");
+    const submitMismatch=paintMismatch(submit,submitBg,submitFg);
+    if(submitMismatch)return controlRefusal(submit,"submit",submitMismatch.field,submitMismatch.observed);
     const inputFg=phase==="draft"?getComputedStyle(input).color:getComputedStyle(input,"::placeholder").color;
-    if(color(inputFg)!==(phase==="draft"?colors.body:colors.muted))return {...geometry,paletteFailure:"chat-palette-controls"};
+    const actualInputColor=color(inputFg);
+    if(actualInputColor!==(phase==="draft"?colors.body:colors.muted))
+      return controlRefusal(input,"input",phase==="draft"?"body-foreground":"placeholder-foreground",colorKind(actualInputColor));
     // Native 44px actions keep their touch area; only the optical glyph and
     // redundant compact Send label change. Stop retains a real visible word.
     const option=unique(pane,specs.options[0]),modeNode=unique(pane,specs.mode[0]);
@@ -544,6 +583,20 @@ function verifyPalettePixels(png,evidence){
     scan([evidence.controls.mode],palette.composer.mode.foreground,palette.composer.mode.background,3);
 }
 
+function rejectPaletteObservation(value,phase,observation){
+  if(value?.paletteFailure==="chat-palette-controls"){
+    const d=value.paletteControlDiagnostic;
+    const phases=["empty-refusal","populated","draft","active-stop"],observations=["before-image","after-image"];
+    const owners=["submit","input"],fields=["owner","background","foreground","background-image","opacity","filter","backdrop-filter","body-foreground","placeholder-foreground"];
+    const observed=["missing","canvas","body","author","muted","disabled","primary","primary-foreground","root-muted","other-rgb","non-rgb","gradient","other","zero","fractional"];
+    const transitions=["none","background","foreground","both","other","unknown"];
+    const valid=d&&owners.includes(d.owner)&&fields.includes(d.field)&&observed.includes(d.observed)&&
+      typeof d.hover==="boolean"&&typeof d.focus==="boolean"&&transitions.includes(d.transition);
+    const tag=[phases.includes(phase)?phase:"unknown",observations.includes(observation)?observation:"unknown"];
+    console.error("[compact-chat-control-refusal]",...tag,...(valid?[d.owner,d.field,d.observed,d.hover?"hover":"no-hover",d.focus?"focus":"no-focus",d.transition]:["unknown"]));
+  }
+  throw new CaptureRefusal(value.paletteFailure);
+}
 async function chatShot(page,size,theme,phase){
   await stableFrame(page);
   const prior=await measureChat(page,size,theme,phase);
@@ -565,12 +618,12 @@ async function chatShot(page,size,theme,phase){
   await stableFrame(page);
   const before=await measureChat(page,size,theme,phase,true);
   refuse(before&&before.sameRow,"chat-geometry");
-  if(before.paletteFailure)throw new CaptureRefusal(before.paletteFailure);
+  if(before.paletteFailure)rejectPaletteObservation(before,phase,"before-image");
   const {palette:_,...geometry}=before;
   refuse(same(prior,geometry),"chat-palette-pointer");
   const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
   await stableFrame(page);const after=await measureChat(page,size,theme,phase,true);
-  if(after?.paletteFailure)throw new CaptureRefusal(after.paletteFailure);
+  if(after?.paletteFailure)rejectPaletteObservation(after,phase,"after-image");
   refuse(same(before,after),"unstable-frame");
   refuse(verifyPalettePixels(png,before),"chat-palette-pixels");
   return {phase,png,evidence:before};
