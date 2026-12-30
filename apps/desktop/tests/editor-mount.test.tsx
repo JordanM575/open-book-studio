@@ -696,6 +696,213 @@ describe("mounted editor surface", () => {
       }
     }
   }
+
+  test("provisional header trial proves retained ordinary targets and complete current header geometry without route authority", async () => {
+    const { checkedProvisionalHeaderTrial } = await import("../../../packages/app/src/lib/provisional-header-trial");
+    for (const [width, height] of [[480, 280], [568, 260]] as const) {
+      const root = document.createElement("div"), workspace = document.createElement("div"), header = document.createElement("header");
+      const nav = document.createElement("nav"), meta = document.createElement("div");
+      root.id = "root";
+      workspace.dataset.testid = "workspace-view";
+      header.dataset.testid = "workspace-header";
+      nav.setAttribute("aria-label", "Workspace actions");
+      meta.className = "manuscript-meta manuscript-meta--counts-portaled";
+      meta.setAttribute("data-ultrashort-count-fit", "qualified");
+      const makeButton = (id: string, label: string) => {
+        const button = document.createElement("button");
+        button.dataset.testid = id;
+        button.setAttribute("aria-label", label);
+        return button;
+      };
+      const back = makeButton("trial-back", "Back to library");
+      const launcher = makeButton("mobile-workspace-header-trial", "Preview workspace menu");
+      launcher.setAttribute("aria-haspopup", "dialog");
+      const micTarget = document.createElement("span"), slot = document.createElement("span");
+      micTarget.dataset.testid = "workspace-dictation-target";
+      slot.dataset.testid = "workspace-ambient-avatar-slot";
+      const mic = makeButton("trial-mic", "Start dictation");
+      micTarget.append(mic);
+      const anchor = document.createElement("div"), portal = document.createElement("div");
+      anchor.dataset.testid = "ambient-panel";
+      anchor.dataset.ambientPresentation = "floating-avatar";
+      anchor.hidden = true;
+      portal.dataset.testid = "ambient-idle-avatar-portal";
+      const avatar = makeButton("floating-voice-avatar-open", "Hands-free");
+      portal.append(avatar);
+      const title = document.createElement("h1"), group = document.createElement("section");
+      title.textContent = "A synthetic title";
+      group.dataset.testid = "workspace-chapter-summary";
+      group.className = "workspace-ultrashort-counts-probe";
+      group.setAttribute("aria-label", "Saved book total: 3 chapters · 6 words");
+      const count = document.createElement("p"), fallback = document.createElement("p");
+      count.dataset.testid = "workspace-chapter-counts-target";
+      count.textContent = "Chapter 1 · 6 words";
+      fallback.dataset.testid = "workspace-chapter-summary-fallback";
+      fallback.textContent = "3 chapters · 6 words";
+      group.append(count, fallback);
+      const save = document.createElement("span"), saveText = document.createElement("span");
+      save.dataset.testid = "save-status";
+      save.setAttribute("role", "status");
+      save.setAttribute("aria-label", "Saved");
+      saveText.textContent = "Saved";
+      save.append(document.createElement("span"), saveText);
+      const navTargets = ["Chapters", "Search", "Agent", "More"].map(label => {
+        const button = makeButton("mobile-" + label.toLowerCase(), label);
+        button.textContent = label;
+        return button;
+      });
+      nav.append(...navTargets);
+      header.append(back, title, group, launcher, micTarget, slot, save);
+      workspace.append(header, meta, anchor, nav);
+      root.append(workspace);
+      document.body.append(root, portal);
+      const foreign = makeButton("trial-foreign", "Foreign control");
+      const restore: Array<() => void> = [];
+      function override(object: object, key: PropertyKey, value: PropertyDescriptor) {
+        const descriptor = Object.getOwnPropertyDescriptor(object, key);
+        Object.defineProperty(object, key, { configurable: true, ...value });
+        restore.push(() => { if (descriptor) Object.defineProperty(object, key, descriptor); else Reflect.deleteProperty(object, key); });
+      }
+      let truncate = false, longTitle = false, clipSave = false, transformed = false;
+      let scrollTitle = false, clipSaveBorder = false, preserveWhitespace = false;
+      const boxes = new Map<HTMLElement, DOMRect>([
+        [root, new DOMRect(0, 0, width, height)], [workspace, new DOMRect(0, 0, width, height)],
+        [document.body, new DOMRect(0, 0, width, height)], [document.documentElement, new DOMRect(0, 0, width, height)],
+        [header, new DOMRect(0, 0, width, 56)], [nav, new DOMRect(12, height - 63, width - 24, 59)],
+        [back, new DOMRect(12, 6, 44, 44)], [launcher, new DOMRect(width - 220, 6, 44, 44)],
+        [micTarget, new DOMRect(width - 164, 6, 44, 44)], [mic, new DOMRect(width - 164, 6, 44, 44)],
+        [slot, new DOMRect(width - 116, 2, 52, 52)], [avatar, new DOMRect(width - 112, 6, 44, 44)],
+        [portal, new DOMRect(width - 112, 6, 44, 44)], [title, new DOMRect(64, 6, width - 296, 22)],
+        [group, new DOMRect(64, 30, width - 296, 16)], [count, new DOMRect(64, 30, width - 296, 16)],
+        [save, new DOMRect(width - 56, 17, 48, 22)], [saveText, new DOMRect(width - 46, 21, 34, 14)],
+        [foreign, new DOMRect(width - 219.5, 6.5, 1, 1)]
+      ]);
+      for (const [i, button] of navTargets.entries())
+        boxes.set(button, new DOMRect(16 + i * ((width - 32) / 4), height - 56, (width - 44) / 4, 44));
+      const rect = (node: HTMLElement) => node.isConnected ? boxes.get(node) ?? new DOMRect() : new DOMRect();
+      const style = window.getComputedStyle.bind(window), makeRange = document.createRange.bind(document);
+      try {
+        override(window, "innerWidth", { value: width });
+        override(window, "innerHeight", { value: height });
+        override(window, "visualViewport", { value: { width, height, scale: 1, offsetLeft: 0, offsetTop: 0 } });
+        override(HTMLElement.prototype, "getBoundingClientRect", { value: function(this: HTMLElement) { return rect(this); } });
+        override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
+          const b = rect(this);
+          return b.width > 0 && b.height > 0 ? [b] : [];
+        } });
+        override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) {
+          return this === saveText && clipSave ? 20 : this === header && clipSaveBorder ? width - 10 : rect(this).width;
+        } });
+        override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return rect(this).height; } });
+        override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
+        override(HTMLElement.prototype, "clientTop", { get: () => 0 });
+        override(window, "getComputedStyle", { value: (node: Element) => {
+          const actual = style(node);
+          return new Proxy(actual, { get(object, key) {
+            if (key === "display") return node === fallback || node === anchor ? "none" : "block";
+            if (key === "visibility") return "visible";
+            if (key === "opacity") return "1";
+            if (key === "scale" && transformed && node === header) return "1.05";
+            if (["transform", "scale", "rotate", "translate", "clipPath", "maskImage"].includes(String(key))) return "none";
+            if (["paddingLeft", "paddingRight", "paddingTop", "paddingBottom"].includes(String(key))) return "0px";
+            if (key === "overflow" || key === "overflowX" || key === "overflowY") {
+              if (node === title && scrollTitle) return "auto";
+              return node === title || node === count || node === saveText || node === header && clipSaveBorder ? "hidden" : "visible";
+            }
+            if (key === "whiteSpace") return node === nav && preserveWhitespace ? "pre-wrap" : node === title && truncate ? "nowrap" : "normal";
+            if (key === "getPropertyValue" && node === nav) return (name: string) => name === "white-space-collapse" ? preserveWhitespace ? "preserve" : "collapse" : actual.getPropertyValue(name);
+            if (key === "textOverflow") return node === title && truncate ? "ellipsis" : "clip";
+            const value = Reflect.get(object, key, object);
+            return typeof value === "function" ? value.bind(object) : value;
+          } });
+        } });
+        override(document, "createRange", { value: () => {
+          const range = makeRange(), original = range.getClientRects?.bind(range);
+          Object.defineProperty(range, "getClientRects", { configurable: true, value: () => {
+            const ancestor = range.commonAncestorContainer;
+            if (title.contains(ancestor)) return [new DOMRect(64, 8, range.endOffset === 1 && range.startContainer === title.firstChild ? 8 : longTitle ? width : 140, 18)];
+            if (count.contains(ancestor)) return [new DOMRect(64, 31, 100, 14)];
+            if (saveText.contains(ancestor)) return [rect(saveText)];
+            return original?.() ?? [];
+          } });
+          return range;
+        } });
+        override(document, "elementFromPoint", { value: (x: number, y: number) =>
+          [foreign, avatar, launcher, back, mic, saveText, title, count, ...navTargets].find(node => {
+            const b = rect(node);
+            return b.width > 0 && b.height > 0 && x >= b.left && x < b.right && y >= b.top && y < b.bottom;
+          }) ?? root });
+        const current = { workspace, header, launcher, nav, navTargets, back, mic, avatar, anchor, title, titleText: "A synthetic title",
+          count, countText: "Chapter 1 · 6 words", aggregateText: "Saved book total: 3 chapters · 6 words",
+          save, saveText, saveLabel: "Saved", saveTextValue: "Saved" };
+        expect(checkedProvisionalHeaderTrial(current)).toBe(true);
+        longTitle = true;
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        truncate = true;
+        expect(checkedProvisionalHeaderTrial(current)).toBe(true);
+        scrollTitle = true;
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        scrollTitle = false;
+        clipSaveBorder = true;
+        // The Save text remains in the client box, but the full status does not.
+        expect(rect(saveText).right <= rect(header).left + header.clientWidth).toBe(true);
+        expect(rect(save).right > rect(header).left + header.clientWidth).toBe(true);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        clipSaveBorder = false;
+        clipSave = true;
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        clipSave = false;
+        transformed = true;
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        transformed = false;
+        expect(checkedProvisionalHeaderTrial({ ...current, countText: "Chapter 1 · 7 words" })).toBe(false);
+        document.body.append(foreign);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        foreign.remove();
+        launcher.disabled = true;
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        launcher.disabled = false;
+        const replacement = launcher.cloneNode(true);
+        launcher.replaceWith(replacement);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        replacement.replaceWith(launcher);
+        const prior = navTargets[0]!;
+        const other = prior.cloneNode(true);
+        prior.replaceWith(other);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        other.replaceWith(prior);
+        nav.append(prior);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        nav.prepend(prior);
+        const extra = document.createElement("span");
+        nav.append(extra);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        extra.remove();
+        const visibleText = document.createTextNode("Unexpected navigation text");
+        nav.append(visibleText);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        visibleText.remove();
+        const nonbreaking = document.createTextNode("\u00a0");
+        nav.append(nonbreaking);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        nonbreaking.remove();
+        const whitespace = document.createTextNode(" \t\n\r\f");
+        const comment = document.createComment("fixture");
+        nav.append(whitespace, comment);
+        expect(checkedProvisionalHeaderTrial(current)).toBe(true);
+        preserveWhitespace = true;
+        expect(checkedProvisionalHeaderTrial(current)).toBe(false);
+        preserveWhitespace = false;
+        whitespace.remove();
+        comment.remove();
+        expect(checkedProvisionalHeaderTrial(current)).toBe(true);
+        expect(navTargets.every((button, i) => nav.children[i] === button)).toBe(true);
+      } finally {
+        try { for (const reset of restore.reverse()) reset(); } finally { foreign.remove(); portal.remove(); root.remove(); }
+      }
+    }
+  });
+
   test("ultrashort 480x280 live count only replaces inline after actual header fit", async () => {
     await runUltrashortCountFit(480, 280);
   });
