@@ -667,6 +667,24 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           };
           return `route=${finite("data-short-reading-route-receipt")} render=${finite("data-short-reading-render")}`;
         };
+        const routeHas = (more: HTMLElement, code: string) => {
+          const epoch = more.getAttribute("data-more-menu-epoch");
+          const receipt = view.getByTestId("workspace-view").getAttribute("data-short-reading-route-receipt");
+          if (!epoch || !/^[1-9][0-9]*$/.test(epoch) || !receipt || !receipt.startsWith(`${epoch}:`)) return false;
+          return receipt.slice(epoch.length + 1).split(",").includes(code);
+        };
+        const closedAndRestored = (more: HTMLElement) =>
+          !more.isConnected && view.queryByRole("dialog", { name: "More" }) === null &&
+          countTarget.textContent?.match(/^Chapter 1 · \d+ words?$/) &&
+          view.queryByTestId("manuscript-chapter-counts") === null &&
+          !countTarget.closest('[aria-hidden="true"]') && !mic.closest('[aria-hidden="true"]') &&
+          panel.getAttribute("data-ambient-presentation") === "launcher" && !panel.hasAttribute("hidden");
+        const waitClosedAndRestored = async (more: HTMLElement, linked: boolean) => {
+          await testing.waitFor(() => {
+            if (!closedAndRestored(more) || linked && !routeHas(more, "close-no-reading"))
+              throw new Error(`Expected actual ordinary close and restored local owner; ${finiteShortRoute()}`);
+          }, { onTimeout: error => error });
+        };
         const openLinkedMore = async () => {
           hamburger.focus();
           testing.fireEvent.click(hamburger);
@@ -724,13 +742,13 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         expect(testing.within(ordinary).queryByTestId("more-reading-actions") === null).toBe(true);
         expect(panel.hasAttribute("hidden")).toBe(false);
         testing.fireEvent.click(testing.within(ordinary).getByRole("button", { name: "Close" }));
-        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await waitClosedAndRestored(ordinary, false);
         await testing.act(async () => { visualHeight = height; window.dispatchEvent(new Event("resize")); });
         // An ordinary dismissal cannot manufacture a return or retain a closed shortcut.
         let current = await openLinkedMore();
         const earlierEpoch = current.more.getAttribute("data-more-menu-epoch");
         testing.fireEvent.click(testing.within(current.more).getByRole("button", { name: "Close" }));
-        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await waitClosedAndRestored(current.more, true);
         await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
         await testing.waitFor(() => expect(countTarget.textContent).toMatch(/^Chapter 1 · \d+ words?$/));
         expect(view.queryByTestId("manuscript-chapter-counts") === null).toBe(true);
@@ -747,7 +765,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         if (current.reading.isConnected) testing.fireEvent.click(current.reading);
         expect(view.queryByTestId("ambient-floating-conversation-fallback") === null).toBe(true);
         testing.fireEvent.click(testing.within(current.more).getByRole("button", { name: "Close" }));
-        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await waitClosedAndRestored(current.more, true);
         await testing.act(async () => { visualHeight = height; window.dispatchEvent(new Event("resize")); });
         current = await openLinkedMore();
         // A new genuinely occupied prior frame after accepted Reading cannot
@@ -759,16 +777,29 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         obstacle.setAttribute("role", "alert");
         obstacle.textContent = "Synthetic current frame obstruction";
         shortReadingReturnObstacle = new DOMRect(current.frame.x + 4, current.frame.y + 4, 24, current.frame.height - 8);
-        current.reading.focus();
-        await testing.act(async () => {
-          testing.fireEvent.click(current.reading);
-          main.append(obstacle);
-        });
-        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
-        await testing.waitFor(() => expect(panel.hasAttribute("hidden")).toBe(false));
-        expect(view.queryByTestId("ambient-floating-conversation-fallback") === null).toBe(true);
-        obstacle.remove();
-        shortReadingReturnObstacle = null;
+        try {
+          current.reading.focus();
+          await testing.act(async () => {
+            testing.fireEvent.click(current.reading);
+            main.append(obstacle);
+          });
+          await testing.waitFor(() => expect(!current.more.isConnected && view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+          // Local visibility can return before the ordinary close callback's
+          // final frame check. Keep the obstacle until that exact epoch refused.
+          await testing.waitFor(() => {
+            const frameRefused = routeHas(current.more, "read-frame-ready-preferred-obstacle-alternate") ||
+              routeHas(current.more, "read-frame-ready-preferred-invalid-alternate");
+            if (!closedAndRestored(current.more) || !obstacle.isConnected ||
+                !routeHas(current.more, "reading-accepted") || !frameRefused ||
+                !routeHas(current.more, "return-link") || routeHas(current.more, "return-opened"))
+              throw new Error(`Expected accepted Reading return refused by current frame; ${finiteShortRoute()}`);
+          }, { onTimeout: error => error });
+          expect(panel.hasAttribute("hidden")).toBe(false);
+          expect(view.queryByTestId("ambient-floating-conversation-fallback") === null).toBe(true);
+        } finally {
+          obstacle.remove();
+          shortReadingReturnObstacle = null;
+        }
         current = await openLinkedMore();
         // The accepted own More teardown is not a license to ignore a different
         // actual dialog. A current foreign physical obstacle must still refuse.
@@ -782,8 +813,17 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
             testing.fireEvent.click(current.reading);
             document.body.append(foreign);
           });
-          await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
-          await testing.waitFor(() => expect(panel.hasAttribute("hidden")).toBe(false));
+          await testing.waitFor(() => expect(!current.more.isConnected && view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+          // Do not remove a real competing dialog until the accepted same-epoch
+          // ordinary return actually observed that refusal.
+          await testing.waitFor(() => {
+            const refused = routeHas(current.more, "read-frame-ready-foreign-dialog-unchecked") &&
+              routeHas(current.more, "return-link") || routeHas(current.more, "return-dialog");
+            if (!closedAndRestored(current.more) || !foreign.isConnected ||
+                !routeHas(current.more, "reading-accepted") || !refused || routeHas(current.more, "return-opened"))
+              throw new Error(`Expected accepted Reading return refused by competing dialog; ${finiteShortRoute()}`);
+          }, { onTimeout: error => error });
+          expect(panel.hasAttribute("hidden")).toBe(false);
           expect(view.queryByTestId("ambient-floating-conversation-fallback") === null).toBe(true);
           expect(foreign.isConnected).toBe(true);
         } finally {
@@ -792,7 +832,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         current = await openLinkedMore();
         current.reading.focus();
         testing.fireEvent.click(current.reading);
-        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await testing.waitFor(() => expect(!current.more.isConnected && view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
         await testing.waitFor(() => {
           if (panel.getAttribute("data-ambient-presentation") !== "floating-conversation-fallback")
             throw new Error(`Expected actual floating-conversation-fallback; ${finiteShortRoute()}`);
