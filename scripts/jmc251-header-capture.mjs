@@ -7,7 +7,7 @@ import { constants } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rmdir, unlink, writeFile } from "node:fs/promises";
 import { extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chromium } from "playwright";
+import { chromium, errors as playwrightErrors } from "playwright";
 import { PNG } from "pngjs";
 
 import { isDeepStrictEqual } from "node:util";
@@ -26,7 +26,9 @@ const VIEWS = ["idle","selected","armed","armed-collapsed","focused-collapsed","
 const ABORT_CELLS=["none","light-320x568","dark-320x568","light-393x852","dark-393x852","light-568x320","dark-568x320","light-844x390","dark-844x390","light-744x1133","dark-744x1133","light-1440x900","dark-1440x900"];
 const ABORT_STAGES=["admission","build","launch","setup","idle","selected","armed","armed-collapsed","focused-collapsed","restored-idle","refusal","cold-readback","capture-custody","source-custody","publication"];
 const ABORT_REASONS=["unknown","tracked-script-path","tracked-source-path","tracked-source-bytes","header-arm-ambiguous","header-arm-target","header-disarm-ambiguous","header-disarm-target","header-refusal-ambiguous","header-refusal-target","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-idle-port","header-outer-scroll-hit","header-scroll-observation","header-ordinary-return-top","header-joint-disposition","header-geometry-shape","header-unstable-frame","header-pre-capture-not-converged","header-unstable-geometry-viewport","header-unstable-geometry-theme","header-unstable-geometry-state","header-unstable-geometry-fixture-digest","header-unstable-geometry-commit","header-unstable-geometry-layout","header-unstable-geometry-frame","header-unstable-geometry-scroll-from","header-unstable-geometry-safe","header-unstable-geometry-outer-scroll-top","header-unstable-geometry-outer-scroll","header-unstable-geometry-meta","header-unstable-geometry-count-placement","header-unstable-geometry-chapter-rects","header-unstable-geometry-word-rects","header-unstable-geometry-line-count-visually-hidden","header-unstable-geometry-line-rects","header-unstable-geometry-title","header-unstable-geometry-mic","header-unstable-geometry-replace","header-unstable-geometry-replacement","header-unstable-geometry-first-prose","header-unstable-geometry-first-two-readable","header-unstable-geometry-one-row","header-unstable-geometry-title-reachable","header-unstable-geometry-mic-reachable","header-unstable-geometry-mic-semantics","header-unstable-geometry-notice-exposed","header-unstable-geometry-status-exposed","header-unstable-geometry-receipt-exposed","header-unstable-geometry-voice-rail","header-unstable-geometry-reasons","header-unstable-current-same-editor","header-unstable-current-same-owner","header-unstable-current-same-mic","header-unstable-current-same-title","header-unstable-current-same-body","header-unstable-current-same-title-value","header-unstable-current-same-voice","header-unstable-current-start","header-unstable-current-end","header-unstable-combined-mode","header-unstable-combined-qualified","header-unstable-combined-closure","header-unstable-combined-rail-grouped","header-unstable-combined-avatar-target","header-unstable-combined-first-two-readable","header-unstable-combined-title-visible-rect","header-unstable-combined-geometry-red","header-unstable-current-count-beforeinput","header-unstable-current-count-input","header-unstable-current-count-change","header-unstable-current-count-compositionstart","header-unstable-current-count-compositionupdate","header-unstable-current-count-compositionend","header-unstable-current-count-keydown","header-unstable-current-count-pointerdown","header-pair-prose-scroll","unsafe-header-browser","header-original-build","header-no-real-connections-or-voice","header-original-refusals","header-book-card","header-exact-real-selection","header-arm-state","header-arm-retained","header-contextual-focused","header-context-menu-owner","header-context-menu-geometry","header-context-selection","header-context-menu-no-start","header-touch-gesture","header-before-real-refusal","header-source-after-actions","header-cold-source","unsafe-header-browser-close","explicit-header-capture-only","header-source-admission","header-output-path","header-shot-role","header-source-build-changed","header-output-set","header-scenario-set","header-complete-frames","header-png-custody"];
-let producerCell="none",producerStage="admission";
+const CONTEXT_OPERATIONS=["return-top","context-before-occurrence","context-mic-handle","context-mic-owner","context-gesture","context-mic-dispose","context-menu-visible","context-menu-stable","context-menu-owner","context-menu-handles","context-initial-proof","context-during-occurrence","context-idle","context-quiet","context-final-owner","context-final-proof","context-action","context-menu-dispose","context-menu-detached","context-focus-return","context-after-occurrence","context-after-state","context-armed-state","context-armed-capture","context-disarmed-state","context-disarmed-capture"];
+const CONTEXT_EXCEPTION_KINDS=["timeout","type-error","reference-error","range-error","syntax-error","error","non-error"];
+let producerCell="none",producerStage="admission",producerOperation="none";
 const finite=(value,allowed,fallback)=>allowed.includes(value)?value:fallback;
 const VOICE_REFUSAL = "Voice provider preferences are available in the desktop app only.";
 const TITLE = "Synthetic Floating Conversation";
@@ -316,15 +318,20 @@ function requireSelectionMenuProof(proof) {
       proof.action.box.y<proof.close.box.y+proof.close.box.height&&proof.action.box.y+proof.action.box.height>proof.close.box.y),"header-context-menu-geometry");
 }
 async function selectionMenuProof(page, label) {
+  producerOperation="context-menu-visible";
   const menu=page.getByRole("dialog",{name:"Dictation options",exact:true});
   await menu.waitFor({state:"visible"});
+  producerOperation="context-menu-stable";
   await stableFrame(page);
+  producerOperation="context-menu-owner";
   const action=menu.getByRole("button",{name:label,exact:true}),close=menu.getByRole("button",{name:"Close",exact:true});
   refuse(await menu.count()===1&&await page.getByRole("dialog").count()===1&&await action.count()===1&&await close.count()===1&&
     await menu.getAttribute("data-testid")==="dictation-selection-menu"&&await action.getAttribute("data-testid")==="dictation-selection-action","header-context-menu-owner");
+  producerOperation="context-menu-handles";
   const mh=await menu.elementHandle(),ah=await action.elementHandle(),ch=await close.elementHandle();
   refuse(mh&&ah&&ch,"header-context-menu-owner");
   try {
+    producerOperation="context-initial-proof";
     const proof=await readSelectionMenuProof(page,mh,ah,ch,label);
     requireSelectionMenuProof(proof);
     return {menu,mh,ah,ch,proof};
@@ -342,38 +349,55 @@ async function contextQuiet(page) {
   });
 }
 async function contextAction(page,mic,kind,gesture) {
+  producerOperation="context-before-occurrence";
   const before=await occurrence(page);
   const label=kind==="arm"?"Replace selected words with next dictation":"Cancel selected-word replacement";
+  producerOperation="context-mic-handle";
   const micHandle=await mic.elementHandle();
   refuse(micHandle,"header-context-menu-owner");
   try {
+    producerOperation="context-mic-owner";
     refuse(await micHandle.evaluate(n=>n.isConnected&&window.jmc251Occurrence?.read().sameMic===true&&
       document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]')===n),"header-context-menu-owner");
+    producerOperation="context-gesture";
     if(gesture==="keyboard")await micHandle.press("Shift+F10");
     else if(gesture==="mouse")await micHandle.click({button:"right"});
     else refuse(gesture==="touch","header-context-menu-owner");
+    producerOperation="context-mic-dispose";
   } finally { await micHandle.dispose(); }
   const {menu,mh,ah,ch,proof}=await selectionMenuProof(page,label);
   let during,finalProof;
   try {
+    producerOperation="context-during-occurrence";
     during=await occurrence(page);
     refuse(during.start===before.start&&during.end===before.end,"header-context-selection");
+    producerOperation="context-idle";
     await idlePort(page);
+    producerOperation="context-quiet";
     refuse(await contextQuiet(page),"header-context-menu-no-start");
+    producerOperation="context-final-owner";
     refuse(await page.evaluate(({menu,action,close})=>menu.isConnected&&action.isConnected&&close.isConnected&&menu.contains(action)&&menu.contains(close)&&
       document.querySelector('[data-testid="dictation-selection-menu"]')===menu&&document.querySelector('[data-testid="dictation-selection-action"]')===action,
       {menu:mh,action:ah,close:ch}),"header-context-menu-owner");
+    producerOperation="context-final-proof";
     finalProof=await readSelectionMenuProof(page,mh,ah,ch,label);
     requireSelectionMenuProof(finalProof);
     refuse(isDeepStrictEqual(proof,finalProof),"header-context-menu-geometry");
+    producerOperation="context-action";
     if(gesture==="touch")await ah.tap();else await ah.click();
+    producerOperation="context-menu-dispose";
   } finally { for(const handle of [mh,ah,ch]) await handle.dispose(); }
+  producerOperation="context-menu-detached";
   await menu.waitFor({state:"detached"});
+  producerOperation="context-focus-return";
   await page.waitForFunction(()=>{const n=document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]');return n&&document.activeElement===n;});
+  producerOperation="context-after-occurrence";
   const after=await occurrence(page);
+  producerOperation="context-after-state";
   refuse(after.start===before.start&&after.end===before.end&&
     await mic.getAttribute("data-dictation-replace-armed")===(kind==="arm"?"true":null)&&await idlePort(page)&&
     await contextQuiet(page),"header-context-selection");
+  producerOperation="none";
   return {kind,gesture,proof,finalProof,before,during,after,closed:true,focused:true,quiet:true,armed:kind==="arm"};
 }
 
@@ -915,10 +939,14 @@ async function walkHeader(browser,port,size,theme,commit,touchOnly=false) {
     refuse(selected.start===0&&selected.end===LINES[0].length&&selected.counts.keydown>=2&&selected.counts.pointerdown>=1,"header-exact-real-selection");
     await grab("selected","selected","selection");
     producerStage="armed";
+    producerOperation="return-top";
     await returnTop(page);
     menuActions.push(await contextAction(page,mic,"arm","keyboard"));
+    producerOperation="context-armed-state";
     refuse(await mic.getAttribute("data-dictation-replace-armed")==="true","header-arm-state");
+    producerOperation="context-armed-capture";
     await grab("armed","armed","armed");
+    producerOperation="none";
     producerStage="armed-collapsed";
     await first.click();
     await editor.press("ArrowRight");
@@ -926,11 +954,15 @@ async function walkHeader(browser,port,size,theme,commit,touchOnly=false) {
     refuse(collapsed.start===collapsed.end&&await mic.getAttribute("data-dictation-replace-armed")==="true","header-arm-retained");
     await grab("armed-collapsed","armed","armed");
     producerStage="focused-collapsed";
+    producerOperation="return-top";
     await returnTop(page);
     menuActions.push(await contextAction(page,mic,"disarm","mouse"));
+    producerOperation="context-disarmed-state";
     refuse(await mic.getAttribute("data-dictation-replace-armed")===null&&
       await mic.evaluate(n=>n.ownerDocument.activeElement===n),"header-contextual-focused");
+    producerOperation="context-disarmed-capture";
     await grab("focused-collapsed","focused-collapsed","focused-mic");
+    producerOperation="none";
     producerStage="restored-idle";
     await first.click();
     refuse(await page.getByTestId("replace-selection").count()===0&&await mic.getAttribute("aria-describedby")===null,"header-contextual-focused");
@@ -1023,7 +1055,15 @@ async function main(){
   if(!qualified)process.exitCode=1;
 }
 main().catch(error=>{
-  const reason=error instanceof CaptureRefusal?finite(error.message,ABORT_REASONS,"unknown"):"unknown";
+  // Existing explicit refusals stay precise. Only an otherwise unknown
+  // contextual exception reports the bounded operation and fixed error class.
+  let reason=error instanceof CaptureRefusal?finite(error.message,ABORT_REASONS,"unknown"):"unknown";
+  if(reason==="unknown"&&["armed","focused-collapsed"].includes(producerStage)&&CONTEXT_OPERATIONS.includes(producerOperation)){
+    const kind=error instanceof playwrightErrors.TimeoutError?"timeout":error instanceof TypeError?"type-error":
+      error instanceof ReferenceError?"reference-error":error instanceof RangeError?"range-error":
+      error instanceof SyntaxError?"syntax-error":error instanceof Error?"error":"non-error";
+    if(CONTEXT_EXCEPTION_KINDS.includes(kind))reason="header-"+producerOperation+"-"+kind;
+  }
   console.error("[jmc251-header-abort] "+finite(producerCell,ABORT_CELLS,"none")+" "+finite(producerStage,ABORT_STAGES,"admission")+" "+reason);
   process.exitCode=1;
 });
