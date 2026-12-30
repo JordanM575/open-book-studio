@@ -5548,7 +5548,7 @@ export function WorkspaceView({
           }}
           style={landscapeMenuFrame ? { position: "fixed", left: landscapeMenuFrame.x, top: landscapeMenuFrame.y,
             width: landscapeMenuFrame.width, height: landscapeMenuFrame.height, maxHeight: landscapeMenuFrame.height } : undefined}
-          className="w-[280px] max-w-full max-h-full p-3 [&>[data-slot=dialog-scroll-body]]:mt-2 [&_[data-slot=dialog-description]]:sr-only [&_[data-slot=dialog-heading-row]>button]:min-h-11 [&_[data-slot=dialog-heading-row]>button]:min-w-11"
+          className={`w-[280px] max-w-full max-h-full p-3 [&>[data-slot=dialog-scroll-body]]:mt-2 [&_[data-slot=dialog-description]]:sr-only [&_[data-slot=dialog-heading-row]>button]:min-h-11 [&_[data-slot=dialog-heading-row]>button]:min-w-11${landscapeRenderedTicket?.provisional ? " [&_[data-slot=dialog-title]]:whitespace-nowrap [&_[data-slot=dialog-title]]:text-(length:--text-headline-size) [&_[data-slot=dialog-title]]:leading-[var(--text-headline-leading)]" : ""}`}
           onCloseAutoFocus={finishLandscapeMenu}>
           <div className={landscapeRenderedTicket?.provisional ? "grid grid-cols-4 gap-1" : "grid grid-cols-2 gap-1"}>
             <Button type="button" variant="ghost" className={landscapeRenderedTicket?.provisional ? "min-h-11 min-w-11 h-auto px-1 py-1 text-xs text-center whitespace-nowrap" : "min-h-11 min-w-11 h-auto flex-col gap-0.5 px-1 py-1 text-center whitespace-normal"} data-testid="landscape-menu-chapters"
