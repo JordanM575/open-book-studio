@@ -117,7 +117,7 @@ export function DialogContent({
               {description ? <DialogDescription>{description}</DialogDescription> : null}
             </DialogHeader>
             <DialogPrimitive.Close
-              className={cn("rounded-full p-1.5 text-muted-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent hover:text-foreground", closeDisabled && "disabled:opacity-40")}
+              className={cn("inline-flex shrink-0 items-center justify-center rounded-full p-1.5 text-muted-foreground transition-colors duration-[var(--duration-fast)] hover:bg-accent hover:text-foreground", closeDisabled && "disabled:opacity-40")}
               aria-label="Close"
               disabled={closeDisabled}
             >

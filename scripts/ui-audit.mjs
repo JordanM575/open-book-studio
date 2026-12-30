@@ -22,6 +22,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { headlessDesktopEnvironment, mockKeychainArgs } from "./headless-environment.mjs";
 import playwright from "playwright";
+import { PNG } from "pngjs";
 
 const { _electron } = playwright;
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -398,25 +399,208 @@ if (a11y.headings.h1 !== 1) {
   notes.push("the view has exactly one h1");
 }
 
-// The keyboard has to work: one Tab must land on something, and the ring must show.
+// The keyboard still has to work. Prove the actual integrated, non-ring focus
+// cue on the same physical target, not just a computed class or a new selector.
 await page.evaluate(() => document.body.focus());
 await page.keyboard.press("Tab");
-const focusRing = await page.evaluate(() => {
-  const el = document.activeElement;
-  if (!el || el === document.body) return { reached: false, outline: "" };
-  const style = getComputedStyle(el);
-  return {
-    reached: true,
-    outline: `${style.outlineStyle} ${style.outlineWidth}`,
-    shadow: style.boxShadow
+const focusTarget = await page.evaluateHandle(() => document.activeElement);
+const readKeyboardCue = () => page.evaluate((el) => {
+  if (!(el instanceof HTMLElement) || el === document.body || !el.isConnected ||
+      el.tabIndex < 0 || el.matches(":disabled,[aria-disabled=true]") ||
+      el.closest('[hidden],[inert],[aria-hidden="true"],[aria-disabled="true"],fieldset[disabled]')) return null;
+  let painted = el;
+  let hitOwner = el;
+  let pseudo = null;
+  if (el instanceof HTMLInputElement && ["checkbox", "radio", "range"].includes(el.type)) {
+    const label = el.parentElement;
+    if (!(label instanceof HTMLLabelElement) || label.control !== el) return null;
+    painted = hitOwner = label;
+    if (label.getAttribute("data-focus-proxy") === "native-choice") {
+      if (!el.classList.contains("sr-only")) return null;
+      pseudo = "::after";
+    }
+  } else if (el.getAttribute("data-slot") === "switch") {
+    if (el.getAttribute("role") !== "switch") return null;
+    pseudo = "::before";
+    hitOwner = el.closest("label") ?? el;
+  } else if (el.classList.contains("cm-content")) {
+    painted = el.closest(".cm-editor");
+    if (!(painted instanceof HTMLElement)) return null;
+    hitOwner = painted;
+    pseudo = "::before";
+  }
+  const app = document.getElementById("root");
+  const vv = window.visualViewport;
+  if (!app || !vv || vv.scale !== 1 || vv.offsetLeft !== 0 || vv.offsetTop !== 0) return null;
+  const px = value => /^\d+(?:\.\d+)?px$/.test(value.trim()) ? Number.parseFloat(value) : NaN;
+  const rs = getComputedStyle(app);
+  const bounds = { left: px(rs.paddingLeft), top: px(rs.paddingTop),
+    right: Math.min(innerWidth, vv.width) - px(rs.paddingRight),
+    bottom: Math.min(innerHeight, vv.height) - px(rs.paddingBottom) };
+  if (!Object.values(bounds).every(Number.isFinite) || bounds.right <= bounds.left || bounds.bottom <= bounds.top) return null;
+  const box = node => {
+    const r = node.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
   };
-});
-if (!focusRing.reached) {
-  problem("accessibility", "Tab does not reach any control");
-} else if (focusRing.outline.startsWith("none") && (focusRing.shadow === "none" || !focusRing.shadow)) {
-  problem("accessibility", `the focused control has no visible ring (${focusRing.outline})`);
-} else {
-  notes.push(`the keyboard reaches a control with a visible ring (${focusRing.outline})`);
+  const r = box(painted), hitBox = box(hitOwner);
+  const finite = b => Object.values(b).every(Number.isFinite) && b.width > 0 && b.height > 0;
+  if (!finite(r) || !finite(hitBox)) return null;
+  const hitX = hitBox.x + hitBox.width / 2, hitY = hitBox.y + hitBox.height / 2;
+  const centerHit = document.elementFromPoint(hitX, hitY);
+  const physical = hitX >= bounds.left && hitX <= bounds.right && hitY >= bounds.top && hitY <= bounds.bottom &&
+    !!centerHit && hitOwner.contains(centerHit);
+  const st = getComputedStyle(el), pt = getComputedStyle(painted);
+  const shadows = [];
+  const outlines = [];
+  const borders = [];
+  let factor = 1;
+  let depth = 0;
+  for (let n = painted; n; n = n.parentElement) {
+    if (++depth > 64) return null;
+    const style = getComputedStyle(n), opacity = Number(style.opacity);
+    if (!Number.isFinite(opacity) || opacity !== 1 || style.display === "none" || style.visibility !== "visible" ||
+        [style.clipPath, style.maskImage, style.scale, style.rotate].some(value => value && value !== "none")) return null;
+    if (style.transform && style.transform !== "none") {
+      const m = new DOMMatrixReadOnly(style.transform);
+      if (!m.is2D || m.a !== 1 || m.b !== 0 || m.c !== 0 || m.d !== 1) return null;
+    }
+    if (style.filter && style.filter !== "none") {
+      const brightness = /^brightness\((\d+(?:\.\d+)?)\)$/.exec(style.filter);
+      if (!brightness) return null;
+      factor *= Number(brightness[1]);
+    }
+    shadows.push(style.boxShadow);
+    outlines.push([style.outlineStyle, style.outlineWidth]);
+    borders.push([style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth]);
+  }
+  const current = document.activeElement === el;
+  const focusVisible = el.matches(":focus-visible");
+  let cue = null;
+  let markerColor = null;
+  let styleCue = false;
+  let exposed = false;
+  if (current && focusVisible) {
+    const cx = r.x + painted.clientLeft + painted.clientWidth / 2;
+    const bottom = r.y + painted.clientTop + painted.clientHeight;
+    if (pseudo) {
+      const ps = getComputedStyle(painted, pseudo);
+      const w = px(ps.width), h = px(ps.height), b = Number.parseFloat(ps.bottom);
+      cue = { x: cx - w / 2, y: bottom - b - h, width: w, height: h };
+      markerColor = ps.backgroundColor;
+      styleCue = ps.content === '""' && ps.position === "absolute" && ps.pointerEvents === "none" &&
+        h === 3 && w >= 6 && w <= 24 && Number(ps.zIndex) >= 1;
+    } else {
+      const w = Math.min(24, painted.clientWidth * .6);
+      cue = { x: cx - w / 2, y: bottom - 5, width: w, height: 3 };
+      markerColor = pt.getPropertyValue("--focus-indicator").trim();
+      styleCue = pt.backgroundImage.startsWith("linear-gradient(") && pt.backgroundRepeat === "no-repeat" &&
+        pt.backgroundSize.endsWith(" 3px");
+    }
+    const clip = new Set(["auto", "scroll", "hidden", "clip", "overlay"]);
+    exposed = finite(cue) && cue.x >= bounds.left && cue.y >= bounds.top &&
+      cue.x + cue.width <= bounds.right && cue.y + cue.height <= bounds.bottom;
+    for (let n = painted; exposed && n; n = n.parentElement) {
+      const style = getComputedStyle(n), a = box(n), left = a.x + n.clientLeft, top = a.y + n.clientTop;
+      const ox = style.overflowX || style.overflow, oy = style.overflowY || style.overflow;
+      if (!["visible", ...clip].includes(ox) || !["visible", ...clip].includes(oy)) { exposed = false; break; }
+      if (clip.has(ox) && (n.clientWidth <= 0 || cue.x < left || cue.x + cue.width > left + n.clientWidth) ||
+          clip.has(oy) && (n.clientHeight <= 0 || cue.y < top || cue.y + cue.height > top + n.clientHeight)) exposed = false;
+    }
+    if (exposed) {
+      const dx = Math.min(1, cue.width / 4), dy = Math.min(1, cue.height / 4);
+      exposed = [cue.y + dy, cue.y + cue.height / 2, cue.y + cue.height - dy].every(y =>
+        [cue.x + dx, cue.x + cue.width / 2, cue.x + cue.width - dx].every(x => {
+          const hit = document.elementFromPoint(x, y);
+          return !!hit && hitOwner.contains(hit);
+        }));
+    }
+  }
+  return { current, focusVisible, r, hitBox, physical, paintedIsTarget: painted === el, width: innerWidth, height: innerHeight,
+    outlineNone: st.outlineStyle === "none" || st.outlineWidth === "0px",
+    shadows, outlines, borders, targetShadow: st.boxShadow, factor, cue, markerColor, styleCue, exposed };
+}, focusTarget);
+const stableKeyboardFrame = async () => {
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const before = await readKeyboardCue();
+  if (!before) return null;
+  const png = await page.screenshot({ scale: "css", animations: "allow", caret: "hide" });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const after = await readKeyboardCue();
+  return JSON.stringify(before) === JSON.stringify(after) ? { facts: before, png } : null;
+};
+const rgb = value => {
+  const hex = /^#([0-9a-f]{6})$/i.exec(value ?? "");
+  if (hex) return [0, 2, 4].map(i => Number.parseInt(hex[1].slice(i, i + 2), 16));
+  const parsed = /^rgb\(\s*(\d+)[, ]+\s*(\d+)[, ]+\s*(\d+)\s*\)$/.exec(value ?? "");
+  return parsed && parsed.slice(1).every(channel => Number(channel) <= 255) ? parsed.slice(1).map(Number) : null;
+};
+const lightness = color => color.map(value => value / 255).map(value =>
+  value <= 0.04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+  .reduce((sum, value, i) => sum + value * [.2126, .7152, .0722][i], 0);
+const reachesContrast = (before, after) => {
+  const a = lightness(before), b = lightness(after);
+  return (Math.max(a, b) + .05) / (Math.min(a, b) + .05) >= 3;
+};
+function visibleKeyboardPixels(unfocused, focused) {
+  const a = PNG.sync.read(unfocused.png, { checkCRC: true });
+  const b = PNG.sync.read(focused.png, { checkCRC: true });
+  const { cue, markerColor, factor, width, height } = focused.facts;
+  const raw = rgb(markerColor);
+  if (!raw || !Number.isFinite(factor) || factor <= 0 || !cue || a.width !== width || a.height !== height ||
+      b.width !== width || b.height !== height || cue.x < 0 || cue.y < 0 ||
+      cue.x + cue.width > width || cue.y + cue.height > height) return false;
+  const expected = raw.map(channel => Math.min(255, Math.round(channel * factor)));
+  let consecutiveRows = 0;
+  // Require two contiguous interior rows each with at least six contiguous
+  // actual, newly distinguishable marker pixels (not a class-name assertion).
+  for (let y = Math.ceil(cue.y); y + 1 <= cue.y + cue.height; y++) {
+    let run = 0;
+    let best = 0;
+    for (let x = Math.ceil(cue.x + 1); x + .5 <= cue.x + cue.width - 1; x++) {
+      const at = (y * width + x) * 4;
+      const prior = [a.data[at], a.data[at + 1], a.data[at + 2]];
+      const now = [b.data[at], b.data[at + 1], b.data[at + 2]];
+      const painted = a.data[at + 3] === 255 && b.data[at + 3] === 255 &&
+        now.every((value, index) => value === expected[index]) && reachesContrast(prior, now);
+      run = painted ? run + 1 : 0;
+      best = Math.max(best, run);
+    }
+    consecutiveRows = best >= 6 ? consecutiveRows + 1 : 0;
+    if (consecutiveRows >= 2) return true;
+  }
+  return false;
+}
+try {
+  const initial = await stableKeyboardFrame();
+  if (!initial?.facts.current || !initial.facts.focusVisible) {
+    problem("accessibility", "Tab does not reach a real keyboard-focused control");
+  } else {
+    await page.keyboard.press("Tab");
+    const unfocused = await stableKeyboardFrame();
+    await page.keyboard.press("Shift+Tab");
+    const focused = await stableKeyboardFrame();
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    if (!unfocused || unfocused.facts.current || !focused?.facts.current || !focused.facts.focusVisible ||
+        !same(initial.facts, focused.facts) || !same(unfocused.facts.r, focused.facts.r) ||
+        !same(unfocused.facts.hitBox, focused.facts.hitBox)) {
+      problem("accessibility", "keyboard focus did not return to the same stable physical control");
+    } else if (!focused.facts.outlineNone || !same(unfocused.facts.shadows, focused.facts.shadows) ||
+        !same(unfocused.facts.targetShadow, focused.facts.targetShadow) ||
+        !same(unfocused.facts.outlines.slice(focused.facts.paintedIsTarget ? 1 : 0),
+          focused.facts.outlines.slice(focused.facts.paintedIsTarget ? 1 : 0)) ||
+        !same(unfocused.facts.borders, focused.facts.borders)) {
+      problem("accessibility", "keyboard focus created an outline, ring or changed border geometry");
+    } else if (!focused.facts.physical || !focused.facts.styleCue || !focused.facts.exposed ||
+        !visibleKeyboardPixels(unfocused, initial) || !visibleKeyboardPixels(unfocused, focused)) {
+      problem("accessibility", "the integrated keyboard focus cue is not visibly exposed at 3:1 contrast");
+    } else {
+      notes.push("the keyboard reaches the same physical control with a visible non-ring focus cue");
+    }
+  }
+} catch {
+  problem("accessibility", "the actual keyboard focus cue could not be verified");
+} finally {
+  await focusTarget.dispose();
 }
 
 // The Story Bible.

@@ -1,0 +1,123 @@
+/** Read-only observation of one exact actual shared Dialog Close control.
+ * The caller must independently retain/open/close the real dialog and verify
+ * focus restoration, editor ownership, source/cold custody and zero port work.
+ * Do not use this receipt as action authority or as a claim about focus styling. */
+export async function measureSharedDialogClose(page, dialog, close) {
+  try {
+    return await page.evaluate(({ dialog, close }) => {
+      const doc = document, view = window, viewport = view.visualViewport;
+      const root = doc.getElementById("root");
+      if (!root || !viewport || viewport.scale !== 1 || viewport.offsetLeft !== 0 || viewport.offsetTop !== 0 ||
+          ![view.innerWidth, view.innerHeight, viewport.width, viewport.height].every(Number.isFinite) ||
+          !(dialog instanceof HTMLElement) || !(close instanceof HTMLButtonElement) || !dialog.isConnected || !close.isConnected ||
+          dialog.getAttribute("data-slot") !== "dialog-content" || dialog.getAttribute("data-state") !== "open" ||
+          dialog.getAttribute("role") !== "dialog" || close.getAttribute("aria-label") !== "Close" ||
+          close.disabled || close.matches(":disabled") || !Number.isFinite(close.tabIndex) || close.tabIndex < 0) return null;
+      const headings = dialog.querySelectorAll(':scope > [data-slot="dialog-heading-row"]');
+      const closes = dialog.querySelectorAll('button[aria-label="Close"]');
+      const frame = dialog.closest('[data-slot="dialog-safe-frame"]');
+      if (headings.length !== 1 || closes.length !== 1 || closes[0] !== close || close.parentElement !== headings[0] ||
+          !frame || !frame.isConnected || !frame.contains(dialog) || close.children.length !== 1 ||
+          !(close.firstElementChild instanceof SVGSVGElement) ||
+          !Array.from(close.childNodes).every(n => n === close.firstElementChild || n.nodeType === Node.COMMENT_NODE ||
+            n.nodeType === Node.TEXT_NODE && n.textContent === "")) return null;
+      const svg = close.firstElementChild;
+      const visible = node => {
+        if (!node.isConnected || !node.getClientRects().length || node.closest("[hidden],[inert],[aria-hidden=true]")) return false;
+        for (let current = node; current; current = current.parentElement) {
+          const s = getComputedStyle(current), opacity = Number(s.opacity);
+          if (s.display === "none" || s.visibility !== "visible" || !Number.isFinite(opacity) || opacity <= 0) return false;
+        }
+        return true;
+      };
+      const dialogs = Array.from(doc.querySelectorAll('[role="dialog"],[role="alertdialog"]')).filter(visible);
+      if (dialogs.length !== 1 || dialogs[0] !== dialog ||
+          close.closest('[aria-disabled=true],fieldset[disabled]') || !visible(close)) return null;
+      // The icon itself can correctly be aria-hidden while its named native
+      // owner stays exposed. Check its actual rendered geometry instead.
+      const svgStyle = getComputedStyle(svg);
+      if (!svg.isConnected || !svg.getClientRects().length || svgStyle.display === "none" ||
+          svgStyle.visibility !== "visible" || !Number.isFinite(Number(svgStyle.opacity)) || Number(svgStyle.opacity) <= 0) return null;
+      const shapes = Array.from(svg.children);
+      if (!shapes.length || shapes.length > 8 || shapes.some(node => {
+        if (!(node instanceof SVGGraphicsElement)) return true;
+        const style = getComputedStyle(node), b = node.getBBox();
+        const stroke = style.stroke !== "none" && Number.parseFloat(style.strokeWidth) > 0 && Number(style.strokeOpacity) > 0;
+        const fill = style.fill !== "none" && Number(style.fillOpacity) > 0;
+        return style.display === "none" || style.visibility !== "visible" || !Number.isFinite(Number(style.opacity)) || Number(style.opacity) <= 0 ||
+          !(stroke || fill) || ![b.x,b.y,b.width,b.height].every(Number.isFinite) || b.width <= 0 || b.height <= 0;
+      })) return null;
+      const rect = node => {
+        const b = node.getBoundingClientRect();
+        return [b.x,b.y,b.width,b.height].every(n => Number.isFinite(n) && Math.abs(n) <= 4096) && b.width > 0 && b.height > 0 ?
+          { x:b.x, y:b.y, width:b.width, height:b.height } : null;
+      };
+      const inside = (a,b) => !!a && !!b && a.x >= b.x && a.y >= b.y &&
+        a.x + a.width <= b.x + b.width && a.y + a.height <= b.y + b.height;
+      const target = rect(close), glyph = rect(svg), heading = rect(headings[0]), dialogBox = rect(dialog), frameBox = rect(frame);
+      const rootStyle = getComputedStyle(root);
+      const px = s => /^\d+(?:\.\d+)?px$/.test(s.trim()) ? Number.parseFloat(s) : NaN;
+      const left = px(rootStyle.paddingLeft), top = px(rootStyle.paddingTop);
+      const right = Math.min(view.innerWidth, viewport.width) - px(rootStyle.paddingRight);
+      const bottom = Math.min(view.innerHeight, viewport.height) - px(rootStyle.paddingBottom);
+      const safe = { x:left, y:top, width:right-left, height:bottom-top };
+      if (![left,top,right,bottom].every(Number.isFinite) || right <= left || bottom <= top ||
+          !target || target.width !== 44 || target.height !== 44 || !glyph ||
+          !inside(glyph,target) || !inside(target,heading) || !inside(target,dialogBox) ||
+          !inside(target,frameBox) || !inside(target,safe)) return null;
+      const clipping = new Set(["auto","scroll","hidden","clip","overlay"]);
+      const clipped = (node, box, skipOwnBorder) => {
+        let depth = 0;
+        for (let current = node; current; current = current.parentElement) {
+          if (++depth > 64 || !current.isConnected || current.matches("[hidden],[inert]")) return false;
+          const s = getComputedStyle(current), opacity = Number(s.opacity);
+          if (s.display === "none" || s.visibility !== "visible" || !Number.isFinite(opacity) || opacity <= 0 ||
+              [s.transform,s.scale,s.rotate,s.translate,s.clipPath,s.maskImage].some(v => !!v && v !== "none")) return false;
+          const ox = s.overflowX || s.overflow, oy = s.overflowY || s.overflow;
+          if (![ox,oy].every(v => v === "visible" || clipping.has(v))) return false;
+          if (skipOwnBorder && current === node) continue;
+          const r = current.getBoundingClientRect(), x = r.left + current.clientLeft, y = r.top + current.clientTop;
+          const width = current.clientWidth, height = current.clientHeight;
+          if (![x,y,width,height].every(Number.isFinite) ||
+              clipping.has(ox) && (width <= 0 || box.x < x || box.x + box.width > x + width) ||
+              clipping.has(oy) && (height <= 0 || box.y < y || box.y + box.height > y + height)) return false;
+        }
+        return true;
+      };
+      if (!clipped(close,target,true) || !clipped(svg,glyph,true)) return null;
+      // A centered SVG viewport alone is insufficient if its actual geometry is
+      // offset. getBBox and the real screen matrix corroborate the icon center.
+      const shape = svg.getBBox(), matrix = svg.getScreenCTM();
+      if (!matrix || ![shape.x,shape.y,shape.width,shape.height,matrix.a,matrix.b,matrix.c,matrix.d,matrix.e,matrix.f].every(Number.isFinite) ||
+          shape.width <= 0 || shape.height <= 0 || matrix.a <= 0 || matrix.d <= 0 || matrix.b !== 0 || matrix.c !== 0) return null;
+      const ink = { x:shape.x*matrix.a+matrix.e, y:shape.y*matrix.d+matrix.f, width:shape.width*matrix.a, height:shape.height*matrix.d };
+      if (!Object.values(ink).every(n => Number.isFinite(n) && Math.abs(n) <= 4096) ||
+          ink.width <= 0 || ink.height <= 0 || !inside(ink,glyph) || !clipped(svg,ink,false)) return null;
+      const centerDelta = {
+        x:Math.abs(target.x+target.width/2-glyph.x-glyph.width/2),
+        y:Math.abs(target.y+target.height/2-glyph.y-glyph.height/2)
+      };
+      const inkCenterDelta = {
+        x:Math.abs(target.x+target.width/2-ink.x-ink.width/2),
+        y:Math.abs(target.y+target.height/2-ink.y-ink.height/2)
+      };
+      if ([centerDelta.x,centerDelta.y,inkCenterDelta.x,inkCenterDelta.y].some(n => !Number.isFinite(n) || n > 0.5)) return null;
+      const hitBox = box => {
+        const dx = Math.min(1,box.width/4),dy = Math.min(1,box.height/4);
+        return [box.y+dy,box.y+box.height/2,box.y+box.height-dy].every(y =>
+          [box.x+dx,box.x+box.width/2,box.x+box.width-dx].every(x => {
+            const hit = doc.elementFromPoint(x,y);
+            return !!hit && close.contains(hit);
+          }));
+      };
+      if (!hitBox(target) || !hitBox(glyph) || !hitBox(ink) || !close.isConnected || !dialog.isConnected ||
+          doc.getElementById("root") !== root || close.parentElement !== headings[0] || close.firstElementChild !== svg || dialog.getAttribute("data-state") !== "open" ||
+          dialog.querySelectorAll('button[aria-label="Close"]').length !== 1 || dialog.querySelector('button[aria-label="Close"]') !== close ||
+          Array.from(doc.querySelectorAll('[role="dialog"],[role="alertdialog"]')).filter(visible).some(node => node !== dialog) ||
+          !inside(rect(close),target) || !inside(target,rect(close)) || !inside(rect(svg),glyph) || !inside(glyph,rect(svg))) return null;
+      return { target,glyph,ink,centerDelta,inkCenterDelta,hit:true,clip:true };
+    }, { dialog, close });
+  } catch {
+    return null;
+  }
+}
