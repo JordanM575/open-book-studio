@@ -26,7 +26,11 @@ async function checkedDialogCloseObservation(page,dialog,close,phase) {
     const numbers = diagnostic && Array.isArray(diagnostic.numbers) && diagnostic.numbers.length <= 4 &&
       diagnostic.numbers.every(n=>Number.isFinite(n)&&n>=0&&n<=8192) ? diagnostic.numbers.map(n=>Math.round(n*1000)/1000) : [];
     const observedPhase = ["initial","after-image","before-click"].includes(phase) ? phase : "unknown";
-    console.error(`[compact-chat-close-refusal] ${observedPhase} ${code} ${JSON.stringify(numbers)}`);
+    const hits = diagnostic?.hits;
+    const hitPattern = ["target-hit","glyph-hit","ink-hit"].includes(code) && hits &&
+      typeof hits.pattern === "string" && /^[0-5]{9}$/.test(hits.pattern) &&
+      ["uniform-full-round","other-or-unknown"].includes(hits.round) ? ` ${hits.pattern} ${hits.round}` : "";
+    console.error(`[compact-chat-close-refusal] ${observedPhase} ${code} ${JSON.stringify(numbers)}${hitPattern}`);
   }
   return proof;
 }
