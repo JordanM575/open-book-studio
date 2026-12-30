@@ -1074,6 +1074,11 @@ async function captureOnlyMain() {
 }
 
 async function main() {
+  if (process.argv.includes("--library-first-run-capture-only")) {
+    if (process.argv.slice(2).length !== 1) throw new Error("library capture cannot be combined with other flags");
+    const { captureLibraryFirstRun } = await import("./jmc242-library-first-run-capture.mjs");
+    return captureLibraryFirstRun({ root, chromium, captureBuild, serveCapture, readCaptureFile, git, sha256 });
+  }
   if (process.argv.includes("--capture-only")) {
     if (process.argv.slice(2).length !== 1) throw new Error("capture-only cannot be combined with other flags");
     return captureOnlyMain();
