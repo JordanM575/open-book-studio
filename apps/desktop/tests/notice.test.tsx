@@ -41,6 +41,46 @@ function renderWithCapturedTimers(props: Parameters<typeof Notice>[0]) {
   }
 }
 
+function controlledNoticeClock() {
+  const originalSet = globalThis.setTimeout;
+  const originalClear = globalThis.clearTimeout;
+  const originalNow = Object.getOwnPropertyDescriptor(performance, "now");
+  let now = 0;
+  let id = 1000;
+  const scheduled = new Map<number, { at: number; fire: () => void }>();
+  Object.defineProperty(performance, "now", { configurable: true, value: () => now });
+  globalThis.setTimeout = ((...args: Parameters<typeof globalThis.setTimeout>) => {
+    const [callback, delay, ...rest] = args;
+    if (typeof callback !== "function") throw new Error("Unexpected notice timer");
+    const ticket = ++id;
+    scheduled.set(ticket, { at: now + Number(delay ?? 0), fire: () => callback(...rest) });
+    return ticket as unknown as ReturnType<typeof globalThis.setTimeout>;
+  }) as typeof globalThis.setTimeout;
+  globalThis.clearTimeout = ((ticket: Parameters<typeof globalThis.clearTimeout>[0]) => {
+    scheduled.delete(Number(ticket));
+  }) as typeof globalThis.clearTimeout;
+  return {
+    pendingCallback() { return [...scheduled.values()].at(-1)?.fire; },
+    advance(ms: number) {
+      const stop = now + ms;
+      for (let n = 0; n < 32; n += 1) {
+        const next = [...scheduled.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next || next[1].at > stop) { now = stop; return; }
+        scheduled.delete(next[0]);
+        now = next[1].at;
+        testing.act(() => next[1].fire());
+      }
+      throw new Error("Unexpected notice timer loop");
+    },
+    restore() {
+      globalThis.setTimeout = originalSet;
+      globalThis.clearTimeout = originalClear;
+      if (originalNow) Object.defineProperty(performance, "now", originalNow);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  };
+}
+
 const severities = [
   { severity: "info", icon: "Information", role: "status" },
   { severity: "warning", icon: "Warning", role: "alert" },
@@ -165,6 +205,140 @@ describe("Notice", () => {
 
     expect(view.getByRole("alert").textContent).toContain("Your unsaved changes may be lost.");
     expect(delays).not.toContain(9000);
+  });
+
+  for (const placement of ["overlay", "inline"] as const) {
+    test(`pauses only the remaining ${placement} notice lifetime while its actual native control owns focus`, async () => {
+      const clock = controlledNoticeClock();
+      let dismissed = 0;
+      const onDismiss = () => { dismissed += 1; };
+      let view: ReturnType<typeof testing.render> | undefined;
+      try {
+        view = testing.render(<>
+          <button type="button">Outside</button>
+          <Notice message="Synthetic warning." onDismiss={onDismiss} placement={placement}
+            actions={[{ label: "Action", onClick: () => {} }]} />
+        </>);
+        const card = view.getByRole("alert");
+        const target = placement === "inline" ? card.querySelector("section")! : view.getByRole("button", { name: "Dismiss" });
+        const outside = view.getByRole("button", { name: "Outside" });
+        clock.advance(3000);
+        target.focus();
+        expect(document.activeElement).toBe(target);
+        clock.advance(12000);
+        expect(dismissed).toBe(0);
+        expect(view.getByRole("alert")).toBe(card);
+        const action = view.getByRole("button", { name: "Action" });
+        action.focus();
+        await Promise.resolve();
+        clock.advance(12000);
+        expect(document.activeElement).toBe(action);
+        expect(dismissed).toBe(0);
+        outside.focus();
+        await Promise.resolve();
+        clock.advance(5999);
+        expect(dismissed).toBe(0);
+        clock.advance(1);
+        expect(dismissed).toBe(1);
+        expect(document.activeElement).toBe(outside);
+        // A stable no-op callback must not let later focus changes rearm an expired version.
+        target.focus();
+        outside.focus();
+        await Promise.resolve();
+        clock.advance(9000);
+        expect(dismissed).toBe(1);
+      } finally { try { view?.unmount(); } finally { clock.restore(); } }
+    });
+  }
+
+  test("removing or replacing the focused action in the same notice resumes only its remaining lifetime", () => {
+    for (const replacement of [null, "Replacement action"] as const) {
+      const clock = controlledNoticeClock();
+      let dismissed = 0;
+      const onDismiss = () => { dismissed += 1; };
+      const fixture = (label: string | null) => <Notice message="Same synthetic warning." onDismiss={onDismiss}
+        placement="inline" actions={label === null ? [] : [{ label, onClick: () => {} }]} />;
+      let view: ReturnType<typeof testing.render> | undefined;
+      try {
+        view = testing.render(fixture("Original action"));
+        const card = view.getByRole("alert");
+        const action = view.getByRole("button", { name: "Original action" });
+        clock.advance(3000);
+        action.focus();
+        expect(document.activeElement).toBe(action);
+        clock.advance(12000);
+        expect(dismissed).toBe(0);
+        view.rerender(fixture(replacement));
+        expect(view.getByRole("alert")).toBe(card);
+        expect(action.isConnected).toBe(false);
+        expect(card.contains(document.activeElement)).toBe(false);
+        if (replacement !== null) expect(view.getByRole("button", { name: replacement }).isConnected).toBe(true);
+        // No microtask drain: a browser may omit focusout when removing the
+        // focused node, and even a queued focusout resync has not run here.
+        clock.advance(5999);
+        expect(dismissed).toBe(0);
+        clock.advance(1);
+        expect(dismissed).toBe(1);
+        clock.advance(9000);
+        expect(dismissed).toBe(1);
+      } finally { try { view?.unmount(); } finally { clock.restore(); } }
+    }
+  });
+
+  test("ordinary pointer movement and an in-flow placement change do not extend the timer", () => {
+    const clock = controlledNoticeClock();
+    let dismissed = 0;
+    const onDismiss = () => { dismissed += 1; };
+    let view: ReturnType<typeof testing.render> | undefined;
+    try {
+      view = testing.render(<Notice message="Synthetic warning." onDismiss={onDismiss} />);
+      const card = view.getByRole("alert");
+      clock.advance(3000);
+      testing.fireEvent.pointerMove(card);
+      view.rerender(<Notice message="Synthetic warning." onDismiss={onDismiss} placement="inline" />);
+      expect(view.getByRole("alert")).toBe(card);
+      clock.advance(5999);
+      expect(dismissed).toBe(0);
+      clock.advance(1);
+      expect(dismissed).toBe(1);
+    } finally { try { view?.unmount(); } finally { clock.restore(); } }
+  });
+
+  test("a replacement or unmounted notice cannot resume an old focused version", async () => {
+    const clock = controlledNoticeClock();
+    let first = 0, second = 0;
+    const a = () => { first += 1; };
+    const b = () => { second += 1; };
+    const fixture = (message: string, onDismiss: () => void) => <><button type="button">Outside</button>
+      <Notice message={message} onDismiss={onDismiss} placement="inline" /></>;
+    let view: ReturnType<typeof testing.render> | undefined;
+    try {
+      view = testing.render(fixture("First synthetic warning.", a));
+      clock.advance(3000);
+      const staleCallback = clock.pendingCallback();
+      expect(staleCallback).toBeDefined();
+      const target = view.getByRole("button", { name: "Dismiss" });
+      target.focus();
+      expect(document.activeElement).toBe(target);
+      view.rerender(fixture("Second synthetic warning.", b));
+      expect(view.getByRole("button", { name: "Dismiss" })).toBe(target);
+      // A callback already queued before cancellation cannot dismiss the replacement.
+      testing.act(() => staleCallback?.());
+      clock.advance(12000);
+      expect([first, second]).toEqual([0, 0]);
+      view.getByRole("button", { name: "Outside" }).focus();
+      await Promise.resolve();
+      clock.advance(8999);
+      expect([first, second]).toEqual([0, 0]);
+      clock.advance(1);
+      expect([first, second]).toEqual([0, 1]);
+      view.rerender(fixture("Third synthetic warning.", a));
+      target.focus();
+      view.unmount();
+      await Promise.resolve();
+      clock.advance(12000);
+      expect([first, second]).toEqual([0, 1]);
+    } finally { try { view?.unmount(); } finally { clock.restore(); } }
   });
 
   test("renders at most two actions in the supplied safe-first order", () => {
