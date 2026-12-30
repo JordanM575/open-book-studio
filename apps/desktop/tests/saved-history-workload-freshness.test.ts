@@ -38,9 +38,11 @@ describe("saved history source freshness is not route admission", () => {
     expect(current.baseHash).toBe(captured.baseHash);
     const before = JSON.stringify(captured.thread);
     const result = diagnoseSavedHistoryWorkload(captured, current, limits);
+    const workload = measureHistoryCompaction(current.thread, limits);
+    if (workload.status !== "measured") throw new Error("Expected measured fixture workload");
     expect(result).toEqual({
       version: SAVED_HISTORY_WORKLOAD_FRESHNESS_VERSION, status: "current-raw-workload",
-      workload: measureHistoryCompaction(current.thread, limits),
+      workload,
       routeTokenFacts: "unverified", dispatchAllowed: false, writesAllowed: false
     });
     expect(Object.isFrozen(result)).toBe(true);
@@ -96,9 +98,11 @@ describe("saved history source freshness is not route admission", () => {
     const captured = fact(thread("red lamp"));
     const small = { ...limits, textBytes: 1 };
     const result = diagnoseSavedHistoryWorkload(captured, fact(thread("red lamp")), small);
+    const workload = measureHistoryCompaction(captured.thread, small);
+    if (workload.status !== "refused") throw new Error("Expected refused fixture workload");
     expect(result).toEqual({
       version: SAVED_HISTORY_WORKLOAD_FRESHNESS_VERSION, status: "refused", reason: "workload-refused",
-      workload: measureHistoryCompaction(captured.thread, small),
+      workload,
       routeTokenFacts: "unverified", dispatchAllowed: false, writesAllowed: false
     });
   });

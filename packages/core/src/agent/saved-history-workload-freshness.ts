@@ -58,10 +58,11 @@ function readBinding(fact: SavedHistoryReadFact): ReadBinding | null {
     const hash = ownData(fact, "baseHash");
     const descriptor = Object.getOwnPropertyDescriptor(fact, "thread");
     if (!plainRecord(owner) || !Object.isFrozen(owner) || typeof hash !== "string" || hash.length !== 64 || !/^[a-f0-9]{64}$/.test(hash) ||
-        !descriptor || !("value" in descriptor) || !plainRecord(descriptor.value)) return null;
+        !descriptor || !("value" in descriptor)) return null;
     // The host's typed snapshot is the trusted decoded thread; the descriptor avoids
     // an accessor read. The local identity checks do not replace thread decoding.
     const thread: AgentThread = descriptor.value;
+    if (!plainRecord(thread)) return null;
     const book = agentBookIdSchema.safeParse(ownData(thread, "bookId"));
     const id = agentThreadIdSchema.safeParse(ownData(thread, "id"));
     if (!book.success || !id.success || book.data.trim() !== book.data || id.data.trim() !== id.data) return null;
