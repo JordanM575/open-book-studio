@@ -773,6 +773,7 @@ export function FormatDialog({
       <DialogContent
         title="Format"
         description={`Typography, preview and export for ${bookTitle}. An export is a copy; the book's own files do not change.`}
+        closeDisabled={exporting}
         className="w-[720px]"
         footer={
           <DialogFooter className="mt-0 justify-between gap-3 max-[1000px]:flex-col max-[1000px]:items-stretch">

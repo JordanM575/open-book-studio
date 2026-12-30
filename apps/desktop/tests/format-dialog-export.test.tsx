@@ -654,6 +654,41 @@ describe("format dialog export", () => {
     });
   });
 
+  test("Format Close is disabled while exporting and available again on settlement", async () => {
+    const reply = Promise.withResolvers<Answer>();
+    const outcome: Answer = { ok: true, data: "/tmp/exports/exported.pdf" };
+    const mocks = mockWorkspace({ answers: { exportPdf: () => reply.promise } });
+    try {
+      const view = await openFormat();
+      const dialog = view.getByRole("dialog", { name: "Format" });
+      const close = testing.within(dialog).getByRole("button", { name: "Close" });
+      expect(close).toHaveProperty("disabled", false);
+
+      choose(view, "PDF");
+      testing.fireEvent.click(view.getByTestId("format-export"));
+      await testing.waitFor(() => expect(mocks.exportPdf).toHaveBeenCalledTimes(1));
+      expect(testing.within(dialog).getByRole("button", { name: "Close" }) === close).toBe(true);
+      expect(close).toHaveProperty("disabled", true);
+      testing.fireEvent.click(close);
+      expect(view.getByRole("dialog", { name: "Format" }) === dialog).toBe(true);
+      expect(mocks.exportCancel).not.toHaveBeenCalled();
+
+      await testing.act(async () => reply.resolve(outcome));
+      await testing.waitFor(() => expect(view.getByTestId("format-export-note").textContent).toBe("Saved exported.pdf"));
+      expect(testing.within(dialog).getByRole("button", { name: "Close" }) === close).toBe(true);
+      expect(close).toHaveProperty("disabled", false);
+      testing.fireEvent.click(close);
+      await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Format" })).toBeNull());
+      expect(mocks.exportPdf).toHaveBeenCalledTimes(1);
+      expect(mocks.exportCancel).not.toHaveBeenCalled();
+    } finally {
+      await testing.act(async () => {
+        reply.resolve(outcome);
+        await reply.promise;
+      });
+    }
+  });
+
   test("reopening the dialog starts again at DOCX with no old note", async () => {
     mockWorkspace();
     const view = await openFormat();

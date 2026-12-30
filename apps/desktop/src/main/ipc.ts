@@ -592,8 +592,9 @@ export function registerIpc(
   });
 
   handle(IPC.books.create, async (payload) => {
+    // Reject unsupported Guided fields before they can be discarded as an ordinary create.
     const input = z
-      .object({ title: z.string().min(1).max(300), description: z.string().max(20_000).optional(), studioMetadata: bookStudioMetadataSchema.optional() })
+      .strictObject({ title: z.string().min(1).max(300), description: z.string().max(20_000).optional(), studioMetadata: bookStudioMetadataSchema.optional() })
       .parse(payload);
     return studio.requireLibrary().createBook(input);
   });

@@ -3,6 +3,7 @@ import { DEFAULT_VOICE_PREFERENCES, type VoicePreferences } from "@ai-book-studi
 import { isRendererVoiceRequestId, VOICE_BUSY_KIND_MESSAGE } from "../src/main/voice-request";
 import { hostFor, metaCredential, voiceFixture, runSpeaking, runTranscription, META_SELECTION } from "./support/voice-request-host";
 import { SpeechService } from "../src/main/speech";
+import { VoiceService } from "../src/main/voice";
 
 /*
  * The host is the only place where a public, renderer-visible id exists. These tests pin down
@@ -249,6 +250,125 @@ describe("VoiceRequestHost reservations", () => {
       // Neither foreign read nor cancel may mint a revision or retire the owner's receipt.
       expect(fixture.host.operation(1, id)).toEqual({ ...seen, viewRevision: seen.viewRevision + 1 });
     }
+  });
+
+  test("ambiguous saved voice IDs refuse before reading a credential for either route", async () => {
+    const speaking = (await openAiProviders.list())[0];
+    if (!speaking) throw new Error("Missing synthetic speaking record");
+    const transcription = { id: META_SELECTION.connectionId, provider: "meta" as const, label: "Meta",
+      kind: "api-key" as const, createdAt: speaking.createdAt };
+    let credentialReads = 0;
+    for (const kind of ["stt", "tts"] as const) {
+      const selected = kind === "stt" ? transcription : speaking;
+      for (const duplicate of [selected, { ...selected, provider: "openrouter" as const }]) {
+        const fixture = hostFor({
+          list: async () => [selected, duplicate],
+          credential: async () => {
+            credentialReads += 1;
+            throw new Error("An ambiguous record must not resolve a credential");
+          }
+        }, { ...SPOKEN, transcription: { ...META_SELECTION } });
+        const reservation = fixture.host.reserve(kind, 1, 1, kind === "stt" ? META_SELECTION : undefined);
+        if (!reservation) throw new Error("Expected synthetic reservation");
+        const begun = await fixture.host.begin(reservation);
+        expect(begun.ok).toBe(false);
+        if (begun.ok) throw new Error("Ambiguous route was admitted");
+        expect(begun.status).toBe("refusal");
+        expect(begun.message).toBe("The saved voice connection has inconsistent local records. Choose another in Settings.");
+        expect(begun.receipt?.dispatchedChunks).toBe(0);
+        expect(begun.receipt?.charge).toEqual({ state: "none" });
+      }
+    }
+    expect(credentialReads).toBe(0);
+  });
+
+  test("an unrelated duplicate does not hide a unique saved route, but a duplicate before speech dispatch refuses", async () => {
+    const selected = (await openAiProviders.list())[0];
+    if (!selected) throw new Error("Missing synthetic speaking record");
+    const unrelated = { ...selected, id: "conn_unrelated01" };
+    const conflicting = { ...selected, provider: "openrouter" as const };
+    const rows: Array<Awaited<ReturnType<typeof openAiProviders.list>>[number] | typeof conflicting> = [
+      selected, unrelated, { ...unrelated, label: "Other synthetic record" }
+    ];
+    let credentialReads = 0, fetches = 0;
+    const providers = {
+      list: async () => rows,
+      credential: async (id: string) => {
+        credentialReads += 1;
+        return openAiProviders.credential(id);
+      }
+    };
+    const fixture = hostFor(providers, SPOKEN);
+    const reservation = fixture.host.reserve("tts", 1, 1);
+    if (!reservation) throw new Error("Expected synthetic reservation");
+    const begun = await fixture.host.begin(reservation);
+    if (!begun.ok) throw new Error("Unique selected route must be admitted");
+    const current = await begun.scope.recheck();
+    expect(current.route.connectionId).toBe(selected.id);
+    expect(current.route.provider).toBe("openai");
+    expect(current.route.model).toBe("gpt-4o-mini-tts");
+    expect(current.route.voice).toBe("nova");
+    expect(credentialReads).toBe(1);
+    rows.push(conflicting);
+    const speech = new SpeechService(
+      providers as never,
+      (async () => {
+        fetches += 1;
+        throw new Error("An ambiguous record must not dispatch");
+      }) as unknown as typeof fetch
+    );
+    const outcome = await speech.speak({ text: "Synthetic text." }, begun.scope);
+    expect(outcome.status).toBe("refusal");
+    if (outcome.status !== "refusal") throw new Error("Ambiguous route was not refused");
+    expect(outcome.message).toBe("The saved voice connection has inconsistent local records. Choose another in Settings.");
+    expect(outcome.receipt?.dispatchedChunks).toBe(0);
+    expect(outcome.receipt?.charge).toEqual({ state: "none" });
+    expect(credentialReads).toBe(1);
+    expect(fetches).toBe(0);
+  });
+
+  test("a duplicate selected transcription record after admission refuses actual synthetic dispatch", async () => {
+    const stored = metaCredential();
+    const selected = { id: stored.id, provider: stored.provider, label: stored.label, kind: stored.kind, createdAt: stored.createdAt };
+    const unrelated = { ...selected, id: "conn_unrelated02" };
+    const rows = [selected, unrelated, { ...unrelated, label: "Other synthetic record" }];
+    let credentialReads = 0, fetches = 0;
+    const providers = {
+      list: async () => rows,
+      credential: async (id: string) => {
+        credentialReads += 1;
+        if (id !== selected.id) throw new Error("Unexpected synthetic route");
+        return stored;
+      }
+    };
+    const fixture = hostFor(providers, { ...DEFAULT_VOICE_PREFERENCES, transcription: { ...META_SELECTION } });
+    const reservation = fixture.host.reserve("stt", 1, 1, META_SELECTION);
+    if (!reservation) throw new Error("Expected synthetic reservation");
+    const begun = await fixture.host.begin(reservation);
+    if (!begun.ok) throw new Error("Unique selected transcription route must be admitted");
+    const current = await begun.scope.recheck();
+    expect(current.route.connectionId).toBe(selected.id);
+    expect(current.route.provider).toBe("meta");
+    expect(current.route.model).toBe(META_SELECTION.model);
+    expect(current.route.voice).toBeNull();
+    expect(credentialReads).toBe(1);
+    // Even an identical second row is ambiguous; no provider or setting is changed.
+    rows.push(selected);
+    const voice = new VoiceService(
+      providers as never,
+      (async () => {
+        fetches += 1;
+        throw new Error("An ambiguous record must not dispatch");
+      }) as unknown as typeof fetch
+    );
+    const outcome = await voice.transcribe({ audio: wav() }, begun.scope);
+    expect(outcome.status).toBe("refusal");
+    if (outcome.status !== "refusal") throw new Error("Ambiguous transcription route was not refused");
+    expect(outcome.message).toBe("The saved voice connection has inconsistent local records. Choose another in Settings.");
+    expect(outcome.receipt?.dispatchedChunks).toBe(0);
+    expect(outcome.receipt?.charge).toEqual({ state: "none" });
+    expect(credentialReads).toBe(1);
+    expect(fetches).toBe(0);
   });
 
   test("the speaking route never substitutes another connection", async () => {

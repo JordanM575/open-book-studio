@@ -114,6 +114,25 @@ describe("LibraryService over the in-memory port", () => {
     expect(await service.listBooks()).toEqual([]);
   });
 
+  test("Quick Start refuses unsupported Guided fields without publishing an incomplete book", async () => {
+    const { port, service } = await openLibrary();
+    const ordinary = await service.createBook({ title: "Existing notes", outline: "An existing outline." });
+    const before = await snapshotLibraryFiles(port);
+    const folders = await port.listDirectory(toLibraryPath(["books"]));
+    const metadata: BookStudioMetadata = { version: 1, tags: ["Journal"] };
+    for (const input of [
+      { title: "Not a partial Guided book", mode: "guided", studioMetadata: metadata },
+      { title: "Not a partial Guided book", characters: [{ name: "Ada" }], studioMetadata: metadata }
+    ]) {
+      await expect(service.createBook(input)).rejects.toThrow("These book creation details are not supported.");
+      expect(await snapshotLibraryFiles(port)).toEqual(before);
+      expect(await port.listDirectory(toLibraryPath(["books"]))).toEqual(folders);
+    }
+    const cold = await LibraryService.open({ storage: port, runtime: port });
+    expect((await cold.listBooks()).map((book) => book.id)).toEqual([ordinary.id]);
+    expect((await cold.readBook(ordinary.id)).book).toEqual(ordinary);
+  });
+
   test("book list summaries carry stats summed from chapters and match the catalog", async () => {
     const { port, service } = await openLibrary();
     const book = await service.createBook({ title: "The Salt Road", description: "A crossing." });

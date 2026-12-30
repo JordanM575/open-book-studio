@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ProviderError } from "@ai-book-studio/core/providers/types";
-import type { StoredCredential } from "@ai-book-studio/core/providers/types";
+import type { ConnectionSummary, StoredCredential } from "@ai-book-studio/core/providers/types";
 import {
   speechCapability,
   speechModels,
@@ -113,6 +113,20 @@ export class VoiceRefusal extends Error {
   }
 }
 
+/** A restored or damaged local record list may contain ambiguous selected IDs. */
+function uniqueVoiceConnection(connections: readonly ConnectionSummary[], id: string, kind: "stt" | "tts"): ConnectionSummary {
+  let found: ConnectionSummary | undefined;
+  for (const connection of connections) {
+    if (connection.id !== id) continue;
+    if (found) throw new VoiceRefusal("The saved voice connection has inconsistent local records. Choose another in Settings.");
+    found = connection;
+  }
+  if (!found) throw new VoiceRefusal(kind === "stt"
+    ? "That transcription connection is unavailable. Choose another in Settings."
+    : "That speaking connection is unavailable. Choose another in Settings.");
+  return found;
+}
+
 export type VoiceBeginResult =
   | { ok: true; scope: VoiceRequestScope }
   | { ok: false; status: "refusal" | "cancellation"; message: string; receipt: VoiceOperationView | null };
@@ -183,10 +197,7 @@ export class VoiceRouteAuthority {
       const connections = await this.providers.list();
       this.throwIfAborted(signal);
       if (this.revision !== revision) throw new VoiceRefusal(VOICE_CHANGED_MID_REQUEST);
-      const connection = connections.find((entry) => entry.id === selected.connectionId);
-      if (!connection) {
-        throw new VoiceRefusal("That transcription connection is unavailable. Choose another in Settings.");
-      }
+      const connection = uniqueVoiceConnection(connections, selected.connectionId, "stt");
       const credential = await this.providers.credential(connection.id);
       this.throwIfAborted(signal);
       if (this.revision !== revision) throw new VoiceRefusal(VOICE_CHANGED_MID_REQUEST);
@@ -201,10 +212,7 @@ export class VoiceRouteAuthority {
     const connections = await this.providers.list();
     this.throwIfAborted(signal);
     if (this.revision !== revision) throw new VoiceRefusal(VOICE_CHANGED_MID_REQUEST);
-    const connection = connections.find((entry) => entry.id === selected.connectionId);
-    if (!connection) {
-      throw new VoiceRefusal("That speaking connection is unavailable. Choose another in Settings.");
-    }
+    const connection = uniqueVoiceConnection(connections, selected.connectionId, "tts");
     const credential = await this.providers.credential(connection.id);
     this.throwIfAborted(signal);
     if (this.revision !== revision) throw new VoiceRefusal(VOICE_CHANGED_MID_REQUEST);
@@ -246,10 +254,7 @@ export class VoiceRouteAuthority {
       if (selected.connectionId !== pinned.route.connectionId || selected.model !== pinned.route.model) {
         throw new VoiceRefusal(VOICE_STT_SELECTION_CHANGED);
       }
-      const connection = connections.find((entry) => entry.id === selected.connectionId);
-      if (!connection) {
-        throw new VoiceRefusal("That transcription connection is unavailable. Choose another in Settings.");
-      }
+      const connection = uniqueVoiceConnection(connections, selected.connectionId, "stt");
       if (connection.provider !== pinned.route.provider) {
         throw new VoiceRefusal(VOICE_CHANGED_MID_REQUEST);
       }
@@ -265,10 +270,7 @@ export class VoiceRouteAuthority {
         selected.voice !== pinned.route.voice) {
       throw new VoiceRefusal("The speaking selection or connection changed before the next part. Nothing more was sent.");
     }
-    const connection = connections.find((entry) => entry.id === selected.connectionId);
-    if (!connection) {
-      throw new VoiceRefusal("That speaking connection is unavailable. Choose another in Settings.");
-    }
+    const connection = uniqueVoiceConnection(connections, selected.connectionId, "tts");
     if (connection.provider !== pinned.route.provider) {
       throw new VoiceRefusal(VOICE_CHANGED_MID_REQUEST);
     }
