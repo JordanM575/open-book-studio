@@ -464,15 +464,42 @@ async function measureChat(page,size,theme,phase,paletteRequired=false){
         points.push({owner:name,x,y});
       }
     }
-    const rangeRows=(textNode,contentNode)=>{
+    const rangeRows=(textNode,contentNode,exactMultilinePrompt=false)=>{
       const range=document.createRange();range.selectNodeContents(textNode);
-      const rows=[...range.getClientRects()].map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
+      const rects=r=>[...r.getClientRects()].map(n=>({x:n.x,y:n.y,width:n.width,height:n.height}));
+      let rows=rects(range),separator=null,promptSplit=null;
+      // A preserved LF has no foreground ink. Admit it only if the actual
+      // native Range proves the exact submitted synthetic prompt's separator
+      // separately and every other rectangle is exactly the two text runs.
+      // Never generically discard zero-width or unknown rectangles.
+      if(exactMultilinePrompt){
+        const child=textNode.firstChild,value=fixture.prompt,lf=value.indexOf("\n");
+        const complete=child instanceof Text&&textNode.childNodes.length===1&&textNode.textContent===value&&
+          textNode instanceof HTMLParagraphElement&&getComputedStyle(textNode).whiteSpace==="pre-wrap"&&
+          lf>0&&lf<value.length-1&&lf===value.lastIndexOf("\n")&&!value.includes("\r");
+        if(!complete||rows.length>8)return {rows:null,failure:{field:"range-dimension",where:"text",observed:"none"}};
+        const part=(start,end)=>{
+          const exact=document.createRange();exact.setStart(child,start);exact.setEnd(child,end);
+          return rects(exact);
+        };
+        const first=part(0,lf),delimiter=part(lf,lf+1),second=part(lf+1,value.length);
+        const finite=r=>[r.x,r.y,r.width,r.height].every(Number.isFinite);
+        const positive=r=>finite(r)&&r.width>0&&r.height>0;
+        const last=first.at(-1),next=second[0],lfRect=delimiter[0];
+        if(!last||!next||delimiter.length!==1||!finite(lfRect)||lfRect.width!==0||lfRect.height<=0||
+          ![...first,...second].every(positive)||lfRect.x!==last.x+last.width||lfRect.y!==last.y||
+          lfRect.height!==last.height||next.y<=lfRect.y||
+          JSON.stringify(rows)!==JSON.stringify([...first,lfRect,...second]))
+          return {rows:null,failure:{field:"range-dimension",where:"text",observed:"none"}};
+        separator=lfRect;rows=[...first,...second];
+        promptSplit={ordinal:fixture.messages.length,firstRows:first.length};
+      }
       if(rows.length===0||rows.length>8)return {rows:null,failure:{field:"range-count",where:"text",observed:rows.length===0?"empty":"oversize"}};
       let failure=null;
       const reject=(field,where,observed="none")=>{failure={field,where,observed};return false;};
       const where=node=>node===textNode?"text":node===contentNode?"bubble":node===viewport?"viewport":node===pane?"pane":"other";
-      const visible=rows.every(r=>{
-        if(!(r.width>0&&r.height>0))return reject("range-dimension","text");
+      const visible=(separator?[...rows,separator]:rows).every(r=>{
+        if(!(r.height>0&&(r===separator?r.width===0:r.width>0)))return reject("range-dimension","text");
         for(let node=textNode;node;node=node.parentElement){
           const s=getComputedStyle(node),opacity=Number(s.opacity);
           if(!Number.isFinite(opacity)||opacity!==1)return reject("ancestor-opacity",where(node));
@@ -490,6 +517,9 @@ async function measureChat(page,size,theme,phase,paletteRequired=false){
         }
         if(!inside(r,viewBox))return reject("range-viewport","viewport");
         if(!inside(r,box(contentNode)))return reject("range-bubble","bubble");
+        // The positively identified LF still has the same owner and clipping
+        // checks, but has no glyph or nonzero area to sample for hit/ink.
+        if(r===separator)return true;
         return [r.x+r.width*.25,r.x+r.width*.5,r.x+r.width*.75].every(x=>{
           const hit=document.elementFromPoint(x,r.y+r.height/2);
           if(textNode.contains(hit))return true;
@@ -498,7 +528,7 @@ async function measureChat(page,size,theme,phase,paletteRequired=false){
           return reject("range-hit","text",occluder);
         });
       });
-      return visible?{rows,failure:null}:{rows:null,failure};
+      return visible?{rows,failure:null,promptSplit}:{rows:null,failure};
     };
     const roles=[],roleFailures=[];
     // Store only finite synthetic ordinal and first failed gate for each expected role.
@@ -508,6 +538,7 @@ async function measureChat(page,size,theme,phase,paletteRequired=false){
       for(let index=items.length-1;index>=0;index--){
         const expectedRole=index<fixture.messages.length?fixture.messages[index].role:index===fixture.messages.length?"user":"assistant";
         const expectedKind=expectedRole==="user"?"author":"agent";
+        if(phase==="active-stop"&&kind==="author"&&index!==fixture.messages.length)continue;
         const item=items[index],bubble=unique(item,`[data-slot="bubble"][data-variant="${kind}"]`);
         const skip=(field,observed="none",where="role",part="none")=>{
           if(kind===expectedKind&&roleFailures.length<28)roleFailures.push({kind,index,field,observed,where,part});
@@ -526,14 +557,17 @@ async function measureChat(page,size,theme,phase,paletteRequired=false){
         if(modeColor!==colors.muted){skip("mode-foreground",colorKind(modeColor));continue;}
         const bodyColor=color(getComputedStyle(bodyNode).color);
         if(bodyColor!==colors.body){skip("body-foreground",colorKind(bodyColor));continue;}
-        const modeRange=rangeRows(mode,bc),bodyRange=rangeRows(bodyNode,bc),bubbleBox=box(bc);
+        const exactMultilinePrompt=phase==="active-stop"&&kind==="author"&&index===fixture.messages.length&&
+          expected[index]===fixture.prompt&&bodyNode.textContent===fixture.prompt;
+        const modeRange=rangeRows(mode,bc),bodyRange=rangeRows(bodyNode,bc,exactMultilinePrompt),bubbleBox=box(bc);
         if(!modeRange.rows||!bodyRange.rows||!bubbleBox){
           const part=!modeRange.rows?"mode":!bodyRange.rows?"body":"none",failure=part==="mode"?modeRange.failure:part==="body"?bodyRange.failure:null;
           if(failure)skip(failure.field,failure.observed,failure.where,part);
           else skip("bubble-box");
           continue;
         }
-        roles.push({kind,bubble:bubbleBox,background:bg,mode:{foreground:colors.muted,rows:modeRange.rows},body:{foreground:colors.body,rows:bodyRange.rows}});
+        roles.push({kind,bubble:bubbleBox,background:bg,mode:{foreground:colors.muted,rows:modeRange.rows},
+          body:{foreground:colors.body,rows:bodyRange.rows,...(bodyRange.promptSplit?{promptSplit:bodyRange.promptSplit}:{})}});
         break;
       }
     }
@@ -615,7 +649,9 @@ function verifyPalettePixels(png,evidence){
     return foreground>=minimum&&background>=16;
   };
   return palette.points.every(p=>pixel(p.x,p.y)===palette.canvas)&&
-    palette.roles.every(r=>scan(r.mode.rows,r.mode.foreground,r.background,3)&&scan(r.body.rows,r.body.foreground,r.background,6))&&
+    palette.roles.every(r=>scan(r.mode.rows,r.mode.foreground,r.background,3)&&scan(r.body.rows,r.body.foreground,r.background,6)&&
+      (!r.body.promptSplit||(scan(r.body.rows.slice(0,r.body.promptSplit.firstRows),r.body.foreground,r.background,6)&&
+        scan(r.body.rows.slice(r.body.promptSplit.firstRows),r.body.foreground,r.background,6))))&&
     scan([evidence.input],palette.input.foreground,palette.input.background,6)&&
     scan([evidence.controls.submit],palette.submit.foreground,palette.submit.background,6)&&
     scan([palette.composer.optionGlyph],palette.foreground,palette.canvas==="ffffff"?"e8e8ed":"2c2c2e",3)&&
@@ -1039,7 +1075,7 @@ async function main(){
   refuse(cases.length===8&&captures.length===FRAME_COUNT&&same((await readdir(OUTPUT)).sort(),names),"capture-custody");
   for(const c of captures){const file=join(OUTPUT,c.name),info=await lstat(file,{bigint:true});
     const bytes=await readCaptureFile(file,info,c.bytes);refuse(sha256(bytes)===c.sha256&&verifyPng(bytes,c.size,0)===c.pixelsSha256,"capture-custody");}
-  const manifest={version:CHAT_ONLY?"compact-chat-only-browser-v2":"compact-chat-browser-v2",commit,tree,scripts,lockSha256,artifact:{digest:build.digest,files:build.files},browserVersion,
+  const manifest={version:CHAT_ONLY?"compact-chat-only-browser-v3":"compact-chat-browser-v3",commit,tree,scripts,lockSha256,artifact:{digest:build.digest,files:build.files},browserVersion,
     fixtureDigest:sha256(JSON.stringify([CHAT_FIXTURE,BODY])),cases,captures,qualified:true,
     notRun:["Native/macOS/iOS","Live voice/provider/model","IME device","Focus-ring migration",...(CHAT_ONLY?["Shared Close action and visual qualification"]:[])]};
   stage="publication";await publishManifest("receipt.json",manifest,names);
