@@ -16,6 +16,13 @@ import { useSpeech } from "../hooks/use-speech";
 import { useDictation } from "../hooks/use-dictation";
 import { voiceReceiptLine, playbackStoppedLine } from "../lib/voice-receipt";
 
+export type AmbientLandscapeIdleFailure = "owner-dead" | "bridge-replaced" | "bridge-owner" | "bridge-retired" |
+  "proof-missing" | "bridge-read-missing" | "bridge-read-scope" | "bridge-read-owner" | "bridge-read-stale" |
+  "proof-scope" | "committed-scope" | "proof-anchor" | "anchor-replaced" | "anchor-detached" | "anchor-focused" |
+  "proof-bridge" | "bridge-current" | "proof-read" | "attempted" | "floating-open" | "busy" | "stopping" |
+  "start-unconfirmed" | "turn" | "floating-turn" | "local-ops" | "dictation" | "draft" | "caret" | "reply";
+export type AmbientLandscapeIdleObservation = { failure: AmbientLandscapeIdleFailure | null };
+
 interface Props {
   bookId: string;
   /** The open chapter, so "where you are" is the chapter on screen rather than the last one. */
@@ -29,7 +36,7 @@ interface Props {
   /** The actual Workspace More owner may supply a checked idle-only fallback. */
   moreAccess?: AmbientIdleMoreAccess | undefined;
   /** Read-only current local owner admission for a new workspace navigation modal. */
-  registerLandscapeModalSafety?: ((read: () => boolean) => () => void) | undefined;
+  registerLandscapeModalSafety?: ((read: (observation?: AmbientLandscapeIdleObservation) => boolean) => () => void) | undefined;
   onLandscapeModalSafetyChange?: (() => void) | undefined;
   /** Exact currently checked nonmodal Workspace navigation surface, not a modal exemption. */
   readCheckedLandscapeMenu?: (() => HTMLElement | null) | undefined;
@@ -341,14 +348,17 @@ export function AmbientPanel({
     return () => { statusRead.current++; };
   }, [refresh]);
 
-  // A saved change to the open chapter moves its word count, so the line follows it a moment later.
-  const savedContent = useRef(chapterContent);
+  // A saved change to the same open chapter moves its word count, so the line
+  // follows it a moment later. Scope changes already have their own immediate
+  // checked refresh above, including initial chapter hydration.
+  const savedContent = useRef({ bookId, chapterId, content: chapterContent });
   useEffect(() => {
-    if (savedContent.current === chapterContent) return;
-    savedContent.current = chapterContent;
+    const previous = savedContent.current;
+    savedContent.current = { bookId, chapterId, content: chapterContent };
+    if (previous.bookId !== bookId || previous.chapterId !== chapterId || previous.content === chapterContent) return;
     const timer = window.setTimeout(() => void refresh(), 600);
     return () => window.clearTimeout(timer);
-  }, [chapterContent, refresh]);
+  }, [bookId, chapterId, chapterContent, refresh]);
 
   // The agent's own voice, heard as it happens. It is reinstalled when the speaking function changes,
   // so the answer is spoken through the voice service once that has loaded.
@@ -639,25 +649,50 @@ export function AmbientPanel({
     const bridgeOwner = { bridge, retired: false };
     landscapeBridgeOwner.current = bridgeOwner;
     let live = true;
-    const read = () => {
+    const read = (observation?: AmbientLandscapeIdleObservation) => {
+      const refuse = (failure: AmbientLandscapeIdleFailure): false => {
+        if (observation) observation.failure = failure;
+        return false;
+      };
       const proof = landscapeSafetyProof.current;
       if (live && window.studio !== bridge) {
         // Once this owner observes another bridge, a later restoration cannot re-use its idle receipt.
         bridgeOwner.retired = true;
         landscapeIdleBridge.current = null;
         landscapeSafetyProof.current = null;
-        return false;
+        return refuse("bridge-replaced");
       }
       const bridgeRead = landscapeIdleBridge.current;
-      return live && landscapeBridgeOwner.current === bridgeOwner && !bridgeOwner.retired &&
-        !!proof && !!bridgeRead && bridgeRead.scope === scope && bridgeRead.bridge === bridge &&
-        bridgeRead.read === proof.read && proof.scope === scope && committedScope.current === scope && proof.anchor === anchor &&
-        ambientAnchor.current === anchor && anchor.isConnected && !anchor.contains(anchor.ownerDocument.activeElement) &&
-        proof.bridge === bridge && window.studio === bridge &&
-        proof.read === statusRead.current && !landscapeAttempted.current && !floatingSessionRef.current?.open &&
-        !busyRef.current && !stoppingRef.current && !startUnconfirmedRef.current && !turnRef.current &&
-        !floatingTurn.current && !localFloatingOps.current.size && !floatingDictation.current &&
-        !draftScope.current && !retainedCaret.current && !replyRef.current;
+      if (!live) return refuse("owner-dead");
+      if (landscapeBridgeOwner.current !== bridgeOwner) return refuse("bridge-owner");
+      if (bridgeOwner.retired) return refuse("bridge-retired");
+      if (!proof) return refuse("proof-missing");
+      if (!bridgeRead) return refuse("bridge-read-missing");
+      if (bridgeRead.scope !== scope) return refuse("bridge-read-scope");
+      if (bridgeRead.bridge !== bridge) return refuse("bridge-read-owner");
+      if (bridgeRead.read !== proof.read) return refuse("bridge-read-stale");
+      if (proof.scope !== scope) return refuse("proof-scope");
+      if (committedScope.current !== scope) return refuse("committed-scope");
+      if (proof.anchor !== anchor) return refuse("proof-anchor");
+      if (ambientAnchor.current !== anchor) return refuse("anchor-replaced");
+      if (!anchor.isConnected) return refuse("anchor-detached");
+      if (anchor.contains(anchor.ownerDocument.activeElement)) return refuse("anchor-focused");
+      if (proof.bridge !== bridge) return refuse("proof-bridge");
+      if (window.studio !== bridge) return refuse("bridge-current");
+      if (proof.read !== statusRead.current) return refuse("proof-read");
+      if (landscapeAttempted.current) return refuse("attempted");
+      if (floatingSessionRef.current?.open) return refuse("floating-open");
+      if (busyRef.current) return refuse("busy");
+      if (stoppingRef.current) return refuse("stopping");
+      if (startUnconfirmedRef.current) return refuse("start-unconfirmed");
+      if (turnRef.current) return refuse("turn");
+      if (floatingTurn.current) return refuse("floating-turn");
+      if (localFloatingOps.current.size) return refuse("local-ops");
+      if (floatingDictation.current) return refuse("dictation");
+      if (draftScope.current) return refuse("draft");
+      if (retainedCaret.current) return refuse("caret");
+      if (replyRef.current) return refuse("reply");
+      return true;
     };
     currentLandscapeRead.current = read;
     const retire = registerLandscapeModalSafety(read);

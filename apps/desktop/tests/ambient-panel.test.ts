@@ -520,6 +520,118 @@ describe("current read-only landscape navigation safety", () => {
   });
 });
 
+describe("Ambient saved-content refresh scope", () => {
+  test("initial chapter hydration and scope changes use only the immediate read; same-scope saved changes debounce and revoke stale idle", async () => {
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    let heldReply: Promise<{ ok: true; data: AmbientStatus }> | null = null;
+    const ambient = mock((bookId?: string, chapterId?: string | null) => {
+      const data: AmbientStatus = { ...status, book: { ...status.book, id: bookId ?? BOOK },
+        chapter: chapterId ? { ...status.chapter!, id: chapterId } : null };
+      return heldReply ?? Promise.resolve({ ok: true as const, data });
+    });
+    agent.ambient = ambient;
+    const registered: Array<() => boolean> = [];
+    const registerLandscapeModalSafety = (read: () => boolean) => { registered.push(read); return () => {}; };
+    const props = {
+      bookId: BOOK, chapterId: null as string | null, chapterTitle: "", chapterContent: "",
+      onNextChapter: () => {}, onNotice: mock(() => {}), registerLandscapeModalSafety,
+      onLandscapeModalSafetyChange: mock(() => {})
+    };
+    const scheduleDescriptor = Object.getOwnPropertyDescriptor(window, "setTimeout");
+    const cancelDescriptor = Object.getOwnPropertyDescriptor(window, "clearTimeout");
+    const schedule = window.setTimeout.bind(window), cancel = window.clearTimeout.bind(window);
+    // Preserve actual numeric browser and native object handles without coercion.
+    type TimerHandle = number | ReturnType<typeof window.setTimeout>;
+    const pending = new Map<TimerHandle, () => void>();
+    let debounceRegistrations = 0;
+    // Hold only this component's exact 600ms saved-content timer until we
+    // exercise its actual callback. Every other ordinary timer stays real.
+    Object.defineProperty(window, "setTimeout", { configurable: true, value:
+      (handler: Parameters<typeof window.setTimeout>[0], delay?: number, ...args: unknown[]) => {
+        if (delay !== 600) return schedule(handler, delay, ...args);
+        if (typeof handler !== "function") throw new Error("Expected actual Ambient debounce callback");
+        debounceRegistrations++;
+        const handle = schedule(() => {}, 60_000);
+        pending.set(handle, () => handler(...args));
+        return handle;
+      }
+    });
+    Object.defineProperty(window, "clearTimeout", { configurable: true, value:
+      (handle: TimerHandle) => { pending.delete(handle); cancel(handle); }
+    });
+    let mounted: ReturnType<typeof testing.render> | null = null;
+    try {
+      const view = testing.render(React.createElement(AmbientPanel, props));
+      mounted = view;
+      const read = () => registered.at(-1)?.() === true;
+      await testing.waitFor(() => expect(read()).toBe(true));
+      expect(ambient.mock.calls).toEqual([[BOOK, null]]);
+      expect(debounceRegistrations).toBe(0);
+      const firstRead = registered[0]!;
+      const chapterId = status.chapter!.id;
+      const selected = { ...props, chapterId, chapterTitle: "The Light", chapterContent: "Synthetic saved first body." };
+      view.rerender(React.createElement(AmbientPanel, selected));
+      await testing.waitFor(() => expect(read()).toBe(true));
+      expect(firstRead()).toBe(false);
+      expect(ambient.mock.calls).toEqual([[BOOK, null], [BOOK, chapterId]]);
+      expect(debounceRegistrations).toBe(0);
+      expect(pending.size).toBe(0);
+
+      // A real changed saved value in the same scope still takes the original
+      // 600ms path and the old receipt is false as soon as that read starts.
+      const sameChapterRead = registered.at(-1)!;
+      const changed = { ...selected, chapterContent: "Synthetic saved body changed." };
+      view.rerender(React.createElement(AmbientPanel, changed));
+      expect(debounceRegistrations).toBe(1);
+      expect(pending.size).toBe(1);
+      expect(ambient.mock.calls).toHaveLength(2);
+      const timer = [...pending.entries()][0]!;
+      const gate = Promise.withResolvers<{ ok: true; data: AmbientStatus }>();
+      heldReply = gate.promise;
+      cancel(timer[0]);
+      pending.delete(timer[0]);
+      await testing.act(async () => {
+        timer[1]();
+        expect(sameChapterRead()).toBe(false);
+      });
+      expect(ambient.mock.calls).toEqual([[BOOK, null], [BOOK, chapterId], [BOOK, chapterId]]);
+      expect(sameChapterRead()).toBe(false);
+      heldReply = null;
+      await testing.act(async () => { gate.resolve({ ok: true, data: status }); await gate.promise; });
+      await testing.waitFor(() => expect(sameChapterRead()).toBe(true));
+
+      // A pending same-scope debounce is cancelled on a subsequent visit;
+      // the new chapter does not start another delayed read as well.
+      view.rerender(React.createElement(AmbientPanel, { ...changed, chapterContent: "One more saved revision." }));
+      expect(debounceRegistrations).toBe(2);
+      expect(pending.size).toBe(1);
+      const nextChapter = "ch_amb00000002";
+      view.rerender(React.createElement(AmbientPanel, { ...changed, chapterId: nextChapter, chapterContent: "Different saved chapter." }));
+      await testing.waitFor(() => expect(read()).toBe(true));
+      expect(sameChapterRead()).toBe(false);
+      expect(debounceRegistrations).toBe(2);
+      expect(pending.size).toBe(0);
+      expect(ambient.mock.calls).toEqual([[BOOK, null], [BOOK, chapterId], [BOOK, chapterId], [BOOK, nextChapter]]);
+      expect(started).toEqual([]);
+      expect(spoken).toEqual([]);
+      expect(FakeRecorder.instances).toEqual([]);
+    } finally {
+      try {
+        mounted?.unmount();
+      } finally {
+        try {
+          for (const handle of pending.keys()) cancel(handle);
+        } finally {
+          if (scheduleDescriptor) Object.defineProperty(window, "setTimeout", scheduleDescriptor);
+          else Reflect.deleteProperty(window, "setTimeout");
+          if (cancelDescriptor) Object.defineProperty(window, "clearTimeout", cancelDescriptor);
+          else Reflect.deleteProperty(window, "clearTimeout");
+        }
+      }
+    }
+  });
+});
+
 describe("landscape navigation bridge custody", () => {
   test("a delayed B status read cannot be adopted by restored A or revive A's observed retired getter", async () => {
     const original = window.studio;

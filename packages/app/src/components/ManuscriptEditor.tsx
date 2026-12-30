@@ -48,6 +48,8 @@ export interface EditorHandle {
   getStatus: () => SaveStatus;
   /** Positive current local native microphone idle only; absence is not an idle receipt. */
   readLocalDictationIdle?: () => boolean;
+  /** Non-authorizing current native registration lifecycle, not a Start or exposure receipt. */
+  readLocalDictationLifecycleIdle?: () => boolean;
   /** Monotonic text-only transitions for this mounted editor visit. */
   getTextEditGeneration: () => number;
   /** The hash of the chapter file this editor last loaded or saved. */
@@ -218,7 +220,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       if (committedDictationVisit.current === dictationTargetVisit) committedDictationVisit.current = null;
     };
   }, [dictationTargetVisit]);
-  const readCurrentLocalDictationIdle = useCallback((expectedButton?: HTMLButtonElement): boolean => {
+  const readCurrentLocalDictationRegistration = useCallback((expectedButton?: HTMLButtonElement, lifecycleOnly = false): boolean => {
     // Old handles and physical events cannot retire a newer visit or registration.
     if (committedDictationVisit.current !== dictationTargetVisit) return false;
     const registration = localDictationIdle.current;
@@ -244,7 +246,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     }
     if (!editorRef.current) return false;
     try {
-      if (registration.read() !== true) return false;
+      if ((lifecycleOnly ? registration.readLifecycle?.() : registration.read()) !== true) return false;
       const controls = (target ? workspace! : root).querySelectorAll<HTMLButtonElement>('button[aria-label="Start dictation"]');
       if (controls.length !== 1 || controls[0] !== registration.button) {
         if (localDictationIdle.current === registration) localDictationIdle.current = null;
@@ -253,6 +255,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       return localDictationIdle.current === registration;
     } catch { return false; }
   }, [dictationTargetVisit]);
+  const readCurrentLocalDictationIdle = useCallback((expectedButton?: HTMLButtonElement) =>
+    readCurrentLocalDictationRegistration(expectedButton), [readCurrentLocalDictationRegistration]);
+  const readCurrentLocalDictationLifecycleIdle = useCallback(() =>
+    readCurrentLocalDictationRegistration(undefined, true), [readCurrentLocalDictationRegistration]);
   const registerLocalDictationIdle = useCallback((registration: LocalDictationIdleRegistration) => {
     localDictationIdle.current = registration;
     return () => { if (localDictationIdle.current === registration) localDictationIdle.current = null; };
@@ -483,6 +489,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       flush: () => saveRef.current(latest.current),
       getStatus: () => statusRef.current,
       readLocalDictationIdle: readCurrentLocalDictationIdle,
+      readLocalDictationLifecycleIdle: readCurrentLocalDictationLifecycleIdle,
       getTextEditGeneration: () => textEditGeneration.current,
       getBaseHash: () => base.current.hash,
       getEvidenceSnapshot: evidenceSnapshot,
@@ -547,7 +554,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         return true;
       }
     }),
-    [chapterId, evidenceCurrent, evidenceSnapshot, readCurrentLocalDictationIdle, settleSavedNewline, touchSource]
+    [chapterId, evidenceCurrent, evidenceSnapshot, readCurrentLocalDictationIdle, readCurrentLocalDictationLifecycleIdle, settleSavedNewline, touchSource]
   );
   // A child can report its physical registration before this parent commits the
   // visit and publishes the new imperative handle. Recheck only after both exist.
@@ -911,12 +918,23 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       setAdmittedCountsTarget(null);
       return;
     }
+    // A portal modal may aria-hide an exact ancestor of this Workspace rather
+    // than a descendant. Observe only the bounded current physical owner chain,
+    // not an unrelated document-wide subtree or newly adopted parent.
+    const ownerAncestors: HTMLElement[] = [];
+    for (let ancestor = workspace.parentElement; ancestor; ancestor = ancestor.parentElement) {
+      if (ownerAncestors.length >= 32) { setAdmittedCountsTarget(null); return; }
+      ownerAncestors.push(ancestor);
+    }
+    if (ownerAncestors.at(-1) !== workspace.ownerDocument.documentElement) { setAdmittedCountsTarget(null); return; }
     const check = () => {
       const headers = workspace.querySelectorAll<HTMLElement>(':scope > [data-testid="workspace-header"]');
       const header = headers.length === 1 ? headers[0] : null;
       const group = chapterCountsHeaderTarget.parentElement;
       const qualified = surface.current === actualSurface && actualSurface.isConnected &&
         actualSurface.closest('[data-testid="workspace-view"]') === workspace && workspace.isConnected &&
+        workspace.parentElement === ownerAncestors[0] && ownerAncestors.every((ancestor, index) =>
+          ancestor.isConnected && ancestor.parentElement === (ownerAncestors[index + 1] ?? null)) &&
         header?.isConnected && header.parentElement === workspace &&
         chapterCountsHeaderTarget.isConnected && chapterCountsHeaderTarget.tagName === "P" &&
         chapterCountsHeaderTarget.getAttribute("data-testid") === "workspace-chapter-counts-target" &&
@@ -931,7 +949,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     check();
     const observer = new view.MutationObserver(check);
     observer.observe(workspace, { childList: true, subtree: true, attributes: true,
-      attributeFilter: ["data-testid", "role", "hidden", "inert", "aria-hidden"] });
+      attributeFilter: ["data-testid", "role", "aria-label", "hidden", "inert", "aria-hidden"] });
+    for (const ancestor of ownerAncestors) observer.observe(ancestor, { childList: true, attributes: true,
+      attributeFilter: ["hidden", "inert", "aria-hidden"] });
     return () => observer.disconnect();
   }, [editor, chapterCountsHeaderTarget, dictationHeaderTarget]);
   const countsPortal = admittedCountsTarget === chapterCountsHeaderTarget && admittedCountsTarget?.isConnected
