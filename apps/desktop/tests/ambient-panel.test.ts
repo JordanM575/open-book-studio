@@ -3280,6 +3280,27 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   let occupied = false, shortClip = false, foreignUnderlay = false, shortLandscape = false, overlappingHeader = false;
   let shortTight = false, wideLandscape = false, wideBodyExpanded = false;
   let wideLauncherReflow = false, wideGutterClipped = false;
+  const voiceRail = doc.createElement("span");
+  voiceRail.dataset.testid = "workspace-voice-rail";
+  const dictationTarget = doc.createElement("span");
+  dictationTarget.dataset.testid = "workspace-dictation-target";
+  const avatarSlot = doc.createElement("span");
+  avatarSlot.dataset.testid = "workspace-ambient-avatar-slot";
+  voiceRail.append(dictationTarget, avatarSlot);
+  let railClipped = false;
+  let compactRailWidth = 0, overflowingHeading = false;
+  const titleGroup = doc.createElement("div");
+  const railHeading = doc.createElement("h1");
+  const railSummary = doc.createElement("p");
+  railHeading.textContent = "A synthetic long book title in the compact header";
+  railSummary.textContent = "Chapter 1 · 292 words";
+  for (const leaf of [railHeading, railSummary]) {
+    leaf.style.overflowX = "hidden";
+    leaf.style.overflowY = "hidden";
+    leaf.style.textOverflow = "ellipsis";
+    leaf.style.whiteSpace = "nowrap";
+  }
+  titleGroup.append(railHeading, railSummary);
   const wideScrollHeights = new Set<number>();
   let foreignRect: DOMRect | null = null;
   const restore: Array<() => void> = [];
@@ -3290,11 +3311,29 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   }
   const fixtureRect = (node: HTMLElement): DOMRect => {
     if (!node.isConnected || node === title && title.hidden || node === hamburger && hamburger.hidden) return new DOMRect(0, 0, 0, 0);
+    if (compactRailWidth) {
+      const width = compactRailWidth, height = width === 320 ? 568 : 852;
+      if (node === doc.body || node === doc.documentElement || node === root || node === workspace) return new DOMRect(0, 0, width, height);
+      if (node === header) return new DOMRect(0, 0, width, 56);
+      if (node === back) return new DOMRect(12, 6, 44, 44);
+      if (node === voiceRail) return new DOMRect(width - 164, 2, 100, 52);
+      if (node === dictationTarget || node === mic) return new DOMRect(width - 164, 6, 44, 44);
+      if (node === avatarSlot) return new DOMRect(width - 116, 2, 52, 52);
+      if (node === main || node === outer) return new DOMRect(12, 56, width - 24, height - 56);
+      if (node === railHeading) return new DOMRect(64, 6.375, overflowingHeading ? width - 168 : width - 240, 21.25);
+      if (node === railSummary) return new DOMRect(64, 30, width - 240, 14);
+      if (node === titleGroup) return new DOMRect(64, 6, width - 240, 40);
+    }
     if (wideLandscape) {
       if (node === doc.body || node === doc.documentElement || node === root || node === workspace) return new DOMRect(0, 0, 844, 390);
       if (node === header) return new DOMRect(0, 0, 844, 56);
       if (node === back) return new DOMRect(0, 0, 600, 56);
       if (node === hamburger) return new DOMRect(604, 4, 44, 44);
+      if (voiceRail.isConnected) {
+        if (node === voiceRail) return new DOMRect(652, 2, 100, 52);
+        if (node === dictationTarget || node === mic) return new DOMRect(652, 6, 44, 44);
+        if (node === avatarSlot) return new DOMRect(700, 2, railClipped ? 40 : 52, 52);
+      }
       if (node === main || node === outer) {
         // Removing the real mounted bottom launcher gives this same physical
         // scrollport 60px back. Model the layout transition, not a fixed box.
@@ -3352,7 +3391,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   };
   const underlying = (x: number, y: number): HTMLElement | null => {
     if (foreignUnderlay && foreign.isConnected && contains(foreign, x, y)) return foreign;
-    for (const node of [back, hamburger, replace, mic, title, text, counts, actions, meta, page, outer, header]) {
+    for (const node of [back, hamburger, replace, mic, avatarSlot, title, text, counts, actions, meta, page, outer, header]) {
       if (contains(node, x, y)) return node;
     }
     return null;
@@ -3368,7 +3407,13 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   override(Range.prototype, "getClientRects", { value: function(this: Range) {
     // The exact existing metadata text node is protected as a visible text fragment,
     // irrespective of the longer flex wrapper's empty space.
-    return this.startContainer.parentElement === counts ? [fixtureRect(counts)] : [];
+    const parent = this.startContainer.parentElement;
+    if (parent === railHeading || parent === railSummary) {
+      // Model actual Range geometry extending past the true overflow-hidden title
+      // leaf, not an invented overlap waiver at the avatar slot.
+      return [new DOMRect(64, parent === railHeading ? 6.375 : 30, 308.453125, 14)];
+    }
+    return parent === counts ? [fixtureRect(counts)] : [];
   } });
   override(doc, "elementsFromPoint", { value: (x: number, y: number) => {
     const avatar = doc.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
@@ -3491,6 +3536,90 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     wideBodyExpanded = true;
     expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("header");
     wideBodyExpanded = false;
+    // Actual Workspace rail markers replace the old detached search, even though a
+    // measured manuscript gutter is still available. Keep the physical mic native.
+    // Mirror the actual Workspace native header, including its programmatic
+    // focus-return tabindex; the old synthetic fixture omitted this attribute.
+    header.tabIndex = -1;
+    header.append(voiceRail);
+    dictationTarget.append(mic);
+    mic.setAttribute("aria-label", "Start dictation");
+    const topLine = measureAmbientIdleAvatar(container, null);
+    expect(topLine?.region === avatarSlot).toBe(true);
+    expect(topLine?.placement.rect).toEqual({ x: 704, y: 6, width: 44, height: 44 });
+    expect(topLine?.sourceNodes.includes(mic)).toBe(true);
+    header.focus();
+    expect(doc.activeElement === header).toBe(true);
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.blur();
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    header.tabIndex = 0;
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.tabIndex = -1;
+    header.setAttribute("role", "button");
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.removeAttribute("role");
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    // A tiny foreign fixed control overlaps the avatar corner, but not its five
+    // center/cardinal samples. Full protected-rectangle collection must refuse it.
+    foreignRect = new DOMRect(704, 6, 8, 8);
+    foreignUnderlay = true;
+    doc.body.append(foreign);
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    foreignUnderlay = false;
+    foreign.remove();
+    foreignRect = null;
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    railClipped = true;
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    railClipped = false;
+    mic.setAttribute("aria-disabled", "true");
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    mic.removeAttribute("aria-disabled");
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    // Actual M118 compact proportions: a truncated plain title and metadata
+    // leaf have a narrow physical border box while Range text extends into the
+    // reserved rail. The full native controls and slot remain unchanged.
+    header.insertBefore(titleGroup, voiceRail);
+    wideLandscape = false;
+    hamburger.hidden = true;
+    for (const width of [320, 393]) {
+      compactRailWidth = width;
+      const height = width === 320 ? 568 : 852;
+      override(window, "innerWidth", { value: width });
+      override(window, "innerHeight", { value: height });
+      override(window, "visualViewport", { value: { width, height, scale: 1, offsetLeft: 0, offsetTop: 0,
+        addEventListener: () => {}, removeEventListener: () => {} } });
+      const range = doc.createRange();
+      range.selectNodeContents(railHeading.firstChild!);
+      expect(range.getClientRects()[0]!.right > fixtureRect(avatarSlot).left).toBe(true);
+      expect(fixtureRect(railHeading).right < fixtureRect(mic).left).toBe(true);
+      const clippedTitle = measureAmbientIdleAvatar(container, null);
+      expect(clippedTitle?.region === avatarSlot).toBe(true);
+      expect(clippedTitle?.placement.rect).toEqual({ x: width - 112, y: 6, width: 44, height: 44 });
+      // If the actual full title box reaches the slot, remain conservative.
+      overflowingHeading = true;
+      expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+      overflowingHeading = false;
+      // No clipping proof, or an unsupported transformed/masked ancestor,
+      // must retain the raw overlapping fragment and refuse the slot.
+      railHeading.style.overflowX = "visible";
+      expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+      railHeading.style.overflowX = "hidden";
+      for (const [property, value] of [["scale", "0.9"], ["clip-path", "inset(1px)"], ["mask-image", "linear-gradient(black, transparent)"]] as const) {
+        titleGroup.style.setProperty(property, value);
+        expect(window.getComputedStyle(titleGroup).getPropertyValue(property)).toBe(value);
+        expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+        titleGroup.style.removeProperty(property);
+      }
+      expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    }
+    compactRailWidth = 0;
+    titleGroup.remove();
+    mic.removeAttribute("aria-label");
+    actions.append(mic);
+    voiceRail.remove();
+    header.removeAttribute("tabindex");
     wideLandscape = false;
     hamburger.hidden = true;
     override(window, "innerWidth", { value: 393 });

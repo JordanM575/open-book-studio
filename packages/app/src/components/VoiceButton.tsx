@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Loader2, Mic, MicOff, Square } from "lucide-react";
+import { createPortal } from "react-dom";
 import { Button } from "@ai-book-studio/ui/button";
 import { dictationReadiness, useDictation } from "../hooks/use-dictation";
 import { voiceReceiptLine } from "../lib/voice-receipt";
@@ -19,6 +20,10 @@ interface Props {
   voiceStatusRevision?: number;
   registerLocalDictationIdle?: ((registration: LocalDictationIdleRegistration) => (() => void)) | undefined;
   onLocalDictationIdleChange?: (() => void) | undefined;
+  /** Optional stable workspace header target. Only the button moves; status and receipt stay here. */
+  buttonPortalTarget?: HTMLElement | null;
+  /** Exact current editor-owned physical admission for a new portaled Start only. */
+  canStartPortaled?: ((button: HTMLButtonElement) => boolean) | undefined;
 }
 
 type Availability = "checking" | "ready" | "unavailable";
@@ -36,7 +41,7 @@ function elapsed(ms: number): string {
  * request, keeps the slot honest, and shows the host's receipt — never a fabricated cost.
  */
 export function VoiceButton({ onText, onError, onAttempt, disabled = false, voiceStatusRevision = 0,
-  registerLocalDictationIdle, onLocalDictationIdleChange }: Props) {
+  registerLocalDictationIdle, onLocalDictationIdleChange, buttonPortalTarget, canStartPortaled }: Props) {
   const [availability, setAvailability] = useState<Availability>("checking");
   const [reason, setReason] = useState("Checking voice access…");
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -51,7 +56,8 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
   });
   useLayoutEffect(() => {
     const button = buttonRef.current;
-    if (!registerLocalDictationIdle || !button?.isConnected) return;
+    if (!registerLocalDictationIdle || !button?.isConnected ||
+        (buttonPortalTarget && button.parentElement !== buttonPortalTarget)) return;
     const owner = Object.freeze({});
     registrationOwner.current = owner;
     const read = (): boolean => {
@@ -73,17 +79,17 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
       try { unregister?.(); } catch { /* Presentation only. */ }
       notifyIdle();
     };
-  }, [registerLocalDictationIdle, readLocalIdle, notifyIdle]);
+  }, [registerLocalDictationIdle, readLocalIdle, notifyIdle, buttonPortalTarget]);
   // The synchronous lifecycle transition can precede the native button's committed semantics.
   // Recheck after paint ownership commits; the workspace itself deduplicates equal availability.
   useLayoutEffect(() => { notifyIdle(); });
   const permissionStatusId = useId();
-  const ownsSpace = useRef(false);
+  const ownsSpace = useRef<HTMLButtonElement | null>(null);
   // Native Space activates on release. Its keydown only authorizes the committed phase it began in.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: phase and disabled transitions retire a pending Space gesture
+  // biome-ignore lint/correctness/useExhaustiveDependencies: phase, disabled and native portal target transitions retire a pending Space gesture
   useLayoutEffect(() => {
-    ownsSpace.current = false;
-  }, [state, disabled]);
+    ownsSpace.current = null;
+  }, [state, disabled, buttonPortalTarget]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: voiceStatusRevision triggers a fresh local settings check after the author changes Voice settings
   useEffect(() => {
@@ -106,8 +112,7 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
   const cancelling = state === "cancelling";
   const requesting = state === "requesting";
   const unavailable = availability !== "ready" || disabled;
-  return (
-    <span className="inline-flex min-w-0 items-center gap-2">
+  const nativeButton = (
       <Button
         ref={buttonRef}
         type="button"
@@ -128,23 +133,29 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
         disabled={disabled}
         aria-disabled={requesting || undefined}
         aria-describedby={requesting ? permissionStatusId : undefined}
-        onBlur={() => { ownsSpace.current = false; }}
+        onBlur={() => { ownsSpace.current = null; }}
         onKeyDown={(event) => {
+          if ((event.key === " " || event.key === "Enter") && !recording && !transcribing && !cancelling &&
+              buttonPortalTarget && canStartPortaled?.(event.currentTarget) !== true) {
+            ownsSpace.current = null;
+            event.preventDefault();
+            return;
+          }
           if (event.key === "Enter" && (requesting || event.repeat)) event.preventDefault();
           if (event.key !== " ") return;
           if (requesting) event.preventDefault();
-          if (!event.repeat) ownsSpace.current = !requesting && !disabled;
+          if (!event.repeat) ownsSpace.current = !requesting && !disabled ? event.currentTarget : null;
         }}
         onKeyUp={(event) => {
           if (event.key !== " ") return;
-          if (!ownsSpace.current) event.preventDefault();
-          ownsSpace.current = false;
+          if (ownsSpace.current !== event.currentTarget) event.preventDefault();
+          ownsSpace.current = null;
         }}
-        onClick={() => {
+        onClick={(event) => {
           if (requesting) return;
           if (recording) stop();
           else if (transcribing || cancelling) cancel();
-          else void start();
+          else if (!buttonPortalTarget || canStartPortaled?.(event.currentTarget) === true) void start();
         }}
       >
         {requesting ? (
@@ -159,6 +170,10 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
           <Mic size={17} />
         )}
       </Button>
+  );
+  return (
+    <span className="inline-flex min-w-0 items-center gap-2">
+      {buttonPortalTarget ? createPortal(nativeButton, buttonPortalTarget) : nativeButton}
       <span
         id={permissionStatusId}
         role="status"

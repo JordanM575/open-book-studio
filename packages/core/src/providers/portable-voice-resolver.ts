@@ -29,6 +29,22 @@ type AvailableChoice =
   | { readonly state: "available"; readonly choice: LocalVoiceChoice }
   | { readonly state: "unavailable" | "ambiguous" };
 
+/** One local connection identity has one provider and credential presence. Multiple
+ * model/voice rows are legitimate only while those connection facts agree. */
+function conflictingProviderConnections(catalog: readonly LocalVoiceChoice[]): Set<string> {
+  const observed = new Map<string, Extract<LocalVoiceChoice, { kind: "provider" }>>();
+  const conflicts = new Set<string>();
+  for (const entry of catalog) {
+    if (entry.kind !== "provider") continue;
+    const prior = observed.get(entry.connectionId);
+    if (!prior) observed.set(entry.connectionId, entry);
+    else if (prior.provider !== entry.provider || prior.credentialPresent !== entry.credentialPresent) {
+      conflicts.add(entry.connectionId);
+    }
+  }
+  return conflicts;
+}
+
 /** Duplicate records for one local identity cannot prove which capability is authoritative. */
 function availableChoice(
   target: PortableVoiceReference,
@@ -43,6 +59,7 @@ function availableChoice(
   if (matches.length > 1) return { state: "ambiguous" };
   const choice = matches[0];
   if (!choice) return { state: "unavailable" };
+  if (choice.kind === "provider" && conflictingProviderConnections(catalog).has(choice.connectionId)) return { state: "ambiguous" };
   if (choice.kind === "device" ? choice.localService === true : choice.credentialPresent === true) {
     return { state: "available", choice };
   }
@@ -72,9 +89,10 @@ export function resolvePortableVoice(
   const exact = provider.filter((entry) => entry.kind === "provider" && entry.model === intended.model && entry.voice === intended.voice);
   if (exact.length === 0) return { state: "voice-unavailable", intended };
   const connections = new Set<string>();
+  const conflicts = conflictingProviderConnections(catalog);
   for (const entry of exact) {
     if (entry.kind !== "provider") continue;
-    if (connections.has(entry.connectionId)) return { state: "catalog-ambiguous", intended };
+    if (connections.has(entry.connectionId) || conflicts.has(entry.connectionId)) return { state: "catalog-ambiguous", intended };
     connections.add(entry.connectionId);
   }
   if (!exact.some((entry) => entry.kind === "provider" && entry.credentialPresent === true)) {
@@ -101,6 +119,6 @@ export function portableVoiceNotice(resolution: VoiceResolution): string | null 
     case "remap-unavailable":
       return "The voice chosen for this device is no longer available. The book's original voice is kept. Choose again.";
     case "catalog-ambiguous":
-      return "This device reports duplicate records for the voice. Its availability cannot be verified. The book's original voice is kept. Refresh the choices before speaking.";
+      return "This device reports duplicate or inconsistent records for the voice. Its availability cannot be verified. The book's original voice is kept. Refresh the choices before speaking.";
   }
 }
