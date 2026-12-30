@@ -94,6 +94,80 @@ try {
   assert.equal(covered.voiceRail?.valid,false);
   assert.equal(covered.voiceRail?.failure,"heading-glyph");
   assert.ok(covered.reasons.includes("workspace-voice-rail-unqualified"));
+  // A second real DOM models only the admitted short-landscape count route.
+  // Keep the same actual title and mic controls; the count moves to a single
+  // native P and the empty metadata line independently collapses.
+  await page.setViewportSize({width:568,height:320});
+  await page.setContent(html);
+  await page.evaluate(sha=>{
+    window.studio={platform:"web",app:{info:async()=>({ok:true,data:{target:"web",platform:"web",commit:sha}})}};
+    const set=(selector,style)=>Object.assign(document.querySelector(selector).style,style);
+    set("#root",{width:"568px",height:"320px"});
+    set("header",{width:"568px",height:"56px"});
+    set("#back",{left:"12px",top:"6px"});
+    set("#heading-wrap",{left:"64px",top:"6.375px",width:"276px",height:"40px"});
+    set("#rail",{left:"404px",top:"2px"});
+    set("#save",{left:"512px",top:"17px",width:"48px",height:"22px"});
+    set("main",{width:"568px",height:"264px",top:"56px"});
+    set("section.thin-scroll",{left:"12px",width:"544px",height:"264px"});
+    set(".manuscript-page",{width:"544px",height:"600px"});
+    const group=document.createElement("div");group.dataset.testid="workspace-chapter-summary";group.setAttribute("role","group");
+    group.setAttribute("aria-label","Saved book total: 1 chapter · 292 words");
+    const counts=document.createElement("p");counts.dataset.testid="workspace-chapter-counts-target";
+    Object.assign(counts.style,{margin:"0",height:"14px",lineHeight:"14px",fontSize:"11px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"});
+    counts.append("Chapter 1 · 292 words");group.append(counts);document.querySelector("#heading-wrap").append(group);
+    const menu=document.createElement("button");menu.dataset.testid="mobile-workspace-menu";menu.setAttribute("aria-label","Open workspace menu");
+    Object.assign(menu.style,{position:"absolute",left:"352px",top:"6px"});document.querySelector("header").append(menu);
+    const meta=document.querySelector(".manuscript-meta"),line=meta.querySelector('[data-testid="manuscript-line-count"]');
+    meta.replaceChildren(line);meta.classList.add("manuscript-meta--counts-portaled");
+    const controls=document.createElement("span"),voice=document.createElement("span"),permission=document.createElement("span");
+    controls.className="ml-auto inline-flex max-w-full flex-wrap items-center gap-2";
+    voice.className="inline-flex min-w-0 items-center gap-2";
+    permission.id="permission-regression";permission.className="sr-only";permission.setAttribute("role","status");permission.setAttribute("aria-live","polite");
+    Object.assign(permission.style,{position:"absolute",width:"1px",height:"1px",overflow:"hidden",clipPath:"inset(50%)",whiteSpace:"nowrap"});
+    voice.append(permission);controls.append(voice);meta.append(controls);
+    Object.assign(meta.style,{height:"0",minHeight:"0",margin:"0"});
+    Object.assign(line.style,{position:"absolute",width:"1px",height:"1px",overflow:"hidden",clipPath:"inset(50%)",whiteSpace:"nowrap"});
+  },commit);
+  const shortExpected={...expected,width:568,height:320};
+  const short=await measureJmc251Header(page,shortExpected);
+  assert.deepEqual(short.reasons,[]);
+  assert.deepEqual(short.countPlacement,{location:"header",aggregateExact:true,inlineRequired:false,inlinePresent:false,zeroRow:true});
+  assert.equal(short.lineCountVisuallyHidden,true);
+  assert.deepEqual(short.firstTwoReadable,[true,true]);
+  const permissionRect=await page.locator("#permission-regression").evaluate(el=>{const r=el.getBoundingClientRect();return [r.width,r.height];});
+  assert.deepEqual(permissionRect,[1,1]);
+  await page.locator("#permission-regression").evaluate(el=>{el.textContent="Unexpected permission status";});
+  const nonemptyPermission=await measureJmc251Header(page,shortExpected);
+  assert.ok(nonemptyPermission.reasons.includes("short-chapter-count-row"));
+  await page.locator("#permission-regression").evaluate(el=>{el.textContent="";el.style.clip="auto";el.style.clipPath="none";});
+  const uncertainPermission=await measureJmc251Header(page,shortExpected);
+  assert.ok(uncertainPermission.reasons.includes("short-chapter-count-row"));
+  await page.locator("#permission-regression").evaluate(el=>{el.style.clipPath="inset(50%)";el.tabIndex=0;});
+  const interactivePermission=await measureJmc251Header(page,shortExpected);
+  assert.ok(interactivePermission.reasons.includes("short-chapter-count-row"));
+  await page.locator("#permission-regression").evaluate(el=>el.removeAttribute("tabindex"));
+  const restoredPermission=await measureJmc251Header(page,shortExpected);
+  assert.deepEqual(restoredPermission.reasons,[]);
+  await page.evaluate(()=>{
+    const duplicate=document.createElement("span");duplicate.dataset.testid="manuscript-chapter-counts";
+    duplicate.textContent="Chapter 1 · 292 words";document.querySelector(".manuscript-meta").append(duplicate);
+  });
+  const duplicate=await measureJmc251Header(page,shortExpected);
+  assert.ok(duplicate.reasons.includes("exact-chapter-count-owner"));
+  await page.evaluate(()=>{
+    document.querySelector('[data-testid="manuscript-chapter-counts"]').remove();
+    document.querySelector('[data-testid="workspace-chapter-counts-target"]').style.width="24px";
+  });
+  const clippedCount=await measureJmc251Header(page,shortExpected);
+  assert.ok(clippedCount.reasons.includes("chapter-or-word-label-not-fully-visible"));
+  await page.evaluate(()=>{
+    document.querySelector('[data-testid="workspace-chapter-counts-target"]').style.removeProperty("width");
+    const replace=document.createElement("button");replace.className="manuscript-replace-control";replace.dataset.testid="replace-selection";
+    replace.textContent="Replace";replace.setAttribute("aria-pressed","false");document.querySelector(".manuscript-meta").append(replace);
+  });
+  const collapsedControl=await measureJmc251Header(page,{...shortExpected,state:"selected",replace:"selection"});
+  assert.ok(collapsedControl.reasons.includes("short-chapter-count-row"));
   await context.close();
 } finally { await browser.close(); }
-console.log("Header geometry regression: 3/3 passed (synthetic actual DOM only).");
+console.log("Header geometry regression: 11/11 passed (synthetic actual DOM only).");

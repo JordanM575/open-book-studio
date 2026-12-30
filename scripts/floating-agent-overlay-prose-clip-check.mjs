@@ -156,6 +156,73 @@ test("actual outer client clipping excludes only unseen prose; visible blocked p
       assert.deepEqual(restored.reasons,[]);
       assert.equal(restored.proseFragments,2);
       assert.deepEqual(restored.firstTwoReadable,[true,true]);
+
+      // Independent real DOM: short-only count relocation preserves all painted
+      // title/prose while the actual empty metadata row loses its geometry.
+      await page.setViewportSize({width:568,height:320});
+      await page.evaluate(()=>{
+        const style=(selector,values)=>Object.assign(document.querySelector(selector).style,values);
+        style("#root",{width:"568px",height:"320px"});
+        style('[data-testid="workspace-view"]',{width:"568px",height:"320px"});
+        style('[data-testid="workspace-header"]',{width:"568px",height:"56px",position:"relative"});
+        style(".workspace-main",{width:"568px",height:"264px"});
+        const header=document.querySelector('[data-testid="workspace-header"]');
+        const group=document.createElement("div");group.dataset.testid="workspace-chapter-summary";group.setAttribute("role","group");
+        group.setAttribute("aria-label","Saved book total: 1 chapter · 292 words");
+        const count=document.createElement("p");count.dataset.testid="workspace-chapter-counts-target";
+        Object.assign(count.style,{margin:"0",fontSize:"14px",width:"240px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"});
+        count.append("Chapter 1 · 292 words");group.append(count);header.append(group);
+        const menu=document.createElement("button");menu.dataset.testid="mobile-workspace-menu";menu.setAttribute("aria-label","Open workspace menu");
+        Object.assign(menu.style,{position:"absolute",left:"350px",top:"6px",width:"44px",height:"44px"});header.append(menu);
+        const meta=document.querySelector(".manuscript-meta"),line=document.createElement("span");
+        line.className="sr-only-tailwind-4";line.dataset.testid="manuscript-line-count";line.textContent="24 lines";
+        meta.replaceChildren(line);meta.classList.add("manuscript-meta--counts-portaled");
+        const controls=document.createElement("span"),voice=document.createElement("span"),permission=document.createElement("span");
+        controls.className="ml-auto inline-flex max-w-full flex-wrap items-center gap-2";
+        voice.className="inline-flex min-w-0 items-center gap-2";
+        permission.id="permission-regression";permission.className="sr-only";permission.setAttribute("role","status");permission.setAttribute("aria-live","polite");
+        Object.assign(permission.style,{position:"absolute",width:"1px",height:"1px",overflow:"hidden",clipPath:"inset(50%)",whiteSpace:"nowrap"});
+        voice.append(permission);controls.append(voice);meta.append(controls);
+        Object.assign(meta.style,{height:"0",minHeight:"0",margin:"0"});
+      });
+      const shortExpected={...expected,width:568,height:320};
+      const short=await measureFloatingAgentOverlay(page,contract,shortExpected);
+      assert.deepEqual(short.reasons,[]);
+      assert.equal(short.manuscriptChrome.metadataFragments,1);
+      assert.deepEqual(short.firstTwoReadable,[true,true]);
+      const permissionRect=await page.locator("#permission-regression").evaluate(el=>{const r=el.getBoundingClientRect();return [r.width,r.height];});
+      assert.deepEqual(permissionRect,[1,1]);
+      await page.locator("#permission-regression").evaluate(el=>{el.textContent="Unexpected permission status";});
+      const nonemptyPermission=await measureFloatingAgentOverlay(page,contract,shortExpected);
+      assert.ok(nonemptyPermission.reasons.includes("unqualified-short-manuscript-count-row"));
+      await page.locator("#permission-regression").evaluate(el=>{el.textContent="";el.style.clip="auto";el.style.clipPath="none";});
+      const uncertainPermission=await measureFloatingAgentOverlay(page,contract,shortExpected);
+      assert.ok(uncertainPermission.reasons.includes("unqualified-short-manuscript-count-row"));
+      await page.locator("#permission-regression").evaluate(el=>{el.style.clipPath="inset(50%)";el.tabIndex=0;});
+      const interactivePermission=await measureFloatingAgentOverlay(page,contract,shortExpected);
+      assert.ok(interactivePermission.reasons.includes("unqualified-short-manuscript-count-row"));
+      await page.locator("#permission-regression").evaluate(el=>el.removeAttribute("tabindex"));
+      const restoredPermission=await measureFloatingAgentOverlay(page,contract,shortExpected);
+      assert.deepEqual(restoredPermission.reasons,[]);
+      await page.evaluate(()=>{
+        const duplicate=document.createElement("span");duplicate.dataset.testid="manuscript-chapter-counts";
+        duplicate.textContent="Chapter 1 · 292 words";document.querySelector(".manuscript-meta").append(duplicate);
+      });
+      const duplicate=await measureFloatingAgentOverlay(page,contract,shortExpected);
+      assert.ok(duplicate.reasons.includes("missing-qualified-header-chapter-count"));
+      await page.evaluate(()=>{
+        document.querySelector('[data-testid="manuscript-chapter-counts"]').remove();
+        document.querySelector('[data-testid="workspace-chapter-counts-target"]').style.width="24px";
+      });
+      const clippedCount=await measureFloatingAgentOverlay(page,contract,shortExpected);
+      assert.ok(clippedCount.reasons.includes("missing-qualified-header-chapter-count"));
+      await page.evaluate(()=>{
+        document.querySelector('[data-testid="workspace-chapter-counts-target"]').style.width="240px";
+        const marker=document.createElement("button");marker.className="manuscript-replace-control";marker.textContent="Replace";
+        document.querySelector(".manuscript-meta").append(marker);
+      });
+      const hiddenControl=await measureFloatingAgentOverlay(page,contract,shortExpected);
+      assert.ok(hiddenControl.reasons.includes("unqualified-short-manuscript-count-row"));
     } finally { await context.close(); }
   } finally { await browser.close(); }
 });

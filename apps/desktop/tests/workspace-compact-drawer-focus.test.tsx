@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
 import { bookSchema, chapterMetaSchema } from "@ai-book-studio/core/schema";
 import type { Chapter } from "@ai-book-studio/core/schema";
+import { countWords } from "@ai-book-studio/core/words";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
 
 let testing!: typeof import("@testing-library/react/pure");
@@ -333,7 +334,23 @@ function expectUnifiedWorkspaceHeader(view: ReturnType<typeof renderWorkspace>, 
   expect(identity?.classList.contains("min-w-0")).toBe(true);
   expect(heading.classList.contains("truncate")).toBe(true);
   expect(meta?.classList.contains("truncate")).toBe(true);
-  expect(meta?.textContent).toContain("3 chapters");
+  const chapterCounts = view.queryByTestId("manuscript-chapter-counts");
+  if (short) {
+    const countTarget = within.getByTestId("workspace-chapter-counts-target");
+    expect(countTarget.parentElement === meta && countTarget.tagName === "P" && countTarget.childNodes.length === 1).toBe(true);
+    expect(countTarget.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+    expect(meta?.getAttribute("role")).toBe("group");
+    expect(meta?.getAttribute("aria-label")).toBe("Saved book total: 3 chapters · 6 words");
+    expect(meta?.textContent).not.toContain("3 chapters");
+    expect(chapterCounts).toBeNull();
+    expect(view.getByTestId("manuscript-line-count").classList.contains("sr-only")).toBe(true);
+    expect(view.getByTestId("manuscript-editor").querySelector(".manuscript-meta")?.classList.contains("manuscript-meta--counts-portaled")).toBe(true);
+  } else {
+    expect(meta?.textContent).toContain("3 chapters");
+    expect(chapterCounts?.closest(".manuscript-meta")).toBeTruthy();
+    expect(view.getAllByTestId("manuscript-chapter-counts")).toHaveLength(1);
+    expect(within.queryByTestId("workspace-chapter-counts-target")).toBeNull();
+  }
   expect(status.parentElement !== back.parentElement).toBe(true);
   if (short) {
     const menu = within.getByRole("button", { name: "Open workspace menu" });
@@ -661,6 +678,11 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       const hamburger = await view.findByTestId("mobile-workspace-menu");
       expect(hamburger === tallHamburger).toBe(false);
       expectUnifiedWorkspaceHeader(view, true);
+      const liveCounts = view.getByTestId("workspace-chapter-counts-target");
+      expect(liveCounts.textContent).toBe(`Chapter 1 · ${countWords(dirty)} words`);
+      expect(countWords(dirty)).toBeGreaterThan(countWords(originalBody));
+      expect(view.getByTestId("manuscript-editor").querySelector(".manuscript-voice-inline-visible")).toBeNull();
+      expect(view.getByTestId("manuscript-editor").querySelector(".manuscript-replace-control")).toBeNull();
       expect(hamburger.classList.contains("min-h-11")).toBe(true);
       expect(hamburger.classList.contains("min-w-11")).toBe(true);
       expect(view.queryByRole("navigation", { name: "Workspace actions" })).toBeNull();

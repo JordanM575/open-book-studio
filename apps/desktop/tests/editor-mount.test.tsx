@@ -445,6 +445,87 @@ describe("mounted editor surface", () => {
     }
   });
 
+  test("short header counts stay with their actual editor Workspace and preserve inline controls", async () => {
+    const workspace = document.createElement("div");
+    workspace.dataset.testid = "workspace-view";
+    const header = document.createElement("header");
+    header.dataset.testid = "workspace-header";
+    const group = document.createElement("div");
+    group.dataset.testid = "workspace-chapter-summary";
+    group.setAttribute("role", "group");
+    const countsTarget = document.createElement("p");
+    countsTarget.dataset.testid = "workspace-chapter-counts-target";
+    group.append(countsTarget);
+    const rail = document.createElement("span");
+    rail.dataset.testid = "workspace-voice-rail";
+    const micTarget = document.createElement("span");
+    micTarget.dataset.testid = "workspace-dictation-target";
+    rail.append(micTarget);
+    header.append(group, rail);
+    const container = document.createElement("div");
+    workspace.append(header, container);
+    const otherWorkspace = document.createElement("div"), otherHeader = document.createElement("header");
+    otherWorkspace.dataset.testid = "workspace-view";
+    otherHeader.dataset.testid = "workspace-header";
+    otherWorkspace.append(otherHeader);
+    document.body.append(workspace, otherWorkspace);
+    const owner = { dictationHeaderTarget: micTarget, chapterCountsHeaderTarget: countsTarget };
+    const pending = Promise.withResolvers<{ ok: false; error: { message: string } }>();
+    const refusal = { ok: false as const, error: { message: "Synthetic local refusal." } };
+    try {
+      const mounted = mount(owner, undefined, container);
+      const scope = testing.within(container), editor = mounted.editor(), surface = mounted.surface();
+      const mic = testing.within(micTarget).getByRole("button", { name: "Start dictation" });
+      const meta = scope.getByTestId("manuscript-editor").querySelector(".manuscript-meta");
+      if (!meta) throw new Error("Expected actual metadata owner.");
+      await testing.waitFor(() => expect(countsTarget.textContent).toMatch(/^Chapter 1 · \d+ words?$/));
+      expect(countsTarget.childNodes.length).toBe(1);
+      expect(countsTarget.firstChild?.nodeType).toBe(Node.TEXT_NODE);
+      expect(scope.queryByTestId("manuscript-chapter-counts")).toBeNull();
+      expect(scope.getByTestId("manuscript-line-count").classList.contains("sr-only")).toBe(true);
+      expect(meta.classList.contains("manuscript-meta--counts-portaled")).toBe(true);
+      expect(meta.querySelector(".manuscript-voice-inline-visible")).toBeNull();
+      await testing.act(async () => { expect(editor.setSelection({ anchor: 0, head: 2 })).toBe(true); });
+      expect(meta.querySelector(".manuscript-replace-control")).toBe(scope.getByRole("button", { name: "Replace selection" }));
+      await testing.act(async () => { expect(editor.setSelection({ anchor: 0, head: 0 })).toBe(true); });
+      expect(meta.querySelector(".manuscript-replace-control")).toBeNull();
+
+      // Hold the real local settings check only; never reach any microphone or provider.
+      const settings = mock(() => pending.promise);
+      Object.assign(window.studio, { voice: { settings } });
+      await testing.act(async () => { testing.fireEvent.click(mic); });
+      await testing.waitFor(() => expect(meta.querySelector(".manuscript-voice-inline-visible")).toBeTruthy());
+      expect(scope.getByText("Requesting microphone access…")).toBeTruthy();
+      expect(settings).toHaveBeenCalledTimes(1);
+      await testing.act(async () => { pending.resolve(refusal); });
+      await testing.waitFor(() => expect(meta.querySelector(".manuscript-voice-inline-visible")).toBeNull());
+
+      // Moving both targets together cannot make a foreign header own this live count.
+      await testing.act(async () => { otherHeader.append(group, rail); });
+      await testing.waitFor(() => expect(scope.getByTestId("manuscript-chapter-counts")).toBeTruthy());
+      expect(countsTarget.textContent).toBe("");
+      expect(meta.classList.contains("manuscript-meta--counts-portaled")).toBe(false);
+      await testing.act(async () => { header.append(group, rail); });
+      await testing.waitFor(() => expect(countsTarget.textContent).toMatch(/^Chapter 1 · \d+ words?$/));
+      await testing.act(async () => { group.remove(); });
+      await testing.waitFor(() => expect(scope.getByTestId("manuscript-chapter-counts")).toBeTruthy());
+      expect(countsTarget.textContent).toBe("");
+      await testing.act(async () => { header.insertBefore(group, rail); });
+      await testing.waitFor(() => expect(countsTarget.textContent).toMatch(/^Chapter 1 · \d+ words?$/));
+      mounted.rerender({ dictationHeaderTarget: micTarget, chapterCountsHeaderTarget: null });
+      expect(scope.getByTestId("manuscript-chapter-counts")).toBeTruthy();
+      expect(countsTarget.textContent).toBe("");
+      expect(mounted.surface()).toBe(surface);
+      expect(testing.within(micTarget).getByRole("button", { name: "Start dictation" })).toBe(mic);
+      expect(mounted.save).not.toHaveBeenCalled();
+    } finally {
+      pending.resolve(refusal);
+      testing.cleanup();
+      workspace.remove();
+      otherWorkspace.remove();
+    }
+  });
+
   test("keeps Replace selection contextual without remounting the mic or editor", async () => {
     const mounted = mount();
     const scope = testing.within(document.body);

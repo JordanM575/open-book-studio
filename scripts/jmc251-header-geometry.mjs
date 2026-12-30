@@ -112,16 +112,33 @@ export async function measureJmc251Header(page, expected) {
       return {reasons:["capture-safe-area"]};
     const editor=exact(workspace,'[data-testid="manuscript-text"]'),page=editor?.closest(".manuscript-page");
     const outer=editor?.closest("main.workspace-main > section.thin-scroll"),inner=editor?.closest(".cm-scroller");
-    const meta=page&&exact(page,".manuscript-meta");
-    // Explicitly separate old exact source markup from the current test IDs. No
-    // injected DOM aliases or guessing from appearance; runner pins each commit.
-    const counts=meta&&exact(meta,e.layout==="candidate"?'[data-testid="manuscript-chapter-counts"]':":scope > span:first-child");
+    const shortCounts=e.layout==="candidate"&&matchMedia("(min-width: 480px) and (max-width: 999px) and (max-height: 480px) and (orientation: landscape)").matches;
+    const structuralMeta=page?[...page.querySelectorAll(".manuscript-meta")]:[];
+    const meta=shortCounts?(structuralMeta.length===1?structuralMeta[0]:null):page&&exact(page,".manuscript-meta");
+    const countHeaders=[...workspace.querySelectorAll(':scope > [data-testid="workspace-header"]')];
+    const countHeader=countHeaders.length===1?countHeaders[0]:null;
+    const portalNodes=[...workspace.querySelectorAll('[data-testid="workspace-chapter-counts-target"]')];
+    const inlineNodes=[...workspace.querySelectorAll('[data-testid="manuscript-chapter-counts"]')];
+    const portal=portalNodes.length===1?portalNodes[0]:null,group=portal?.parentElement;
+    const hamburger=countHeader&&exact(countHeader,'button[data-testid="mobile-workspace-menu"]');
+    const portalOwner=!!(shortCounts&&countHeader&&hamburger&&portal&&visible(portal)&&portal.tagName==="P"&&
+      group?.tagName==="DIV"&&group.getAttribute("data-testid")==="workspace-chapter-summary"&&group.getAttribute("role")==="group"&&
+      group.parentElement?.closest('[data-testid="workspace-header"]')===countHeader&&group.children.length===1&&
+      portal.childNodes.length===1&&portal.firstChild?.nodeType===Node.TEXT_NODE&&!portal.closest('[inert],[aria-hidden="true"]')&&
+      inlineNodes.length===0&&meta?.classList.contains("manuscript-meta--counts-portaled"));
+    // Ordinary portrait/wide or historical baseline retains its original count owner.
+    const counts=shortCounts?portal:meta&&exact(meta,e.layout==="candidate"?'[data-testid="manuscript-chapter-counts"]':":scope > span:first-child");
     const title=page&&exact(page,'input.chapter-title[aria-label="Chapter title"]');
-    const lineNodes=counts?(e.layout==="candidate"?[...counts.querySelectorAll('[data-testid="manuscript-line-count"]')]:
+    const lineNodes=shortCounts?(meta?[...meta.querySelectorAll(':scope > [data-testid="manuscript-line-count"]')]:[]):
+      counts?(e.layout==="candidate"?[...counts.querySelectorAll('[data-testid="manuscript-line-count"]')]:
       [...counts.children].filter(n=>n.textContent?.trim()===e.lineLabel)):[];
     const line=lineNodes.length===1?lineNodes[0]:null;
     if(!editor||!page||!outer||!inner||!outer.contains(inner)||!outer.contains(page)||!meta||!counts||!title||!line)
       return {reasons:["missing-physical-manuscript-header"]};
+    if(e.layout==="candidate"&&!shortCounts&&(portalNodes.length!==0||inlineNodes.length!==1||meta.classList.contains("manuscript-meta--counts-portaled")))
+      reasons.push("exact-chapter-count-owner");
+    if(shortCounts&&(!portalOwner||workspace.querySelectorAll('[data-testid="workspace-chapter-summary"]').length!==1||
+      workspace.querySelectorAll('[data-testid="manuscript-line-count"]').length!==1))reasons.push("exact-chapter-count-owner");
     if(e.requireTop&&outer.scrollTop!==0)reasons.push("initial-outer-scroll-not-top");
     if(e.frame!=="top"&&(!Number.isFinite(outer.scrollTop)||outer.scrollTop<0||outer.scrollTop===e.scrollFrom))
       reasons.push("ordinary-scroll-change-not-observed");
@@ -133,11 +150,22 @@ export async function measureJmc251Header(page, expected) {
       const matches=[...counts.children].filter(n=>n.textContent?.trim()===label);
       return matches.length===1?matches[0]:null;
     });
-    const chapterRects=fullText(labels[0],chromeClip),wordRects=fullText(labels[1],chromeClip);
-    if(e.frame==="top"&&(!chapterRects.length||!wordRects.length))reasons.push("chapter-or-word-label-not-fully-visible");
-    if(!labels[0]||!labels[1])reasons.push("exact-chapter-or-word-label");
+    const expectedCountText=e.chapterLabel+" · "+e.wordLabel;
+    const exactPortalText=!!(portalOwner&&portal.textContent===expectedCountText&&group.getAttribute("aria-label")==="Saved book total: 1 chapter · "+e.wordLabel);
+    const substringRects=(start,length)=>{
+      if(!exactPortalText)return [];
+      const range=document.createRange();
+      range.setStart(portal.firstChild,start);range.setEnd(portal.firstChild,start+length);
+      const clip=clipFor(portal,intersection(safe,rect(countHeader)));
+      const rs=[...range.getClientRects()].map(r=>({x:r.x,y:r.y,width:r.width,height:r.height}));
+      return clip&&rs.length&&rs.every(r=>r.width>0&&r.height>0&&inside(r,clip)&&hit(portal,r.x+r.width/2,r.y+r.height/2))?rs:[];
+    };
+    const chapterRects=shortCounts?substringRects(0,e.chapterLabel.length):fullText(labels[0],chromeClip);
+    const wordRects=shortCounts?substringRects(e.chapterLabel.length+3,e.wordLabel.length):fullText(labels[1],chromeClip);
+    if((shortCounts||e.frame==="top")&&(!chapterRects.length||!wordRects.length))reasons.push("chapter-or-word-label-not-fully-visible");
+    if(shortCounts?!exactPortalText:!labels[0]||!labels[1])reasons.push("exact-chapter-or-word-label");
     if(line.textContent?.trim()!==e.lineLabel)reasons.push("exact-accessible-line-count");
-    const compact=e.width<700,hideLine=compact&&e.layout==="candidate";
+    const compact=e.width<700,hideLine=(compact||shortCounts)&&e.layout==="candidate";
     const lineRects=hideLine?[]:fullText(line,chromeClip);
     if(hideLine?!semanticallyHidden(line):e.frame==="top"&&!lineRects.length)reasons.push("line-count-responsive-semantics");
     const titleRect=rect(title),titleClip=clipFor(title.parentElement,chromeClip);
@@ -233,7 +261,25 @@ export async function measureJmc251Header(page, expected) {
     const idle=e.state==="idle";
     const oneRow=!!micRect&&labelRects.length>1&&(inRail||labelRects.every(r=>r.y<micRect.y+micRect.height&&r.y+r.height>micRect.y))&&
       labelRects.every(r=>Math.abs((r.y+r.height/2)-(labelRects[0].y+labelRects[0].height/2))<=1);
-    if(compact&&idle&&e.layout==="candidate"&&(!oneRow||!metaRect||metaRect.height>micRect.height+2))reasons.push("compact-idle-metadata-wrapped");
+    if(compact&&!shortCounts&&idle&&e.layout==="candidate"&&(!oneRow||!metaRect||metaRect.height>micRect.height+2))reasons.push("compact-idle-metadata-wrapped");
+    const metaBox=meta.getBoundingClientRect(),metaStyle=getComputedStyle(meta);
+    const inlineMarker=[...meta.querySelectorAll(".manuscript-replace-control,.manuscript-voice-inline-visible")];
+    const inlineRequired=e.replace!=="absent"||e.status!==null||e.receipt!==null||
+      ["requesting","recording","transcribing","cancelling","retained-receipt"].includes(e.state);
+    const actualInline=inlineMarker.length>0;
+    // VoiceButton retains exactly one empty permission announcement when idle.
+    // Its real sr-only clip is not a painted inline row; no other status is exempt.
+    const permissionNodes=[...meta.querySelectorAll(':scope > span.ml-auto.inline-flex.max-w-full.flex-wrap.items-center.gap-2 > span.inline-flex.min-w-0.items-center.gap-2 > span[role="status"][aria-live="polite"][id]')];
+    const permission=permissionNodes.length===1?permissionNodes[0]:null;
+    const emptyPermission=permission&&permission.childNodes.length===0&&permission.textContent===""&&
+      permission.id.length>0&&document.querySelectorAll("#"+CSS.escape(permission.id)).length===1&&
+      permission.classList.contains("sr-only")&&semanticallyHidden(permission)?permission:null;
+    const zeroRow=metaBox.height===0&&metaStyle.marginBottom==="0px"&&metaStyle.marginTop==="0px"&&
+      ![...meta.querySelectorAll('button,input,select,textarea,[role="button"],[role="status"],[data-testid="voice-receipt"]')].some(node=>node!==emptyPermission&&visible(node));
+    const countPlacement={location:shortCounts?"header":"manuscript",aggregateExact:shortCounts&&exactPortalText,
+      inlineRequired:shortCounts&&inlineRequired,inlinePresent:shortCounts&&actualInline,zeroRow:shortCounts&&zeroRow};
+    if(shortCounts&&(!oneRow||actualInline!==inlineRequired||(actualInline?!metaRect||!inlineMarker.every(visible):!zeroRow)))
+      reasons.push("short-chapter-count-row");
     if([page,meta,counts,outer].some(n=>n.scrollWidth>n.clientWidth+1))reasons.push("manuscript-header-horizontal-overflow");
     const replaces=[...meta.querySelectorAll('[data-testid="replace-selection"]')].filter(visible);
     const replace=replaces.length===1?replaces[0]:null,replaceRect=rect(replace);
@@ -261,7 +307,7 @@ export async function measureJmc251Header(page, expected) {
       (wantProse&&firstBounds.some(r=>!r.length)))reasons.push("first-two-prose-lines-not-fully-readable");
     return {viewport:{width:innerWidth,height:innerHeight},theme:e.theme,state:e.state,fixtureDigest:e.fixtureDigest,
       commit:e.commit,layout:e.layout,frame:e.frame,scrollFrom:e.scrollFrom,
-      safe,outerScrollTop:outer.scrollTop,outerScroll:client(outer),meta:metaRect,chapterRects,wordRects,
+      safe,outerScrollTop:outer.scrollTop,outerScroll:client(outer),meta:metaRect,countPlacement,chapterRects,wordRects,
       lineCountVisuallyHidden:hideLine&&semanticallyHidden(line),lineRects,title:titleRect,mic:micRect,replace:replaceRect,
       firstProse:firstBounds[0]?.[0]??null,firstTwoReadable:firstBounds.map(r=>r.length>0),oneRow,
       titleReachable,micReachable,micSemantics,noticeExposed,statusExposed,receiptExposed,voiceRail,
