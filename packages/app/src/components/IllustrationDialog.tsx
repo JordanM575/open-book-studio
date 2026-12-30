@@ -230,7 +230,7 @@ export function IllustrationDialog({ open, bookId, chapter, onClose, onChanged, 
               rows={5}
               maxLength={4_000}
               placeholder="A lighthouse in a storm, ink and wash, warm lantern light…"
-              className="w-full resize-none rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]"
+              className="w-full resize-none rounded-[var(--corner-md)] border border-[var(--input)] bg-[var(--card)] px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] outline-none"
               data-testid="illustration-prompt"
             />
             <label className="block text-(length:--text-caption-size) text-muted-foreground" htmlFor="illustration-size">
@@ -257,7 +257,7 @@ export function IllustrationDialog({ open, bookId, chapter, onClose, onChanged, 
                       <button
                         type="button"
                         onClick={() => void showImage(image)}
-                        className={`w-full rounded-[var(--corner-sm)] px-2 py-1 text-left text-(length:--text-caption-size) transition-colors hover:bg-[var(--accent)] focus-visible:-outline-offset-2 ${
+                        className={`w-full rounded-[var(--corner-sm)] px-2 py-1 text-left text-(length:--text-caption-size) transition-colors hover:bg-[var(--accent)] ${
                           selected?.id === image.id ? "bg-[var(--accent)]" : ""
                         }`}
                         title={image.prompt}

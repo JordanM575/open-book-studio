@@ -146,7 +146,7 @@ const FONT_FALLBACK: Record<string, string> = {
 const SIDES = { front: "Front matter", back: "Back matter" } as const;
 // The studio's own field, as in the Story Bible: packages/ui has no shadcn Input yet.
 const FIELD =
-  "h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]";
+  "h-9 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none";
 const LABEL = "flex flex-col gap-1 text-(length:--text-body-size)";
 const CHOICE = "flex items-center gap-1.5 text-(length:--text-body-size)";
 const LEGEND = "text-(length:--text-callout-size) font-medium";

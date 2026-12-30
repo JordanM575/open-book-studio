@@ -2,7 +2,7 @@ import { reviewResourceUsage, type ReviewEnvelope } from "@ai-book-studio/core/r
 import type { ReaderProfile } from "@ai-book-studio/core/review/profiles";
 import type { PreparedReaderReview } from "./contracts";
 
-export const reviewActionClass = "min-h-11 whitespace-normal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--ring)]";
+export const reviewActionClass = "min-h-11 whitespace-normal";
 export const reviewTextClass = "whitespace-pre-wrap break-words text-(length:--text-subheadline-size)";
 
 type EvidenceDisplaySource = {

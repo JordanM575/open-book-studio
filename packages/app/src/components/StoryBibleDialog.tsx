@@ -281,7 +281,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 maxLength={300}
-                className="min-h-11 w-full min-w-0 rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                className="min-h-11 w-full min-w-0 rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none"
               />
             </label>
             <label className="block space-y-1.5">
@@ -291,7 +291,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                 onChange={(event) => setDescription(event.target.value)}
                 rows={3}
                 maxLength={20000}
-                className="w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                className="w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none"
               />
             </label>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -301,7 +301,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                   value={genres}
                   onChange={(event) => setGenres(event.target.value)}
                   placeholder="Journal, research, fiction"
-                  className="min-h-11 w-full min-w-0 rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                  className="min-h-11 w-full min-w-0 rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none"
                 />
               </label>
               <label className="block space-y-1.5">
@@ -310,7 +310,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                   value={influences}
                   onChange={(event) => setInfluences(event.target.value)}
                   placeholder="Authors, sources, references"
-                  className="min-h-11 w-full min-w-0 rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                  className="min-h-11 w-full min-w-0 rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none"
                 />
               </label>
             </div>
@@ -326,7 +326,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
               rows={5}
               maxLength={100000}
               placeholder="A crossing at low tide. Two sisters, one letter, and the town that remembers."
-              className="w-full resize-y rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+              className="w-full resize-y rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none"
             />
           </section>
 
@@ -353,7 +353,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                           value={arc[key][field]}
                           onChange={(event) => setArcPart(key, field, event.target.value)}
                           rows={2}
-                          className="w-full resize-none rounded-[var(--corner-sm)] bg-background px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                          className="w-full resize-none rounded-[var(--corner-sm)] bg-background px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none"
                         />
                       </label>
                     ))}
@@ -382,7 +382,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                       aria-label={`Edit character ${character.name || index + 1}`}
                       disabled={saving}
                       onClick={() => openProfile(character)}
-                      className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-[var(--corner-sm)] px-1 text-left focus-visible:outline-2">
+                      className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-[var(--corner-sm)] px-1 text-left">
                       <CharacterInitials name={character.name} />
                       <span className="min-w-0 flex-1">
                         <span className="block break-words font-medium">{character.name || "Unnamed character"}</span>
@@ -432,7 +432,7 @@ export function StoryBibleDialog({ open, book, onClose, onCloseAutoFocus, moreFo
                         }}
                         rows={3}
                         maxLength={180}
-                        className="w-full scroll-mt-28 resize-y rounded-[var(--corner-sm)] bg-background min-[380px]:scroll-mt-16 px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                        className="w-full scroll-mt-28 resize-y rounded-[var(--corner-sm)] bg-background min-[380px]:scroll-mt-16 px-2 py-1.5 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] shadow-[inset_0_0_0_1px_var(--input-border)] outline-none"
                       />
                     </label>
                     {noteError?.id === memory.id && (

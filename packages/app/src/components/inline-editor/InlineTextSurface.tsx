@@ -29,7 +29,7 @@ export function InlineReviewControls({ editor }: { editor: InlineEditor | null }
         ["inspect", "Inspect evidence"], ["return", "Return to finding"]
       ] as const).map(([command, label]) => (
         <button key={command} type="button" disabled={!editor}
-          className="min-h-[44px] rounded-[var(--corner-sm)] px-3 text-foreground focus-visible:outline-2 focus-visible:outline-[var(--primary)]"
+          className="min-h-[44px] rounded-[var(--corner-sm)] px-3 text-foreground"
           onClick={() => editor?.reviewCommand(command)}>{label}</button>
       ))}
     </fieldset>

@@ -4,7 +4,7 @@ import { cn } from "#lib/utils";
 import { Slot } from "radix-ui";
 
 const itemVariants = cva(
-  "group/item flex w-full flex-wrap items-center rounded-[var(--corner-md)] border text-sm transition-colors duration-[var(--duration-fast)] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 [a]:transition-colors [a]:hover:bg-muted",
+  "group/item flex w-full flex-wrap items-center rounded-[var(--corner-md)] border text-sm transition-colors duration-[var(--duration-fast)] outline-none [a]:transition-colors [a]:hover:bg-muted",
   {
     variants: {
       variant: {

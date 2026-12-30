@@ -132,7 +132,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
               onChange={(event) => setTitle(event.target.value)}
               placeholder="The Lighthouse Keeper's Daughter"
               maxLength={300}
-              className="min-h-11 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+              className="min-h-11 w-full rounded-[var(--corner-md)] bg-card px-3 text-(length:--text-body-size) shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground"
             />
           </label>
 
@@ -146,7 +146,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
               placeholder="A keeper's daughter inherits a lighthouse, and the letters her mother never sent."
               rows={3}
               maxLength={20000}
-              className="min-h-11 w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+              className="min-h-11 w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none placeholder:text-muted-foreground"
             />
           </label>
 
@@ -163,7 +163,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
                   disabled={busy}
                   rows={3}
                   placeholder={"Journal\nTravel notes"}
-                  className="min-h-11 w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none focus:shadow-[inset_0_0_0_2px_var(--input-focus)]"
+                  className="min-h-11 w-full resize-none rounded-[var(--corner-md)] bg-card px-3 py-2 text-(length:--text-body-size) leading-[var(--text-body-leading)] shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none"
                 />
                 <span className="block text-(length:--text-caption-size) text-muted-foreground">One tag per line. Blank lines are ignored.</span>
               </label>

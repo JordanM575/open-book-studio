@@ -23,6 +23,7 @@ const emptyIndex = buildOverlapIndex([], 0);
 const theme = EditorView.theme({
   "&": { backgroundColor: "var(--manuscript-bg)", color: "var(--foreground)" },
   "&.cm-focused": { outline: "none" },
+  "&.cm-focused::before": { content: '""', position: "absolute", left: "0", right: "0", bottom: "2px", margin: "0 auto", width: "24px", height: "3px", backgroundColor: "var(--focus-indicator)", pointerEvents: "none", zIndex: "1" },
   ".cm-scroller": { fontFamily: "var(--font-reading)", fontSize: "var(--text-manuscript-size)", lineHeight: "var(--text-manuscript-leading)", overflow: "auto" },
   ".cm-content": { padding: "0", minHeight: "52vh", caretColor: "var(--foreground)" },
   ".cm-line": { padding: "0" },
@@ -31,7 +32,8 @@ const theme = EditorView.theme({
   ".cm-placeholder": { color: "var(--muted-foreground)", opacity: "0.6" },
   "@media (forced-colors: active)": {
     ".inline-review-mark": { textDecorationColor: "LinkText", forcedColorAdjust: "auto" },
-    "&.cm-focused": { outline: "1px solid Highlight" }
+    "&.cm-focused::before": { backgroundColor: "Highlight", forcedColorAdjust: "none" },
+    ".cm-content": { caretColor: "Highlight" }
   },
   "@media (prefers-reduced-motion: reduce)": { ".cm-scroller": { scrollBehavior: "auto" } }
 });

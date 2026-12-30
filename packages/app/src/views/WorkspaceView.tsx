@@ -5010,7 +5010,7 @@ export function WorkspaceView({
         ref={workspaceHeader}
         tabIndex={-1}
         data-testid="workspace-header"
-        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 focus-visible:-outline-offset-2 ${shortLandscape ? "" : "min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-1 min-[700px]:pr-4"} ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
+        className={`titlebar-drag flex h-14 shrink-0 items-center justify-between gap-3 pr-2 pl-3 ${shortLandscape ? "" : "min-[700px]:h-auto min-[700px]:min-h-16 min-[700px]:flex-wrap min-[700px]:gap-x-4 min-[700px]:gap-y-1 min-[700px]:py-1 min-[700px]:pr-4"} ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}
       >
         <div className={shortLandscape ? "flex min-w-0 flex-1 items-center gap-2" : "flex min-w-0 items-center gap-2 min-[700px]:flex-1"}>
           <Button variant="ghost" size="icon" onClick={() => { if (navigation.allow()) { invalidateReview(); onBack(); } }} aria-label="Back to library" title="Back to library" className="titlebar-no-drag size-11 shrink-0">
@@ -5253,7 +5253,7 @@ export function WorkspaceView({
         {exporting && exportAttemptActive ? (
           <Button
             ref={exportCancelButton}
-            className="focus-visible:-outline-offset-2 max-[699px]:h-11"
+            className="max-[699px]:h-11"
             data-testid="workspace-export-cancel"
             disabled={exportCancelling}
             onClick={() => void cancelExport()}
@@ -5788,7 +5788,7 @@ export function WorkspaceView({
           onCloseAutoFocus={openChosenWorkspaceTool}
         >
           {/* These buttons fill the scroll viewport, so keep their focus outlines inside the buttons. */}
-          <div className="grid grid-cols-1 gap-1 [&>button]:h-auto [&>button]:min-h-[var(--touch-target)] [&>button]:py-[var(--space-1)] [&>button]:text-left [&>button]:whitespace-normal [&>button]:wrap-anywhere [&>button:focus-visible]:-outline-offset-4">
+          <div className="grid grid-cols-1 gap-1 [&>button]:h-auto [&>button]:min-h-[var(--touch-target)] [&>button]:py-[var(--space-1)] [&>button]:text-left [&>button]:whitespace-normal [&>button]:wrap-anywhere">
             <Button
               variant="ghost"
               className="justify-start"

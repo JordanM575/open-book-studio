@@ -1109,7 +1109,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
           spellCheck={false}
           aria-label="Chapter title"
           placeholder="Untitled chapter"
-          className="chapter-title w-full bg-transparent px-0 tracking-[-0.2px] focus-visible:-outline-offset-2 placeholder:text-muted-foreground/60"
+          className="chapter-title w-full bg-transparent px-0 tracking-[-0.2px] placeholder:text-muted-foreground/60"
         />
 
         <div ref={surface} className="manuscript-body manuscript thin-scroll mt-3 min-[700px]:mt-5">
@@ -1269,7 +1269,7 @@ function ReviewFindingsAside({
                     if (editor.getLayer() !== layer) return;
                     if (!editor.inspectSpan(first)) editor.inspectAt(first.from);
                   }}
-                  className={`${rowClass} focus-visible:outline-2 focus-visible:outline-[var(--primary)] aria-[current=true]:border-[var(--primary)]`}
+                  className={`${rowClass} aria-[current=true]:border-[var(--primary)]`}
                 >
                   {details}
                 </button>

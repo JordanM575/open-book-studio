@@ -63,6 +63,7 @@
   --border: #d2d2d7;
   --input: #d2d2d7;
   --ring: #0071e3;
+  --focus-indicator: #1d1d1f;
   --chart-1: #0071e3;
   --chart-2: #34c759;
   --chart-3: #af52de;
@@ -261,6 +262,7 @@
   --border: #38383a;
   --input: #3a3a3c;
   --ring: #0a84ff;
+  --focus-indicator: #ffffff;
   --chart-1: #0a84ff;
   --chart-2: #30d158;
   --chart-3: #bf5af2;
@@ -358,6 +360,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-focus-indicator: var(--focus-indicator);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
