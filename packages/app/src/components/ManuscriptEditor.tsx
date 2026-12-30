@@ -10,6 +10,7 @@ import { isWellFormedScalarText } from "@ai-book-studio/core/unicode";
 import { Button } from "@ai-book-studio/ui/button";
 import { pushHistory, redoHistory, undoHistory } from "../lib/editor-history";
 import { countWords, formatCount, formatWords, pluralize, savedTime } from "../lib/utils";
+import { checkedUltrashortCountText } from "../lib/chapter-counts-header-fit";
 import { VoiceButton, type LocalDictationIdleRegistration } from "./VoiceButton";
 import { InlineReviewControls, InlineTextSurface } from "./inline-editor/InlineTextSurface";
 import type { InlineEditor } from "./inline-editor/editor";
@@ -118,6 +119,8 @@ interface Props {
   dictationHeaderTarget?: HTMLElement | null;
   /** Current short-landscape Workspace subtitle; only noninteractive live chapter counts move. */
   chapterCountsHeaderTarget?: HTMLElement | null;
+  /** Ordinary ultrashort layout must positively paint count text before removing inline counts. */
+  requireChapterCountsHeaderFit?: boolean;
   /** Opaque library identity for the review source facts; one studio library unless a host says otherwise. */
   libraryId?: string;
   /** The mounted plain-text leaf, for the editor mount's parity tests. */
@@ -172,6 +175,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     onLocalDictationIdleChange,
     dictationHeaderTarget,
     chapterCountsHeaderTarget,
+    requireChapterCountsHeaderFit = false,
     libraryId = "studio-local",
     onEditorReady,
     reviewRequest,
@@ -940,6 +944,9 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         chapterCountsHeaderTarget.getAttribute("data-testid") === "workspace-chapter-counts-target" &&
         group?.getAttribute("data-testid") === "workspace-chapter-summary" && group.tagName === "SECTION" &&
         !group.hasAttribute("role") && !!group.getAttribute("aria-label")?.trim() &&
+        (!requireChapterCountsHeaderFit || group.classList.contains("workspace-ultrashort-counts-probe") &&
+          group.children.length === 2 && group.firstElementChild === chapterCountsHeaderTarget &&
+          chapterCountsHeaderTarget.nextElementSibling?.matches('p[data-testid="workspace-chapter-summary-fallback"]') === true) &&
         group.closest('[data-testid="workspace-header"]') === header &&
         dictationHeaderTarget.isConnected && dictationHeaderTarget.getAttribute("data-testid") === "workspace-dictation-target" &&
         dictationHeaderTarget.closest('[data-testid="workspace-header"]') === header &&
@@ -953,11 +960,75 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     for (const ancestor of ownerAncestors) observer.observe(ancestor, { childList: true, attributes: true,
       attributeFilter: ["hidden", "inert", "aria-hidden"] });
     return () => observer.disconnect();
-  }, [editor, chapterCountsHeaderTarget, dictationHeaderTarget]);
-  const countsPortal = admittedCountsTarget === chapterCountsHeaderTarget && admittedCountsTarget?.isConnected
+  }, [editor, chapterCountsHeaderTarget, dictationHeaderTarget, requireChapterCountsHeaderFit]);
+  const structuralCountsTarget = admittedCountsTarget === chapterCountsHeaderTarget && admittedCountsTarget?.isConnected
     ? admittedCountsTarget : null;
   const chapterLabel = chapter.isPrologue ? "Prologue" : `Chapter ${ordinal}`;
   const wordLabel = formatWords(words);
+  const countText = `${chapterLabel} · ${wordLabel}`;
+  const [countProbeRevision, setCountProbeRevision] = useState(0);
+  const [countFit, setCountFit] = useState<{ target: HTMLElement; text: string; revision: number; fits: boolean } | null>(null);
+  const fitCurrent = !!countFit && countFit.target === structuralCountsTarget && countFit.text === countText && countFit.revision === countProbeRevision;
+  const countProbeTarget = requireChapterCountsHeaderFit && structuralCountsTarget && (!fitCurrent || countFit.fits)
+    ? structuralCountsTarget : null;
+  const countsPortal = structuralCountsTarget && (!requireChapterCountsHeaderFit || fitCurrent && countFit.fits)
+    ? structuralCountsTarget : null;
+  const liveCountPortal = countProbeTarget ?? countsPortal;
+  // Unknown/failed geometry retains inline counts and the original aggregate.
+  // A new actual text, viewport or physical owner can propose a fresh probe.
+  useLayoutEffect(() => {
+    if (!requireChapterCountsHeaderFit || !structuralCountsTarget) { setCountFit(null); return; }
+    const view = structuralCountsTarget.ownerDocument.defaultView;
+    if (!view) return;
+    const reprobe = () => setCountProbeRevision(revision => revision + 1);
+    view.addEventListener("resize", reprobe);
+    view.visualViewport?.addEventListener("resize", reprobe);
+    structuralCountsTarget.ownerDocument.fonts?.addEventListener("loadingdone", reprobe);
+    return () => {
+      view.removeEventListener("resize", reprobe);
+      view.visualViewport?.removeEventListener("resize", reprobe);
+      structuralCountsTarget.ownerDocument.fonts?.removeEventListener("loadingdone", reprobe);
+    };
+  }, [requireChapterCountsHeaderFit, structuralCountsTarget]);
+  useLayoutEffect(() => {
+    if (!countProbeTarget) return;
+    const header = countProbeTarget.closest<HTMLElement>('[data-testid="workspace-header"]');
+    const view = countProbeTarget.ownerDocument.defaultView;
+    let active = true, frame = 0, previousResult: boolean | undefined;
+    const check = () => {
+      if (!active || previousResult === false) return;
+      const fits = !!header && !!view?.ResizeObserver && !!view.MutationObserver && !!view.requestAnimationFrame &&
+        !!view.cancelAnimationFrame && checkedUltrashortCountText(countProbeTarget, countText);
+      if (fits === previousResult) return;
+      previousResult = fits;
+      setCountFit(previous => previous?.target === countProbeTarget && previous.text === countText &&
+        previous.revision === countProbeRevision && previous.fits === fits ? previous :
+        { target: countProbeTarget, text: countText, revision: countProbeRevision, fits });
+    };
+    check();
+    if (!header || !view?.ResizeObserver || !view.MutationObserver || !view.requestAnimationFrame || !view.cancelAnimationFrame) return;
+    const resize = new view.ResizeObserver(check);
+    resize.observe(header);
+    resize.observe(countProbeTarget);
+    const mutation = new view.MutationObserver(check);
+    mutation.observe(header, { childList: true, characterData: true, subtree: true, attributes: true,
+      attributeFilter: ["class", "style", "hidden", "inert", "aria-hidden"] });
+    // A foreign portaled control can move or clip this text without resizing the
+    // header or mutating its subtree. While this candidate is projected, recheck
+    // the exact current live fit once per frame; unchanged results never set state.
+    const tick = () => {
+      if (!active) return;
+      check();
+      if (previousResult === true) frame = view.requestAnimationFrame(tick);
+    };
+    if (previousResult === true) frame = view.requestAnimationFrame(tick);
+    return () => {
+      active = false;
+      if (frame) view.cancelAnimationFrame(frame);
+      resize.disconnect();
+      mutation.disconnect();
+    };
+  }, [countProbeTarget, countText, countProbeRevision]);
   const lineLabel = `${formatCount(lines)} ${pluralize(lines, "line")}`;
   const visibleReview =
     review?.editor === editor && review.request === reviewRequest && review.scope === reviewScope ? review : null;
@@ -968,11 +1039,10 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
       data-testid="manuscript-editor"
     >
       <div className="manuscript-page rounded-[var(--corner-xl)] bg-[var(--manuscript-bg)] px-4 pt-3 pb-16 shadow-[var(--elevation-2)] min-[700px]:pt-6 min-[700px]:pb-24 lg:pt-8" style={{ paddingInline: "clamp(var(--space-4), calc(8% - var(--space-2)), 56px)" }}>
-        <div className={`manuscript-meta tabular mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-(length:--text-caption-size) text-muted-foreground min-[700px]:mb-2 min-[700px]:gap-x-3 ${countsPortal ? "manuscript-meta--counts-portaled" : ""}`}>
-          {countsPortal ? <>
-            {createPortal(`${chapterLabel} · ${wordLabel}`, countsPortal)}
-            <span className="sr-only" data-testid="manuscript-line-count">{lineLabel}</span>
-          </> : (
+        <div data-ultrashort-count-fit={requireChapterCountsHeaderFit ? fitCurrent ? countFit.fits ? "qualified" : "refused" : "pending" : undefined}
+          className={`manuscript-meta tabular mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-(length:--text-caption-size) text-muted-foreground min-[700px]:mb-2 min-[700px]:gap-x-3 ${countsPortal ? "manuscript-meta--counts-portaled" : ""}`}>
+          {liveCountPortal && createPortal(countText, liveCountPortal)}
+          {countsPortal ? <span className="sr-only" data-testid="manuscript-line-count">{lineLabel}</span> : (
             <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 min-[700px]:gap-x-2" data-testid="manuscript-chapter-counts">
               <span className="whitespace-nowrap">{chapterLabel}</span>
               <span className="opacity-50" aria-hidden="true">·</span>
