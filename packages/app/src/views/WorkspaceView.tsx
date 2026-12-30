@@ -3210,18 +3210,31 @@ export function WorkspaceView({
    * of navigating to an unverified span.
    */
   const startAnalysis = useCallback(
-    async () => {
+    async (owner: { visit: object; bridge: typeof window.studio }) => {
+      const { visit, bridge } = owner;
       const requestedAt = new Date().toISOString();
       runController.current?.abort();
       const controller = new AbortController();
       runController.current = controller;
       const generation = reviewGeneration.current;
-      const current = () => generation === reviewGeneration.current && runController.current === controller &&
+      const sameRun = () => generation === reviewGeneration.current && runController.current === controller &&
         shownBookId.current === bookId && shownLibraryRoot.current === libraryRoot;
+      const current = () => {
+        if (!sameRun()) return false;
+        if (!controller.signal.aborted && requestWorkspaceVisit.current === visit && window.studio === bridge) return true;
+        // Do not leave this still-displayed run waiting forever if an exact bridge
+        // or committed visit changed. Never touch a newer generation/controller.
+        runController.current = null;
+        controller.abort();
+        setReviewView({ kind: "stopped" });
+        return false;
+      };
+      if (!current()) return;
       setReviewView({ kind: "running" });
       let snapshotDetail: BookDetail;
       try {
-        snapshotDetail = await must(window.studio.books.open(bookId));
+        snapshotDetail = await must(bridge.books.open(bookId));
+        if (snapshotDetail.book.id !== bookId) throw new Error("The saved review could not confirm the current book.");
       } catch (error) {
         if (!current()) return;
         runController.current = null;
@@ -3235,6 +3248,12 @@ export function WorkspaceView({
       }
       if (!current()) return;
       const snapshot = reviewSourceSnapshotFromBookDetail(snapshotDetail, requestedAt);
+      // The source helper creates owned new reference rows. Freeze this exact
+      // run-local snapshot without copying the immutable manuscript strings.
+      Object.freeze(snapshot.scope);
+      for (const chapter of snapshot.chapters) Object.freeze(chapter);
+      Object.freeze(snapshot.chapters);
+      Object.freeze(snapshot);
       // Native NFC may be non-cooperative. Cancel terminates this run's dedicated worker.
       const analysisOutcome = await analyzeReviewInWorker(snapshot, controller.signal);
       if (!current()) return;
@@ -3273,8 +3292,9 @@ export function WorkspaceView({
         // has completed; keep the run cancellable and never replace the live editor from it.
         setReviewView({ kind: "report", report, freshness: { status: "checking", cancellableRun: true } });
         try {
-          const fresh = await must(window.studio.books.open(bookId));
+          const fresh = await must(bridge.books.open(bookId));
           if (!current()) return;
+          if (fresh.book.id !== bookId) throw new Error("The saved review could not confirm the current book.");
           const snapshot = reviewSourceSnapshotFromBookDetail(fresh, new Date().toISOString());
           const freshness = reviewReportFreshness(report, snapshot);
           runController.current = null;
@@ -3310,10 +3330,17 @@ export function WorkspaceView({
         return;
       }
       invalidateReview();
+      const visit = requestWorkspaceVisit.current, bridge = window.studio;
+      if (!visit) { setReviewView({ kind: "stopped" }); return; }
       setReviewView({ kind: "saving" });
       const generation = reviewGeneration.current;
-      const current = () => generation === reviewGeneration.current &&
-        shownBookId.current === bookId && shownLibraryRoot.current === libraryRoot;
+      const current = () => {
+        if (generation !== reviewGeneration.current || shownBookId.current !== bookId || shownLibraryRoot.current !== libraryRoot)
+          return false;
+        if (requestWorkspaceVisit.current === visit && window.studio === bridge) return true;
+        setReviewView({ kind: "stopped" });
+        return false;
+      };
       try {
         // The gate confirms the save; the cancellable analysis reads its own fresh snapshot.
         const result = await runAfterReviewSave(
@@ -3323,7 +3350,7 @@ export function WorkspaceView({
           async () => {}
         );
         if (!current()) return;
-        if (result.status === "ready") await startAnalysis();
+        if (result.status === "ready") await startAnalysis({ visit, bridge });
         else if (result.status === "blocked") setReviewView({ kind: "blocked", saveStatus: result.saveStatus });
         else closeReview();
       } catch (error) {

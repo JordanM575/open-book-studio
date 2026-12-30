@@ -859,6 +859,146 @@ function changeLaterOccurrence(
 }
 
 describe("workspace review entry to report", () => {
+  test.each(["initial-read", "worker", "fresh-read"] as const)("replacing the exact bridge during %s retires only the active report run", async (phase) => {
+    const fixture = workerWorkspaceFixture();
+    const control = controlledReviewWorkers();
+    const original = window.studio;
+    const replacementOpen = mock(async () => ({ ok: true as const, data: firstDetail }));
+    const replacement = { ...original, books: { ...original.books, open: replacementOpen } };
+    const pending = deferredRead();
+    try {
+      testing.render(React.createElement(WorkspaceView, fixture.props));
+      const queries = testing.within(document.body);
+      await testing.waitFor(() => expect(queries.getByTestId("manuscript-editor")).toBeTruthy());
+      const editor = queries.getByTestId("manuscript-text") as HTMLTextAreaElement;
+      const before = fixture.open.mock.calls.length;
+      if (phase === "initial-read") fixture.open.mockImplementationOnce(() => pending.promise);
+      testing.fireEvent.click(queries.getByTestId("review-manuscript"));
+      if (phase === "initial-read") {
+        await testing.waitFor(() => expect(fixture.open.mock.calls.length).toBe(before + 1));
+      } else {
+        await testing.waitFor(() => expect(control.workers[0]?.request).toBeTruthy());
+        const request = control.workers[0]?.request;
+        if (request?.kind !== "analyze") throw new Error("Expected the actual ordinary worker request.");
+        expect(Object.isFrozen(request.source) && Object.isFrozen(request.source.scope) &&
+          Object.isFrozen(request.source.chapters) && request.source.chapters.every(Object.isFrozen)).toBe(true);
+        if (phase === "fresh-read") {
+          fixture.open.mockImplementationOnce(() => pending.promise);
+          await testing.act(async () => { control.workers[0]?.complete(); });
+          await testing.waitFor(() => expect(queries.getByTestId("review-checking")).toBeTruthy());
+          expect(fixture.open.mock.calls.length).toBe(before + 2);
+        }
+      }
+      (globalThis as unknown as { window: { studio: unknown } }).window.studio = replacement;
+      await testing.act(async () => {
+        if (phase === "worker") control.workers[0]?.complete();
+        else pending.resolve({ ok: true, data: firstDetail });
+      });
+      await testing.waitFor(() => expect(queries.getByTestId("review-status").textContent).toContain("The review was stopped"));
+      expect(queries.queryByTestId("review-findings") === null).toBe(true);
+      expect(queries.queryByTestId("review-cancel-run") === null).toBe(true);
+      expect(control.workers).toHaveLength(phase === "initial-read" ? 0 : 1);
+      if (phase !== "initial-read") expect(control.workers[0]?.terminate).toHaveBeenCalledTimes(1);
+      expect(replacementOpen).not.toHaveBeenCalled();
+      expect(fixture.props.onNotice).not.toHaveBeenCalled();
+      expect(fixture.forbidden).not.toHaveBeenCalled();
+      expect(queries.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(editor.value).toBe(at(firstDetail.chapters, 0).content);
+      // A fresh ordinary author action may start on the actual current bridge,
+      // but the old run never borrows that bridge or publishes its result.
+      testing.fireEvent.click(queries.getByTestId("review-run-again"));
+      const nextIndex = phase === "initial-read" ? 0 : 1;
+      await testing.waitFor(() => expect(control.workers[nextIndex]?.request).toBeTruthy());
+      await testing.act(async () => { control.workers[nextIndex]?.complete(); });
+      await testing.waitFor(() => expect(queries.queryByTestId("review-checking") === null).toBe(true));
+      expect(queries.getByTestId("review-findings").textContent).toContain("salt and stone");
+      expect(replacementOpen).toHaveBeenCalledTimes(2);
+      expect(fixture.forbidden).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as unknown as { window: { studio: unknown } }).window.studio = original;
+      testing.cleanup();
+      control.restore();
+    }
+  });
+
+  test("a dirty review Save acknowledgement cannot start analysis on a replacement bridge", async () => {
+    const fixture = workerWorkspaceFixture();
+    const control = controlledReviewWorkers();
+    const original = window.studio;
+    const bridge = original as unknown as {
+      chapters: { save: () => Promise<unknown> };
+      drafts: { set: () => Promise<unknown>; clear: () => Promise<unknown> };
+    };
+    let finishSave!: (result: unknown) => void;
+    const saved = new Promise<unknown>(resolve => { finishSave = resolve; });
+    const save = mock(() => saved);
+    bridge.chapters.save = save;
+    bridge.drafts.set = mock(async () => ({ ok: true, data: null }));
+    bridge.drafts.clear = mock(async () => ({ ok: true, data: null }));
+    const replacementOpen = mock(async () => ({ ok: true as const, data: firstDetail }));
+    try {
+      testing.render(React.createElement(WorkspaceView, fixture.props));
+      const queries = testing.within(document.body);
+      await testing.waitFor(() => expect(queries.getByTestId("manuscript-editor")).toBeTruthy());
+      const editor = queries.getByTestId("manuscript-text") as HTMLTextAreaElement;
+      const before = fixture.open.mock.calls.length;
+      const content = "Saved synthetic review edit.";
+      testing.fireEvent.change(editor, { target: { value: content } });
+      testing.fireEvent.click(queries.getByTestId("review-manuscript"));
+      testing.fireEvent.click(queries.getByTestId("review-save"));
+      await testing.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+      expect(control.workers).toHaveLength(0);
+      (globalThis as unknown as { window: { studio: unknown } }).window.studio = {
+        ...original, books: { ...original.books, open: replacementOpen }
+      };
+      const chapter = { ...at(firstDetail.chapters, 0), content, version: 2, hash: "f".repeat(64) };
+      await testing.act(async () => { finishSave({ ok: true, data: { status: "saved", chapter } }); });
+      await testing.waitFor(() => expect(queries.getByTestId("review-status").textContent).toContain("The review was stopped"));
+      expect(control.workers).toHaveLength(0);
+      expect(fixture.open.mock.calls.length).toBe(before);
+      expect(replacementOpen).not.toHaveBeenCalled();
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(queries.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(editor.value).toBe(content);
+      expect(fixture.props.onNotice).not.toHaveBeenCalled();
+      expect(fixture.forbidden).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as unknown as { window: { studio: unknown } }).window.studio = original;
+      testing.cleanup();
+      control.restore();
+    }
+  });
+
+  test.each(["initial-read", "fresh-read"] as const)("a mismatched saved book during %s is never accepted as current review source", async (phase) => {
+    const fixture = workerWorkspaceFixture();
+    const control = controlledReviewWorkers();
+    try {
+      testing.render(React.createElement(WorkspaceView, fixture.props));
+      const queries = testing.within(document.body);
+      await testing.waitFor(() => expect(queries.getByTestId("manuscript-editor")).toBeTruthy());
+      const editor = queries.getByTestId("manuscript-text") as HTMLTextAreaElement;
+      if (phase === "initial-read") fixture.open.mockImplementationOnce(async () => ({ ok: true, data: secondDetail }));
+      testing.fireEvent.click(queries.getByTestId("review-manuscript"));
+      if (phase === "initial-read") {
+        await testing.waitFor(() => expect(queries.getByTestId("review-status").textContent).toContain("The saved chapters could not be read"));
+        expect(control.workers).toHaveLength(0);
+        expect(queries.queryByTestId("review-findings") === null).toBe(true);
+      } else {
+        await testing.waitFor(() => expect(control.workers[0]?.request).toBeTruthy());
+        fixture.open.mockImplementationOnce(async () => ({ ok: true, data: secondDetail }));
+        await testing.act(async () => { control.workers[0]?.complete(); });
+        await testing.waitFor(() => expect(queries.getByTestId("review-unavailable")).toBeTruthy());
+        expect(control.workers).toHaveLength(1);
+        expect(queries.getByTestId("review-findings").textContent).toContain("salt and stone");
+        expect(queries.getAllByTestId("review-evidence").every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+      }
+      expect(fixture.props.onNotice).toHaveBeenCalledTimes(1);
+      expect(queries.getByTestId("manuscript-text") === editor).toBe(true);
+      expect(editor.value).toBe(at(firstDetail.chapters, 0).content);
+      expect(fixture.forbidden).not.toHaveBeenCalled();
+    } finally { testing.cleanup(); control.restore(); }
+  });
+
   test.each([false, true])("fresh all-skipped failures name each source-read issue without replacing the editor (dirty=%s)", async (dirty) => {
     const fixture = workerWorkspaceFixture();
     const control = controlledReviewWorkers();
