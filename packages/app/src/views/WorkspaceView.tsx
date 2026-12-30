@@ -325,6 +325,10 @@ type ProvisionalRefusalCode =
   "menu-owner" | "menu-viewport" | "menu-nav" | "menu-nav-overlap" | "menu-avatar" | "menu-idle" | "initial-frame" |
   "paint-owner" | "paint-box" | "paint-native" | "paint-targets" | "paint-overlap" | "paint-title" | "paint-heading" | "paint-row" | "paint-label" |
   "refresh-frame" | "refresh-target" | "action-safety" | "action-paint" | "destination-safety" | "destination-return";
+type ProvisionalPaintTarget = "title" | "close" | "chapters" | "search" | "agent" | "more";
+type ProvisionalPaintDetail = "native-count" | "native-hit" | "target-identity" | "target-overlap" |
+  "text-structure" | "range-count" | "range-bounds" | "text-box" | "ancestor-unsafe" | "ancestor-clip" | "text-hit" | "text-error" |
+  "heading-identity" | "heading-nonfinite" | "title-outside-heading" | "close-outside-heading" | "heading-outside-menu" | "row-bounds";
 interface ProvisionalRefusal {
   readonly identity: string;
   readonly chapterId: string | null;
@@ -332,8 +336,22 @@ interface ProvisionalRefusal {
   readonly workspace: HTMLElement;
   readonly visit: object;
   readonly code: ProvisionalRefusalCode;
+  readonly target: ProvisionalPaintTarget | null;
+  readonly detail: ProvisionalPaintDetail | null;
 }
-interface ProvisionalPaintObservation { failure: ProvisionalRefusalCode | null }
+interface ProvisionalPaintObservation {
+  failure: ProvisionalRefusalCode | null;
+  target: ProvisionalPaintTarget | null;
+  detail: ProvisionalPaintDetail | null;
+}
+interface ProvisionalTextObservation { detail: ProvisionalPaintDetail | null }
+function provisionalPaintTarget(id: string | null): ProvisionalPaintTarget | null {
+  if (id === "landscape-menu-chapters") return "chapters";
+  if (id === "landscape-menu-search") return "search";
+  if (id === "landscape-menu-agent") return "agent";
+  if (id === "landscape-menu-more") return "more";
+  return null;
+}
 function provisionalRefusalMessage(code: ProvisionalRefusalCode): string {
   if (code === "return-idle" || code === "menu-idle" || code === "action-safety" || code === "destination-safety")
     return "Finish or resolve current hands-free controls and microphone activity before opening another workspace window.";
@@ -693,7 +711,10 @@ function sameLandscapeFrame(a: LandscapeMenuFrame | null, b: LandscapeMenuFrame 
 }
 
 function checkedLandscapeMenuPaint(menu: HTMLElement, frame: LandscapeMenuFrame, ticket: LandscapeMenuTicket, observation?: ProvisionalPaintObservation): boolean {
-  const fail = (code: ProvisionalRefusalCode): false => { if (observation) observation.failure = code; return false; };
+  const fail = (code: ProvisionalRefusalCode, target: ProvisionalPaintTarget | null = null, detail: ProvisionalPaintDetail | null = null): false => {
+    if (observation) { observation.failure = code; observation.target = target; observation.detail = detail; }
+    return false;
+  };
   if (!menu.isConnected || menu.getAttribute("data-landscape-menu-epoch") !== String(ticket.epoch) ||
       menu.getAttribute("data-state") !== "open" || menu.closest("[hidden],[inert],[aria-hidden=true]")) return fail("paint-owner");
   const box = menu.getBoundingClientRect();
@@ -705,84 +726,109 @@ function checkedLandscapeMenuPaint(menu: HTMLElement, frame: LandscapeMenuFrame,
   const close = menu.querySelector<HTMLButtonElement>('button[aria-label="Close"]');
   const controls = [...menu.querySelectorAll<HTMLButtonElement>('button[data-testid^="landscape-menu-"]')];
   const expected = ["landscape-menu-chapters", "landscape-menu-search", "landscape-menu-agent", "landscape-menu-more"];
-  const exposed = !!close && !!checkedAmbientExposedTarget(close) && controls.length === expected.length &&
-    expected.every(id => controls.filter(control => control.getAttribute("data-testid") === id).length === 1) &&
-    controls.every(control => !!checkedAmbientExposedTarget(control));
-  if (!exposed) return fail("paint-native");
+  const closeExposed = !!close && !!checkedAmbientExposedTarget(close);
+  if (!closeExposed) return fail("paint-native", "close", close ? "native-hit" : "native-count");
+  if (controls.length !== expected.length) return fail("paint-native", null, "native-count");
+  for (const id of expected) {
+    if (controls.filter(control => control.getAttribute("data-testid") === id).length !== 1)
+      return fail("paint-native", provisionalPaintTarget(id), "native-count");
+  }
+  for (const control of controls) {
+    if (!checkedAmbientExposedTarget(control)) return fail("paint-native", provisionalPaintTarget(control.getAttribute("data-testid")), "native-hit");
+  }
   if (!ticket.provisional) return true;
   const targets = landscapeMenuTargetNodes(menu);
-  if (!targets || !targets.every(target => menu.contains(target))) return fail("paint-targets");
+  if (!targets || !targets.every(target => menu.contains(target))) return fail("paint-targets", null, "target-identity");
   const boxes = targets.map(target => checkedAmbientExposedTarget(target));
-  if (boxes.some(rect => !rect)) return fail("paint-native");
+  const missing = boxes.findIndex(rect => !rect);
+  if (missing >= 0) return fail("paint-native", missing === 0 ? "close" : provisionalPaintTarget(targets[missing]?.getAttribute("data-testid") ?? null), "native-hit");
   for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
     const a = boxes[i]!, b = boxes[j]!;
-    if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top) return fail("paint-overlap");
+    if (a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+      return fail("paint-overlap", i === 0 ? "close" : provisionalPaintTarget(targets[i]?.getAttribute("data-testid") ?? null), "target-overlap");
   }
   const heading = menu.querySelectorAll<HTMLElement>('[data-slot="dialog-heading-row"]');
   const title = menu.querySelectorAll<HTMLElement>('[data-slot="dialog-title"]');
   const row = heading.length === 1 ? heading[0] : null;
   const label = title.length === 1 ? title[0] : null;
-  if (!row || !label || !row.contains(label) || !row.contains(targets[0]!) || !checkedProvisionalText(label, label, label.getBoundingClientRect(), "Workspace menu")) return fail("paint-title");
+  if (!row || !label || !row.contains(label) || !row.contains(targets[0]!)) return fail("paint-title", "title", "heading-identity");
+  const titleObservation: ProvisionalTextObservation | undefined = observation ? { detail: null } : undefined;
+  if (!checkedProvisionalText(label, label, label.getBoundingClientRect(), "Workspace menu", titleObservation))
+    return fail("paint-title", "title", titleObservation?.detail ?? null);
   const rowBox = row.getBoundingClientRect(), titleBox = label.getBoundingClientRect(), closeBox = boxes[0]!;
-  if (![rowBox.left, rowBox.right, rowBox.top, rowBox.bottom, titleBox.left, titleBox.right, titleBox.top, titleBox.bottom].every(Number.isFinite) ||
-      titleBox.width <= 0 || titleBox.height <= 0 || titleBox.left < rowBox.left || titleBox.right > closeBox.left ||
-      titleBox.top < rowBox.top || titleBox.bottom > rowBox.bottom || closeBox.top < rowBox.top || closeBox.bottom > rowBox.bottom ||
-      closeBox.right > rowBox.right || rowBox.left < box.left || rowBox.right > box.right || rowBox.top < box.top || rowBox.bottom > box.bottom) return fail("paint-heading");
+  if (![rowBox.left, rowBox.right, rowBox.top, rowBox.bottom, titleBox.left, titleBox.right, titleBox.top, titleBox.bottom].every(Number.isFinite))
+    return fail("paint-heading", "title", "heading-nonfinite");
+  if (titleBox.width <= 0 || titleBox.height <= 0 || titleBox.left < rowBox.left || titleBox.right > closeBox.left ||
+      titleBox.top < rowBox.top || titleBox.bottom > rowBox.bottom) return fail("paint-heading", "title", "title-outside-heading");
+  if (closeBox.top < rowBox.top || closeBox.bottom > rowBox.bottom || closeBox.right > rowBox.right)
+    return fail("paint-heading", "close", "close-outside-heading");
+  if (rowBox.left < box.left || rowBox.right > box.right || rowBox.top < box.top || rowBox.bottom > box.bottom)
+    return fail("paint-heading", null, "heading-outside-menu");
   const first = boxes[1]!;
-  if (!boxes.slice(1).every((box, index) => !!box && box.top >= rowBox.bottom &&
-    box.top === first.top && box.bottom === first.bottom && (index === 0 || box.left >= boxes[index]!.right))) return fail("paint-row");
-  return controls.every(control => checkedProvisionalLabel(control, ["Chapters", "Search", "Agent", "More"][expected.indexOf(control.getAttribute("data-testid") ?? "")] ?? "")) || fail("paint-label");
+  const rowFailure = boxes.slice(1).findIndex((box, index) => !(!!box && box.top >= rowBox.bottom &&
+    box.top === first.top && box.bottom === first.bottom && (index === 0 || box.left >= boxes[index]!.right)));
+  if (rowFailure >= 0) return fail("paint-row", provisionalPaintTarget(targets[rowFailure + 1]?.getAttribute("data-testid") ?? null), "row-bounds");
+  for (const control of controls) {
+    const id = control.getAttribute("data-testid") ?? "";
+    const textObservation: ProvisionalTextObservation | undefined = observation ? { detail: null } : undefined;
+    if (!checkedProvisionalLabel(control, ["Chapters", "Search", "Agent", "More"][expected.indexOf(id)] ?? "", textObservation))
+      return fail("paint-label", provisionalPaintTarget(id), textObservation?.detail ?? null);
+  }
+  return true;
 }
 
 /** A fully exposed native target alone does not prove its label fits. Check the
  * complete direct label Range inside that target, and all nine painted samples. */
-function checkedProvisionalLabel(control: HTMLButtonElement, expected: string): boolean {
+function checkedProvisionalLabel(control: HTMLButtonElement, expected: string, observation?: ProvisionalTextObservation): boolean {
   const label = control.querySelectorAll<HTMLElement>(":scope > [data-provisional-label]");
   const box = checkedAmbientExposedTarget(control);
-  return label.length === 1 && !!label[0] && !!box && checkedProvisionalText(label[0], control, box, expected);
+  if (label.length !== 1 || !label[0]) { if (observation) observation.detail = "text-structure"; return false; }
+  if (!box) { if (observation) observation.detail = "native-hit"; return false; }
+  return checkedProvisionalText(label[0], control, box, expected, observation);
 }
-function checkedProvisionalText(node: HTMLElement, target: HTMLElement, box: DOMRect, expected: string): boolean {
+function checkedProvisionalText(node: HTMLElement, target: HTMLElement, box: DOMRect, expected: string, observation?: ProvisionalTextObservation): boolean {
+  const fail = (detail: ProvisionalPaintDetail): false => { if (observation) observation.detail = detail; return false; };
   try {
-    if (node.childNodes.length !== 1 || node.firstChild?.nodeType !== Node.TEXT_NODE || !expected || node.textContent !== expected) return false;
+    if (node.childNodes.length !== 1 || node.firstChild?.nodeType !== Node.TEXT_NODE || !expected || node.textContent !== expected) return fail("text-structure");
     const doc = target.ownerDocument, view = doc.defaultView;
-    if (!view) return false;
+    if (!view) return fail("ancestor-unsafe");
     const range = doc.createRange();
     range.selectNodeContents(node);
     const rects = [...range.getClientRects()];
-    if (rects.length !== 1) return false;
+    if (rects.length !== 1) return fail("range-count");
     const text = rects[0]!;
     if (![text.left, text.right, text.top, text.bottom].every(Number.isFinite) || text.width <= 2 || text.height <= 2 ||
-        text.left < box.left || text.right > box.right || text.top < box.top || text.bottom > box.bottom) return false;
+        text.left < box.left || text.right > box.right || text.top < box.top || text.bottom > box.bottom) return fail("range-bounds");
     const labelBox = node.getBoundingClientRect();
-    if (text.left < labelBox.left || text.right > labelBox.right || text.top < labelBox.top || text.bottom > labelBox.bottom) return false;
+    if (text.left < labelBox.left || text.right > labelBox.right || text.top < labelBox.top || text.bottom > labelBox.bottom) return fail("text-box");
     // Border boxes alone do not prove painted text. Independently protect the
     // complete Range against each actual clipping client box, including self.
     const clipping = new Set(["auto", "scroll", "hidden", "clip", "overlay"]);
     let depth = 0;
     for (let ancestor: HTMLElement | null = node; ancestor; ancestor = ancestor.parentElement) {
-      if (++depth > 64 || !ancestor.isConnected || ancestor.matches('[hidden],[inert],[aria-hidden="true"]')) return false;
+      if (++depth > 64 || !ancestor.isConnected || ancestor.matches('[hidden],[inert],[aria-hidden="true"]')) return fail("ancestor-unsafe");
       const style = view.getComputedStyle(ancestor);
       if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
           (style.opacity && (!Number.isFinite(Number(style.opacity)) || Number(style.opacity) <= 0)) ||
           [style.transform, style.scale, style.rotate, style.translate, style.clipPath, style.maskImage]
-            .some(value => !!value && value !== "none")) return false;
+            .some(value => !!value && value !== "none")) return fail("ancestor-unsafe");
       const overflowX = style.overflowX || style.overflow, overflowY = style.overflowY || style.overflow;
-      if (![overflowX, overflowY].every(value => value === "visible" || clipping.has(value))) return false;
+      if (![overflowX, overflowY].every(value => value === "visible" || clipping.has(value))) return fail("ancestor-unsafe");
       if (!clipping.has(overflowX) && !clipping.has(overflowY)) continue;
       const outer = ancestor.getBoundingClientRect();
       const left = outer.left + ancestor.clientLeft, top = outer.top + ancestor.clientTop;
       const width = ancestor.clientWidth, height = ancestor.clientHeight;
       if (![left, top, width, height].every(Number.isFinite) ||
           (clipping.has(overflowX) && (width <= 0 || text.left < left || text.right > left + width)) ||
-          (clipping.has(overflowY) && (height <= 0 || text.top < top || text.bottom > top + height))) return false;
+          (clipping.has(overflowY) && (height <= 0 || text.top < top || text.bottom > top + height))) return fail("ancestor-clip");
     }
     for (const x of [text.left + 1, (text.left + text.right) / 2, text.right - 1])
       for (const y of [text.top + 1, (text.top + text.bottom) / 2, text.bottom - 1]) {
         const hit = doc.elementFromPoint(x, y);
-        if (!hit || !target.contains(hit)) return false;
+        if (!hit || !target.contains(hit)) return fail("text-hit");
       }
     return true;
-  } catch { return false; }
+  } catch { return fail("text-error"); }
 }
 
 /** Identity only. The existing complete painted target check remains authoritative. */
@@ -1069,13 +1115,16 @@ export function WorkspaceView({
   const [provisionalRefusal, setProvisionalRefusal] = useState<ProvisionalRefusal | null>(null);
   const provisionalRefusalId = useId();
   const reportProvisionalRefusal = useCallback((code: ProvisionalRefusalCode, epoch: number | undefined,
-    source: { identity: string; chapterId: string | null }, workspace: HTMLElement | null | undefined, visit: object | undefined) => {
+    source: { identity: string; chapterId: string | null }, workspace: HTMLElement | null | undefined, visit: object | undefined,
+    paint?: ProvisionalPaintObservation) => {
     const { identity, chapterId } = landscapeSafetyScope.current;
     if (epoch === undefined || epoch !== moreMenuEpoch.current || source.identity !== identity || source.chapterId !== chapterId ||
         !visit || visit !== provisionalViewportVisit.current || !workspace?.isConnected ||
         workspaceHeader.current?.closest('[data-testid="workspace-view"]') !== workspace ||
         !ultrashortCountsCurrent.current || isShortLandscapeActive()) return;
-    setProvisionalRefusal({ identity, chapterId, moreEpoch: epoch, workspace, visit, code });
+    setProvisionalRefusal({ identity, chapterId, moreEpoch: epoch, workspace, visit, code,
+      target: paint?.failure && (paint.failure === code || code === "action-paint") ? paint.target : null,
+      detail: paint?.failure && (paint.failure === code || code === "action-paint") ? paint.detail : null });
   }, [isShortLandscapeActive]);
   const returnProvisionalWarningFocus = useCallback((trigger?: HTMLButtonElement): boolean => {
     const more = ambientMoreMenu.current;
@@ -1313,7 +1362,7 @@ export function WorkspaceView({
       sameLandscapeFrame(pending.frame, landscapeMenuFrame));
     const actualFrame = measureLandscapeMenuFrame(workspace, menu, landscapeMenuFrame, undefined, false, !!ticket.provisional);
     const frameMatches = sameLandscapeFrame(actualFrame, landscapeMenuFrame);
-    const paintObservation: ProvisionalPaintObservation | undefined = ticket.provisional ? { failure: null } : undefined;
+    const paintObservation: ProvisionalPaintObservation | undefined = ticket.provisional ? { failure: null, target: null, detail: null } : undefined;
     const paintMatches = frameMatches && checkedLandscapeMenuPaint(menu, landscapeMenuFrame, ticket, paintObservation);
     // A genuine cancellation can retire the pending physical menu during a reentrant
     // geometry/paint read. Its existing controlled close owns retirement; never republish.
@@ -1323,7 +1372,7 @@ export function WorkspaceView({
       recordLandscapeClose(ticket, frameMatches ? "initial-target" : "initial-frame");
       ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
-      if (ticket.provisional) reportProvisionalRefusal(provisionalReason ?? (!frameMatches ? "initial-frame" : paintObservation?.failure ?? "paint-owner"), ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit);
+      if (ticket.provisional) reportProvisionalRefusal(provisionalReason ?? (!frameMatches ? "initial-frame" : paintObservation?.failure ?? "paint-owner"), ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit, paintObservation);
       else onNotice(new Error("The workspace menu did not fit without covering current controls."));
       return;
     }
@@ -3195,17 +3244,18 @@ export function WorkspaceView({
     const menu = landscapeMenuContent.current;
     const frame = workspace && menu ? measureLandscapeMenuFrame(workspace, menu, landscapeMenuFrame, undefined, false, !!ticket.provisional) : null;
     const proof = landscapeMenuPaint.current;
+    const paintObservation: ProvisionalPaintObservation | undefined = ticket.provisional ? { failure: null, target: null, detail: null } : undefined;
     if ((ticket.provisional && (ticket.provisionalViewportVisit !== provisionalViewportVisit.current || !workspace || !checkedProvisionalLandscapeOwner(workspace, ticket.provisional) ||
         !provisionalFrameDisjoint(ticket.provisional, frame) || !sameProvisionalIdleAvatar(workspace, ticket.provisionalAvatar))) || !frame || !sameLandscapeFrame(frame, landscapeMenuFrame) || !menu || !proof ||
         proof.ticket !== ticket || proof.menu !== menu || !sameLandscapeFrame(proof.frame, frame) ||
         !menu.contains(event.currentTarget) ||
         (ticket.provisional && !sameLandscapeTargets(proof.targets, landscapeMenuTargetNodes(menu))) ||
-        !checkedLandscapeMenuPaint(menu, frame, ticket) ||
+        !checkedLandscapeMenuPaint(menu, frame, ticket, paintObservation) ||
         !checkedAmbientExposedTarget(event.currentTarget)) {
       recordLandscapeClose(ticket, "action-paint");
       ticket.disposition = { kind: "cancelled-close" };
       setLandscapeMenuOpen(false);
-      if (ticket.provisional) reportProvisionalRefusal("action-paint", ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit);
+      if (ticket.provisional) reportProvisionalRefusal("action-paint", ticket.provisionalMoreEpoch, ticket, ticket.diagnosticRoot, ticket.provisionalViewportVisit, paintObservation);
       else onNotice(new Error("The workspace menu moved or is no longer reachable. Open it again to continue."));
       return;
     }
@@ -5450,7 +5500,8 @@ export function WorkspaceView({
           the complete message is also shown in its ordinary dialog on reopen. */}
       <span id={provisionalRefusalId} role="status" aria-live="polite" aria-atomic="true" className="sr-only top-0 left-0"
         data-testid="provisional-navigation-status" data-provisional-refusal={activeProvisionalRefusal?.code}
-        data-provisional-more-epoch={activeProvisionalRefusal?.moreEpoch}>
+        data-provisional-more-epoch={activeProvisionalRefusal?.moreEpoch}
+        data-provisional-target={activeProvisionalRefusal?.target ?? undefined} data-provisional-detail={activeProvisionalRefusal?.detail ?? undefined}>
         {activeProvisionalRefusal ? provisionalRefusalMessage(activeProvisionalRefusal.code) : ""}
       </span>
       {!shortLandscape ? <nav

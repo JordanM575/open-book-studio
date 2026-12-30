@@ -915,6 +915,66 @@ async function previewRefusalNotice(page,owner){
     return {kind,owned,painted,box};
   },owner.ws);
 }
+// Current owner-scoped warning only. Keep the epoch and the exact accessible
+// message inside the browser comparison; never publish either raw value.
+async function previewRefusalWarning(page,owner,epoch){
+  return page.evaluate(({ws,more,epoch})=>{
+    const allowed=new Set(["return-current","return-focus","return-nav","return-idle","return-avatar-timeout",
+      "return-frame","return-nav-overlap","return-avatar-changed","return-frame-changed","return-expired","menu-owner",
+      "menu-viewport","menu-nav","menu-nav-overlap","menu-avatar","menu-idle","initial-frame","paint-owner","paint-box",
+      "paint-native","paint-targets","paint-overlap","paint-title","paint-heading","paint-row","paint-label","refresh-frame",
+      "refresh-target","action-safety","action-paint","destination-safety","destination-return"]);
+    const status=document.querySelectorAll('[data-testid="provisional-navigation-status"]');
+    const icons=document.querySelectorAll('[data-testid="provisional-navigation-warning"]');
+    const n=status.length===1?status[0]:null,icon=icons.length===1?icons[0]:null;
+    const raw=n?.getAttribute("data-provisional-refusal"),code=allowed.has(raw)?raw:null;
+    const sameEpoch=!!code&&n?.getAttribute("data-provisional-more-epoch")===epoch;
+    const targets=new Set(["title","close","chapters","search","agent","more"]);
+    const details=new Set(["native-count","native-hit","target-identity","target-overlap","text-structure","range-count","range-bounds",
+      "text-box","ancestor-unsafe","ancestor-clip","text-hit","text-error","heading-identity","heading-nonfinite","title-outside-heading",
+      "close-outside-heading","heading-outside-menu","row-bounds"]);
+    const rawTarget=n?.getAttribute("data-provisional-target"),rawDetail=n?.getAttribute("data-provisional-detail");
+    const fine=rawTarget==null&&rawDetail==null?{kind:"absent",target:null,detail:null}:
+      code&&sameEpoch&&(code.startsWith("paint-")||code==="action-paint")&&details.has(rawDetail)&&(rawTarget===null||targets.has(rawTarget))?
+        {kind:"observed",target:rawTarget,detail:rawDetail}:{kind:"unknown",target:null,detail:null};
+    const invalid={kind:"unqualified",code,sameEpoch,owned:false,hidden:false,accessible:false,icon:null,
+      fine:fine.kind==="absent"?fine:{kind:"unknown",target:null,detail:null}};
+    if(!n||!ws.isConnected||document.querySelectorAll('[data-testid="workspace-view"]').length!==1||
+      document.querySelector('[data-testid="workspace-view"]')!==ws||n.parentElement!==ws||
+      !more.isConnected||more.getAttribute("data-testid")!=="mobile-more"||!ws.contains(more))return invalid;
+    if(raw===null&&n.getAttribute("data-provisional-more-epoch")===null&&n.textContent===""&&icons.length===0&&
+      !more.hasAttribute("aria-describedby")&&!more.hasAttribute("title")&&fine.kind==="absent")return {...invalid,kind:"absent",owned:true};
+    const text=code==="return-idle"||code==="menu-idle"||code==="action-safety"||code==="destination-safety"?
+      "Finish or resolve current hands-free controls and microphone activity before opening another workspace window.":
+      code?.startsWith("paint-")||["initial-frame","refresh-frame","refresh-target","action-paint"].includes(code)?
+        "Compact navigation could not fit without covering current controls. Use the ordinary workspace actions.":
+        "Compact navigation could not be opened. Use the ordinary workspace actions.";
+    const b=n.getBoundingClientRect(),style=getComputedStyle(n);
+    const zeroClip=style.clip==="rect(0px, 0px, 0px, 0px)"||style.clipPath==="inset(50%)";
+    const noMask=!style.maskImage||style.maskImage==="none";
+    const noTransform=[style.transform,style.rotate,style.scale,style.translate].every(x=>!x||x==="none");
+    const hidden=style.position==="absolute"&&b.width>0&&b.width<=1&&b.height>0&&b.height<=1&&
+      style.overflowX==="hidden"&&style.overflowY==="hidden"&&zeroClip&&noMask&&noTransform&&
+      !n.querySelector('button,input,textarea,a[href],select,[tabindex],[contenteditable]')&&n.tabIndex<0&&n.childNodes.length===1&&
+      n.firstChild?.nodeType===Node.TEXT_NODE&&!n.closest('[hidden],[inert],[aria-hidden="true"]')&&
+      n.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&style.visibility==="visible"&&Number(style.opacity)>0;
+    const accessible=!!code&&sameEpoch&&n.getAttribute("role")==="status"&&n.getAttribute("aria-live")==="polite"&&
+      n.getAttribute("aria-atomic")==="true"&&n.textContent===text&&!!n.id&&
+      [...document.querySelectorAll("[id]")].filter(e=>e.id===n.id).length===1&&more.getAttribute("aria-describedby")===n.id&&more.getAttribute("title")===text;
+    let iconBox=null;
+    if(icon instanceof SVGElement&&icon.parentElement===more&&icon.getAttribute("aria-hidden")==="true"&&
+      icon.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&icon.getClientRects().length>0){
+      const r=icon.getBoundingClientRect(),m=more.getBoundingClientRect(),st=getComputedStyle(icon);
+      if([r.x,r.y,r.width,r.height,m.left,m.top,m.right,m.bottom].every(Number.isFinite)&&r.width===19&&r.height===19&&
+        r.left>=m.left&&r.right<=m.right&&r.top>=m.top&&r.bottom<=m.bottom&&st.visibility==="visible"&&Number(st.opacity)>0&&
+        [st.clipPath,st.maskImage,st.transform,st.rotate,st.scale,st.translate].every(x=>!x||x==="none")&&
+        [[r.left+2,r.top+r.height/2],[r.right-2,r.top+r.height/2],[r.left+r.width/2,r.top+2],[r.left+r.width/2,r.bottom-2],[r.left+r.width/2,r.top+r.height/2]]
+          .every(([x,y])=>{const hit=document.elementFromPoint(x,y);return !!hit&&more.contains(hit);}))iconBox={x:r.x,y:r.y,width:r.width,height:r.height};
+    }
+    const verified=!!code&&sameEpoch&&hidden&&accessible&&!!iconBox&&fine.kind!=="unknown";
+    return {kind:verified?"verified":"unqualified",code,sameEpoch,owned:true,hidden,accessible,icon:iconBox,fine};
+  },{ws:owner.ws,more:owner.buttons[3],epoch});
+}
 async function openPreview(page,owner,initial){
   const moreButton=await proof(page,owner.buttons[3],'button[data-testid="mobile-more"]',owner.nav);
   if(!moreButton)return {reason:"more-unavailable"};
@@ -949,7 +1009,7 @@ async function openPreview(page,owner,initial){
     if(!menu||await menu.getAttribute("data-landscape-menu-qualified")!=="true"){
       const trace=await previewRefusalTrace(page,owner,priorTrace);
       if(!await closeRefusal(page,owner,menu))throw new CaptureRefusal("current-owner");
-      return {reason:"preview-not-qualified",trace};
+      return {reason:"preview-not-qualified",trace,moreEpoch};
     }
     for(const selector of [CLOSE,...ACTION_IDS.map(id=>'button[data-testid="'+id+'"]')]){
       const button=await exactButton(page,selector,menu);
@@ -1033,9 +1093,32 @@ async function routeCase(page,initial,size,theme,commit,kind){
       refuse(await noDestination(page)&&await ordinaryIdentity(page,owner),"current-owner");
       const after=await idleGeometry(page,owner,size,theme,commit,initial);
       const refusalDiagnostic=opened.reason==="preview-not-qualified"?
-        {...opened.trace,notice:await previewRefusalNotice(page,owner)}:null;
+        {...opened.trace,notice:await previewRefusalNotice(page,owner),warning:await previewRefusalWarning(page,owner,opened.moreEpoch),diagnosticImage:false}:null;
+      const returnedFocus=await waitFocus(page,owner.buttons[3]),shots=[];
+      // This one optional image is only a genuine refused Preview with the
+      // entire original idle geometry restored and an actual current warning.
+      // Never substitute it for a successful route image, or retry a frame.
+      if(kind==="close"&&returnedFocus&&refusalDiagnostic?.warning.kind==="verified"&&refusalDiagnostic.notice.kind==="none"){
+        const read=async()=>{
+          if(!await noDestination(page)||!await page.evaluate(n=>n.isConnected&&document.activeElement===n,owner.buttons[3]))return null;
+          const idle=await idleGeometry(page,owner,size,theme,commit,initial);
+          const warning=await previewRefusalWarning(page,owner,opened.moreEpoch),notice=await previewRefusalNotice(page,owner);
+          const restored=idle.qualified&&same(idle.position,before.position)&&same(idle.targets,before.targets)&&
+            same(idle.header.mic,before.header.mic)&&same(idle.header.title,before.header.title)&&same(idle.header.firstProse,before.header.firstProse)&&
+            same(idle.avatar.avatarTarget,before.avatar.avatarTarget);
+          if(!restored||!same(idle,after)||!same(warning,refusalDiagnostic.warning)||!same(notice,refusalDiagnostic.notice)||
+            !await noDestination(page)||!await page.evaluate(n=>n.isConnected&&document.activeElement===n,owner.buttons[3]))return null;
+          return {idle,warning,notice};
+        };
+        await stableFrame(page);const first=await read();
+        if(first){
+          const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+          await stableFrame(page);const last=await read();
+          if(same(first,last)){refusalDiagnostic.diagnosticImage=true;shots.push({phase:"diagnostic-refusal",png,evidence:first});}
+        }
+      }
       return {outcome:"not-run",reason:opened.reason,before,origin:null,preview:null,destination:null,after,refusalDiagnostic,
-        returnedFocus:await waitFocus(page,owner.buttons[3]),resize:null,keyboard:null,shots:[]};
+        returnedFocus,resize:null,keyboard:null,shots};
     }
     entry=opened.entry;
     const preview=await menuEvidence(page,owner,entry,initial);refuse(preview&&opened.origin,"unexpected-state");
@@ -1130,7 +1213,9 @@ async function main(){
       const {shots,...result}=await setupContext(browser,server.address().port,size,theme,commit,(page,initial)=>routeCase(page,initial,size,theme,commit,kind));
       const expected=kind==="close"?["preview"]:DEST[kind]?[kind]:[];
       refuse(result.outcome==="passed"?result.reason===null&&same(shots.map(x=>x.phase),expected):
-        result.outcome==="not-run"&&STAGE1_REASONS.has(result.reason)&&shots.length===0,"capture-custody");
+        result.outcome==="not-run"&&STAGE1_REASONS.has(result.reason)&&
+          (result.refusalDiagnostic?.diagnosticImage===true?kind==="close"&&result.reason==="preview-not-qualified"&&
+            same(shots.map(x=>x.phase),["diagnostic-refusal"]):shots.length===0),"capture-custody");
       actions.push({cell,size,theme,kind,refusalDiagnostic:null,...result});
       for(const {phase,png,evidence} of shots){
         const name=cell+"-"+kind+"-"+phase+".png";
