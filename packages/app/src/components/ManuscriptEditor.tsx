@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Chapter, ChapterConflict } from "@ai-book-studio/core/schema";
 import type { ImageRecord } from "@ai-book-studio/core/images/schema";
 import { INCOMPLETE_CHAPTER_CHARACTER, plainSaveReason } from "@ai-book-studio/core/library/errors";
@@ -111,6 +111,8 @@ interface Props {
   /** Changes when a voice selection or connection is saved in Settings. */
   voiceStatusRevision?: number;
   onLocalDictationIdleChange?: (() => void) | undefined;
+  /** Actual current Workspace header target, stable for the mounted editor visit. */
+  dictationHeaderTarget?: HTMLElement | null;
   /** Opaque library identity for the review source facts; one studio library unless a host says otherwise. */
   libraryId?: string;
   /** The mounted plain-text leaf, for the editor mount's parity tests. */
@@ -163,6 +165,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     retryDelaysMs = SAVE_RETRY_DELAYS_MS,
     voiceStatusRevision = 0,
     onLocalDictationIdleChange,
+    dictationHeaderTarget,
     libraryId = "studio-local",
     onEditorReady,
     reviewRequest,
@@ -202,6 +205,50 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
   const replaceArmRef = useRef<{ revision: number; anchor: number; head: number } | null>(null);
   const surface = useRef<HTMLDivElement | null>(null);
   const localDictationIdle = useRef<LocalDictationIdleRegistration | null>(null);
+  // Each committed physical target transition owns a distinct visit, including A→B→A.
+  const dictationTargetVisit = useMemo(() => Object.freeze({ target: dictationHeaderTarget }), [dictationHeaderTarget]);
+  const committedDictationVisit = useRef<typeof dictationTargetVisit | null>(null);
+  useLayoutEffect(() => {
+    committedDictationVisit.current = dictationTargetVisit;
+    return () => {
+      if (committedDictationVisit.current === dictationTargetVisit) committedDictationVisit.current = null;
+    };
+  }, [dictationTargetVisit]);
+  const readCurrentLocalDictationIdle = useCallback((expectedButton?: HTMLButtonElement): boolean => {
+    // Old handles and physical events cannot retire a newer visit or registration.
+    if (committedDictationVisit.current !== dictationTargetVisit) return false;
+    const registration = localDictationIdle.current;
+    if (!registration || (expectedButton && registration.button !== expectedButton)) return false;
+    const root = surface.current?.closest<HTMLElement>('[data-testid="manuscript-editor"]');
+    const workspace = root?.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const headers = workspace?.querySelectorAll<HTMLElement>(':scope > [data-testid="workspace-header"]');
+    const header = headers?.length === 1 ? headers[0] : null;
+    const rails = header?.querySelectorAll<HTMLElement>('[data-testid="workspace-voice-rail"]');
+    const rail = rails?.length === 1 ? rails[0] : null;
+    const target = dictationTargetVisit.target;
+    const local = !!root && registration.button.closest('[data-testid="manuscript-editor"]') === root &&
+      !!registration.button.closest(".manuscript-meta");
+    const portaled = !!target && !!workspace && !!header && !!rail && target.isConnected &&
+      rail.closest('[data-testid="workspace-view"]') === workspace &&
+      target.parentElement === rail && target.matches('[data-testid="workspace-dictation-target"]') &&
+      header.querySelectorAll('[data-testid="workspace-dictation-target"]').length === 1 &&
+      registration.button.parentElement === target;
+    if (!root?.isConnected || !registration.button.isConnected || !(target ? portaled : local)) {
+      // Observed physical owner loss cannot become current again by restoring the old DOM.
+      if (localDictationIdle.current === registration) localDictationIdle.current = null;
+      return false;
+    }
+    if (!editorRef.current) return false;
+    try {
+      if (registration.read() !== true) return false;
+      const controls = (target ? workspace! : root).querySelectorAll<HTMLButtonElement>('button[aria-label="Start dictation"]');
+      if (controls.length !== 1 || controls[0] !== registration.button) {
+        if (localDictationIdle.current === registration) localDictationIdle.current = null;
+        return false;
+      }
+      return localDictationIdle.current === registration;
+    } catch { return false; }
+  }, [dictationTargetVisit]);
   const registerLocalDictationIdle = useCallback((registration: LocalDictationIdleRegistration) => {
     localDictationIdle.current = registration;
     return () => { if (localDictationIdle.current === registration) localDictationIdle.current = null; };
@@ -431,28 +478,7 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
     () => ({
       flush: () => saveRef.current(latest.current),
       getStatus: () => statusRef.current,
-      readLocalDictationIdle: () => {
-        const registration = localDictationIdle.current;
-        if (!registration) return false;
-        const root = surface.current?.closest<HTMLElement>('[data-testid="manuscript-editor"]');
-        if (!root?.isConnected || !registration.button.isConnected ||
-            registration.button.closest('[data-testid="manuscript-editor"]') !== root ||
-            !registration.button.closest(".manuscript-meta")) {
-          // Observed physical owner loss cannot become current again by restoring the old DOM.
-          if (localDictationIdle.current === registration) localDictationIdle.current = null;
-          return false;
-        }
-        if (!editorRef.current) return false;
-        try {
-          if (registration.read() !== true) return false;
-          const controls = root.querySelectorAll<HTMLButtonElement>('button[aria-label="Start dictation"]');
-          if (controls.length !== 1 || controls[0] !== registration.button) {
-            if (localDictationIdle.current === registration) localDictationIdle.current = null;
-            return false;
-          }
-          return localDictationIdle.current === registration;
-        } catch { return false; }
-      },
+      readLocalDictationIdle: readCurrentLocalDictationIdle,
       getTextEditGeneration: () => textEditGeneration.current,
       getBaseHash: () => base.current.hash,
       getEvidenceSnapshot: evidenceSnapshot,
@@ -517,8 +543,13 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         return true;
       }
     }),
-    [chapterId, evidenceCurrent, evidenceSnapshot, settleSavedNewline, touchSource]
+    [chapterId, evidenceCurrent, evidenceSnapshot, readCurrentLocalDictationIdle, settleSavedNewline, touchSource]
   );
+  // A child can report its physical registration before this parent commits the
+  // visit and publishes the new imperative handle. Recheck only after both exist.
+  useLayoutEffect(() => {
+    if (committedDictationVisit.current === dictationTargetVisit) onLocalDictationIdleChange?.();
+  }, [dictationTargetVisit, onLocalDictationIdleChange]);
 
   // A close or quit asks for the newest text before the main process saves its drafts: the draft
   // copy below trails typing by 300 ms, so on its own it would lose the last keystrokes. When that
@@ -911,6 +942,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
               voiceStatusRevision={voiceStatusRevision}
               registerLocalDictationIdle={registerLocalDictationIdle}
               onLocalDictationIdleChange={onLocalDictationIdleChange}
+              buttonPortalTarget={dictationHeaderTarget ?? null}
+              canStartPortaled={readCurrentLocalDictationIdle}
             />
           </span>
         </div>

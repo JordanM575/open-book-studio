@@ -3280,6 +3280,14 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   let occupied = false, shortClip = false, foreignUnderlay = false, shortLandscape = false, overlappingHeader = false;
   let shortTight = false, wideLandscape = false, wideBodyExpanded = false;
   let wideLauncherReflow = false, wideGutterClipped = false;
+  const voiceRail = doc.createElement("span");
+  voiceRail.dataset.testid = "workspace-voice-rail";
+  const dictationTarget = doc.createElement("span");
+  dictationTarget.dataset.testid = "workspace-dictation-target";
+  const avatarSlot = doc.createElement("span");
+  avatarSlot.dataset.testid = "workspace-ambient-avatar-slot";
+  voiceRail.append(dictationTarget, avatarSlot);
+  let railClipped = false;
   const wideScrollHeights = new Set<number>();
   let foreignRect: DOMRect | null = null;
   const restore: Array<() => void> = [];
@@ -3295,6 +3303,11 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
       if (node === header) return new DOMRect(0, 0, 844, 56);
       if (node === back) return new DOMRect(0, 0, 600, 56);
       if (node === hamburger) return new DOMRect(604, 4, 44, 44);
+      if (voiceRail.isConnected) {
+        if (node === voiceRail) return new DOMRect(652, 2, 100, 52);
+        if (node === dictationTarget || node === mic) return new DOMRect(652, 6, 44, 44);
+        if (node === avatarSlot) return new DOMRect(700, 2, railClipped ? 40 : 52, 52);
+      }
       if (node === main || node === outer) {
         // Removing the real mounted bottom launcher gives this same physical
         // scrollport 60px back. Model the layout transition, not a fixed box.
@@ -3352,7 +3365,7 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
   };
   const underlying = (x: number, y: number): HTMLElement | null => {
     if (foreignUnderlay && foreign.isConnected && contains(foreign, x, y)) return foreign;
-    for (const node of [back, hamburger, replace, mic, title, text, counts, actions, meta, page, outer, header]) {
+    for (const node of [back, hamburger, replace, mic, avatarSlot, title, text, counts, actions, meta, page, outer, header]) {
       if (contains(node, x, y)) return node;
     }
     return null;
@@ -3491,6 +3504,51 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     wideBodyExpanded = true;
     expect(measureAmbientIdleAvatar(container, null)?.regionKind).toBe("header");
     wideBodyExpanded = false;
+    // Actual Workspace rail markers replace the old detached search, even though a
+    // measured manuscript gutter is still available. Keep the physical mic native.
+    // Mirror the actual Workspace native header, including its programmatic
+    // focus-return tabindex; the old synthetic fixture omitted this attribute.
+    header.tabIndex = -1;
+    header.append(voiceRail);
+    dictationTarget.append(mic);
+    mic.setAttribute("aria-label", "Start dictation");
+    const topLine = measureAmbientIdleAvatar(container, null);
+    expect(topLine?.region === avatarSlot).toBe(true);
+    expect(topLine?.placement.rect).toEqual({ x: 704, y: 6, width: 44, height: 44 });
+    expect(topLine?.sourceNodes.includes(mic)).toBe(true);
+    header.focus();
+    expect(doc.activeElement === header).toBe(true);
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.blur();
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    header.tabIndex = 0;
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.tabIndex = -1;
+    header.setAttribute("role", "button");
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    header.removeAttribute("role");
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    // A tiny foreign fixed control overlaps the avatar corner, but not its five
+    // center/cardinal samples. Full protected-rectangle collection must refuse it.
+    foreignRect = new DOMRect(704, 6, 8, 8);
+    foreignUnderlay = true;
+    doc.body.append(foreign);
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    foreignUnderlay = false;
+    foreign.remove();
+    foreignRect = null;
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    railClipped = true;
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    railClipped = false;
+    mic.setAttribute("aria-disabled", "true");
+    expect(measureAmbientIdleAvatar(container, null)).toBeNull();
+    mic.removeAttribute("aria-disabled");
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
+    mic.removeAttribute("aria-label");
+    actions.append(mic);
+    voiceRail.remove();
+    header.removeAttribute("tabindex");
     wideLandscape = false;
     hamburger.hidden = true;
     override(window, "innerWidth", { value: 393 });

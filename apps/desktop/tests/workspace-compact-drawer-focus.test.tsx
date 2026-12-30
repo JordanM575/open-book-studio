@@ -317,6 +317,14 @@ function expectUnifiedWorkspaceHeader(view: ReturnType<typeof renderWorkspace>, 
   const identity = heading.parentElement;
   const meta = heading.nextElementSibling;
   const status = within.getByTestId("save-status");
+  const rail = within.getByTestId("workspace-voice-rail");
+  const target = testing.within(rail).getByTestId("workspace-dictation-target");
+  const slot = testing.within(rail).getByTestId("workspace-ambient-avatar-slot");
+  const mic = testing.within(target).getByRole("button", { name: "Start dictation" });
+  expect(mic.tagName === "BUTTON" && mic.parentElement === target).toBe(true);
+  expect(mic.classList.contains("size-11") && target.nextElementSibling === slot).toBe(true);
+  expect(rail.nextElementSibling === status).toBe(true);
+  expect(within.getAllByRole("button", { name: "Start dictation" }).length).toBe(1);
   expect(header.querySelectorAll("h1").length).toBe(1);
   expect(back.tagName).toBe("BUTTON");
   expect(back.classList.contains("size-11")).toBe(true);
@@ -330,7 +338,7 @@ function expectUnifiedWorkspaceHeader(view: ReturnType<typeof renderWorkspace>, 
   if (short) {
     const menu = within.getByRole("button", { name: "Open workspace menu" });
     expect(menu.tagName).toBe("BUTTON");
-    expect(menu !== back && menu.nextElementSibling === status).toBe(true);
+    expect(menu !== back && menu.nextElementSibling === rail && rail.nextElementSibling === status).toBe(true);
     expect(menu.classList.contains("min-h-11") && menu.classList.contains("min-w-11")).toBe(true);
     expect(menu.getAttribute("aria-haspopup")).toBe("dialog");
     expect(menu.getAttribute("aria-expanded")).toBe("false");
@@ -502,10 +510,13 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           id === "workspace-view" || node.getAttribute("data-slot") === "dialog-safe-frame") return new DOMRect(0, 0, width, height);
       if (node.classList.contains("workspace-main")) return new DOMRect(12, 56, width - 24, height - 76 - mainInset);
       if (id === "workspace-header") return new DOMRect(0, 0, width, 56);
-      // Model the trailing hamburger alongside the separate save status, not a leading button.
-      if (id === "mobile-workspace-menu") return new DOMRect(width - 132, 6, 44, 44);
+      // Model the trailing hamburger, actual header mic/adjacent reserved avatar slot,
+      // and separate save status as distinct controls on the same top line.
+      if (id === "mobile-workspace-menu") return new DOMRect(width - 240, 6, 44, 44);
+      if (id === "workspace-voice-rail") return new DOMRect(width - 188, 2, 100, 52);
+      if (id === "workspace-dictation-target" || node.getAttribute("aria-label") === "Start dictation") return new DOMRect(width - 188, 6, 44, 44);
+      if (id === "workspace-ambient-avatar-slot") return new DOMRect(width - 140, 2, 52, 52);
       if (id === "save-status") return new DOMRect(width - 80, 6, 70, 44);
-      if (node.getAttribute("aria-label") === "Start dictation") return new DOMRect(width - 70, 72, 44, 44);
       if (id === "landscape-test-critical" || node.id === "landscape-test-retained-card" || node.id === "landscape-test-modal")
         return new DOMRect(12, 56, width - 24, height - 76);
       if (id === "landscape-test-segment")
@@ -1350,7 +1361,7 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       restore.push(() => { if (previous) Object.defineProperty(target, key, previous); else Reflect.deleteProperty(target, key); });
     }
     // Happy DOM cannot paint. Model exact actual mounted DOM elements, not invented owner
-    // receipts: initially a safe titlebar gap, then no fit while the same More is reachable.
+    // receipts: initially an exact adjacent header voice rail, then no fit while the same More is reachable.
     // The expanded card intentionally has no qualified paint here. Actual browser geometry is
     // separately required; this test only proves ordinary route ownership and refusal.
     let blockedHeader = false;
@@ -1362,9 +1373,14 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       if (element === document.body || element === document.documentElement ||
           element.id === "root" || id === "workspace-view") return new DOMRect(0, 0, 393, 852);
       if (id === "workspace-header") return new DOMRect(0, 0, 393, 56);
-      if (element.getAttribute("aria-label") === "Back to library")
-        return blockedHeader ? new DOMRect(0, 0, 393, 56) : new DOMRect(8, 6, 44, 44);
-      if (id === "save-status") return new DOMRect(326, 6, 58, 44);
+      if (element.getAttribute("aria-label") === "Back to library") return new DOMRect(8, 6, 44, 44);
+      if (id === "workspace-voice-rail") return new DOMRect(218, 2, 100, 52);
+      if (id === "workspace-dictation-target" || element.getAttribute("aria-label") === "Start dictation")
+        return new DOMRect(218, 6, 44, 44);
+      if (id === "workspace-ambient-avatar-slot") return new DOMRect(266, 2, 52, 52);
+      // A real existing status box can occupy the reserved avatar slot without
+      // covering the independently persistent microphone. Do not fake a portal hit.
+      if (id === "save-status") return blockedHeader ? new DOMRect(266, 6, 118, 44) : new DOMRect(326, 6, 58, 44);
       if (element.closest('[data-testid="workspace-header"]') && element.tagName === "H1")
         return new DOMRect(60, 8, 134, 24);
       if (element.closest('[data-testid="workspace-header"]') && element.tagName === "P")
@@ -1400,20 +1416,24 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
     override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return fixtureRect(this).height; } });
     override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
     override(HTMLElement.prototype, "clientTop", { get: () => 0 });
-    override(document, "elementFromPoint", { value: (x: number, y: number) => {
+    const fixtureHits = (x: number, y: number): HTMLElement[] => {
       const modal = document.querySelector<HTMLElement>('[data-slot="dialog-content"][data-state="open"]');
       if (modal) {
         const control = Array.from(modal.querySelectorAll<HTMLElement>("button")).find(node => inside(node, x, y));
-        return control ?? (inside(modal, x, y) ? modal : null);
+        return control ? [control, modal] : inside(modal, x, y) ? [modal] : [];
       }
       const avatar = document.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
-      if (avatar && inside(avatar, x, y)) return avatar;
       const header = document.querySelector<HTMLElement>('[data-testid="workspace-header"]');
       const root = document.getElementById("root");
-      if (!root) return null;
+      if (!root) return [];
       const controls = Array.from(root.querySelectorAll<HTMLElement>("button,[role=status],h1,p"));
-      return controls.find(node => inside(node, x, y)) ?? (header && inside(header, x, y) ? header : root);
-    } });
+      const slot = header?.querySelector<HTMLElement>('[data-testid="workspace-ambient-avatar-slot"]');
+      // The actual painted portal can be topmost, but its exact underlying slot
+      // or occupying control must still be independently observable on remeasure.
+      return [avatar, ...controls, slot, header, root].filter((node): node is HTMLElement => !!node && inside(node, x, y));
+    };
+    override(document, "elementFromPoint", { value: (x: number, y: number) => fixtureHits(x, y)[0] ?? null });
+    override(document, "elementsFromPoint", { value: fixtureHits });
     // The current More owner checks both the layout viewport and the visual viewport.
     // Happy DOM otherwise retains its unrelated default window dimensions.
     override(window, "innerWidth", { value: 393 });
@@ -1423,7 +1443,7 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
     override(window, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} } });
     try {
       const view = renderWorkspace({ onNotice: notice }, child => React.createElement("div", {
-        id: "root", style: { padding: "0px", "--touch-target": "44px", "--space-1": "4px" } as React.CSSProperties
+        id: "root", style: { padding: "0px", "--touch-target": "44px", "--space-1": "4px", "--space-2": "8px" } as React.CSSProperties
       }, child));
       await openBook(view);
       const panel = view.getByTestId("ambient-panel");
@@ -1440,7 +1460,11 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       });
       await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
       expect(panel.hasAttribute("hidden")).toBe(true);
-      expect(view.queryByTestId("floating-voice-avatar-open")).toBeTruthy();
+      const avatar = view.getByTestId("floating-voice-avatar-open");
+      const mic = testing.within(view.getByTestId("workspace-dictation-target")).getByRole("button", { name: "Start dictation" });
+      const avatarBox = avatar.getBoundingClientRect(), micBox = mic.getBoundingClientRect();
+      expect(avatarBox.width === 44 && avatarBox.height === 44 && avatarBox.left - micBox.right === 8 && avatarBox.top === micBox.top).toBe(true);
+      expect(document.elementFromPoint(micBox.left + 22, micBox.top + 22) === mic).toBe(true);
       more.focus();
       testing.fireEvent.click(more);
       let menu = await view.findByRole("dialog", { name: "More" });
@@ -1465,6 +1489,8 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
       await waitForMoreFallback("after no-fit resize");
       expect(panel.hasAttribute("hidden")).toBe(true);
       expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+      expect(testing.within(view.getByTestId("workspace-dictation-target")).getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+      expect(document.elementFromPoint(micBox.left + 22, micBox.top + 22) === mic).toBe(true);
       more.focus();
       testing.fireEvent.click(more);
       menu = await view.findByRole("dialog", { name: "More" });
@@ -2106,6 +2132,15 @@ describe("compact Agent sheet layout contract", () => {
     expect(editor.querySelector(".manuscript-body")?.contains(manuscript)).toBe(true);
     expect(view.getByRole("textbox", { name: "Chapter title" })).toBeTruthy();
     const dictation = view.getByRole("button", { name: "Start dictation" });
+    const header = view.getByTestId("workspace-header");
+    const voiceRail = testing.within(header).getByTestId("workspace-voice-rail");
+    const target = testing.within(voiceRail).getByTestId("workspace-dictation-target");
+    const avatarSlot = testing.within(voiceRail).getByTestId("workspace-ambient-avatar-slot");
+    expect(dictation.parentElement).toBe(target);
+    expect(target.nextElementSibling).toBe(avatarSlot);
+    expect(dictation.classList.contains("size-11")).toBe(true);
+    expect(workspace.querySelectorAll('button[aria-label="Start dictation"]').length).toBe(1);
+    expect(editor.contains(dictation)).toBe(false);
     expect(view.queryByTestId("replace-selection")).toBeNull();
     await testing.act(async () => {
       expect(Reflect.set(manuscript, "selectionStart", 0)).toBe(true);
