@@ -1,0 +1,336 @@
+name: Synthetic provisional compact navigation capture
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: Exact reviewed main commit (40 hex)
+        required: true
+        type: string
+      expected_tree:
+        description: Exact reviewed main tree (40 hex)
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+      EXPECTED_TREE: ${{ inputs.expected_tree }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Admit exact reviewed main and provisional compact navigation capture sources
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_COMMIT" =~ ^[a-f0-9]{40}$ && "$EXPECTED_TREE" =~ ^[a-f0-9]{40}$ ]]
+          test "$GITHUB_SHA" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git rev-parse HEAD:bun.lock)" = 77178571756bcb13f5b16ae6b070407b3970e302
+          test "$(git rev-parse HEAD:packages/app/src/components/AmbientPanel.tsx)" = a1d5b4ad9821723b8905a554e87a3bb47f54ff3e
+          test "$(git rev-parse HEAD:packages/app/src/components/ManuscriptEditor.tsx)" = 59b166b82caab5315d3478d33c594b892cc81c11
+          test "$(git rev-parse HEAD:packages/app/src/components/VoiceButton.tsx)" = b16d101c904a1eefc917bf005e084946ddd16b41
+          test "$(git rev-parse HEAD:packages/app/src/hooks/use-ambient-idle-more.ts)" = 834f7a28679117996a5b1fd3ba0151823bcfb631
+          test "$(git rev-parse HEAD:packages/app/src/lib/ambient-idle-more.ts)" = c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929
+          test "$(git rev-parse HEAD:packages/app/src/lib/workspace-ambient-more.ts)" = e7473843e55971c214705b745d6d9471850d5cb9
+          test "$(git rev-parse HEAD:packages/app/src/views/WorkspaceView.tsx)" = 378f11f22abbc0b069764d6b7b97fdc8afe91545
+          test "$(git rev-parse HEAD:apps/desktop/tests/workspace-compact-drawer-focus.test.tsx)" = 8db3ea31132725349fae8bac81e257a6fd0ba600
+          test "$(git rev-parse HEAD:packages/app/src/lib/chapter-counts-header-fit.ts)" = 507b71be978b1df9c22f140966549c1b73ba59bf
+          test "$(git rev-parse HEAD:packages/ui/src/styles/base.css)" = d210574b9df0d75a48b75b1f345e240503a63af3
+          test "$(git rev-parse HEAD:scripts/fixtures/floating-agent-overlay-port.mjs)" = ecda8f661c844e7ea8def2192674de2b72757b67
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
+          test "$(git rev-parse HEAD:scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
+          test "$(git rev-parse HEAD:scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
+          test "$(git rev-parse HEAD:scripts/jmc264-provisional-navigation-capture.mjs)" = 3332bb955ca900b15a5a3779ebd9416119774948
+          test "$(git rev-parse HEAD:scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c879bba8d8e4516e3937bbaca45b3c833bd04f85
+          test "$(git rev-parse HEAD:packages/app/src/hooks/use-ambient-idle-avatar.ts)" = 74bc19532d75dac452e43c98c33ce9227ae57461
+          test "$(git rev-parse HEAD:packages/app/src/lib/ambient-idle-avatar.ts)" = 950446833875bb772a8535c58a4448e6aac36a06
+          test "$(git rev-parse HEAD:packages/ui/src/components/dialog.tsx)" = db13a3729c579e1b1d0eee7081356d6451516de3
+          test "$(git rev-parse HEAD:packages/ui/src/components/button.tsx)" = 2ae791f39f54cfc419a90d38a1cf3594569c11b9
+          test ! -e jmc264-provisional-navigation-output
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Install frozen dependencies
+        run: bun install --frozen-lockfile
+      - name: Install Chromium
+        run: bunx playwright install --with-deps chromium
+      - name: Verify existing physical geometry regressions
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          test "$(git hash-object scripts/jmc251-header-geometry.mjs)" = f946042537d254f02e002ff943cb31320c7d9244
+          test "$(git hash-object scripts/jmc251-header-geometry-regression.mjs)" = cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619
+          node scripts/jmc251-header-geometry-regression.mjs
+          test "$(git hash-object scripts/floating-agent-overlay-geometry.mjs)" = 43e31813de1d681d8618c6ab71300b5c8720e85d
+          test "$(git hash-object scripts/floating-agent-overlay-prose-clip-check.mjs)" = 976bdc49f36f6f647f6179e0a3a0b874453d984c
+          node --test scripts/floating-agent-overlay-prose-clip-check.mjs
+          test "$(git hash-object scripts/jmc264-short-reading-geometry-contract-check.mjs)" = c879bba8d8e4516e3937bbaca45b3c833bd04f85
+          node scripts/jmc264-short-reading-geometry-contract-check.mjs
+      - name: Build exact source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$EXPECTED_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          GIT_COMMIT="$EXPECTED_COMMIT" bun run build:web
+      - name: Run and independently validate provisional compact navigation capture
+        id: capture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$(mktemp "$RUNNER_TEMP/jmc264-route-log.XXXXXX")"
+          trap 'rm -f -- "$log"' EXIT
+          rc=0
+          node scripts/jmc264-provisional-navigation-capture.mjs --capture-only >"$log" 2>&1 || rc=$?
+          CAPTURE_EXIT="$rc" CAPTURE_LOG="$log" node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { execFileSync } from "node:child_process";
+          import { lstatSync, realpathSync, readdirSync, openSync, fstatSync, readSync, closeSync, appendFileSync, constants } from "node:fs";
+          import { join, resolve, relative, sep } from "node:path";
+          import { isDeepStrictEqual as same } from "node:util";
+          import { PNG } from "pngjs";
+          const root=process.cwd(),out=join(root,"jmc264-provisional-navigation-output");
+          const pinList=[["bun.lock","77178571756bcb13f5b16ae6b070407b3970e302",178514],["packages/app/src/components/AmbientPanel.tsx","a1d5b4ad9821723b8905a554e87a3bb47f54ff3e",73993],["packages/app/src/components/ManuscriptEditor.tsx","59b166b82caab5315d3478d33c594b892cc81c11",66030],["packages/app/src/components/VoiceButton.tsx","b16d101c904a1eefc917bf005e084946ddd16b41",9659],["packages/app/src/hooks/use-ambient-idle-more.ts","834f7a28679117996a5b1fd3ba0151823bcfb631",6832],["packages/app/src/lib/ambient-idle-more.ts","c6bd0b3b4ea914f1e9dc797c4c53784ef16a5929",10058],["packages/app/src/lib/workspace-ambient-more.ts","e7473843e55971c214705b745d6d9471850d5cb9",11408],["packages/app/src/views/WorkspaceView.tsx","378f11f22abbc0b069764d6b7b97fdc8afe91545",334083],["scripts/fixtures/floating-agent-overlay-port.mjs","ecda8f661c844e7ea8def2192674de2b72757b67",4675],["scripts/floating-agent-overlay-geometry.mjs","43e31813de1d681d8618c6ab71300b5c8720e85d",51847],["scripts/floating-agent-overlay-prose-clip-check.mjs","976bdc49f36f6f647f6179e0a3a0b874453d984c",16527],["scripts/jmc251-header-geometry-regression.mjs","cf363ec085b2c7d6a8f7a0f1bc7abbd790caf619",15998],["scripts/jmc251-header-geometry.mjs","f946042537d254f02e002ff943cb31320c7d9244",31642],["scripts/jmc264-provisional-navigation-capture.mjs","3332bb955ca900b15a5a3779ebd9416119774948",78510],["scripts/jmc264-short-reading-geometry-contract-check.mjs","c879bba8d8e4516e3937bbaca45b3c833bd04f85",4108],["packages/app/src/lib/chapter-counts-header-fit.ts","507b71be978b1df9c22f140966549c1b73ba59bf",5150],["packages/ui/src/styles/base.css","d210574b9df0d75a48b75b1f345e240503a63af3",16544],["packages/app/src/hooks/use-ambient-idle-avatar.ts","74bc19532d75dac452e43c98c33ce9227ae57461",17258],["packages/app/src/lib/ambient-idle-avatar.ts","950446833875bb772a8535c58a4448e6aac36a06",31368],["packages/ui/src/components/dialog.tsx","db13a3729c579e1b1d0eee7081356d6451516de3",6512],["packages/ui/src/components/button.tsx","2ae791f39f54cfc419a90d38a1cf3594569c11b9",2775],["apps/desktop/tests/workspace-compact-drawer-focus.test.tsx","8db3ea31132725349fae8bac81e257a6fd0ba600",200846]];
+          const scriptPaths=["scripts/jmc264-provisional-navigation-capture.mjs","scripts/jmc251-header-geometry.mjs","scripts/floating-agent-overlay-geometry.mjs","scripts/fixtures/floating-agent-overlay-port.mjs"];
+          const hashes=new Map(pinList.map(x=>[x[0],x]));
+          const hash=b=>createHash("sha256").update(b).digest("hex");
+          const blob=b=>createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex");
+          const git=(...a)=>execFileSync("git",a,{encoding:"utf8"}).trim();
+          const need=x=>{if(!x)throw new Error("refused");};
+          const integer=(x,min,max)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
+          const hex=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+          const hex40=x=>typeof x==="string"&&/^[a-f0-9]{40}$/.test(x);
+          const bool=x=>typeof x==="boolean";
+          const keys=(x,a)=>x&&typeof x==="object"&&same(Object.keys(x).sort(),[...a].sort());
+          const num=n=>typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<=100000;
+          const box=b=>keys(b,["x","y","width","height"])&&[b.x,b.y,b.width,b.height].every(num)&&b.width>=0&&b.height>=0;
+          const target=b=>box(b)&&b.width>=44&&b.height>=44;
+          const inside=(a,b)=>box(a)&&box(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+          const overlap=(a,b)=>box(a)&&box(b)&&a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
+          const nullableBox=b=>b===null||box(b);
+          const boxList=a=>Array.isArray(a)&&a.length<=512&&a.every(box);
+          const read=(file,limit)=>{
+            const info=lstatSync(file,{bigint:true});
+            need(info.isFile()&&!info.isSymbolicLink()&&info.size>=0n&&info.size<=BigInt(limit)&&realpathSync(file)===file);
+            const fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+            try{
+              const isCurrent=s=>s.isFile()&&s.ino===info.ino&&s.dev===info.dev&&s.size===info.size&&s.mtimeNs===info.mtimeNs&&s.ctimeNs===info.ctimeNs;
+              need(isCurrent(fstatSync(fd,{bigint:true})));
+              const bytes=Buffer.alloc(Number(info.size));let i=0;
+              while(i<bytes.length){const n=readSync(fd,bytes,i,bytes.length-i,i);need(n>0);i+=n;}
+              need(isCurrent(fstatSync(fd,{bigint:true})));return bytes;
+            }finally{closeSync(fd);}
+          };
+          const headerReasons=new Set(["capture-build-identity","capture-owner-viewport-theme","capture-safe-area","chapter-or-word-label-not-fully-visible","compact-idle-metadata-wrapped","contextual-replace-state","exact-accessible-line-count","exact-chapter-count-owner","exact-chapter-or-word-label","exact-dictation-notice-not-visible","exact-dictation-status-or-receipt-not-visible","first-two-prose-lines-not-fully-readable","full-native-title-unreachable","initial-outer-scroll-not-top","line-count-responsive-semantics","manuscript-header-horizontal-overflow","metadata-mic-overlap","missing-physical-manuscript-header","missing-real-scroll-client-clip","ordinary-scroll-change-not-observed","persistent-dictation-control-unreachable","replace-mic-overlap","short-chapter-count-row","workspace-header-controls-overlap","workspace-save-text-unreachable","workspace-voice-rail-unqualified","ultrashort-count-fit-unqualified"]);
+
+          const matrix=[{width:480,height:280},{width:568,height:260}],themes=["light","dark"];
+          const cells=themes.flatMap(theme=>matrix.map(size=>({cell:theme+"-"+size.width+"x"+size.height,size,theme})));
+          const cellMap=new Map(cells.map(c=>[c.cell,c])),kinds=["close","escape","chapters","search","agent","more","resize"];
+          const destinations=new Set(["chapters","search","agent","more"]);
+          const expected= cells.flatMap(c=>kinds.map(kind=>({...c,kind})));
+          const reasonSet=new Set(["initial-idle-unqualified","more-unavailable","preview-unavailable","preview-not-qualified","preview-target-unqualified","keyboard-traversal-unqualified","destination-unavailable","return-unqualified","resize-not-retired"]);
+          const fixtureBody=["The ferry crossed.","The lantern burned.",...Array.from({length:22},(_,i)=>
+            "Synthetic passage "+(i+3)+". The quiet harbor waited as the keeper watched the lantern.")].join("\n")+"\n";
+          const fixtureDigest=hash(JSON.stringify(["Synthetic Floating Conversation","The Ferry",fixtureBody]));
+          const viewportTarget=(r,size)=>target(r)&&inside(r,{x:0,y:0,width:size.width,height:size.height});
+          const distinct=(a,size,n)=>Array.isArray(a)&&a.length===n&&a.every(b=>viewportTarget(b,size))&&a.every((b,i)=>a.slice(i+1).every(c=>!overlap(b,c)));
+          const current=x=>keys(x,["sameEditor","sameOwner","sameMic","sameTitle","sameBody","sameTitleValue","sameVoice","start","end","counts"])&&
+            ["sameEditor","sameOwner","sameMic","sameTitle","sameBody","sameTitleValue","sameVoice"].every(k=>x[k]===true)&&
+            integer(x.start,0,fixtureBody.length)&&integer(x.end,x.start,fixtureBody.length)&&
+            keys(x.counts,["beforeinput","input","change","compositionstart","compositionupdate","compositionend","keydown","pointerdown"])&&Object.values(x.counts).every(n=>n===0);
+          const port=x=>same(x,{phase:"idle",start:0,stop:0,events:[],requests:[]});
+          const cold=x=>x.coldUnchanged===true&&x.sourceUnchanged===true&&x.originalRefusal===true&&hex(x.chapterHash)&&x.version===1&&port(x.finalPort);
+          const position=p=>keys(p,["header","main","anchor","anchorHidden","anchorZero"])&&nullableBox(p.header)&&nullableBox(p.main)&&nullableBox(p.anchor)&&
+            bool(p.anchorHidden)&&bool(p.anchorZero)&&(!p.anchorZero||p.anchorHidden&&box(p.anchor)&&p.anchor.width===0&&p.anchor.height===0);
+          const ordinaryCount=o=>o===undefined||keys(o,["fit","owner","fallbackRects","portalOwner","inlineCount","lineHidden"])&&
+            ["qualified","refused","pending","unknown"].includes(o.fit)&&["owner","portalOwner","inlineCount","lineHidden"].every(k=>bool(o[k]))&&boxList(o.fallbackRects);
+          const header=(g,c)=>g&&Array.isArray(g.reasons)&&g.reasons.length<=headerReasons.size&&same([...new Set(g.reasons)].sort(),g.reasons)&&
+            g.reasons.every(x=>headerReasons.has(x))&&
+            (keys(g,["reasons"])?g.reasons.length===1&&["capture-safe-area","missing-physical-manuscript-header","missing-real-scroll-client-clip"].includes(g.reasons[0]):
+              g.commit===process.env.EXPECTED_COMMIT&&g.fixtureDigest===fixtureDigest&&same(g.viewport,c.size)&&g.theme===c.theme&&g.state==="idle"&&g.frame==="top"&&g.layout==="candidate"&&
+              g.outerScrollTop===0&&box(g.safe)&&box(g.outerScroll)&&nullableBox(g.meta)&&boxList(g.chapterRects)&&boxList(g.wordRects)&&boxList(g.lineRects)&&
+              nullableBox(g.title)&&nullableBox(g.mic)&&nullableBox(g.firstProse)&&ordinaryCount(g.ordinaryCount)&&Array.isArray(g.firstTwoReadable)&&
+              g.firstTwoReadable.length<=2&&g.firstTwoReadable.every(bool)&&["micReachable","micSemantics","titleReachable"].every(k=>bool(g[k])));
+          const grouped=(a,m,slot)=>box(a)&&box(m)&&box(slot)&&a.width===44&&a.height===44&&m.width===44&&m.height===44&&
+            inside(a,slot)&&a.x-m.x-m.width>=8&&a.x-m.x-m.width<=9&&Math.abs(a.y-m.y)<=0.5;
+          const closure=v=>v&&v.navigation==="bottom-nav"&&v.hamburger===null&&v.anchorZero===true&&v.flowFallback===false&&
+            box(v.root)&&num(v.top)&&num(v.bottom)&&num(v.gap)&&num(v.closureError)&&v.closureError>=0&&v.closureError<=1&&
+            Array.isArray(v.children)&&v.children.length===3&&same(v.children.map(n=>n.name),["header","main","nav"])&&
+            v.children.every(n=>keys(n,["name","x","y","width","height","before","after"])&&[n.x,n.y,n.width,n.height,n.before,n.after].every(num)&&n.width>0&&n.height>0);
+          const avatar=(a,g)=>a===null||keys(a,["mode","qualified","closure","railGrouped","avatarTarget","firstTwoReadable","titleVisibleRect","geometryRed"])&&
+            ["floating-avatar","launcher","strip","more-fallback"].includes(a.mode)&&bool(a.qualified)&&bool(a.railGrouped)&&bool(a.geometryRed)&&
+            nullableBox(a.avatarTarget)&&nullableBox(a.titleVisibleRect)&&(a.firstTwoReadable===null||Array.isArray(a.firstTwoReadable)&&a.firstTwoReadable.length<=2&&a.firstTwoReadable.every(bool))&&
+            a.qualified===(a.mode==="floating-avatar"&&a.railGrouped&&a.closure!==null&&!a.geometryRed)&&(!a.qualified||
+              closure(a.closure)&&grouped(a.avatarTarget,g.mic,g.voiceRail?.slot)&&same(a.firstTwoReadable,[true,true])&&box(a.titleVisibleRect));
+          const idleGeometry=(v,c)=>keys(v,["qualified","targets","header","avatar","position","current","port"])&&bool(v.qualified)&&
+            (v.targets===null||distinct(v.targets,c.size,4))&&header(v.header,c)&&avatar(v.avatar,v.header)&&position(v.position)&&current(v.current)&&port(v.port)&&
+            v.qualified===!!(v.targets&&v.header.reasons.length===0&&v.header.ordinaryCount?.fit==="qualified"&&v.header.ordinaryCount.owner&&
+              v.header.ordinaryCount.portalOwner&&!v.header.ordinaryCount.inlineCount&&v.header.ordinaryCount.lineHidden&&
+              v.header.countPlacement?.zeroRow&&v.header.countPlacement.location==="header"&&v.header.countPlacement.aggregateExact===true&&
+              v.header.titleReachable&&v.header.micReachable&&v.header.micSemantics&&same(v.header.firstTwoReadable,[true,true])&&
+              v.header.title.y<=64&&v.header.firstProse?.y<=120&&v.avatar?.qualified&&v.avatar.closure.navigation==="bottom-nav"&&v.position.anchorZero);
+          const origin=(o,c,b)=>keys(o,["moreButton","previewButton","moreEpoch","previewFocused","moreDetached"])&&
+            viewportTarget(o.moreButton,c.size)&&viewportTarget(o.previewButton,c.size)&&same(o.moreButton,b.targets[3])&&
+            typeof o.moreEpoch==="string"&&/^[1-9][0-9]{0,14}$/.test(o.moreEpoch)&&o.previewFocused===true&&o.moreDetached===true;
+          const preview=(v,c,b)=>keys(v,["shape","nav","avatar","current","port"])&&current(v.current)&&same(v.current,b.current)&&port(v.port)&&distinct(v.nav,c.size,4)&&
+            keys(v.shape,["epoch","frame","main","header","nav","targets","title","labels"])&&typeof v.shape.epoch==="string"&&/^[1-9][0-9]{0,14}$/.test(v.shape.epoch)&&
+            box(v.shape.frame)&&v.shape.frame.width===280&&v.shape.frame.height>=120&&inside(v.shape.frame,v.shape.main)&&inside(v.shape.frame,b.header.safe)&&
+            same(v.shape.main,b.position.main)&&same(v.shape.header,b.position.header)&&
+            same(v.shape.nav,{x:b.avatar.closure.children[2].x,y:b.avatar.closure.children[2].y,width:b.avatar.closure.children[2].width,height:b.avatar.closure.children[2].height})&&
+            box(v.shape.header)&&box(v.shape.nav)&&!overlap(v.shape.frame,v.shape.header)&&!overlap(v.shape.frame,v.shape.nav)&&
+            distinct(v.shape.targets,c.size,5)&&v.shape.targets.every(x=>inside(x,v.shape.frame))&&v.nav.every(x=>inside(x,v.shape.nav)&&!overlap(x,v.shape.frame))&&
+            box(v.shape.title)&&v.shape.title.width>2&&v.shape.title.height>2&&inside(v.shape.title,v.shape.frame)&&
+            v.shape.title.x+v.shape.title.width<=v.shape.targets[0].x&&Array.isArray(v.shape.labels)&&v.shape.labels.length===4&&
+            v.shape.labels.every((x,i)=>box(x)&&x.width>2&&x.height>2&&inside(x,v.shape.targets[i+1]))&&
+            v.shape.targets.slice(1).every((x,i)=>x.y>=v.shape.targets[0].y+v.shape.targets[0].height&&x.y===v.shape.targets[1].y&&
+              x.height===v.shape.targets[1].height&&(i===0||x.x>=v.shape.targets[i].x+v.shape.targets[i].width))&&
+            keys(v.avatar,["avatar","mic","slot","anchorZero"])&&v.avatar.anchorZero===true&&grouped(v.avatar.avatar,v.avatar.mic,v.avatar.slot)&&
+            !overlap(v.avatar.avatar,v.shape.frame)&&!overlap(v.avatar.mic,v.shape.frame)&&
+            same(v.nav,b.targets)&&same(v.avatar.avatar,b.avatar.avatarTarget)&&same(v.avatar.mic,b.header.mic);
+          const focusOrder=["Close","Chapters","Search","Agent","More"];
+          const keyboard=k=>Array.isArray(k)&&k.length<=5&&same(k,focusOrder.slice(0,k.length));
+          const dest=(v,c,b)=>keys(v,["kind","identity","destination","close","current","port"])&&v.kind===c.kind&&
+            v.identity===(c.kind==="chapters"?"compact-chapter-rail":c.kind==="agent"?"chat-panel":"radix-dialog")&&box(v.destination)&&viewportTarget(v.close,c.size)&&inside(v.close,v.destination)&&current(v.current)&&same(v.current,b.current)&&port(v.port);
+          const restoredGeometry=(a,b)=>a.qualified&&same(a.position,b.position)&&same(a.targets,b.targets)&&same(a.header.mic,b.header.mic)&&
+            same(a.header.title,b.header.title)&&same(a.header.firstProse,b.header.firstProse)&&same(a.avatar.avatarTarget,b.avatar.avatarTarget);
+          const resized=(v,c)=>keys(v,["changed","observed","restored","retired","noAction"])&&same(v.changed,{width:c.size.width,height:c.size.height-1})&&
+            same(v.observed,v.changed)&&same(v.restored,c.size)&&v.retired===true&&v.noAction===true;
+          const parseImage=(bytes,size)=>{
+            need(bytes.length>=57&&bytes.length<=8*1024*1024&&bytes.subarray(0,8).toString("hex")==="89504e470d0a1a0a"&&
+              bytes.readUInt32BE(16)===size.width&&bytes.readUInt32BE(20)===size.height);
+            let offset=8,chunks=0,data=0,end=false;
+            while(offset+12<=bytes.length){
+              const len=bytes.readUInt32BE(offset),type=bytes.toString("ascii",offset+4,offset+8);
+              need(++chunks<=1024&&len<=bytes.length-offset-12&&["IHDR","IDAT","IEND"].includes(type)&&(chunks===1?type==="IHDR"&&len===13:type!=="IHDR"));
+              offset+=len+12;if(type==="IDAT")data++;if(type==="IEND"){need(len===0);end=true;break;}
+            }
+            need(end&&data>0&&offset===bytes.length);
+            const png=PNG.sync.read(bytes,{checkCRC:true});need(png.width===size.width&&png.height===size.height&&png.data.length===size.width*size.height*4);
+            return hash(png.data);
+          };
+          const producerAbortStages=new Set(["admission","build","launch","close","escape","chapters","search","agent","more","resize","custody","publication"]);
+          const producerAbortReasons=new Set(["unknown","source-admission","output-admission","source-changed","build-changed","capture-custody","invalid-png","original-refusal","fixture-source","fixture-port","cold-source","browser-unsafe","physical-header-owner","physical-header-admission","header-occurrence-edit-or-owner","header-occurrence-missing","header-joint-disposition","unexpected-state","current-owner","action-target","action-click","unstable-frame"]);
+
+          let validation="source",cell="none",safeAbort=null;
+          try{
+            need(hex40(process.env.EXPECTED_COMMIT)&&hex40(process.env.EXPECTED_TREE)&&git("rev-parse","HEAD")===process.env.EXPECTED_COMMIT&&
+              process.env.GITHUB_SHA===process.env.EXPECTED_COMMIT&&process.env.GITHUB_REF==="refs/heads/main"&&
+              git("rev-parse","HEAD^{tree}")===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
+            for(const [path,sha,size] of pinList){
+              const bytes=read(join(root,path),Math.max(size,1));
+              need(bytes.length===size&&blob(bytes)===sha&&git("ls-tree","HEAD","--",path)==="100644 blob "+sha+"\t"+path);
+            }
+            validation="manifest";
+            const log=read(process.env.CAPTURE_LOG,16384).toString("utf8");
+            const m=/^\[jmc264-provisional-navigation-abort\] ([a-z0-9-]+) ([a-z-]+) ([a-z-]+)\n$/.exec(log);
+            if(m&&m[0]===log&&(m[1]==="none"||cellMap.has(m[1]))&&producerAbortStages.has(m[2])&&producerAbortReasons.has(m[3])&&process.env.CAPTURE_EXIT==="1"){safeAbort=m.slice(1);need(false);}
+            need(realpathSync(out)===out&&lstatSync(out).isDirectory());
+            const files=readdirSync(out).sort(),q=files.includes("receipt.json"),d=files.includes("diagnostic.json");
+            need(q!==d&&process.env.CAPTURE_EXIT===(q?"0":"1"));
+            const r=JSON.parse(read(join(out,q?"receipt.json":"diagnostic.json"),16*1024*1024).toString("utf8"));
+            need(keys(r,["commit","tree","scripts","lockSha256","artifact","fixtureDigest","browserVersion","qualified","disposition","actions","captures","notRun"])&&
+              r.commit===process.env.EXPECTED_COMMIT&&r.tree===process.env.EXPECTED_TREE&&r.fixtureDigest===fixtureDigest&&
+              r.qualified===q&&typeof r.browserVersion==="string"&&/^[0-9.]{3,40}$/.test(r.browserVersion)&&
+              same(r.notRun,["Native/macOS/iOS","Real voice/provider/model","Initial closed manuscript-space reclaim","Short Reading/no-fit route","Provisional navigation adoption"]));
+            need(Array.isArray(r.scripts)&&same(r.scripts.map(x=>x.path),scriptPaths)&&r.scripts.every(x=>{
+              const [p,sha,sz]=hashes.get(x.path)??[];
+              return keys(x,["path","bytes","sha256","gitBlob"])&&p===x.path&&sz===x.bytes&&sha===x.gitBlob&&hash(read(join(root,p),sz))===x.sha256;
+            })&&r.lockSha256===hash(read(join(root,"bun.lock"),1000000)));
+            validation="build";
+            const dist=join(root,"apps/web/dist"),buildFiles=[];let buildBytes=0,entries=0;
+            need(realpathSync(dist)===dist&&lstatSync(dist).isDirectory());
+            function walk(dir){
+              for(const e of readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0)){
+                need(++entries<=1024);const p=join(dir,e.name),info=lstatSync(p);
+                need(!info.isSymbolicLink()&&p.startsWith(dist+sep)&&realpathSync(p)===p);
+                if(info.isDirectory())walk(p);else{
+                  need(buildFiles.length<512&&info.isFile());
+                  const b=read(p,Math.min(32*1024*1024,64*1024*1024-buildBytes));buildBytes+=b.length;
+                  buildFiles.push({path:relative(dist,p).split(sep).join("/"),bytes:b.length,sha256:hash(b)});
+                }
+              }
+            }
+            walk(dist);buildFiles.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
+            need(buildFiles.some(x=>x.path==="index.html")&&same(r.artifact,{digest:hash(JSON.stringify(buildFiles)),files:buildFiles}));
+
+            validation="actions";need(Array.isArray(r.actions)&&r.actions.length===expected.length);
+            for(let i=0;i<expected.length;i++){
+              const a=r.actions[i],c=expected[i];cell=c.cell;
+              need(keys(a,["cell","size","theme","kind","outcome","reason","before","origin","preview","destination","after","returnedFocus","resize","keyboard","coldUnchanged","sourceUnchanged","originalRefusal","finalPort","chapterHash","version"])&&
+                a.cell===c.cell&&same(a.size,c.size)&&a.theme===c.theme&&a.kind===c.kind&&cold(a)&&idleGeometry(a.before,c)&&idleGeometry(a.after,c)&&same(a.before.current,a.after.current)&&
+                (a.preview===null?a.origin===null:origin(a.origin,c,a.before)&&preview(a.preview,c,a.before))&&
+                (a.destination===null||dest(a.destination,c,a.before))&&(a.resize===null||resized(a.resize,c))&&
+                (a.keyboard===null||c.kind==="escape"&&keyboard(a.keyboard)));
+              if(a.outcome==="passed")need(a.reason===null&&a.before.qualified&&restoredGeometry(a.after,a.before)&&a.preview!==null&&a.returnedFocus===true&&
+                (destinations.has(c.kind)?a.destination!==null:a.destination===null)&&(c.kind==="resize"?a.resize!==null:a.resize===null)&&
+                (c.kind==="escape"?same(a.keyboard,focusOrder):a.keyboard===null));
+              else{
+                need(a.outcome==="not-run"&&reasonSet.has(a.reason)&&(a.returnedFocus===null||bool(a.returnedFocus)));
+                if(a.reason==="initial-idle-unqualified")need(!a.before.qualified&&same(a.before,a.after)&&a.preview===null&&a.destination===null&&a.returnedFocus===null&&a.resize===null&&a.keyboard===null);
+                else if(["more-unavailable","preview-unavailable","preview-not-qualified","preview-target-unqualified"].includes(a.reason))
+                  need(a.before.qualified&&a.preview===null&&a.destination===null&&a.resize===null&&a.keyboard===null);
+                else if(a.reason==="keyboard-traversal-unqualified")need(c.kind==="escape"&&a.before.qualified&&a.preview!==null&&a.destination===null&&a.resize===null&&keyboard(a.keyboard)&&a.keyboard.length<5);
+                else if(a.reason==="destination-unavailable")need(destinations.has(c.kind)&&a.before.qualified&&a.preview!==null&&a.destination===null&&a.resize===null&&a.keyboard===null);
+                else if(a.reason==="return-unqualified")need(a.before.qualified&&a.preview!==null&&(!restoredGeometry(a.after,a.before)||a.returnedFocus===false)&&
+                  (c.kind==="escape"?same(a.keyboard,focusOrder):a.keyboard===null));
+                else need(false);
+              }
+            }
+            const qualified=r.actions.every(a=>a.outcome==="passed"),disposition=qualified?"qualified":"unqualified";
+            need(q===qualified&&r.disposition===disposition&&log==="[jmc264-provisional-navigation] "+disposition+" "+r.actions.length+" actions "+r.captures.length+" frames\n");
+            validation="frames";
+            const frames=r.actions.filter(a=>a.outcome==="passed"&&(a.kind==="close"||destinations.has(a.kind))).map(a=>({a,phase:a.kind==="close"?"preview":a.kind}));
+            need(Array.isArray(r.captures)&&r.captures.length===frames.length&&frames.length<=20);
+            const names=new Set();let total=0;
+            for(let i=0;i<frames.length;i++){
+              const c=r.captures[i],{a,phase}=frames[i];cell=a.cell;
+              const name=a.cell+"-"+a.kind+"-"+phase+".png";
+              need(keys(c,["name","cell","kind","phase","size","theme","bytes","sha256","pixelsSha256","evidence"])&&c.name===name&&!names.has(name)&&
+                c.cell===a.cell&&c.kind===a.kind&&c.phase===phase&&same(c.size,a.size)&&c.theme===a.theme&&integer(c.bytes,57,8*1024*1024)&&
+                hex(c.sha256)&&hex(c.pixelsSha256)&&same(c.evidence,phase==="preview"?a.preview:a.destination));
+              names.add(name);const bytes=read(join(out,name),Math.min(c.bytes,256*1024*1024-total));total+=bytes.length;
+              need(bytes.length===c.bytes&&hash(bytes)===c.sha256&&parseImage(bytes,c.size)===c.pixelsSha256);
+            }
+            need(same(files,[...names,q?"receipt.json":"diagnostic.json"].sort()));
+            appendFileSync(process.env.GITHUB_OUTPUT,"kind="+(q?"qualified":"diagnostic")+"\n");
+            console.log(q?"Qualified independent provisional navigation custody.":"Complete unqualified provisional navigation diagnostics.");
+          }catch{
+            if(safeAbort)console.error("Provisional navigation producer aborted:",...safeAbort);
+            else console.error("Provisional navigation independent validator refused:",validation,cell);
+            process.exitCode=1;
+          }
+          NODE
+      - name: Retain complete qualified synthetic provisional compact navigation
+        if: success() && steps.capture.outputs.kind == 'qualified'
+        uses: actions/upload-artifact@v4
+        with:
+          name: qualified-synthetic-provisional-navigation-${{ github.sha }}
+          path: |
+            jmc264-provisional-navigation-output/*.png
+            jmc264-provisional-navigation-output/receipt.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Retain completed unqualified synthetic provisional navigation diagnostics
+        if: success() && steps.capture.outputs.kind == 'diagnostic'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unqualified-synthetic-provisional-navigation-${{ github.sha }}
+          path: |
+            jmc264-provisional-navigation-output/*.png
+            jmc264-provisional-navigation-output/diagnostic.json
+          if-no-files-found: error
+          retention-days: 3
+      - name: Fail provisional navigation qualification for diagnostic
+        if: success() && steps.capture.outputs.kind == 'diagnostic'
+        run: exit 1
