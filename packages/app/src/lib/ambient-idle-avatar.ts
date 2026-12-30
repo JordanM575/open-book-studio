@@ -261,9 +261,26 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
         if (++count > 256) return false;
         const parent = node.parentElement;
         if (parent && !isControl(parent, container) && node.textContent?.trim() && visibleRect(parent, view!)) {
-          const range = doc.createRange();
-          range.selectNodeContents(node);
-          for (const fragment of range.getClientRects()) add(role, rect(fragment));
+          // A Range measures laid-out text, including glyphs beyond the native
+          // truncation clip. Only the dedicated top-line rail may use this stronger
+          // physical bound, and only for a direct, plain heading/summary text leaf.
+          // Protect the entire existing border box (a conservative superset of its
+          // own overflow-hidden client clip and ellipsis). Unknown clipping geometry
+          // retains the original raw fragments; never discard an actual obstacle.
+          const bounds = visibleRect(parent, view!);
+          const style = view!.getComputedStyle(parent);
+          const checkedTruncation = region !== header && !compact && container === header &&
+            (parent.tagName === "H1" || parent.tagName === "P") && parent.childNodes.length === 1 &&
+            style.overflowX === "hidden" && style.overflowY === "hidden" &&
+            style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap" &&
+            bounds && clippedRegion(bounds, parent, view!);
+          if (checkedTruncation) {
+            add(role, bounds);
+          } else {
+            const range = doc.createRange();
+            range.selectNodeContents(node);
+            for (const fragment of range.getClientRects()) add(role, rect(fragment));
+          }
         }
         node = walker.nextNode();
       }
