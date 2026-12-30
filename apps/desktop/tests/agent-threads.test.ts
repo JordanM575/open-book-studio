@@ -13,6 +13,8 @@ import {
   type AgentThread
 } from "@ai-book-studio/core/agent/messages";
 import { ThreadStore, ThreadStoreError, type NewAgentPlan } from "@ai-book-studio/core/agent/threads";
+import { HISTORY_INPUT_HARD_LIMITS } from "@ai-book-studio/core/agent/history-input-budget";
+import { projectProspectiveHistory } from "@ai-book-studio/core/agent/prospective-history-selection";
 import { libraryPathFromArchivePath, toLibraryFilePath } from "@ai-book-studio/core/library/path";
 import { conflictsPath, threadsPath } from "@ai-book-studio/core/library/paths";
 import { LibraryService } from "@ai-book-studio/core/library/service";
@@ -453,6 +455,76 @@ describe("prepareThread", () => {
     expect(again.reused).toBe(true);
     expect(again.thread.messages).toHaveLength(1);
     expect(messageText(again.thread.messages[0]!)).toBe("Tighten the opening.");
+  });
+
+  test("diagnostic and actual saved retry selection agree without changing older messages", async () => {
+    const createdAt = "2026-12-29T00:00:00.000Z";
+    const prompt = "Synthetic\nrequest";
+    const request = agentMessageSchema.parse({
+      id: "msg_parity0001", role: "user", createdAt,
+      parts: [{ type: "text", text: "  Synthetic" }, { type: "text", text: "request  " }],
+      futureRequest: { retained: true }
+    });
+    const stopped = { type: "error", code: "stopped", message: "Synthetic stopped" } as const;
+    const failed = { type: "error", code: "provider-error", message: "Synthetic failure" } as const;
+    const attempt = (id: string, parts: AgentMessage["parts"]) =>
+      agentMessageSchema.parse({ id, role: "assistant", createdAt, parts, futureAttempt: { retained: true } });
+    const failedOnly = attempt("msg_parity0002", [failed]);
+    const stoppedOnly = attempt("msg_parity0003", [stopped]);
+    const both = attempt("msg_parity0004", [stopped, failed]);
+    const answered = attempt("msg_parity0005", [{ type: "text", text: "Synthetic answer" }]);
+    const cases: Array<{
+      suffix: AgentMessage[];
+      mode?: "edit";
+      guidance?: string;
+      forceNew?: boolean;
+      reuse: boolean;
+    }> = [
+      { suffix: [], reuse: true },
+      { suffix: [failedOnly], reuse: true },
+      // Preserve the legacy predicate: any non-stopped error qualifies that
+      // attempt even when another part of the same message says stopped.
+      { suffix: [both, failedOnly], reuse: true },
+      { suffix: [stoppedOnly], reuse: false },
+      { suffix: [failedOnly, answered], reuse: false },
+      { suffix: [failedOnly], mode: "edit", reuse: false },
+      { suffix: [failedOnly], guidance: "Synthetic guidance", reuse: false },
+      { suffix: [failedOnly], forceNew: true, reuse: false }
+    ];
+    for (const fixture of cases) {
+      const created = await store.create(BOOK, "Synthetic selection parity", [request, ...fixture.suffix]);
+      const snapshot = await store.readSnapshot(BOOK, created.id);
+      if (!snapshot) throw new Error("Missing synthetic parity snapshot.");
+      const path = threadPath(created.id);
+      const before = await readFile(path);
+      const input = {
+        bookId: BOOK, threadId: created.id, prompt: "  " + prompt + "  ",
+        ...(fixture.mode !== undefined ? { mode: fixture.mode } : {}),
+        ...(fixture.guidance !== undefined ? { guidance: fixture.guidance } : {}),
+        history: [{ role: "user" as const, text: "Ignored synthetic seed" }]
+      };
+      const options = { ...(fixture.forceNew !== undefined ? { forceNew: fixture.forceNew } : {}) };
+      const projection = projectProspectiveHistory(input, snapshot.thread, HISTORY_INPUT_HARD_LIMITS, options);
+      if (projection.status !== "projected") throw new Error("Synthetic parity projection refused.");
+      expect(projection.selection).toBe(fixture.reuse ? "reuse" : "append");
+      expect(projection.dispatchAllowed || projection.writesAllowed).toBe(false);
+      expect(await readFile(path)).toEqual(before);
+      const actual = await prepareThread(store, input, undefined, options);
+      expect(actual.reused).toBe(fixture.reuse);
+      expect(actual.thread.messages.slice(0, snapshot.thread.messages.length)).toEqual(snapshot.thread.messages);
+      expect(actual.thread.messages.length).toBe(snapshot.thread.messages.length + (fixture.reuse ? 0 : 1));
+      const reopened = new ThreadStore(env.storage, env.runtime);
+      expect(await reopened.read(BOOK, created.id)).toEqual(actual.thread);
+      if (fixture.reuse) {
+        expect(await readFile(path)).toEqual(before);
+        expect(actual.thread.updatedAt).toBe(snapshot.thread.updatedAt);
+      } else {
+        const last = actual.thread.messages.at(-1)!;
+        expect(messageText(last)).toBe(prompt);
+        expect(last.mode).toBe(fixture.mode);
+        expect(last.parts.find((part) => part.type === "guidance")?.text).toBe(fixture.guidance);
+      }
+    }
   });
 
   test("seeds a new conversation from plain text history", async () => {
