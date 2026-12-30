@@ -887,12 +887,31 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         // The old accepted request must not latch a warning into the new
         // viewport visit, even after numerical ABA and ordinary focus return.
         expect(warning.getAttribute("data-provisional-refusal")).toBeNull();
+        expect(warning.getAttribute("data-provisional-target")).toBeNull();
+        expect(warning.getAttribute("data-provisional-detail")).toBeNull();
         expect(warning.textContent).toBe("");
         expect(testing.within(ordinaryMore).queryByTestId("provisional-navigation-warning") === null).toBe(true);
         expect(ordinaryMore.hasAttribute("aria-describedby")).toBe(false);
         await readAvatar();
         expect(workspace.querySelector<HTMLElement>("main.workspace-main")?.getBoundingClientRect().height).toBe(beforeWarningMain);
         await testing.act(async () => landscape());
+
+        // A genuine initial-paint refusal uses the same actual mounted label
+        // proof. The finite detail identifies this modeled corner obstruction,
+        // not an inferred cause for prior browser failures.
+        coveredProvisionalLabel = true;
+        try {
+          await beginPreview();
+          await testing.waitFor(() => expect(warning.getAttribute("data-provisional-refusal")).toBe("paint-label"));
+          expect(warning.getAttribute("data-provisional-target")).toBe("chapters");
+          expect(warning.getAttribute("data-provisional-detail")).toBe("text-hit");
+          expect(workspace.getAttribute("data-landscape-close-receipt")?.endsWith(":initial-target")).toBe(true);
+          await testing.waitFor(() => expect(document.activeElement === ordinaryMore).toBe(true));
+          expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true);
+          expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
+          stillOrdinary();
+        } finally { coveredProvisionalLabel = false; }
+        await readAvatar();
 
         // Keep a real modeled protected status over the previously qualified
         // avatar slot after accepted Preview. While the exact requalification
@@ -975,6 +994,8 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         await waitPreviewClosed(menu);
         expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(priorEpoch + ":action-paint");
         expect(warning.getAttribute("data-provisional-refusal")).toBe("action-paint");
+        expect(warning.getAttribute("data-provisional-target")).toBe("chapters");
+        expect(warning.getAttribute("data-provisional-detail")).toBe("text-hit");
         const message = "Compact navigation could not fit without covering current controls. Use the ordinary workspace actions.";
         expect(warning.textContent).toBe(message);
         expect(warning.getAttribute("role")).toBe("status");
@@ -1017,6 +1038,8 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         expect(workspace.getAttribute("data-landscape-close-receipt")).toBe(clippedEpoch + ":action-paint");
         expect(view.queryByRole("dialog", { name: "Chapters" }) === null).toBe(true);
         expect(warning.getAttribute("data-provisional-refusal")).toBe("action-paint");
+        expect(warning.getAttribute("data-provisional-target")).toBe("chapters");
+        expect(warning.getAttribute("data-provisional-detail")).toBe("ancestor-clip");
         clippedProvisionalLabel = false;
         await testing.act(async () => {
           visualHeight -= 1;
