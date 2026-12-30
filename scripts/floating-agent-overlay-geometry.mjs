@@ -332,8 +332,8 @@ export async function measureFloatingAgentOverlay(page, contract, expected) {
           const group=groups.length===1?groups[0]:null;
           const headerClip=header&&rect(header)&&intersect(safe,rect(header));
           const nativeMenu=header&&exact('button[data-testid="mobile-workspace-menu"]',header);
-          const owner=!!(header&&nativeMenu&&count&&visible(count)&&count.tagName==="P"&&group?.tagName==="DIV"&&
-            group.getAttribute("role")==="group"&&group.getAttribute("aria-label")==="Saved book total: 1 chapter · 292 words"&&
+          const owner=!!(header&&nativeMenu&&count&&visible(count)&&count.tagName==="P"&&group?.tagName==="SECTION"&&
+            group.getAttribute("role")===null&&group.getAttribute("aria-label")==="Saved book total: 1 chapter · 292 words"&&
             group.children.length===1&&count.parentElement===group&&group.closest('[data-testid="workspace-header"]')===header&&
             count.childNodes.length===1&&count.firstChild?.nodeType===Node.TEXT_NODE&&count.textContent==="Chapter 1 · 292 words"&&
             !count.closest('[inert],[aria-hidden="true"]')&&

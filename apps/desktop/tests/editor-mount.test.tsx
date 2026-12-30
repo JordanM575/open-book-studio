@@ -450,9 +450,9 @@ describe("mounted editor surface", () => {
     workspace.dataset.testid = "workspace-view";
     const header = document.createElement("header");
     header.dataset.testid = "workspace-header";
-    const group = document.createElement("div");
+    const group = document.createElement("section");
     group.dataset.testid = "workspace-chapter-summary";
-    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Saved book total: 3 chapters · 6 words");
     const countsTarget = document.createElement("p");
     countsTarget.dataset.testid = "workspace-chapter-counts-target";
     group.append(countsTarget);

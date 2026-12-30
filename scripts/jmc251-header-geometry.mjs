@@ -122,7 +122,7 @@ export async function measureJmc251Header(page, expected) {
     const portal=portalNodes.length===1?portalNodes[0]:null,group=portal?.parentElement;
     const hamburger=countHeader&&exact(countHeader,'button[data-testid="mobile-workspace-menu"]');
     const portalOwner=!!(shortCounts&&countHeader&&hamburger&&portal&&visible(portal)&&portal.tagName==="P"&&
-      group?.tagName==="DIV"&&group.getAttribute("data-testid")==="workspace-chapter-summary"&&group.getAttribute("role")==="group"&&
+      group?.tagName==="SECTION"&&group.getAttribute("data-testid")==="workspace-chapter-summary"&&group.getAttribute("role")===null&&
       group.parentElement?.closest('[data-testid="workspace-header"]')===countHeader&&group.children.length===1&&
       portal.childNodes.length===1&&portal.firstChild?.nodeType===Node.TEXT_NODE&&!portal.closest('[inert],[aria-hidden="true"]')&&
       inlineNodes.length===0&&meta?.classList.contains("manuscript-meta--counts-portaled"));

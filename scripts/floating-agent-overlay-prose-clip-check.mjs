@@ -167,7 +167,7 @@ test("actual outer client clipping excludes only unseen prose; visible blocked p
         style('[data-testid="workspace-header"]',{width:"568px",height:"56px",position:"relative"});
         style(".workspace-main",{width:"568px",height:"264px"});
         const header=document.querySelector('[data-testid="workspace-header"]');
-        const group=document.createElement("div");group.dataset.testid="workspace-chapter-summary";group.setAttribute("role","group");
+        const group=document.createElement("section");group.dataset.testid="workspace-chapter-summary";
         group.setAttribute("aria-label","Saved book total: 1 chapter · 292 words");
         const count=document.createElement("p");count.dataset.testid="workspace-chapter-counts-target";
         Object.assign(count.style,{margin:"0",fontSize:"14px",width:"240px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"});

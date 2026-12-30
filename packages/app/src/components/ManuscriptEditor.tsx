@@ -920,7 +920,8 @@ export const ManuscriptEditor = forwardRef<EditorHandle, Props>(function Manuscr
         header?.isConnected && header.parentElement === workspace &&
         chapterCountsHeaderTarget.isConnected && chapterCountsHeaderTarget.tagName === "P" &&
         chapterCountsHeaderTarget.getAttribute("data-testid") === "workspace-chapter-counts-target" &&
-        group?.getAttribute("data-testid") === "workspace-chapter-summary" && group.getAttribute("role") === "group" &&
+        group?.getAttribute("data-testid") === "workspace-chapter-summary" && group.tagName === "SECTION" &&
+        !group.hasAttribute("role") && !!group.getAttribute("aria-label")?.trim() &&
         group.closest('[data-testid="workspace-header"]') === header &&
         dictationHeaderTarget.isConnected && dictationHeaderTarget.getAttribute("data-testid") === "workspace-dictation-target" &&
         dictationHeaderTarget.closest('[data-testid="workspace-header"]') === header &&

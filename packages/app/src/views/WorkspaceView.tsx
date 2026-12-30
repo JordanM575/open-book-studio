@@ -4120,11 +4120,11 @@ export function WorkspaceView({
           <div className="min-w-0">
             <h1 className="truncate text-(length:--text-headline-size) leading-tight font-semibold">{detail?.book.title || "Loading…"}</h1>
             {shortLandscape && selected ? (
-              <div className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)"
-                data-testid="workspace-chapter-summary" role="group"
+              <section className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)"
+                data-testid="workspace-chapter-summary"
                 aria-label={detail ? `Saved book total: ${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : undefined}>
                 <p ref={setChapterCountsHeaderTarget} className="truncate" data-testid="workspace-chapter-counts-target" />
-              </div>
+              </section>
             ) : (
               <p className="tabular truncate text-[11px] text-muted-foreground min-[700px]:text-(length:--text-caption-size)" data-testid="workspace-chapter-summary">
                 {detail ? `${formatCount(detail.chapters.length)} ${pluralize(detail.chapters.length, "chapter")} · ${formatWords(wordTotal)}` : "Opening book…"}

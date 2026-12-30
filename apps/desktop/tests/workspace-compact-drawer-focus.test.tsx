@@ -339,8 +339,10 @@ function expectUnifiedWorkspaceHeader(view: ReturnType<typeof renderWorkspace>, 
     const countTarget = within.getByTestId("workspace-chapter-counts-target");
     expect(countTarget.parentElement === meta && countTarget.tagName === "P" && countTarget.childNodes.length === 1).toBe(true);
     expect(countTarget.firstChild?.nodeType).toBe(Node.TEXT_NODE);
-    expect(meta?.getAttribute("role")).toBe("group");
+    expect(meta?.tagName).toBe("SECTION");
+    expect(meta?.hasAttribute("role")).toBe(false);
     expect(meta?.getAttribute("aria-label")).toBe("Saved book total: 3 chapters · 6 words");
+    expect(within.getByRole("region", { name: "Saved book total: 3 chapters · 6 words" }) === meta).toBe(true);
     expect(meta?.textContent).not.toContain("3 chapters");
     expect(chapterCounts).toBeNull();
     expect(view.getByTestId("manuscript-line-count").classList.contains("sr-only")).toBe(true);

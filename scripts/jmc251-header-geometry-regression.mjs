@@ -111,7 +111,7 @@ try {
     set("main",{width:"568px",height:"264px",top:"56px"});
     set("section.thin-scroll",{left:"12px",width:"544px",height:"264px"});
     set(".manuscript-page",{width:"544px",height:"600px"});
-    const group=document.createElement("div");group.dataset.testid="workspace-chapter-summary";group.setAttribute("role","group");
+    const group=document.createElement("section");group.dataset.testid="workspace-chapter-summary";
     group.setAttribute("aria-label","Saved book total: 1 chapter · 292 words");
     const counts=document.createElement("p");counts.dataset.testid="workspace-chapter-counts-target";
     Object.assign(counts.style,{margin:"0",height:"14px",lineHeight:"14px",fontSize:"11px",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"});
