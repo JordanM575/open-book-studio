@@ -390,6 +390,19 @@ describe("mounted editor surface", () => {
       expect(handle.readLocalDictationIdle?.()).toBe(true);
       const settings = mock(async () => ({ ok: false, error: { message: "Synthetic local refusal." } }));
       Object.assign(window.studio, { voice: { settings } });
+      // An actual modal can hide the sibling native microphone from accessibility
+      // while the current local registration remains idle. The phase read is not
+      // exposure or authority: a real attempted Start must still refuse.
+      workspace.setAttribute("aria-hidden", "true");
+      expect(handle.readLocalDictationLifecycleIdle?.()).toBe(true);
+      expect(handle.readLocalDictationIdle?.()).toBe(false);
+      await testing.act(async () => { testing.fireEvent.click(mic); });
+      expect(settings).not.toHaveBeenCalled();
+      workspace.setAttribute("inert", "");
+      expect(handle.readLocalDictationLifecycleIdle?.()).toBe(false);
+      workspace.removeAttribute("inert");
+      workspace.removeAttribute("aria-hidden");
+      expect(handle.readLocalDictationIdle?.()).toBe(true);
       // A pending Space began on the old physical button. Replacing the target
       // must retire that gesture even if the browser did not deliver blur.
       testing.fireEvent.keyDown(mic, { key: " ", repeat: false });
@@ -401,7 +414,9 @@ describe("mounted editor surface", () => {
       const current = mountedHandle(mounted);
       expect(nextMic === mic).toBe(false);
       expect(handle.readLocalDictationIdle?.()).toBe(false);
+      expect(handle.readLocalDictationLifecycleIdle?.()).toBe(false);
       expect(current.readLocalDictationIdle?.()).toBe(true);
+      expect(current.readLocalDictationLifecycleIdle?.()).toBe(true);
       const staleRelease = new KeyboardEvent("keyup", { key: " ", bubbles: true, cancelable: true });
       testing.fireEvent(nextMic, staleRelease);
       expect(staleRelease.defaultPrevented).toBe(true);
@@ -418,6 +433,7 @@ describe("mounted editor surface", () => {
       await testing.act(async () => { testing.fireEvent.click(nextMic); });
       expect(settings).toHaveBeenCalledTimes(1);
       expect(current.readLocalDictationIdle?.()).toBe(false);
+      expect(current.readLocalDictationLifecycleIdle?.()).toBe(false);
       rail.append(nextTarget);
       await testing.act(async () => { testing.fireEvent.click(nextMic); });
       expect(settings).toHaveBeenCalledTimes(1);
@@ -468,7 +484,9 @@ describe("mounted editor surface", () => {
     otherWorkspace.dataset.testid = "workspace-view";
     otherHeader.dataset.testid = "workspace-header";
     otherWorkspace.append(otherHeader);
-    document.body.append(workspace, otherWorkspace);
+    const ownerHost = document.createElement("div");
+    ownerHost.append(workspace);
+    document.body.append(ownerHost, otherWorkspace);
     const owner = { dictationHeaderTarget: micTarget, chapterCountsHeaderTarget: countsTarget };
     const pending = Promise.withResolvers<{ ok: false; error: { message: string } }>();
     const refusal = { ok: false as const, error: { message: "Synthetic local refusal." } };
@@ -485,6 +503,17 @@ describe("mounted editor surface", () => {
       expect(scope.getByTestId("manuscript-line-count").classList.contains("sr-only")).toBe(true);
       expect(meta.classList.contains("manuscript-meta--counts-portaled")).toBe(true);
       expect(meta.querySelector(".manuscript-voice-inline-visible")).toBeNull();
+      // A visibility attribute on the exact ancestor outside Workspace must
+      // retire the header presentation, then restore it without remounting.
+      await testing.act(async () => { ownerHost.setAttribute("aria-hidden", "true"); });
+      await testing.waitFor(() => expect(scope.getByTestId("manuscript-chapter-counts")).toBeTruthy());
+      expect(countsTarget.textContent).toBe("");
+      expect(meta.classList.contains("manuscript-meta--counts-portaled")).toBe(false);
+      await testing.act(async () => { ownerHost.removeAttribute("aria-hidden"); });
+      await testing.waitFor(() => expect(countsTarget.textContent).toMatch(/^Chapter 1 · \d+ words?$/));
+      expect(scope.queryByTestId("manuscript-chapter-counts")).toBeNull();
+      expect(mounted.surface()).toBe(surface);
+      expect(testing.within(micTarget).getByRole("button", { name: "Start dictation" })).toBe(mic);
       await testing.act(async () => { expect(editor.setSelection({ anchor: 0, head: 2 })).toBe(true); });
       expect(meta.querySelector(".manuscript-replace-control")).toBe(scope.getByRole("button", { name: "Replace selection" }));
       await testing.act(async () => { expect(editor.setSelection({ anchor: 0, head: 0 })).toBe(true); });
@@ -521,7 +550,7 @@ describe("mounted editor surface", () => {
     } finally {
       pending.resolve(refusal);
       testing.cleanup();
-      workspace.remove();
+      ownerHost.remove();
       otherWorkspace.remove();
     }
   });

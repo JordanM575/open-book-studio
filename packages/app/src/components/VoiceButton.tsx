@@ -10,6 +10,8 @@ export interface LocalDictationIdleRegistration {
   readonly owner: object;
   readonly button: HTMLButtonElement;
   readonly read: () => boolean;
+  /** Current physical registration's non-authorizing local lifecycle read. */
+  readonly readLifecycle?: () => boolean;
 }
 
 interface Props {
@@ -60,7 +62,7 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
         (buttonPortalTarget && button.parentElement !== buttonPortalTarget)) return;
     const owner = Object.freeze({});
     registrationOwner.current = owner;
-    const read = (): boolean => {
+    const readLifecycle = (): boolean => {
       if (registrationOwner.current !== owner) return false;
       if (buttonRef.current !== button || !button.isConnected) {
         registrationOwner.current = null; // Observed physical disappearance cannot ABA into authority.
@@ -68,10 +70,15 @@ export function VoiceButton({ onText, onError, onAttempt, disabled = false, voic
       }
       return readLocalIdle() && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
         button.getAttribute("aria-label") === "Start dictation" && button.getAttribute("aria-pressed") === "false" &&
-        !button.closest("[hidden],[inert],[aria-hidden=true]");
+        !button.closest("[hidden],[inert]");
+    };
+    // Only the accepted modal's non-authorizing phase observation may omit
+    // aria-hidden. New Start always uses the original full visible semantics.
+    const read = (): boolean => {
+      return readLifecycle() && !button.closest("[aria-hidden=true]");
     };
     let unregister: (() => void) | undefined;
-    try { unregister = registerLocalDictationIdle(Object.freeze({ owner, button, read })); }
+    try { unregister = registerLocalDictationIdle(Object.freeze({ owner, button, read, readLifecycle })); }
     catch { registrationOwner.current = null; }
     notifyIdle();
     return () => {

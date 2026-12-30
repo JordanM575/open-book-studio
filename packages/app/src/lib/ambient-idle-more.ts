@@ -10,6 +10,17 @@ export interface AmbientIdleMoreOffer {
   readonly open: (receipt: AmbientIdleMoreReceipt) => boolean;
 }
 
+/** The current Workspace must mint this only after its checked landscape More
+ * action and ordinary close, linked to the fresh actual More epoch. It is not
+ * closed-hamburger availability or authority to dispatch work. Both the trusted
+ * Workspace handoff and its opaque link are immutable frozen objects. */
+export interface AmbientShortMoreHandoff {
+  readonly link: object;
+  readonly phase: "menu" | "return";
+  readonly launcher: HTMLButtonElement;
+  readonly menuEpoch: string;
+}
+
 export interface AmbientIdleMoreReceipt {
   readonly offer: AmbientIdleMoreOffer;
   readonly workspaceOwner: object;
@@ -17,6 +28,7 @@ export interface AmbientIdleMoreReceipt {
   readonly launcher: HTMLButtonElement;
   readonly control: HTMLButtonElement;
   readonly menuEpoch?: string | undefined;
+  readonly shortHandoff?: AmbientShortMoreHandoff | undefined;
 }
 
 export interface AmbientIdleMoreAccess {
@@ -29,6 +41,8 @@ export interface AmbientIdleMoreAccess {
   subscribe(listener: () => void): () => void;
   /** Return a cached positive current receipt or null. Never infer access from a stale ref. */
   read(offer: AmbientIdleMoreOffer): AmbientIdleMoreReceipt | null;
+  /** Independent live short-route identity read; absent for direct-only owners. */
+  readShortHandoff?(offer: AmbientIdleMoreOffer): AmbientShortMoreHandoff | null;
 }
 
 const MORE_LAUNCHERS = new Set(["open-book-tools", "mobile-more"]);
@@ -115,9 +129,16 @@ export function checkedAmbientIdleMoreReceipt(access: AmbientIdleMoreAccess, off
     if (!receipt || receipt.offer !== offer || !access.workspaceOwner || typeof access.workspaceOwner !== "object" || receipt.workspaceOwner !== access.workspaceOwner ||
         access.bookId !== offer.bookId || access.chapterId !== offer.chapterId || !offer.anchor.isConnected) return null;
     const workspace = offer.anchor.closest('[data-testid="workspace-view"]');
+    const short = receipt.shortHandoff;
     if (!workspace || receipt.launcher.closest('[data-testid="workspace-view"]') !== workspace ||
-        !MORE_LAUNCHERS.has(receipt.launcher.getAttribute("data-testid") ?? "") ||
         receipt.launcher.tagName !== "BUTTON" || !receipt.launcher.isConnected) return null;
+    if (short) {
+      if (access.readShortHandoff?.(offer) !== short || short.launcher !== receipt.launcher ||
+          receipt.launcher.getAttribute("data-testid") !== "mobile-workspace-menu" ||
+          receipt.launcher.getAttribute("aria-haspopup") !== "dialog" ||
+          (short.phase === "menu" ? receipt.mode !== "menu" || receipt.menuEpoch !== short.menuEpoch :
+            short.phase !== "return" || receipt.mode !== "launcher")) return null;
+    } else if (!MORE_LAUNCHERS.has(receipt.launcher.getAttribute("data-testid") ?? "")) return null;
     const doc = offer.anchor.ownerDocument;
     if (receipt.control.tagName !== "BUTTON" || receipt.control.ownerDocument !== doc ||
         receipt.launcher.ownerDocument !== doc || receipt.control.disabled || !Number.isFinite(receipt.control.tabIndex) || receipt.control.tabIndex < 0 ||
@@ -136,7 +157,9 @@ export function checkedAmbientIdleMoreReceipt(access: AmbientIdleMoreAccess, off
       const dialog = receipt.control.closest<HTMLElement>('[role="dialog"]');
       if (receipt.control.getAttribute("data-testid") !== "more-reading-actions" ||
           !receipt.menuEpoch || !dialog || dialog.getAttribute("data-more-menu-epoch") !== receipt.menuEpoch ||
-          dialogs.length !== 1 || dialogs[0] !== dialog) return null;
+          dialogs.length !== 1 || dialogs[0] !== dialog ||
+          (short && (dialog.querySelectorAll('button[data-testid="more-reading-actions"]').length !== 1 ||
+            dialog.querySelector('button[data-testid="more-reading-actions"]') !== receipt.control))) return null;
     } else return null;
     return receipt;
   } catch { return null; }

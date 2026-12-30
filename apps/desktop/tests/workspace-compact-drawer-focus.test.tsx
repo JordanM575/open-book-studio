@@ -2,6 +2,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import React from "react";
 import { NoticePresentationProvider } from "@ai-book-studio/ui/notice";
+import type { AmbientShortMoreHandoff } from "@ai-book-studio/app/lib/ambient-idle-more";
 import { createWorkspaceAmbientMoreOwner } from "@ai-book-studio/app/lib/workspace-ambient-more";
 import { readFileSync } from "node:fs";
 import { mountDom, unmountDom } from "./support/dom";
@@ -470,7 +471,8 @@ function holdLandscapeEditorChange(change: () => void, held: Array<ReturnType<ty
 }
 
 describe("short landscape workspace menu (synthetic physical geometry)", () => {
-  async function runLandscapeFixture(landscapeWidth: number, landscapeHeight: number, preferredOnly = false, alternateOnly = false) {
+  async function runLandscapeFixture(landscapeWidth: number, landscapeHeight: number, preferredOnly = false, alternateOnly = false,
+    shortReadingOnly = false) {
     const writes = studio();
     const notice = mock((_error: unknown) => {});
     const starts = mock(async () => { throw new Error("Unexpected Agent start"); });
@@ -517,6 +519,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
     let clippedMenuMore = false, coveredMenuMore = false, mainInset = 0;
     let pendingPaintInteraction: { height: number; run: (menu: HTMLElement) => void } | null = null;
     let preferredObstacle: "left" | "clear" = "clear", preferredObstacleReads = 0;
+    let shortReadingReturnObstacle: DOMRect | null = null;
     function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
       const original = Object.getOwnPropertyDescriptor(target, key);
       Object.defineProperty(target, key, { ...descriptor, configurable: true });
@@ -543,6 +546,18 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       if (id === "landscape-test-preferred") {
         preferredObstacleReads++;
         return preferredObstacle === "left" ? new DOMRect(20, 56, 24, height - 76) : new DOMRect(20, 0, 24, 44);
+      }
+      // A separately opted-in synthetic journey models the actual More modal
+      // and its actual Reading action, not a manufactured route receipt.
+      if (shortReadingOnly) {
+        if (id === "short-reading-return-obstacle" && shortReadingReturnObstacle) return shortReadingReturnObstacle;
+        const more = node.closest<HTMLElement>('[data-more-menu-epoch]');
+        if (more) {
+          if (node === more) return new DOMRect(24, 16, width - 48, height - 32);
+          if (node.classList.contains("thin-scroll")) return new DOMRect(32, 60, width - 64, height - 92);
+          if (id === "more-reading-actions") return new DOMRect(40, 116, width - 80, 44);
+          if (node.getAttribute("aria-label") === "Close") return new DOMRect(width - 80, 20, 44, 44);
+        }
       }
       const menu = node.closest<HTMLElement>('[data-testid="landscape-workspace-menu"]');
       if (menu) {
@@ -586,7 +601,18 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
         return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
       });
       if (coveredMenuMore && hit?.getAttribute("data-testid") === "landscape-menu-more") return document.getElementById("root");
-      return hit ?? document.getElementById("root");
+      if (hit) return hit;
+      if (shortReadingOnly && !menu) {
+        const more = document.querySelector<HTMLElement>('[data-more-menu-epoch][data-state="open"]');
+        const actual = more ? [...more.querySelectorAll<HTMLElement>("button"), more] :
+          [...document.querySelectorAll<HTMLElement>('button[data-testid="mobile-workspace-menu"]')];
+        const exposed = actual.find(node => {
+          const box = fixtureRect(node);
+          return box.width > 0 && box.height > 0 && x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+        });
+        if (exposed) return exposed;
+      }
+      return document.getElementById("root");
     } });
     override(window, "innerWidth", { get: () => width });
     override(window, "innerHeight", { get: () => height });
@@ -617,6 +643,125 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       editor = view.getByTestId("manuscript-text") as HTMLTextAreaElement;
       originalBody = editor.value;
       const mic = view.getByRole("button", { name: "Start dictation" });
+      if (shortReadingOnly) {
+        // Current actual editor, microphone and Ambient owner survive the whole
+        // two-step native route. This model does not assert actual browser pixels.
+        const panel = view.getByTestId("ambient-panel");
+        await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+        await testing.act(async () => landscape());
+        const hamburger = await view.findByTestId("mobile-workspace-menu");
+        const countTarget = view.getByTestId("workspace-chapter-counts-target");
+        await testing.waitFor(() => expect(countTarget.textContent).toMatch(/^Chapter 1 · \d+ words?$/));
+        expect(view.queryByTestId("manuscript-chapter-counts") === null).toBe(true);
+        await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+        expect(panel.hasAttribute("hidden")).toBe(false);
+        const openLinkedMore = async () => {
+          hamburger.focus();
+          testing.fireEvent.click(hamburger);
+          const menu = await view.findByRole("dialog", { name: "Workspace menu" });
+          await testing.waitFor(() => expect(menu.getAttribute("data-landscape-menu-qualified")).toBe("true"));
+          const frame = menu.getBoundingClientRect();
+          const action = testing.within(menu).getByTestId("landscape-menu-more");
+          action.focus();
+          testing.fireEvent.click(action);
+          const more = await view.findByRole("dialog", { name: "More" });
+          const reading = await testing.within(more).findByTestId("more-reading-actions");
+          await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("more-fallback"));
+          expect(panel.hasAttribute("hidden")).toBe(true);
+          // Real mounted Radix modal hides its sibling native control from
+          // accessibility. This does not make the lifecycle unknown or Start legal.
+          const hiddenAncestor = mic.closest('[aria-hidden="true"]');
+          const workspace = view.getByTestId("workspace-view");
+          expect(hiddenAncestor?.contains(workspace) === true && hiddenAncestor !== workspace).toBe(true);
+          // Actual Radix hides an ancestor outside the Workspace subtree; the
+          // exact current portal owner must retire its header counts until close.
+          await testing.waitFor(() => expect(view.getByTestId("manuscript-chapter-counts")).toBeTruthy());
+          expect(countTarget.textContent).toBe("");
+          expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+          expect(view.getByTestId("workspace-dictation-target").querySelector('button[aria-label="Start dictation"]') === mic).toBe(true);
+          return { more, reading, frame };
+        };
+        // Resize after the accepted physical click but before the deferred
+        // close handoff: ordinary More may open, but the stale click cannot link.
+        hamburger.focus();
+        testing.fireEvent.click(hamburger);
+        const staleMenu = await view.findByRole("dialog", { name: "Workspace menu" });
+        await testing.waitFor(() => expect(staleMenu.getAttribute("data-landscape-menu-qualified")).toBe("true"));
+        const staleAction = testing.within(staleMenu).getByTestId("landscape-menu-more");
+        await testing.act(async () => {
+          testing.fireEvent.click(staleAction);
+          visualHeight = height - 1;
+          window.dispatchEvent(new Event("resize"));
+        });
+        const ordinary = await view.findByRole("dialog", { name: "More" });
+        expect(testing.within(ordinary).queryByTestId("more-reading-actions") === null).toBe(true);
+        expect(panel.hasAttribute("hidden")).toBe(false);
+        testing.fireEvent.click(testing.within(ordinary).getByRole("button", { name: "Close" }));
+        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await testing.act(async () => { visualHeight = height; window.dispatchEvent(new Event("resize")); });
+        // An ordinary dismissal cannot manufacture a return or retain a closed shortcut.
+        let current = await openLinkedMore();
+        const earlierEpoch = current.more.getAttribute("data-more-menu-epoch");
+        testing.fireEvent.click(testing.within(current.more).getByRole("button", { name: "Close" }));
+        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher"));
+        await testing.waitFor(() => expect(countTarget.textContent).toMatch(/^Chapter 1 · \d+ words?$/));
+        expect(view.queryByTestId("manuscript-chapter-counts") === null).toBe(true);
+        expect(panel.hasAttribute("hidden")).toBe(false);
+        expect(view.queryByTestId("ambient-floating-conversation-fallback") === null).toBe(true);
+        current = await openLinkedMore();
+        expect(current.more.getAttribute("data-more-menu-epoch")).not.toBe(earlierEpoch);
+        // A changed actual viewport retires the linked route before a stale action.
+        await testing.act(async () => {
+          visualHeight = height - 1;
+          window.dispatchEvent(new Event("resize"));
+        });
+        await testing.waitFor(() => expect(panel.hasAttribute("hidden")).toBe(false));
+        if (current.reading.isConnected) testing.fireEvent.click(current.reading);
+        expect(view.queryByTestId("ambient-floating-conversation-fallback") === null).toBe(true);
+        testing.fireEvent.click(testing.within(current.more).getByRole("button", { name: "Close" }));
+        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await testing.act(async () => { visualHeight = height; window.dispatchEvent(new Event("resize")); });
+        current = await openLinkedMore();
+        // A new genuinely occupied prior frame after accepted Reading cannot
+        // authorize return merely because the opposite manuscript segment fits.
+        const main = view.getByTestId("workspace-view").querySelector("main.workspace-main");
+        if (!main) throw new Error("Missing actual manuscript area");
+        const obstacle = document.createElement("p");
+        obstacle.dataset.testid = "short-reading-return-obstacle";
+        obstacle.setAttribute("role", "alert");
+        obstacle.textContent = "Synthetic current frame obstruction";
+        shortReadingReturnObstacle = new DOMRect(current.frame.x + 4, current.frame.y + 4, 24, current.frame.height - 8);
+        current.reading.focus();
+        await testing.act(async () => {
+          testing.fireEvent.click(current.reading);
+          main.append(obstacle);
+        });
+        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await testing.waitFor(() => expect(panel.hasAttribute("hidden")).toBe(false));
+        expect(view.queryByTestId("ambient-floating-conversation-fallback") === null).toBe(true);
+        obstacle.remove();
+        shortReadingReturnObstacle = null;
+        current = await openLinkedMore();
+        current.reading.focus();
+        testing.fireEvent.click(current.reading);
+        await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "More" }) === null).toBe(true));
+        await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-conversation-fallback"));
+        expect(view.getByTestId("ambient-floating-conversation-fallback").textContent).toContain("No checked floating slot is available.");
+        expect(view.getByTestId("ambient-panel") === panel).toBe(true);
+        expect(view.getByTestId("manuscript-text") === editor).toBe(true);
+        await testing.waitFor(() => expect(countTarget.textContent).toMatch(/^Chapter 1 · \d+ words?$/));
+        expect(view.queryByTestId("manuscript-chapter-counts") === null).toBe(true);
+        expect(editor.value).toBe(originalBody);
+        expect(view.getByRole("button", { name: "Start dictation" }) === mic).toBe(true);
+        expect(starts).not.toHaveBeenCalled();
+        expect(titleUpdate).not.toHaveBeenCalled();
+        expect(checkedBlurSave).not.toHaveBeenCalled();
+        expect(writes.create).not.toHaveBeenCalled();
+        expect(writes.move).not.toHaveBeenCalled();
+        expect(writes.delete).not.toHaveBeenCalled();
+        return;
+      }
       const title = view.getByRole("textbox", { name: "Chapter title" }) as HTMLInputElement;
       title.focus();
       testing.fireEvent.change(title, { target: { value: changedTitle } });
@@ -1344,6 +1489,9 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
   test.each([[568, 320], [844, 390]] as const)("portrait → %ix%i short landscape → portrait keeps one editor and existing routes", async (landscapeWidth, landscapeHeight) => {
     await runLandscapeFixture(landscapeWidth, landscapeHeight);
   });
+  test.each([[568, 320], [844, 390]] as const)("short landscape %ix%i ordinary Hands-free More handoff is linked, current and one-use", async (landscapeWidth, landscapeHeight) => {
+    await runLandscapeFixture(landscapeWidth, landscapeHeight, false, false, true);
+  });
   test.each([[568, 320], [844, 390]] as const)("short landscape %ix%i retains only a still-safe preferred physical menu frame", async (landscapeWidth, landscapeHeight) => {
     await runLandscapeFixture(landscapeWidth, landscapeHeight, true);
   });
@@ -1598,10 +1746,11 @@ describe("Workspace Ambient More navigation receipt (synthetic DOM geometry)", (
     Object.defineProperty(document, "elementFromPoint", { configurable: true,
       value: (x: number) => clipNearEdge && x < 8 ? workspace : hit });
     let current = true, platformQualified = true, menuEpoch = "8", menuNode: HTMLDivElement | null = null;
+    let shortHandoff: AmbientShortMoreHandoff | null = null;
     const changed = mock(() => {});
     const registration = mock(() => {});
     const access = createWorkspaceAmbientMoreOwner(BOOK, CHAPTERS[0]!.id, () => ({
-      workspace, launcher, menu: menuNode, menuEpoch, current, platformQualified
+      workspace, launcher, menu: menuNode, menuEpoch, current, platformQualified, shortHandoff
     }), registration);
     const offer = { owner: {}, bookId: BOOK, chapterId: CHAPTERS[0]!.id, anchor, open: mock(() => true) };
     const unsubscribe = access.subscribe(changed);
@@ -1669,6 +1818,161 @@ describe("Workspace Ambient More navigation receipt (synthetic DOM geometry)", (
       hit = launcher;
       access.refresh();
       expect(access.read(offer)?.mode).toBe("launcher");
+
+      // Short navigation is not the direct More launcher. Only a separately
+      // supplied, exact linked current handoff may qualify its actual More item.
+      launcher.dataset.testid = "mobile-workspace-menu";
+      launcher.setAttribute("aria-haspopup", "dialog");
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      let link = Object.freeze({});
+      shortHandoff = Object.freeze({ link, phase: "menu", launcher, menuEpoch: "9" });
+      access.refresh();
+      expect(access.read(offer)).toBeNull(); // unseen nested menu is no closed-route receipt.
+      document.body.append(menu);
+      menuNode = menu;
+      hit = control;
+      access.refresh();
+      const linked = access.read(offer);
+      expect(linked?.mode).toBe("menu");
+      expect(linked?.shortHandoff === shortHandoff).toBe(true);
+      expect(linked?.control === control).toBe(true);
+      clipNearEdge = true;
+      expect(access.read(offer)).toBeNull();
+      clipNearEdge = false;
+      access.refresh();
+      expect(access.read(offer)?.shortHandoff === shortHandoff).toBe(true);
+      const duplicate = document.createElement("button");
+      duplicate.dataset.testid = "more-reading-actions";
+      menu.append(duplicate);
+      expect(access.read(offer)).toBeNull();
+      duplicate.remove();
+      access.refresh();
+      // An observed actual open-menu epoch mismatch is sticky even if
+      // the trusted context and physical node have not changed.
+      menu.dataset.moreMenuEpoch = "10";
+      expect(access.read(offer)).toBeNull();
+      menu.dataset.moreMenuEpoch = "9";
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      link = Object.freeze({});
+      shortHandoff = Object.freeze({ link, phase: "menu", launcher, menuEpoch: "9" });
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("menu");
+      // Same-epoch physical action replacement retires the old link even
+      // if a lookalike takes its coordinates and the original later returns.
+      control.replaceWith(duplicate);
+      expect(access.read(offer)).toBeNull();
+      duplicate.replaceWith(control);
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      link = Object.freeze({});
+      shortHandoff = Object.freeze({ link, phase: "menu", launcher, menuEpoch: "9" });
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("menu");
+      // An ordinary menu disappearance without the accepted return phase
+      // cannot later manufacture a return receipt for that same link.
+      menu.remove();
+      menuNode = null;
+      hit = launcher;
+      expect(access.read(offer)).toBeNull();
+      shortHandoff = Object.freeze({ link, phase: "return", launcher, menuEpoch: "9" });
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      link = Object.freeze({});
+      shortHandoff = Object.freeze({ link, phase: "menu", launcher, menuEpoch: "9" });
+      document.body.append(menu);
+      menuNode = menu;
+      hit = control;
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("menu");
+      // First observing a return only after the physical menu disappeared
+      // is not evidence that the accepted action advanced while it was open.
+      menu.remove();
+      menuNode = null;
+      hit = launcher;
+      shortHandoff = Object.freeze({ link, phase: "return", launcher, menuEpoch: "9" });
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      link = Object.freeze({});
+      shortHandoff = Object.freeze({ link, phase: "menu", launcher, menuEpoch: "9" });
+      document.body.append(menu);
+      menuNode = menu;
+      hit = control;
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("menu");
+      // The real DOM epoch must match at the first return observation,
+      // independently of the unchanged trusted context epoch.
+      menu.dataset.moreMenuEpoch = "10";
+      shortHandoff = Object.freeze({ link, phase: "return", launcher, menuEpoch: "9" });
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      menu.remove();
+      menuNode = null;
+      hit = launcher;
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      menu.dataset.moreMenuEpoch = "9";
+      link = Object.freeze({});
+      shortHandoff = Object.freeze({ link, phase: "menu", launcher, menuEpoch: "9" });
+      document.body.append(menu);
+      menuNode = menu;
+      hit = control;
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("menu");
+      // Even after the first accepted return observation, an open actual
+      // menu epoch mismatch retires the link before ordinary close.
+      shortHandoff = Object.freeze({ link, phase: "return", launcher, menuEpoch: "9" });
+      access.refresh();
+      menu.dataset.moreMenuEpoch = "10";
+      access.refresh();
+      menu.dataset.moreMenuEpoch = "9";
+      menu.remove();
+      menuNode = null;
+      hit = launcher;
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      link = Object.freeze({});
+      shortHandoff = Object.freeze({ link, phase: "menu", launcher, menuEpoch: "9" });
+      document.body.append(menu);
+      menuNode = menu;
+      hit = control;
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("menu");
+      // The trusted Workspace may advance this link only after an actual
+      // accepted Reading click. With the dialog still present, return refuses.
+      shortHandoff = Object.freeze({ link, phase: "return", launcher, menuEpoch: "9" });
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      menu.remove();
+      menuNode = null;
+      hit = launcher;
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("launcher");
+      expect(access.read(offer)?.shortHandoff === shortHandoff).toBe(true);
+      // Once this current link observes an epoch/owner loss it cannot revive.
+      menuEpoch = "10";
+      expect(access.read(offer)).toBeNull();
+      menuEpoch = "9";
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      // A return without the linked positively measured menu is never admitted.
+      shortHandoff = Object.freeze({ link: Object.freeze({}), phase: "return", launcher, menuEpoch: "9" });
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
+      // An observed current menu owner loss retires that object, even if it returns.
+      const nextLink = Object.freeze({});
+      shortHandoff = Object.freeze({ link: nextLink, phase: "menu", launcher, menuEpoch: "9" });
+      document.body.append(menu);
+      menuNode = menu;
+      hit = control;
+      access.refresh();
+      expect(access.read(offer)?.mode).toBe("menu");
+      current = false;
+      expect(access.read(offer)).toBeNull();
+      current = true;
+      access.refresh();
+      expect(access.read(offer)).toBeNull();
       cleanup();
       expect(access.read(offer)).toBeNull();
       expect(changed).toHaveBeenCalled();

@@ -90,14 +90,17 @@ export function useAmbientIdleMore({ eligible, owner, bookId, chapterId, anchor,
   const liveReceipt = eligible && receipt?.workspaceOwner === access?.workspaceOwner &&
     receipt?.offer.owner === owner && receipt.offer.bookId === bookId && receipt.offer.chapterId === chapterId
     ? receipt : null;
-  const hideLauncher = !!liveReceipt && verified === liveReceipt;
+  // A short return receipt is only the accepted ordinary-close action handoff.
+  // It never substitutes the absent future menu for the visible local launcher.
+  const hideLauncher = !!liveReceipt && verified === liveReceipt &&
+    (!liveReceipt.shortHandoff || liveReceipt.mode === "menu");
   useLayoutEffect(() => {
     if (!liveReceipt || !access || offerRef.current !== liveReceipt.offer) return;
     let checked = false;
     try { checked = access.read(liveReceipt.offer) === liveReceipt && !!checkedAmbientIdleMoreReceipt(access, liveReceipt.offer, liveReceipt); }
     catch { /* keep the local launcher */ }
     if (!checked) { setVerified(null); return; }
-    if (!hideLauncher) {
+    if (!hideLauncher && (!liveReceipt.shortHandoff || liveReceipt.mode === "menu")) {
       const local = localToggle.current;
       if (local?.ownerDocument.activeElement === local) {
         focusTransfer.current = { direction: "to-more", target: liveReceipt.control, offer: liveReceipt.offer,
