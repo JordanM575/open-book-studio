@@ -850,7 +850,7 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
           expect(menu.querySelectorAll("button").length).toBe(5);
           const heading = menu.querySelector<HTMLElement>('[data-slot="dialog-heading-row"]');
           if (!heading) throw new Error("Expected actual provisional heading row");
-          const headingTitle = testing.within(heading).getByRole("heading", { name: "Workspace menu", exact: true });
+          const headingTitle = testing.within(heading).getByRole("heading", { name: /^Workspace menu$/ });
           expect(headingTitle.getAttribute("data-slot")).toBe("dialog-title");
           expect(menu.classList.contains("[&_[data-slot=dialog-title]]:whitespace-nowrap")).toBe(true);
           expect(menu.classList.contains("[&_[data-slot=dialog-title]]:text-(length:--text-headline-size)")).toBe(true);
