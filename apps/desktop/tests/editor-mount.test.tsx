@@ -956,6 +956,86 @@ describe("mounted editor surface", () => {
     expect(scope.queryByTestId("dictation-selection-menu")).toBeNull();
   });
 
+  test("ordinary and untrusted focus outside a contextual microphone menu still dismisses without dictation", async () => {
+    const { VoiceButton } = await import("@ai-book-studio/app/components/VoiceButton");
+    studioWithSave();
+    const settings = mock(async () => ({ ok: false, error: { message: "Synthetic focus refusal." } }));
+    const connections = mock(async () => ({ ok: true, data: [] }));
+    const transcribe = mock(async () => ({ ok: false, error: { message: "Unexpected transcription." } }));
+    Object.assign(window.studio, { voice: { settings, connections, transcribe } });
+    const onAttempt = mock(() => {}), onText = mock((_text: string) => {}), onError = mock((_error: Error) => {});
+    const apply = mock(() => true);
+    testing.render(<>
+      <VoiceButton selectionOptionAvailable readSelectionOption={() => ({ kind: "arm", apply })}
+        onAttempt={onAttempt} onText={onText} onError={onError} />
+      <button type="button" aria-label="Start dictation" data-testid="foreign-microphone">Foreign opener</button>
+      <button type="button" data-testid="ordinary-outside">Outside</button>
+    </>);
+    const scope = testing.within(document.body);
+    const foreign = scope.getByTestId("foreign-microphone");
+    const mic = scope.getAllByRole("button", { name: "Start dictation" }).find(button => button !== foreign);
+    if (!mic) throw new Error("Missing current synthetic microphone");
+    const outside = scope.getByTestId("ordinary-outside");
+    await testing.waitFor(() => expect(mic.getAttribute("title")).toBe("Synthetic focus refusal."));
+    const menu = () => scope.queryByTestId("dictation-selection-menu");
+    const open = async (gesture: "keyboard" | "touch") => {
+      await testing.act(async () => { mic.focus(); });
+      if (gesture === "keyboard") testing.fireEvent.keyDown(mic, { key: "ContextMenu" });
+      else {
+        // Happy DOM cannot attest trusted hardware input. This exercises the
+        // real mounted refusal of the exemption; the trusted positive remains
+        // the existing actual browser long-hold capture.
+        for (const [type, at] of [["pointerdown", 100], ["pointerup", 750]] as const) {
+          const event = new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId: 61, isPrimary: true,
+            button: 0, clientX: 8, clientY: 8 });
+          Object.defineProperty(event, "timeStamp", { value: at });
+          expect(event.isTrusted).toBe(false);
+          testing.fireEvent(mic, event);
+        }
+      }
+      const current = await scope.findByRole("dialog", { name: "Dictation options" });
+      const close = testing.within(current).getByRole("button", { name: "Close" });
+      await testing.act(async () => { close.focus(); });
+      expect(document.activeElement === close).toBe(true);
+      return close;
+    };
+    const closed = async () => {
+      await testing.waitFor(() => expect(menu() === null).toBe(true));
+      expect(scope.getAllByRole("button", { name: "Start dictation" }).includes(mic)).toBe(true);
+      expect(onAttempt).not.toHaveBeenCalled();
+      expect(settings).toHaveBeenCalledTimes(1);
+      expect(connections).not.toHaveBeenCalled();
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(onText).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(apply).not.toHaveBeenCalled();
+    };
+    await open("touch");
+    await testing.act(async () => { mic.focus(); }); // Untrusted release cannot borrow the native return.
+    await closed();
+
+    await open("keyboard");
+    await testing.act(async () => { mic.focus(); }); // No touch receipt for an ordinary keyboard context.
+    await closed();
+
+    await open("touch");
+    await testing.act(async () => { foreign.focus(); }); // Same accessible name, different physical owner.
+    await closed();
+    expect(document.activeElement === foreign).toBe(true);
+
+    await open("keyboard");
+    await testing.act(async () => {
+      testing.fireEvent.pointerDown(outside, { pointerType: "mouse", button: 0, isPrimary: true });
+      outside.focus();
+    });
+    await closed();
+    expect(document.activeElement === outside).toBe(true);
+
+    const close = await open("keyboard");
+    testing.fireEvent.keyDown(close, { key: "Escape" });
+    await closed();
+  });
+
   test("committed microphone lifecycle retires contextual gestures only on actual phase, disabled or portal transitions", async () => {
     const { VoiceButton } = await import("@ai-book-studio/app/components/VoiceButton");
     studioWithSave();
@@ -1172,9 +1252,20 @@ describe("mounted editor surface", () => {
       expect(button.getAttribute("data-dictation-replace-armed")).toBe("true");
       return button;
     };
-    const dictate = async () => {
+    const dictate = async (touchStop = false) => {
       await testing.act(async () => { testing.fireEvent.click(scope.getByRole("button", { name: "Start dictation" })); });
-      await testing.act(async () => { testing.fireEvent.click(scope.getByRole("button", { name: "Stop dictation" })); });
+      const stop = scope.getByRole("button", { name: "Stop dictation" });
+      if (touchStop) {
+        for (const [type, at] of [["pointerdown", 100], ["pointerup", 750]] as const) {
+          const event = new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId: 62, isPrimary: true,
+            button: 0, clientX: 8, clientY: 8 });
+          Object.defineProperty(event, "timeStamp", { value: at });
+          testing.fireEvent(stop, event);
+        }
+        expect(scope.queryByTestId("dictation-selection-menu") === null).toBe(true);
+        expect(scope.getByRole("button", { name: "Stop dictation" }) === stop).toBe(true);
+      }
+      await testing.act(async () => { testing.fireEvent.click(stop); });
       await testing.waitFor(() => expect(scope.getByRole("button", { name: "Start dictation" })).toBeTruthy());
     };
     try {
@@ -1191,7 +1282,7 @@ describe("mounted editor surface", () => {
       expect(armed.viewGeneration).toBe(beforeHold.viewGeneration);
       expect(armed.body).toBe(beforeHold.body);
       expect(armed.selection).toEqual(selection);
-      await dictate();
+      await dictate(true);
       expect(transcribe).toHaveBeenCalledTimes(1);
       expect(editor.getSnapshot()).toMatchObject({ held: true, revision: armed.revision, selection });
       expect(microphone.hasAttribute("data-dictation-replace-armed")).toBe(false);
