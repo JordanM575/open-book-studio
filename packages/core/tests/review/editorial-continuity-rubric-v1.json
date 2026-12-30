@@ -1,0 +1,265 @@
+{
+  "id": "editorial-continuity-rubric.synthetic.v1",
+  "evidence": "scripted-fixture-only",
+  "category": "continuity",
+  "sourceUnits": "UTF-16 half-open offsets; exact saved chapter identity and literal quote",
+  "limits": {
+    "scope": "one two-chapter family; no statistical or provider-quality claim",
+    "unknown": "incomplete selected scope is unscored; never a clean pass",
+    "providerObservation": null
+  },
+  "chapters": {
+    "original": {
+      "chapter": "lock",
+      "id": "ch_123451",
+      "title": "Locked card",
+      "position": 1,
+      "version": 1,
+      "text": "Mara locked her only transit card in the safe until dawn."
+    },
+    "planted": {
+      "chapter": "gate",
+      "id": "ch_123452",
+      "title": "Gate",
+      "position": 2,
+      "version": 1,
+      "text": "Before dawn, Mara punched her only transit card at the gate."
+    },
+    "corrected": {
+      "chapter": "gate",
+      "id": "ch_123452",
+      "title": "Gate",
+      "position": 2,
+      "version": 2,
+      "text": "Before dawn, Mara borrowed a spare transit card and punched it at the gate."
+    }
+  },
+  "references": {
+    "lock": {
+      "chapter": "lock",
+      "revision": "original",
+      "start": 0,
+      "end": 57,
+      "quote": "Mara locked her only transit card in the safe until dawn."
+    },
+    "punch": {
+      "chapter": "gate",
+      "revision": "planted",
+      "start": 0,
+      "end": 60,
+      "quote": "Before dawn, Mara punched her only transit card at the gate."
+    },
+    "spare": {
+      "chapter": "gate",
+      "revision": "corrected",
+      "start": 0,
+      "end": 75,
+      "quote": "Before dawn, Mara borrowed a spare transit card and punched it at the gate."
+    },
+    "nested": {
+      "chapter": "lock",
+      "revision": "original",
+      "start": 16,
+      "end": 33,
+      "quote": "only transit card"
+    }
+  },
+  "gold": {
+    "planted": {
+      "contradictions": [
+        [
+          "lock",
+          "punch"
+        ]
+      ],
+      "reason": "The sole card cannot simultaneously remain locked until dawn and be punched before dawn."
+    },
+    "corrected": {
+      "contradictions": [],
+      "reason": "The explicit spare card explains the otherwise impossible event."
+    }
+  },
+  "rubric": {
+    "attribution": "Count accepted and rejected exact source citations independently from meaning.",
+    "semantic": "A planted continuity item is a TP only with both gold current, selected, non-overlapping citations. Any unsupported candidate is an FP; an unclaimed planted gold item is an FN. An incomplete scope is unscored.",
+    "actionability": {
+      "grading": "Separate manually preregistered fixture labels; no automatic semantic judging.",
+      "scores": {
+        "0": "Unsupported, wrong-scene, or harmful repair.",
+        "1": "Relevant but vague or no concrete repair location.",
+        "2": "Specific repair preserving author intent and citing appropriate current passage."
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "planted-correct",
+      "variant": "planted",
+      "selected": [
+        "original",
+        "planted"
+      ],
+      "evidence": [
+        "lock",
+        "punch"
+      ],
+      "repair": "Clarify in Gate that Mara uses a spare card, keeping Locked card intact.",
+      "actionability": 2,
+      "expected": {
+        "state": "complete",
+        "accepted": 2,
+        "rejected": 0,
+        "tp": 1,
+        "fp": 0,
+        "fn": 0
+      }
+    },
+    {
+      "id": "planted-vague-repair",
+      "variant": "planted",
+      "selected": [
+        "original",
+        "planted"
+      ],
+      "evidence": [
+        "lock",
+        "punch"
+      ],
+      "repair": "Fix the card continuity problem.",
+      "actionability": 1,
+      "expected": {
+        "state": "complete",
+        "accepted": 2,
+        "rejected": 0,
+        "tp": 1,
+        "fp": 0,
+        "fn": 0
+      }
+    },
+    {
+      "id": "planted-overlap",
+      "variant": "planted",
+      "selected": [
+        "original",
+        "planted"
+      ],
+      "evidence": [
+        "lock",
+        "nested"
+      ],
+      "repair": "Delete the locking scene.",
+      "actionability": 0,
+      "expected": {
+        "state": "complete",
+        "accepted": 2,
+        "rejected": 0,
+        "tp": 0,
+        "fp": 1,
+        "fn": 1
+      }
+    },
+    {
+      "id": "planted-missed",
+      "variant": "planted",
+      "selected": [
+        "original",
+        "planted"
+      ],
+      "evidence": null,
+      "repair": null,
+      "actionability": null,
+      "expected": {
+        "state": null,
+        "accepted": 0,
+        "rejected": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 1
+      }
+    },
+    {
+      "id": "clean-no-alert",
+      "variant": "corrected",
+      "selected": [
+        "original",
+        "corrected"
+      ],
+      "evidence": null,
+      "repair": null,
+      "actionability": null,
+      "expected": {
+        "state": null,
+        "accepted": 0,
+        "rejected": 0,
+        "tp": 0,
+        "fp": 0,
+        "fn": 0
+      }
+    },
+    {
+      "id": "clean-false-alert",
+      "variant": "corrected",
+      "selected": [
+        "original",
+        "corrected"
+      ],
+      "evidence": [
+        "lock",
+        "spare"
+      ],
+      "repair": "Delete the explicit spare card.",
+      "actionability": 0,
+      "expected": {
+        "state": "complete",
+        "accepted": 2,
+        "rejected": 0,
+        "tp": 0,
+        "fp": 1,
+        "fn": 0
+      }
+    },
+    {
+      "id": "corrected-stale-citation",
+      "variant": "corrected",
+      "selected": [
+        "original",
+        "corrected"
+      ],
+      "evidence": [
+        "lock",
+        "punch"
+      ],
+      "repair": "Rewrite the old gate sentence.",
+      "actionability": 0,
+      "expected": {
+        "state": "insufficient-evidence",
+        "accepted": 1,
+        "rejected": 1,
+        "tp": 0,
+        "fp": 1,
+        "fn": 0
+      }
+    },
+    {
+      "id": "planted-unselected-citation",
+      "variant": "planted",
+      "selected": [
+        "original"
+      ],
+      "evidence": [
+        "lock",
+        "punch"
+      ],
+      "repair": "Rewrite the undisclosed gate sentence.",
+      "actionability": 0,
+      "expected": {
+        "state": "insufficient-evidence",
+        "accepted": 1,
+        "rejected": 1,
+        "tp": null,
+        "fp": null,
+        "fn": null
+      }
+    }
+  ]
+}

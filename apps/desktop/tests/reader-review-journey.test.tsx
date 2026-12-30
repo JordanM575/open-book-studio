@@ -349,6 +349,56 @@ describe("explicit source check and editor navigation seam", () => {
     expect(f.transport.calls).toHaveLength(1);
   });
 
+  test("an identical quote in an unselected chapter cannot supply a second contradiction citation", async () => {
+    const f = await fixture();
+    const twin = await f.library.createChapter(f.book.id, {
+      title: "Synthetic unselected twin", content: f.chapter.content
+    });
+    expect(twin.content).toBe(f.chapter.content);
+    expect(twin.id).not.toBe(f.chapter.id);
+    f.transport.output = (envelope) => {
+      const selected = evidenceFor(envelope);
+      // The quote and offsets are exact in both chapters, but this second
+      // identity was not disclosed. Text equality is not source authority.
+      const wrongChapter = { ...selected, identity: {
+        ...selected.identity, chapterId: twin.id, version: twin.version, hash: twin.hash
+      } };
+      return JSON.stringify({ runId: envelope.requestId, readerId: envelope.profile?.id, readerVersion: envelope.profile?.version,
+        findings: [{ findingId: "synthetic-pair", category: "continuity", readerId: envelope.profile?.id,
+          readerVersion: envelope.profile?.version, runId: envelope.requestId,
+          interpretation: "Synthetic candidate contradiction.", claim: "contradiction", evidence: [selected, wrongChapter] }] });
+    };
+    const onNavigate = mock(async (_input: Parameters<NonNullable<ReaderReviewHostProps["onNavigate"]>>[0]) => "selected" as const);
+    const before = await fingerprint(f);
+    await openAndSelect(f, { onNavigate });
+    expect((body().getByRole("checkbox", { name: /Synthetic unselected twin/ }) as HTMLInputElement).checked).toBe(false);
+    await disclose();
+    expect(body().getByRole("region", { name: "Outgoing review disclosure" }).textContent).not.toContain(twin.title);
+    await start();
+    expect(f.transport.calls).toHaveLength(1);
+    expect(f.transport.calls[0]?.envelope.sources).toHaveLength(1);
+    expect(f.transport.calls[0]?.envelope.sources[0]).toMatchObject({ kind: "chapter", identity: { chapterId: f.chapter.id } });
+    const report = body().getByRole("article");
+    expect(report.textContent).toContain("continuity · Subjective question");
+    expect(report.textContent).toContain("Evidence: insufficient evidence · 1 unverified quotations withheld");
+    expect(report.querySelectorAll("blockquote")).toHaveLength(1);
+    expect(report.querySelector("blockquote")?.textContent).toBe(f.chapter.content);
+    expect(body().getAllByRole("button", { name: /^Show exact passage for / })).toHaveLength(1);
+    expect((evidenceButton() as HTMLButtonElement).disabled).toBe(true);
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    click("Check current sources");
+    await testing.waitFor(() => expect(status()).toBe(sourceCheckCopy.currentHistorical));
+    expect((evidenceButton() as HTMLButtonElement).disabled).toBe(false);
+    testing.fireEvent.click(evidenceButton());
+    await testing.waitFor(() => expect(status()).toBe(citationNavigationCopy.selected));
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(onNavigate.mock.calls[0]?.[0].citation).toEqual(evidenceFor(f.transport.calls[0]!.envelope));
+    expect(f.calls.loadBook).toBe(2);
+    expect(f.transport.calls).toHaveLength(1);
+    expectTreeUnchanged(before, await fingerprint(f));
+  });
+
   test("stale, restored and missing sources stay historical; navigation disables without another provider call", async () => {
     const f = await fixture();
     f.transport.output = outputWithEvidence;
