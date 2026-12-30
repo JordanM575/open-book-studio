@@ -999,8 +999,8 @@ describe("mounted editor surface", () => {
       expect(document.activeElement === close).toBe(true);
       return close;
     };
-    const closed = async () => {
-      await testing.waitFor(() => expect(menu() === null).toBe(true));
+    const closed = async (scenario: "untrusted-touch-focus" | "keyboard-focus" | "foreign-touch-focus" | "ordinary-outside-click" | "escape") => {
+      await testing.waitFor(() => expect(menu() === null ? scenario + "-closed" : scenario + "-open").toBe(scenario + "-closed"), { onTimeout: error => error });
       expect(scope.getAllByRole("button", { name: "Start dictation" }).includes(mic)).toBe(true);
       expect(onAttempt).not.toHaveBeenCalled();
       expect(settings).toHaveBeenCalledTimes(1);
@@ -1012,28 +1012,34 @@ describe("mounted editor surface", () => {
     };
     await open("touch");
     await testing.act(async () => { mic.focus(); }); // Untrusted release cannot borrow the native return.
-    await closed();
+    await closed("untrusted-touch-focus");
 
     await open("keyboard");
     await testing.act(async () => { mic.focus(); }); // No touch receipt for an ordinary keyboard context.
-    await closed();
+    await closed("keyboard-focus");
 
     await open("touch");
     await testing.act(async () => { foreign.focus(); }); // Same accessible name, different physical owner.
-    await closed();
+    await closed("foreign-touch-focus");
     expect(document.activeElement === foreign).toBe(true);
 
     await open("keyboard");
     await testing.act(async () => {
+      // Radix Dialog defers a primary outside pointerdown until its click
+      // and deliberately ignores intervening outside focus. Complete one
+      // ordinary mouse gesture on the same physical outside control.
       testing.fireEvent.pointerDown(outside, { pointerType: "mouse", button: 0, isPrimary: true });
       outside.focus();
+      expect(document.activeElement === outside).toBe(true);
+      testing.fireEvent.pointerUp(outside, { pointerType: "mouse", button: 0, isPrimary: true });
+      testing.fireEvent.click(outside, { button: 0 });
     });
-    await closed();
+    await closed("ordinary-outside-click");
     expect(document.activeElement === outside).toBe(true);
 
     const close = await open("keyboard");
     testing.fireEvent.keyDown(close, { key: "Escape" });
-    await closed();
+    await closed("escape");
   });
 
   test("committed microphone lifecycle retires contextual gestures only on actual phase, disabled or portal transitions", async () => {

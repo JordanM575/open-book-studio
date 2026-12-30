@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Chapter, ChapterConflict } from "@ai-book-studio/core/schema";
+import type { Chapter } from "@ai-book-studio/core/schema";
 import type { ImageRecord } from "@ai-book-studio/core/images/schema";
 import { INCOMPLETE_CHAPTER_CHARACTER, plainSaveReason } from "@ai-book-studio/core/library/errors";
 import { normalizeBody } from "@ai-book-studio/core/markdown";
@@ -8,6 +8,7 @@ import { createSharedEvidencePort } from "@ai-book-studio/core/review/shared-ver
 import { type InlineSpan, inlineSpanKey } from "@ai-book-studio/core/review/inline/overlap";
 import { isWellFormedScalarText } from "@ai-book-studio/core/unicode";
 import { pushHistory, redoHistory, undoHistory } from "../lib/editor-history";
+import type { SaveStatus } from "../lib/editor-save-status";
 import { countWords, formatCount, formatWords, pluralize, savedTime } from "../lib/utils";
 import { checkedUltrashortCountText } from "../lib/chapter-counts-header-fit";
 import { VoiceButton, type DictationSelectionOption, type LocalDictationIdleRegistration } from "./VoiceButton";
@@ -27,13 +28,7 @@ import type {
   ValidatedInlineLayer
 } from "./inline-editor/contracts";
 
-export type SaveStatus =
-  /** `afterRetry` marks the save that ended a run of failed ones, so the status can say so. */
-  | { kind: "saved"; at: number; afterRetry?: true }
-  | { kind: "dirty" }
-  | { kind: "saving" }
-  | { kind: "conflict"; conflict: ChapterConflict }
-  | { kind: "error"; message: string };
+export type { SaveStatus } from "../lib/editor-save-status";
 
 /**
  * When a failed save tries again by itself: after 2 s, 5 s and 10 s, then every 30 s while the text

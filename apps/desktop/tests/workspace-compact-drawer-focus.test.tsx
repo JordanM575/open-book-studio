@@ -1703,7 +1703,8 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
             try {
               await settleInset(20);
               await testing.waitFor(() => expect(view.queryByRole("dialog", { name: "Workspace menu" }) === null).toBe(true));
-              expect(delivered && exactUnqualified).toBe(true);
+              expect(delivered).toBe(true);
+              expect(exactUnqualified).toBe(true);
               expect(exactMenu.isConnected).toBe(false);
               expect(view.getByTestId("workspace-view").getAttribute("data-landscape-close-receipt"))
                 .toBe(epoch + ":" + (interaction === "close" ? "explicit-close" : "outside-focus"));
@@ -1762,10 +1763,26 @@ describe("short landscape workspace menu (synthetic physical geometry)", () => {
       if (preferredOnly || alternateOnly) {
         // Establish the same actual editor blur and checked save without entering
         // the original menu-dismissal journey. Its original full cases remain below.
+        const savedAmbientPanel = view.getByTestId("ambient-panel");
+        const savedAmbientLauncher = testing.within(savedAmbientPanel).getByTestId("ambient-toggle");
         hamburger.focus();
         await testing.waitFor(() => expect(checkedBlurSave).toHaveBeenCalledTimes(1));
         await testing.waitFor(() => expect(window.studio.drafts.clear).toHaveBeenCalledTimes(1));
         expect(checkedBlurSave.mock.calls[0]?.[0]?.content).toBe(dirty);
+        // The same-scope saved-body Ambient refresh is a separate receipt from
+        // the checked save and draft clear. Establish its current idle owner before
+        // opening the first menu, so a pending refresh is not the tested bounds loss.
+        await testing.waitFor(() => {
+          const currentLauncher = document.activeElement === hamburger && hamburger.isConnected &&
+            view.queryByTestId("mobile-workspace-menu") === hamburger && hamburger.getAttribute("aria-expanded") === "false";
+          const currentAmbient = view.queryByTestId("ambient-panel") === savedAmbientPanel &&
+            savedAmbientPanel.isConnected && !savedAmbientPanel.hasAttribute("hidden") &&
+            savedAmbientPanel.getAttribute("data-ambient-presentation") === "launcher" &&
+            testing.within(savedAmbientPanel).queryByTestId("ambient-toggle") === savedAmbientLauncher &&
+            savedAmbientLauncher.isConnected && !savedAmbientLauncher.closest('[hidden],[aria-hidden="true"]') &&
+            testing.within(savedAmbientPanel).queryByTestId("ambient-line")?.textContent === savedBodyAmbientLine;
+          if (!currentLauncher || !currentAmbient) throw new Error(`Expected checked saved-body Ambient refresh before frame test: launcher=${currentLauncher ? "current" : "pending"}, ambient=${currentAmbient ? "current" : "pending"}`);
+        }, { onTimeout: error => error });
         const main = view.getByTestId("workspace-view").querySelector("main.workspace-main");
         if (!main) throw new Error("Missing actual manuscript area");
         if (alternateOnly) await checkAlternateFrame(main);
