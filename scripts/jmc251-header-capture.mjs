@@ -29,7 +29,7 @@ const ABORT_REASONS=["unknown","tracked-script-path","tracked-source-path","trac
 const CONTEXT_OPERATIONS=["return-top","context-before-occurrence","context-mic-handle","context-mic-owner","context-gesture","context-mic-dispose","context-menu-visible","context-menu-stable","context-menu-owner","context-menu-handles","context-initial-proof","context-during-occurrence","context-idle","context-quiet","context-final-owner","context-final-proof","context-action","context-menu-dispose","context-menu-detached","context-focus-return","context-after-occurrence","context-after-state","context-armed-state","context-armed-capture","context-disarmed-state","context-disarmed-capture"];
 const CONTEXT_EXCEPTION_KINDS=["timeout","type-error","reference-error","range-error","syntax-error","error","non-error"];
 const SELECTED_OPERATIONS=["first-click","home-key","end-key","selected-occurrence","return-top","initial-stable","initial-geometry","initial-occurrence","initial-idle","initial-joint","pair-wheel","pair-return","pair-prose-wheel","snap-stable","convergence-stable","convergence-geometry","convergence-occurrence","convergence-idle","convergence-joint","before-stable","before-geometry","before-occurrence","before-idle","before-joint","screenshot","after-stable","after-geometry","after-occurrence","after-idle","after-joint","touch-hold","context-close","browser-close","server-close"];
-let producerCell="none",producerStage="admission",producerOperation="none",producerSelectedOperation="none",producerKeyDetail="";
+let producerCell="none",producerStage="admission",producerOperation="none",producerSelectedOperation="none",producerKeyDetail="",producerTouchDetail="",producerGesture="none",producerScenario="normal";
 const selectedMark=operation=>{if(producerStage==="selected"&&SELECTED_OPERATIONS.includes(operation))producerSelectedOperation=operation;};
 const finite=(value,allowed,fallback)=>allowed.includes(value)?value:fallback;
 const VOICE_REFUSAL = "Voice provider preferences are available in the desktop app only.";
@@ -319,7 +319,7 @@ function requireSelectionMenuProof(proof) {
     !(proof.action.box.x<proof.close.box.x+proof.close.box.width&&proof.action.box.x+proof.action.box.width>proof.close.box.x&&
       proof.action.box.y<proof.close.box.y+proof.close.box.height&&proof.action.box.y+proof.action.box.height>proof.close.box.y),"header-context-menu-geometry");
 }
-async function selectionMenuProof(page, label) {
+async function selectionMenuProof(page, label, openingMenu=null) {
   producerOperation="context-menu-visible";
   const menu=page.getByRole("dialog",{name:"Dictation options",exact:true});
   await menu.waitFor({state:"visible"});
@@ -334,6 +334,7 @@ async function selectionMenuProof(page, label) {
   refuse(mh&&ah&&ch,"header-context-menu-owner");
   try {
     producerOperation="context-initial-proof";
+    if(openingMenu)refuse(await page.evaluate(({first,current})=>first===current&&first.isConnected,{first:openingMenu,current:mh}),"header-context-menu-owner");
     const proof=await readSelectionMenuProof(page,mh,ah,ch,label);
     requireSelectionMenuProof(proof);
     return {menu,mh,ah,ch,proof};
@@ -426,15 +427,103 @@ function logContextKey(value){
   const flags=n=>n?stateKeys.map(k=>n[k]?1:0).join(""):"none";
   producerKeyDetail=`key=${flags(value.initial)},${flags(value.atKey)},${flags(value.final)},${value.count},${value.initialMenu}-${value.currentMenu},${fields.map(k=>value[k]?1:0).join("")}`;
 }
-async function contextAction(page,mic,kind,gesture) {
+// The touch-only original gesture gets one page-private occurrence witness.
+// Categories and event sequences are bounded; no raw target, text, coordinates,
+// event timestamp or browser exception is returned or logged.
+async function observeTouchMenu(page,mic,before){
+  return page.evaluateHandle(({mic,start,end})=>{
+    const selector='[data-testid="dictation-selection-menu"]';
+    const owner=()=>mic.isConnected&&window.jmc251Occurrence?.read().sameMic===true&&
+      document.querySelector('[data-testid="workspace-dictation-target"] > button[aria-label="Start dictation"]')===mic;
+    const selection=()=>{const x=window.jmc251Occurrence?.read();return !!x&&x.start===start&&x.end===end;};
+    const initialMenu=Math.min(2,document.querySelectorAll(selector).length),initialOwner=owner(),initialSelection=selection();
+    let added=null,bound=null,removed=false,overflow=false,observed=0;
+    const events=[];
+    const category=n=>{
+      if(!n)return "n";
+      if(n===mic||n instanceof Node&&mic.contains(n))return "m";
+      if((bound||added)&&n instanceof Node&&(bound||added).contains(n))return "d";
+      if(n===document.body||n===document.documentElement)return "b";
+      if(n instanceof Element&&n.closest(selector))return "c";
+      return "f";
+    };
+    const kinds={focusin:"i",focusout:"o",pointerdown:"d",pointerup:"u",pointercancel:"x",contextmenu:"n",click:"c"};
+    const onEvent=e=>{
+      if(events.length>=24){overflow=true;return;}
+      events.push(kinds[e.type]+category(e.target)+category(e.relatedTarget)+(e.isTrusted?"1":"0"));
+    };
+    const menuNodes=node=>node instanceof Element?[...(node.matches(selector)?[node]:[]),...node.querySelectorAll(selector)]:[];
+    const mutations=records=>{
+      for(const record of records){
+        if(++observed>128||record.addedNodes.length>64||record.removedNodes.length>64){overflow=true;return;}
+        for(const node of record.addedNodes){
+          const matches=menuNodes(node);
+          if(matches.length>1||matches.length===1&&added&&added!==matches[0]){overflow=true;return;}
+          if(matches.length===1)added=matches[0];
+        }
+        if([...record.removedNodes].some(node=>added&&node.contains(added)||menuNodes(node).length>0))removed=true;
+      }
+    };
+    const observer=new MutationObserver(mutations);
+    observer.observe(document.body,{childList:true,subtree:true});
+    for(const type of Object.keys(kinds))document.addEventListener(type,onEvent,true);
+    const visible=menu=>!!menu&&menu.isConnected&&menu.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&
+      menu.getBoundingClientRect().width>0&&menu.getBoundingClientRect().height>0&&menu.getAttribute("role")==="dialog";
+    return {
+      bind(menu){
+        mutations(observer.takeRecords());
+        if(bound||initialMenu!==0||!initialOwner||!initialSelection||!owner()||!selection()||overflow||removed||
+          added!==menu||document.querySelectorAll(selector).length!==1||document.querySelector(selector)!==menu||!visible(menu))return false;
+        bound=menu;return true;
+      },
+      finish(){
+        try{
+          mutations(observer.takeRecords());
+          const menus=document.querySelectorAll(selector),menu=menus.length===1?menus[0]:null;
+          return {initialMenu,initialOwner,initialSelection,bound:bound!==null,seen:added!==null,
+            sameAdded:!!menu&&menu===added&&menu===bound,removed,overflow,currentMenu:Math.min(2,menus.length),
+            visible:visible(menu),owner:owner(),selection:selection(),focus:category(document.activeElement),events:[...events]};
+        }finally{
+          observer.disconnect();
+          for(const type of Object.keys(kinds))document.removeEventListener(type,onEvent,true);
+        }
+      }
+    };
+  },{mic,start:before.start,end:before.end});
+}
+const TOUCH_FLAGS=["initialOwner","initialSelection","bound","seen","sameAdded","removed","overflow","visible","owner","selection"];
+function touchWitnessShape(value){
+  return !!value&&TOUCH_FLAGS.every(k=>typeof value[k]==="boolean")&&[0,1,2].includes(value.initialMenu)&&[0,1,2].includes(value.currentMenu)&&
+    ["n","m","d","b","c","f"].includes(value.focus)&&Array.isArray(value.events)&&value.events.length<=24&&
+    value.events.every(e=>typeof e==="string"&&/^[ioduxnc][nmdbcf][nmdbcf][01]$/.test(e));
+}
+function logTouchWitness(value){
+  producerTouchDetail=touchWitnessShape(value)?`touch=${value.initialMenu},${value.currentMenu},${TOUCH_FLAGS.map(k=>value[k]?1:0).join("")},${value.focus},${value.events.length?value.events.join("."):"none"}`:"touch=unavailable";
+}
+async function finishTouchWitness(witness){
+  if(!witness)return null;
+  let result=null;
+  try{result=await witness.evaluate(n=>n.finish());}
+  catch{result=null;}
+  finally{try{await witness.dispose();}catch{result=null;}}
+  return result;
+}
+function touchWitnessAdmitted(value){
+  return touchWitnessShape(value)&&value.initialMenu===0&&value.currentMenu===1&&
+    ["initialOwner","initialSelection","bound","seen","sameAdded","visible","owner","selection"].every(k=>value[k]===true)&&
+    value.removed===false&&value.overflow===false;
+}
+async function contextAction(page,mic,kind,gesture,touchOpening=null) {
+  producerGesture=gesture;
   producerKeyDetail="";
+  producerTouchDetail="";
   producerOperation="context-before-occurrence";
   const before=await occurrence(page);
   const label=kind==="arm"?"Replace selected words with next dictation":"Cancel selected-word replacement";
   producerOperation="context-mic-handle";
   const micHandle=await mic.elementHandle();
   refuse(micHandle,"header-context-menu-owner");
-  let witness=null,keyProof=null,selectionProof;
+  let witness=null,keyProof=null,touchProof=null,selectionProof;
   try{
     try {
       producerOperation="context-mic-owner";
@@ -448,12 +537,14 @@ async function contextAction(page,mic,kind,gesture) {
       else refuse(gesture==="touch","header-context-menu-owner");
       producerOperation="context-mic-dispose";
     } finally { await micHandle.dispose(); }
-    selectionProof=await selectionMenuProof(page,label);
+    selectionProof=await selectionMenuProof(page,label,touchOpening?.menu??null);
   }catch(error){
     if(witness){keyProof=await finishContextKey(witness);witness=null;logContextKey(keyProof);}
+    if(touchOpening?.witness){touchProof=await finishTouchWitness(touchOpening.witness);touchOpening.witness=null;logTouchWitness(touchProof);}
     throw error;
   }finally{
     if(witness){keyProof=await finishContextKey(witness);witness=null;}
+    if(touchOpening?.witness){touchProof=await finishTouchWitness(touchOpening.witness);touchOpening.witness=null;}
   }
   const {menu,mh,ah,ch,proof}=selectionProof;
   let during,finalProof;
@@ -465,6 +556,10 @@ async function contextAction(page,mic,kind,gesture) {
         keyProof.initialMenu===0&&keyProof.seen&&keyProof.sameAdded&&!keyProof.removed&&!keyProof.overflow&&keyProof.currentMenu===1&&keyProof.visible&&keyProof.dialog;
       if(!admitted)logContextKey(keyProof);
       refuse(admitted,"header-context-menu-owner");
+    }
+    if(gesture==="touch"){
+      logTouchWitness(touchProof);
+      refuse(touchWitnessAdmitted(touchProof),"header-context-menu-owner");
     }
     producerOperation="context-during-occurrence";
     during=await occurrence(page);
@@ -496,12 +591,15 @@ async function contextAction(page,mic,kind,gesture) {
     await mic.getAttribute("data-dictation-replace-armed")===(kind==="arm"?"true":null)&&await idlePort(page)&&
     await contextQuiet(page),"header-context-selection");
   producerOperation="none";
-  return {kind,gesture,proof,finalProof,before,during,after,closed:true,focused:true,quiet:true,armed:kind==="arm",keyProof};
+  producerGesture="none";
+  return {kind,gesture,proof,finalProof,before,during,after,closed:true,focused:true,quiet:true,armed:kind==="arm",keyProof,touchProof};
 }
 
 async function trustedTouchHold(context,page,mic,size,theme,commit) {
+  producerGesture="touch";
+  producerTouchDetail="";
   const handle=await mic.elementHandle();refuse(handle,"header-touch-gesture");
-  let session;
+  let session,witness=null,menuHandle=null,transferred=false;
   try{
     session=await context.newCDPSession(page);
     const {geometry:preHeader,current:before}=await measureFrame(page,expectedCase(size,theme,commit,"selected","selection",null),false);
@@ -549,6 +647,7 @@ async function trustedTouchHold(context,page,mic,size,theme,commit) {
       return {x,y,target:{box:nodeRect,clip,hits:true,native:true}};
     },preHeader);
     refuse(point,"header-touch-gesture");
+    witness=await observeTouchMenu(page,handle,before);
     await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x:point.x,y:point.y,id:1}]});
     // The only delay is the prescribed physical hold gesture, never a retry or menu readiness poll.
     await new Promise(resolve=>setTimeout(resolve,650));
@@ -556,7 +655,10 @@ async function trustedTouchHold(context,page,mic,size,theme,commit) {
     // Always release the synthetic touch once; an early menu is a refusal, never a replay.
     await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});
     refuse(earlyMenuClosed,"header-touch-gesture");
-    await page.getByRole("dialog",{name:"Dictation options",exact:true}).waitFor({state:"visible"});
+    const opening=page.getByRole("dialog",{name:"Dictation options",exact:true});
+    await opening.waitFor({state:"visible"});
+    menuHandle=await opening.elementHandle();
+    refuse(menuHandle&&await witness.evaluate((n,menu)=>n.bind(menu),menuHandle),"header-touch-gesture");
     await stableFrame(page);
     const trace=await page.evaluate(()=>window.jmc251TouchReceipt?.()??null);
     const after=await occurrence(page);
@@ -565,8 +667,22 @@ async function trustedTouchHold(context,page,mic,size,theme,commit) {
       trace.events.filter(x=>x==="contextmenu").length<=1&&trace.events.filter(x=>x==="click").length<=1&&
       !trace.events.includes("pointercancel")&&trace.events.every(x=>["pointerdown","pointerup","contextmenu","click"].includes(x))&&
       before.start===after.start&&before.end===after.end,"header-touch-gesture");
-    return {trace,before,after,earlyMenuClosed,preHeader,target:point.target};
-  } finally { await session?.detach();await handle.dispose(); }
+    transferred=true;
+    return {trace,before,after,earlyMenuClosed,preHeader,target:point.target,opening:{witness,menu:menuHandle}};
+  }catch(error){
+    if(witness){logTouchWitness(await finishTouchWitness(witness));witness=null;}
+    throw error;
+  }finally{
+    let cleanupSucceeded=false;
+    try{
+      try{await session?.detach();}finally{await handle.dispose();}
+      cleanupSucceeded=true;
+    }finally{
+      if(!transferred||!cleanupSucceeded){
+        try{if(witness)logTouchWitness(await finishTouchWitness(witness));}finally{await menuHandle?.dispose();}
+      }
+    }
+  }
 }
 
 async function flowClosure(page) {
@@ -941,6 +1057,9 @@ async function captureView(page,size,theme,commit,view,state,replace,notice,shot
   return {view,paired:false,qualified:top.geometry.reasons.length===0&&(!joint||top.combined?.qualified===true)};
 }
 async function walkHeader(browser,port,size,theme,commit,touchOnly=false) {
+  producerScenario=touchOnly?"touch":"normal";
+  producerGesture="none";
+  producerTouchDetail="";
   const origin="http://127.0.0.1:"+port;
   const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false,hasTouch:touchOnly});
   let unsafe=false,pageError=false,page,result;
@@ -1024,9 +1143,14 @@ async function walkHeader(browser,port,size,theme,commit,touchOnly=false) {
       selectedMark("return-top");
       await returnTop(page);
       selectedMark("touch-hold");
-      const touch=await trustedTouchHold(context,page,mic,size,theme,commit);
+      const {opening,...touch}=await trustedTouchHold(context,page,mic,size,theme,commit);
       producerStage="armed";
-      const arm=await contextAction(page,mic,"arm","touch");
+      let arm;
+      try{arm=await contextAction(page,mic,"arm","touch",opening);}
+      catch(error){
+        if(opening.witness){logTouchWitness(await finishTouchWitness(opening.witness));opening.witness=null;}
+        throw error;
+      }finally{try{if(opening.witness)await finishTouchWitness(opening.witness);}finally{await opening.menu.dispose();}}
       await first.click();await editor.press("ArrowRight");
       const collapsed=await occurrence(page);
       refuse(collapsed.start===collapsed.end&&await mic.getAttribute("data-dictation-replace-armed")==="true","header-arm-retained");
@@ -1208,6 +1332,10 @@ main().catch(error=>{
   const keyDetail=contextual&&/^(?:key=unavailable|key=[01]{6},(?:[01]{6}|none),[01]{6},[0-2],[0-2]-[0-2],[01]{10})$/.test(producerKeyDetail)&&
     (["header-context-menu-owner","header-context-menu-geometry"].includes(reason)||
       CONTEXT_OPERATIONS.some(op=>CONTEXT_EXCEPTION_KINDS.some(kind=>reason==="header-"+op+"-"+kind)))?" "+producerKeyDetail:"";
-  console.error("[jmc251-header-abort] "+finite(producerCell,ABORT_CELLS,"none")+" "+finite(producerStage,ABORT_STAGES,"admission")+" "+reason+keyDetail);
+  const gestureDetail=["keyboard","mouse","touch"].includes(producerGesture)&&
+    (contextual||producerStage==="selected"&&producerScenario==="touch"&&producerGesture==="touch")?` scenario=${producerScenario} gesture=${producerGesture}`:"";
+  const touchDetail=gestureDetail&&producerScenario==="touch"&&producerGesture==="touch"&&
+    /^(?:touch=unavailable|touch=[0-2],[0-2],[01]{10},[nmdbcf],(?:none|[ioduxnc][nmdbcf][nmdbcf][01](?:\.[ioduxnc][nmdbcf][nmdbcf][01]){0,23}))$/.test(producerTouchDetail)?" "+producerTouchDetail:"";
+  console.error("[jmc251-header-abort] "+finite(producerCell,ABORT_CELLS,"none")+" "+finite(producerStage,ABORT_STAGES,"admission")+" "+reason+gestureDetail+keyDetail+touchDetail);
   process.exitCode=1;
 });
