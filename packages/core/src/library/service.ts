@@ -456,6 +456,11 @@ export class LibraryService {
     outline?: string | undefined;
     studioMetadata?: BookStudioMetadata | undefined;
   }): Promise<BookMeta> {
+    // Quick Start must never drop unsupported Guided fields and publish an incomplete book.
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+        Reflect.ownKeys(input).some((key) => typeof key !== "string" || !["title", "description", "outline", "studioMetadata"].includes(key))) {
+      throw new LibraryError("invalid", "These book creation details are not supported.");
+    }
     // New metadata is validated before allocating an identity or touching the library layout.
     const metadata = input.studioMetadata === undefined ? undefined : bookStudioMetadataSchema.safeParse(input.studioMetadata);
     if (metadata && !metadata.success) throw new LibraryError("invalid", "The book details are not valid.");
