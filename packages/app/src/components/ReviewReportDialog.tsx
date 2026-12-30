@@ -63,6 +63,95 @@ function coverageRowTitle(entry: ReviewCoverageEntry): string {
   return `${entry.title} · ${entry.order === null ? "un-ordered" : `Chapter ${entry.order}`}`;
 }
 
+const CHAPTER_LENGTH_SPREAD_LIMIT = 2048;
+
+type ChapterLengthSpread =
+  | { kind: "unavailable" }
+  | { kind: "insufficient" }
+  | { kind: "measured"; count: number; minimum: number; maximum: number; median: string };
+
+/** Arithmetic over the existing shape-checked worker claims only. This does
+ * not scan manuscript text or independently verify the worker's counts. */
+function chapterLengthSpread(report: ReviewReportResult): ChapterLengthSpread {
+  const unavailable: ChapterLengthSpread = { kind: "unavailable" };
+  const { coverage, wordCounts } = report;
+  const count = (value: number) => Number.isSafeInteger(value) && value >= 0;
+  if (!count(coverage.inScope) || coverage.inScope > CHAPTER_LENGTH_SPREAD_LIMIT ||
+      !count(coverage.included) || !count(coverage.empty) || !count(coverage.skipped) ||
+      !count(wordCounts.totalWordCount) ||
+      coverage.chapters.length !== coverage.inScope || wordCounts.chapters.length !== coverage.inScope) return unavailable;
+
+  const lengths: number[] = [];
+  const seen = new Set<string>();
+  let empty = 0, skipped = 0, total = 0;
+  for (let index = 0; index < coverage.inScope; index++) {
+    const row = coverage.chapters[index], words = wordCounts.chapters[index];
+    if (!row || !words || row.status !== words.status) return unavailable;
+    if (row.status === "skipped") {
+      if (words.status !== "skipped" || row.fileName !== words.fileName || row.order !== words.order ||
+          words.wordCount !== null) return unavailable;
+      skipped++;
+      continue;
+    }
+    if (words.status === "skipped" || row.chapterId !== words.chapterId || row.title !== words.title ||
+        row.order !== words.order || seen.has(row.chapterId) || !count(row.wordCount) ||
+        row.wordCount !== words.wordCount || row.wordCount > Number.MAX_SAFE_INTEGER - total) return unavailable;
+    seen.add(row.chapterId);
+    total += row.wordCount;
+    if (row.status === "empty") {
+      if (row.wordCount !== 0) return unavailable;
+      empty++;
+    } else if (row.status === "included") {
+      if (row.wordCount === 0) return unavailable;
+      lengths.push(row.wordCount);
+    } else return unavailable;
+  }
+  if (lengths.length !== coverage.included || empty !== coverage.empty || skipped !== coverage.skipped ||
+      total !== wordCounts.totalWordCount) return unavailable;
+  if (lengths.length < 2) return { kind: "insufficient" };
+
+  lengths.sort((a, b) => a - b);
+  const middle = Math.floor(lengths.length / 2);
+  const upper = lengths[middle], lower = lengths[middle - 1];
+  const minimum = lengths[0], maximum = lengths[lengths.length - 1];
+  if (upper === undefined || lower === undefined || minimum === undefined || maximum === undefined) return unavailable;
+  // Avoid an overflowing sum or loss of a half-word at large safe integers.
+  const difference = upper - lower;
+  const median = lengths.length % 2 === 1
+    ? String(upper) : String(lower + Math.floor(difference / 2)) + (difference % 2 === 1 ? ".5" : "");
+  return { kind: "measured", count: lengths.length, minimum, maximum, median };
+}
+
+function ChapterLengthSpreadSection({ report, freshness }: { report: ReviewReportResult; freshness: ReviewDisplayFreshness }) {
+  const spread = chapterLengthSpread(report);
+  return (
+    <section aria-label="Chapter length spread" data-testid="review-chapter-length-spread" className="mt-3 space-y-1">
+      <h4 className="text-(length:--text-subheadline-size) font-medium">Chapter length spread</h4>
+      <p className="text-(length:--text-caption-size) text-muted-foreground">
+        Unverified worker-reported Studio word counts.{" "}
+        {freshness.status === "stale" ? "Earlier report; these are not current counts."
+          : freshness.status !== "current" ? "Saved-source identity is not confirmed."
+            : "Matching source identities do not verify these counts."}
+      </p>
+      {spread.kind === "measured" ? (
+        <>
+          <p data-testid="review-chapter-length-values" className="break-words text-(length:--text-subheadline-size)">
+            Median {spread.median} words · range {spread.minimum}–{spread.maximum} words
+          </p>
+          <p className="text-(length:--text-caption-size) text-muted-foreground">
+            {spread.count} nonempty chapters compared; empty and skipped chapters excluded.
+          </p>
+        </>
+      ) : (
+        <p className="text-(length:--text-caption-size) text-muted-foreground">
+          {spread.kind === "insufficient" ? "At least two nonempty chapters are needed to compare lengths."
+            : "Chapter length spread is unavailable for these reported counts."}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function staleChapterLabels(report: ReviewReportResult, freshness: ReviewDisplayFreshness): string[] {
   if (freshness.status !== "stale") return [];
   const titles = new Map<string, string>();
@@ -296,6 +385,7 @@ function ReportBody({
             </li>
           ))}
         </ul>
+        <ChapterLengthSpreadSection report={report} freshness={freshness} />
       </section>
 
       <section aria-label="Definitions" className="mt-4" data-testid="review-definitions">

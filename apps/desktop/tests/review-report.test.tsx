@@ -98,6 +98,84 @@ function renderReport(view: ReviewRunView, handlers?: { onNavigate?: (findingId:
   return { onNavigate, onCancelRun, onRunAgain, onClose };
 }
 
+function chapterSpreadReport(lengths: readonly number[], skipped = false): ReviewReportResult {
+  const chapters: ReviewSourceSnapshot["chapters"][number][] = lengths.map<ReviewSourceSnapshot["chapters"][number]>((length, index) => ({
+    status: "saved", chapterId: "ch_spread" + String(index).padStart(4, "0"), title: "Length fixture " + index,
+    order: index + 1, version: 1, hash: String(index + 1).padStart(64, "0"),
+    body: Array.from({ length }, (_, word) => "chapter" + index + "word" + word).join(" ")
+  }));
+  if (skipped) chapters.push({ status: "skipped", fileName: "missing-length-fixture.md", order: lengths.length + 1,
+    reason: "Synthetic source read refusal" });
+  const source: ReviewSourceSnapshot = { ...dialogSource, chapters };
+  const analysis = analyzeReviewCoverage(source);
+  if (analysis.status === "failed") throw new Error("Synthetic spread fixture needs a saved source");
+  return buildReviewReport(source, analysis, { requestedAt: NOW, completedAt: NOW });
+}
+
+describe("ordinary review chapter length spread", () => {
+  test("the actual coverage report adds a concise median and range without a new action", () => {
+    const report = chapterSpreadReport([100, 200, 900]);
+    renderReport({ kind: "report", report, freshness: { status: "current" } });
+    const body = testing.within(document.body);
+    const coverage = body.getByTestId("review-coverage");
+    const spread = testing.within(coverage).getByRole("region", { name: "Chapter length spread" });
+    expect(spread.textContent).toContain("Unverified worker-reported Studio word counts.");
+    expect(spread.textContent).toContain("Matching source identities do not verify these counts.");
+    expect(testing.within(spread).getByTestId("review-chapter-length-values").textContent).toBe("Median 200 words · range 100–900 words");
+    expect(spread.textContent).toContain("3 nonempty chapters compared; empty and skipped chapters excluded.");
+    expect(spread.querySelectorAll("a,button,input,textarea,select")).toHaveLength(0);
+    expect(body.queryByTestId("review-editorial-options") === null).toBe(true);
+    expect(coverage.textContent).toContain("3 with text · 0 empty · 0 skipped · 3 in scope");
+  });
+
+  test("partial stale report retains exact even median but excludes empty and skipped rows", () => {
+    const report = chapterSpreadReport([100, 0, 201], true);
+    renderReport({ kind: "report", report, freshness: { status: "stale", changes: [{ kind: "scope-changed" }] } });
+    const body = testing.within(document.body);
+    const spread = body.getByTestId("review-chapter-length-spread");
+    expect(body.getByTestId("review-stale").textContent).toContain("This report is stale");
+    expect(spread.textContent).toContain("Earlier report; these are not current counts.");
+    expect(body.getByTestId("review-chapter-length-values").textContent).toBe("Median 150.5 words · range 100–201 words");
+    expect(spread.textContent).toContain("2 nonempty chapters compared; empty and skipped chapters excluded.");
+    expect(body.getByTestId("review-coverage").textContent).toContain("2 with text · 1 empty · 1 skipped · 4 in scope");
+  });
+
+  test("empty saved chapters never fabricate zero-length spread values", () => {
+    const report = chapterSpreadReport([0, 0]);
+    renderReport({ kind: "report", report, freshness: { status: "unavailable", reason: "read" } });
+    const body = testing.within(document.body);
+    const spread = body.getByTestId("review-chapter-length-spread");
+    expect(spread.textContent).toContain("Saved-source identity is not confirmed.");
+    expect(spread.textContent).toContain("At least two nonempty chapters are needed to compare lengths.");
+    expect(body.queryByTestId("review-chapter-length-values") === null).toBe(true);
+    expect(body.getByTestId("review-coverage").textContent).toContain("0 with text · 2 empty · 0 skipped · 2 in scope");
+  });
+
+  test("one nonempty chapter does not duplicate its existing coverage count as a spread", () => {
+    renderReport({ kind: "report", report: dialogReport(), freshness: { status: "current" } });
+    const body = testing.within(document.body);
+    expect(body.getByTestId("review-chapter-length-spread").textContent)
+      .toContain("At least two nonempty chapters are needed to compare lengths.");
+    expect(body.queryByTestId("review-chapter-length-values") === null).toBe(true);
+    expect(body.getByTestId("review-coverage-row-1").textContent).toContain("4 words · unverified");
+  });
+
+  test("contradictory worker-count report and over-bound report withhold derived values", () => {
+    const report = chapterSpreadReport([100, 201]);
+    const malformed = { ...report, wordCounts: { ...report.wordCounts, totalWordCount: 302 } };
+    const overBound = { ...report, coverage: { ...report.coverage, inScope: 2049 } };
+    for (const candidate of [malformed, overBound]) {
+      renderReport({ kind: "report", report: candidate, freshness: { status: "current" } });
+      const body = testing.within(document.body);
+      expect(body.getByTestId("review-chapter-length-spread").textContent)
+        .toContain("Chapter length spread is unavailable for these reported counts.");
+      expect(body.queryByTestId("review-chapter-length-values") === null).toBe(true);
+      expect(body.getByTestId("review-coverage-row-0").textContent).toContain("100 words · unverified");
+      testing.cleanup();
+    }
+  });
+});
+
 describe("EditorialMetricsSections", () => {
   test("omitted metrics have no fabricated counts or inactive run/navigation controls", () => {
     const bundle = buildEditorialMetrics(dialogSource, { namedWord: null, paragraphLengths: false });
