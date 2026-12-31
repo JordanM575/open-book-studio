@@ -121,6 +121,6 @@ describe("frozen scripted editorial rubric v1, not model quality", () => {
     // Independently preregistered human actionability example, not derived
     // from evidence completeness or claimed to be a semantic evaluator.
     if (item.repair === null) expect(item.actionability).toBeNull();
-    else expect([0, 1, 2]).toContain(item.actionability);
+    else expect(item.actionability === 0 || item.actionability === 1 || item.actionability === 2).toBe(true);
   });
 });
