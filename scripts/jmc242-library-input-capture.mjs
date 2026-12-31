@@ -382,6 +382,44 @@ async function tabToCard(page,card){
     return count;
   }finally{await order.dispose();}
 }
+// Failure-only witness of the retained physical focus and Library scrollport.
+// No second target admission or action. The original refusal remains final.
+async function reportKeyboardFocusRefusal(main,card,owner){
+  const witness=await main.evaluate((main,{card,owner})=>new Promise(resolve=>{
+    let raf=0,timer=0,done=false;
+    const finish=value=>{if(done)return;done=true;clearTimeout(timer);cancelAnimationFrame(raf);resolve(value);};
+    const read=()=>{
+      if(!(main instanceof HTMLElement)||!(card instanceof HTMLButtonElement)||!(owner instanceof HTMLElement)||
+        !main.isConnected||!card.isConnected||!owner.isConnected||card.closest("main")!==main||
+        main.closest('[data-testid="library-view"]')!==owner||document.activeElement!==card||!card.matches(":focus-visible")||
+        main.closest('[inert],[aria-hidden="true"]')||card.closest('[inert],[aria-hidden="true"]'))return null;
+      const m=main.getBoundingClientRect(),r=card.getBoundingClientRect(),top=main.scrollTop,max=main.scrollHeight-main.clientHeight;
+      const low=m.top+main.clientTop,high=low+main.clientHeight;
+      if(![r.top,r.bottom,r.height,low,high,top,max,innerHeight].every(Number.isFinite)||
+        r.height<44||main.clientHeight<=0||low<0||high>innerHeight||top<0||max<top)return null;
+      return {top,cardTop:r.top,cardBottom:r.bottom,cardHeight:r.height,low,high,max,view:innerHeight};
+    };
+    try{
+      const a=read();if(!a){finish("owner-unknown");return;}
+      timer=setTimeout(()=>finish("frame-timeout"),1000);
+      raf=requestAnimationFrame(()=>{
+        try{
+          const b=read();if(!b){finish("owner-changed");return;}
+          if(a.low!==b.low||a.high!==b.high||a.max!==b.max||a.view!==b.view||a.cardHeight!==b.cardHeight||
+            a.cardTop-(b.top-a.top)!==b.cardTop||a.cardBottom-(b.top-a.top)!==b.cardBottom){finish("geometry-changed");return;}
+          const state=x=>x.cardHeight>x.high-x.low?"too-tall":x.cardTop<x.low?"above":x.cardBottom>x.high?"below":"inside";
+          const capacity=b.cardBottom>b.high?(b.max-b.top>=b.cardBottom-b.high?"more-room":"insufficient-room"):
+            b.cardTop<b.low?(b.top>=b.low-b.cardTop?"more-room":"insufficient-room"):"not-needed";
+          finish([state(a),state(b),b.top===a.top?"unchanged":b.top>a.top?"advanced":"reversed",capacity].join(" "));
+        }catch{finish("frame-unknown");}
+      });
+    }catch{finish("frame-unknown");}
+  }),{card,owner});
+  if(typeof witness==="string"&&/^(?:owner-unknown|owner-changed|frame-timeout|frame-unknown|geometry-changed|(?:too-tall|above|below|inside) (?:too-tall|above|below|inside) (?:unchanged|advanced|reversed) (?:more-room|insufficient-room|not-needed))$/.test(witness)){
+    console.error("[library-input-focus-refusal] "+witness);
+  }
+}
+
 async function observeBookOpen(page,expected){
   return page.evaluateHandle(expected=>{
     const books=window.studio?.books,descriptor=books&&Object.getOwnPropertyDescriptor(books,"open");
@@ -481,7 +519,15 @@ async function one(browser,origin,size,theme,mode){
       stage="tab";const witness=await keyWitness(page);
       try{
         tabs=await tabToCard(page,card);
-        stage="focus";const p=await target(locator,false,true,card);final=p.proof;await p.handle.dispose();
+        stage="focus";
+        try{
+          const p=await target(locator,false,true,card);final=p.proof;await p.handle.dispose();
+        }catch(error){
+          if(error instanceof LibraryRefusal&&["target-box-top","target-box-bottom","ancestor-clip"].includes(error.message)){
+            try{await reportKeyboardFocusRefusal(main,card,owner);}catch{console.error("[library-input-focus-refusal] frame-unknown");}
+          }
+          throw error;
+        }
         cue=await focusCue(card);need(cue&&final.focus&&final.visibleFocus&&!final.outline);
         shots.push(await shot(page,size,theme,"keyboard-focused",cue));
         const fresh=await target(locator,false,true,card);need(same(fresh.proof,final)&&same(await focusCue(card),cue));await fresh.handle.dispose();
