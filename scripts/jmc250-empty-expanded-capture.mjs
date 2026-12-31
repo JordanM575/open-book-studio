@@ -280,7 +280,7 @@ async function reportExpandedNoFit(page,handles){
         editor:counts(document.querySelectorAll('[data-testid="workspace-view"] [data-testid="manuscript-text"],[data-testid="workspace-view"] .manuscript-page,[data-testid="workspace-view"] .cm-editor').length)
       };
       if(found.length!==1||!(found[0] instanceof HTMLElement)||!found[0].isConnected)
-        return {inventory,held,retirement:"unknown",reason:"unknown",stage:"unknown",probe:"unknown",diagnostic:"unknown"};
+        return {inventory,held,retirement:"unknown",reason:"unknown",stage:"unknown",emptySurface:"unknown",probe:"unknown",diagnostic:"unknown"};
       const node=found[0],reasons=["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
       const roles=["status","alert","close","move","composer","send","listening-start","listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop",
         "pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
@@ -289,6 +289,9 @@ async function reportExpandedNoFit(page,handles){
         "protected-space","measure-exception","paint-receipt","paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
         "paint-card-hit",...roles.map(r=>"paint-target-exposure-"+r),"paint-exception"];
       const reason=node.getAttribute("data-voice-layer-refusal"),stage=node.getAttribute("data-voice-layer-refusal-stage");
+      const emptySurfaceCodes=["continuation-start","manuscript-present","empty-shell","empty-child","ancestor-style","ancestor-client","outer-available","add-exposure","label-exposure","label-fragments","transcript-shape","transcript-minimum","continuation-end","options-wrapper","options-client","options-controls","option-identity","option-kind","option-bounds","option-reach","option-paint"];
+      const emptySurfaceRaw=node.getAttribute("data-voice-layer-empty-surface-refusal");
+      const emptySurface=emptySurfaceRaw===null?"none":emptySurfaceCodes.includes(emptySurfaceRaw)?emptySurfaceRaw:"unknown";
       const ownerRefusal=node.getAttribute("data-voice-layer-empty-owner-refusal");
       const retirementCodes=["parent-visit","bridge","bridge-owner","ambient-scope","session","anchor","source-detached","portal","source-portal","source-document","retained-owner","retained-measurement","retained-anchor","retained-portal","retained-source","retained-document","retained-receipt","retained-measure","retained-geometry-identity","retained-slot","retained-paint","retained-exception","retained-unknown","source-detached-at-render"];
       const retirement=ownerRefusal===null?"none":retirementCodes.includes(ownerRefusal)?ownerRefusal:"unknown";
@@ -314,7 +317,7 @@ async function reportExpandedNoFit(page,handles){
             diagnostic={card:d.card,safe:d.safe,target:d.target,obstacles:d.obstacles};
         }catch{/* malformed data never enters the diagnostic output */}
       }
-      return {inventory,held,retirement,reason:reasons.includes(reason)?reason:"unknown",stage:stage===null?"none":stages.includes(stage)?stage:"unknown",probe,diagnostic};
+      return {inventory,held,retirement,reason:reasons.includes(reason)?reason:"unknown",stage:stage===null?"none":stages.includes(stage)?stage:"unknown",emptySurface,probe,diagnostic};
     },{heldAvatar:handles.avatar,heldPortal:handles.portal});
     // Independently constrain the serialized output again. Inventory is the
     // current post-refusal DOM only; the product diagnostic is pre-refusal coarse geometry.
@@ -337,10 +340,12 @@ async function reportExpandedNoFit(page,handles){
       new Set(d.obstacles.map(o=>o?.kind)).size===d.obstacles.length&&
       d.obstacles.every(o=>keys(o,["kind","count","largest"])&&kinds.includes(o.kind)&&Number.isSafeInteger(o.count)&&o.count>=1&&o.count<=128&&rect(o.largest)));
     const retirementCodes=["none","unknown","parent-visit","bridge","bridge-owner","ambient-scope","session","anchor","source-detached","portal","source-portal","source-document","retained-owner","retained-measurement","retained-anchor","retained-portal","retained-source","retained-document","retained-receipt","retained-measure","retained-geometry-identity","retained-slot","retained-paint","retained-exception","retained-unknown","source-detached-at-render"];
-    if(keys(witness,["inventory","held","retirement","reason","stage","probe","diagnostic"])&&
+    const emptySurfaceCodes=["continuation-start","manuscript-present","empty-shell","empty-child","ancestor-style","ancestor-client","outer-available","add-exposure","label-exposure","label-fragments","transcript-shape","transcript-minimum","continuation-end","options-wrapper","options-client","options-controls","option-identity","option-kind","option-bounds","option-reach","option-paint"];
+    if(keys(witness,["inventory","held","retirement","reason","stage","emptySurface","probe","diagnostic"])&&
       keys(witness.inventory,["avatar","portal","fallback","painted","workspace","outer","empty","add","editor"])&&Object.values(witness.inventory).every(v=>["0","1","2+","unknown"].includes(v))&&
       keys(witness.held,["avatar","portal"])&&Object.values(witness.held).every(v=>["same","detached","other","unknown"].includes(v))&&retirementCodes.includes(witness.retirement)&&
-      reasons.includes(witness.reason)&&stages.includes(witness.stage)&&["none","unknown","standard:1","compact:2","narrow:3"].includes(witness.probe)&&safeDiagnostic)
+      reasons.includes(witness.reason)&&stages.includes(witness.stage)&&["none","unknown",...emptySurfaceCodes].includes(witness.emptySurface)&&
+      ["none","unknown","standard:1","compact:2","narrow:3"].includes(witness.probe)&&safeDiagnostic)
       console.error("[empty-expanded-no-fit] "+JSON.stringify(witness));
     else console.error("[empty-expanded-no-fit] unavailable");
   }catch{
@@ -353,7 +358,8 @@ async function watchExpansion(page,handles){
     const probeSelector='[data-testid="floating-voice-conversation-card"]',fallbackSelector='[data-testid="ambient-floating-conversation-fallback"]';
     const selector=probeSelector+","+fallbackSelector;
     if(!avatar.isConnected||!portal.isConnected||!portal.contains(avatar)||document.querySelector(selector)||!window.MutationObserver)return null;
-    const attrs=["data-voice-layer-probe","data-voice-layer-probe-count","data-voice-layer-refusal","data-voice-layer-refusal-stage","data-paint-qualified"];
+    const attrs=["data-voice-layer-probe","data-voice-layer-probe-count","data-voice-layer-refusal","data-voice-layer-refusal-stage","data-paint-qualified","data-voice-layer-empty-surface-refusal"];
+    const emptySurfaceCodes=["continuation-start","manuscript-present","empty-shell","empty-child","ancestor-style","ancestor-client","outer-available","add-exposure","label-exposure","label-fragments","transcript-shape","transcript-minimum","continuation-end","options-wrapper","options-client","options-controls","option-identity","option-kind","option-bounds","option-reach","option-paint"];
     const reasons=["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
     const roles=["status","alert","close","move","composer","send","listening-start","listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop",
       "pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
@@ -390,6 +396,7 @@ async function watchExpansion(page,handles){
             ((v)=>v===null?"none":allowed.includes(v)?v:"unknown")(node.getAttribute(name));
           receipt[kind]={occurrence,probe:value(attrs[0],["standard","compact","narrow"]),count:value(attrs[1],["1","2","3"]),
             reason:value(attrs[2],reasons),stage:value(attrs[3],stages),paint:value(attrs[4],["true","false"]),
+            emptySurface:value(attrs[5],emptySurfaceCodes),
             avatar:avatar.isConnected?"connected":"detached",portal:portal.isConnected?"connected":"detached"};
         };
         const probes=[...found].filter(([node])=>node.matches(probeSelector)),fallbacks=[...found].filter(([node])=>node.matches(fallbackSelector));
@@ -413,11 +420,12 @@ async function reportExpansionOccurrences(watch){
       "protected-space","measure-exception","paint-receipt","paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
       "paint-card-hit",...roles.map(r=>"paint-target-exposure-"+r),"paint-exception"];
     const keys=(o,k)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
+    const emptySurfaceCodes=["continuation-start","manuscript-present","empty-shell","empty-child","ancestor-style","ancestor-client","outer-available","add-exposure","label-exposure","label-fragments","transcript-shape","transcript-minimum","continuation-end","options-wrapper","options-client","options-controls","option-identity","option-kind","option-bounds","option-reach","option-paint"];
     const occurrence=o=>o===null||(keys(o,["occurrence"])&&o.occurrence==="ambiguous")||
-      (keys(o,["occurrence","probe","count","reason","stage","paint","avatar","portal"])&&["added","attribute"].includes(o.occurrence)&&
+      (keys(o,["occurrence","probe","count","reason","stage","paint","emptySurface","avatar","portal"])&&["added","attribute"].includes(o.occurrence)&&
         finite(o.probe,["standard","compact","narrow"])&&finite(o.count,["1","2","3"])&&finite(o.paint,["true","false"])&&
         finite(o.reason,["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"])&&
-        finite(o.stage,stages)&&["connected","detached"].includes(o.avatar)&&["connected","detached"].includes(o.portal));
+        finite(o.stage,stages)&&finite(o.emptySurface,emptySurfaceCodes)&&["connected","detached"].includes(o.avatar)&&["connected","detached"].includes(o.portal));
     if(keys(witness,["firstDelivery","probe","fallback","bounded"])&&["none","probe","fallback","both"].includes(witness.firstDelivery)&&
       typeof witness.bounded==="boolean"&&occurrence(witness.probe)&&occurrence(witness.fallback))
       console.error("[empty-expanded-first-delivery] "+JSON.stringify(witness));

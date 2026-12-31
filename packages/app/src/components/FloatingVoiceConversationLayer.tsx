@@ -4,7 +4,7 @@ import { ChevronDown, Move, X } from "lucide-react";
 import { Button } from "@ai-book-studio/ui/button";
 import {
   measureAmbientConversationLayer, sameMeasuredAmbientConversationSlot, verifyAmbientConversationLayerPaint, verifyCheckedEmptyInteraction,
-  type AmbientConversationGeometryDiagnostic, type AmbientConversationGeometryStage, type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
+  type AmbientConversationEmptySurfaceRefusal, type AmbientConversationGeometryDiagnostic, type AmbientConversationGeometryStage, type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
 } from "../lib/ambient-conversation-placement";
 import type { VoicePlacementCorner } from "../lib/floating-voice-placement";
 import { checkedAmbientExposedTarget } from "../lib/ambient-idle-more";
@@ -88,7 +88,8 @@ interface LayerProps {
   required: readonly AmbientConversationTargetRole[];
   /** Same-owner concrete fallback, mounted only when no safe expanded card fits. */
   checkedFallback: (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage,
-    diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt) => ReactElement;
+    diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt,
+    emptySurfaceRefusal?: AmbientConversationEmptySurfaceRefusal) => ReactElement;
   /** Actual painted evidence only; owner must retain its fallback until this is positive. */
   onPresentation: (receipt: Placed | null) => void;
 }
@@ -396,7 +397,8 @@ export function FloatingVoiceConversationLayer({
   // the existing concrete same-owner fallback or a current placed surface while active.
   if (!doc?.body || !avatar) return checkedFallback("avatar-unavailable");
   if (noFit) return checkedFallback(refusal ?? "paint-unqualified", refusalStage, refusalDiagnostic,
-    refusal === "targets-unavailable" ? undefined : { name: probe.name, count: probe.count });
+    refusal === "targets-unavailable" ? undefined : { name: probe.name, count: probe.count },
+    placement?.kind === "no-fit" ? placement.emptySurfaceRefusal : undefined);
   if ((protectedOwner || (checkedEmptyContinuation && retainedEmptyDraft)) && !placed) return checkedFallback("owner-protected");
   const canCollapse = collapseAllowed && !protectedOwner;
   const close = () => { if (qualified && canCollapse) onCollapse(); };
