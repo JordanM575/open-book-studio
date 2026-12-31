@@ -260,12 +260,18 @@ async function measure(page,handles,size,theme,draft=false){
 const DRAFT="Keep this exact draft",CARD='[data-testid="floating-voice-conversation-card"]',LAYER='[data-testid="floating-voice-conversation-portal"]';
 // A genuine no-fit is still terminal. Read only the current product's bounded
 // refusal/probe attributes and its already-coarsened geometry; never promote fallback.
-async function reportExpandedNoFit(page){
+async function reportExpandedNoFit(page,handles){
   try{
-    const witness=await page.evaluate(()=>{
+    const witness=await page.evaluate(({heldAvatar,heldPortal})=>{
       const counts=n=>n===0?"0":n===1?"1":Number.isSafeInteger(n)&&n>=2?"2+":"unknown";
       const found=document.querySelectorAll('[data-testid="ambient-floating-conversation-fallback"]');
+      const avatars=document.querySelectorAll('button[data-testid="floating-voice-avatar-open"]');
+      const portals=document.querySelectorAll('[data-testid="ambient-idle-avatar-portal"]');
+      const retained=(node,current)=>!(node instanceof HTMLElement)?"unknown":!node.isConnected?"detached":
+        current.length===1&&current[0]===node?"same":"other";
+      const held={avatar:retained(heldAvatar,avatars),portal:retained(heldPortal,portals)};
       const inventory={
+        avatar:counts(avatars.length),portal:counts(portals.length),
         fallback:counts(found.length),painted:counts(document.querySelectorAll('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]').length),
         workspace:counts(document.querySelectorAll('[data-testid="workspace-view"]').length),
         outer:counts(document.querySelectorAll('[data-testid="workspace-view"] > main.workspace-main > section.thin-scroll').length),
@@ -274,7 +280,7 @@ async function reportExpandedNoFit(page){
         editor:counts(document.querySelectorAll('[data-testid="workspace-view"] [data-testid="manuscript-text"],[data-testid="workspace-view"] .manuscript-page,[data-testid="workspace-view"] .cm-editor').length)
       };
       if(found.length!==1||!(found[0] instanceof HTMLElement)||!found[0].isConnected)
-        return {inventory,reason:"unknown",stage:"unknown",probe:"unknown",diagnostic:"unknown"};
+        return {inventory,held,retirement:"unknown",reason:"unknown",stage:"unknown",probe:"unknown",diagnostic:"unknown"};
       const node=found[0],reasons=["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
       const roles=["status","alert","close","move","composer","send","listening-start","listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop",
         "pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
@@ -283,6 +289,9 @@ async function reportExpandedNoFit(page){
         "protected-space","measure-exception","paint-receipt","paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
         "paint-card-hit",...roles.map(r=>"paint-target-exposure-"+r),"paint-exception"];
       const reason=node.getAttribute("data-voice-layer-refusal"),stage=node.getAttribute("data-voice-layer-refusal-stage");
+      const ownerRefusal=node.getAttribute("data-voice-layer-empty-owner-refusal");
+      const retirementCodes=["parent-visit","bridge","bridge-owner","ambient-scope","session","anchor","source-detached","portal","source-portal","source-document","retained-owner","retained-measurement","retained-anchor","retained-portal","retained-source","retained-document","retained-receipt","retained-measure","retained-geometry-identity","retained-slot","retained-paint","retained-exception","retained-unknown","source-detached-at-render"];
+      const retirement=ownerRefusal===null?"none":retirementCodes.includes(ownerRefusal)?ownerRefusal:"unknown";
       const probeName=node.getAttribute("data-voice-layer-probe"),probeCount=node.getAttribute("data-voice-layer-probe-count");
       const probe=probeName===null&&probeCount===null?"none":
         (probeName==="standard"&&probeCount==="1")||(probeName==="compact"&&probeCount==="2")||(probeName==="narrow"&&probeCount==="3")
@@ -305,8 +314,8 @@ async function reportExpandedNoFit(page){
             diagnostic={card:d.card,safe:d.safe,target:d.target,obstacles:d.obstacles};
         }catch{/* malformed data never enters the diagnostic output */}
       }
-      return {inventory,reason:reasons.includes(reason)?reason:"unknown",stage:stage===null?"none":stages.includes(stage)?stage:"unknown",probe,diagnostic};
-    });
+      return {inventory,held,retirement,reason:reasons.includes(reason)?reason:"unknown",stage:stage===null?"none":stages.includes(stage)?stage:"unknown",probe,diagnostic};
+    },{heldAvatar:handles.avatar,heldPortal:handles.portal});
     // Independently constrain the serialized output again. Inventory is the
     // current post-refusal DOM only; the product diagnostic is pre-refusal coarse geometry.
     const keys=(o,k)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
@@ -327,8 +336,10 @@ async function reportExpandedNoFit(page){
       (d.target===null||rect(d.target))&&Array.isArray(d.obstacles)&&d.obstacles.length<=kinds.length&&
       new Set(d.obstacles.map(o=>o?.kind)).size===d.obstacles.length&&
       d.obstacles.every(o=>keys(o,["kind","count","largest"])&&kinds.includes(o.kind)&&Number.isSafeInteger(o.count)&&o.count>=1&&o.count<=128&&rect(o.largest)));
-    if(keys(witness,["inventory","reason","stage","probe","diagnostic"])&&
-      keys(witness.inventory,["fallback","painted","workspace","outer","empty","add","editor"])&&Object.values(witness.inventory).every(v=>["0","1","2+","unknown"].includes(v))&&
+    const retirementCodes=["none","unknown","parent-visit","bridge","bridge-owner","ambient-scope","session","anchor","source-detached","portal","source-portal","source-document","retained-owner","retained-measurement","retained-anchor","retained-portal","retained-source","retained-document","retained-receipt","retained-measure","retained-geometry-identity","retained-slot","retained-paint","retained-exception","retained-unknown","source-detached-at-render"];
+    if(keys(witness,["inventory","held","retirement","reason","stage","probe","diagnostic"])&&
+      keys(witness.inventory,["avatar","portal","fallback","painted","workspace","outer","empty","add","editor"])&&Object.values(witness.inventory).every(v=>["0","1","2+","unknown"].includes(v))&&
+      keys(witness.held,["avatar","portal"])&&Object.values(witness.held).every(v=>["same","detached","other","unknown"].includes(v))&&retirementCodes.includes(witness.retirement)&&
       reasons.includes(witness.reason)&&stages.includes(witness.stage)&&["none","unknown","standard:1","compact:2","narrow:3"].includes(witness.probe)&&safeDiagnostic)
       console.error("[empty-expanded-no-fit] "+JSON.stringify(witness));
     else console.error("[empty-expanded-no-fit] unavailable");
@@ -336,11 +347,11 @@ async function reportExpandedNoFit(page){
     try{console.error("[empty-expanded-no-fit] unavailable");}catch{/* diagnostic only */}
   }
 }
-async function expandReady(page){
+async function expandReady(page,handles){
   await page.waitForFunction(({card})=>document.querySelector(card)?.getAttribute("data-paint-qualified")==="true"||
     !!document.querySelector('[data-testid="ambient-floating-conversation-fallback"]'),{card:CARD});
   const fallbackCount=await page.locator('[data-testid="ambient-floating-conversation-fallback"]').count();
-  if(fallbackCount!==0)await reportExpandedNoFit(page);
+  if(fallbackCount!==0)await reportExpandedNoFit(page,handles);
   refuse(fallbackCount===0,"honest-no-fit");
   return unique(page,CARD);
 }
@@ -642,7 +653,7 @@ async function one(browser,origin,size,theme,commit){
       };
       await snapshot("idle",()=>measure(page,handles,size,theme));
       stage="expand";events.push(await trustedClick(page,handles.avatar,"avatar-open",handles.aside,handles.slot));
-      let layer=await expandReady(page);held.push(layer);
+      let layer=await expandReady(page,handles);held.push(layer);
       const read=phase=>expanded(page,handles,layer,idle,theme,phase);
       await snapshot("opened",()=>read("opened"));
       stage="options";const options=await keep('[data-testid="floating-voice-conversation-options"]');
@@ -697,7 +708,7 @@ async function one(browser,origin,size,theme,commit){
       }
       await stable(page);
       const collapsed=await measure(page,handles,size,theme,true);refuse(same(collapsed,idle),"unstable-frame");
-      events.push(await trustedClick(page,handles.avatar,"avatar-reopen",handles.aside,handles.slot));layer=await expandReady(page);held.push(layer);
+      events.push(await trustedClick(page,handles.avatar,"avatar-reopen",handles.aside,handles.slot));layer=await expandReady(page,handles);held.push(layer);
       await page.waitForFunction(()=>{const n=document.querySelector('[data-testid="ambient-input"]');return n instanceof HTMLInputElement&&n===document.activeElement&&n.selectionStart===5&&n.selectionEnd===9;});
       await snapshot("reopened",()=>read("reopened"));
       let fallbackReceipt=null;

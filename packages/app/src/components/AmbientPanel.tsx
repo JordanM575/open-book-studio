@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { FloatingVoiceAvatarIndicator, type VoiceAvatarMeasurement } from "./FloatingVoiceAvatarIndicator";
 import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerProbeReceipt, type FloatingVoiceLayerRefusal, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
 import type { AmbientConversationGeometryDiagnostic, AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
-import { useAmbientIdleAvatar } from "../hooks/use-ambient-idle-avatar";
+import { useAmbientIdleAvatar, type RetainedEmptyAvatarRefusal } from "../hooks/use-ambient-idle-avatar";
 import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
 import { captureCheckedEmptyAmbientReceipt, type CheckedEmptyAmbientReceipt } from "../lib/checked-empty-ambient-receipt";
 import type { AmbientIdleMoreAccess } from "../lib/ambient-idle-more";
@@ -146,6 +146,8 @@ export function AmbientPanel({
   const [floatingSession, setFloatingSession] = useState<FloatingSession | null>(null);
   const floatingSessionRef = useRef<FloatingSession | null>(null);
   type EmptySlotOpening = { readonly parentVisit: object; readonly slotIdentity: object; readonly measurement: VoiceAvatarMeasurement };
+  type EmptyExpandedRetirement = RetainedEmptyAvatarRefusal | "parent-visit" | "bridge" | "bridge-owner" |
+    "ambient-scope" | "session" | "anchor" | "source-detached" | "portal" | "source-portal" | "source-document" | "retained-unknown";
   type EmptyExpandedVisit = EmptySlotOpening & {
     readonly session: FloatingSession;
     readonly scope: { bookId: string; chapterId: string | null };
@@ -155,6 +157,7 @@ export function AmbientPanel({
     readonly source: HTMLButtonElement;
     readonly portal: HTMLElement;
     retired: boolean;
+    retirement: EmptyExpandedRetirement | null;
   };
   const emptyExpandedVisit = useRef<EmptyExpandedVisit | null>(null);
   const retireEmptyExpandedVisit = useCallback(() => {
@@ -724,18 +727,23 @@ export function AmbientPanel({
     const visit = emptyExpandedVisit.current;
     if (!visit || visit.retired) return null;
     const session = floatingSessionRef.current;
-    if (visit.parentVisit !== parentVisit || readCheckedEmptyParentVisit?.() !== parentVisit ||
-        visit.bridge !== window.studio || visit.bridgeOwner !== landscapeBridgeOwner.current ||
-        visit.bridgeOwner.retired || visit.bridgeOwner.bridge !== visit.bridge || visit.scope !== committedScope.current ||
-        session !== visit.session || !session.open || session.scopeEpoch !== floatingScopeEpoch.current ||
-        session.chapterId !== null || session.bookId !== visit.scope.bookId ||
-        visit.anchor !== ambientAnchor.current || !visit.anchor.isConnected || !visit.source.isConnected ||
-        !visit.portal.isConnected || !visit.portal.contains(visit.source) ||
-        visit.source.closest('[data-testid="ambient-idle-avatar-portal"]') !== visit.portal ||
-        visit.source.ownerDocument !== visit.anchor.ownerDocument) {
+    const refuse = (reason: EmptyExpandedRetirement): null => {
+      visit.retirement ??= reason;
       visit.retired = true;
       return null;
-    }
+    };
+    if (visit.parentVisit !== parentVisit || readCheckedEmptyParentVisit?.() !== parentVisit) return refuse("parent-visit");
+    if (visit.bridge !== window.studio) return refuse("bridge");
+    if (visit.bridgeOwner !== landscapeBridgeOwner.current || visit.bridgeOwner.retired || visit.bridgeOwner.bridge !== visit.bridge)
+      return refuse("bridge-owner");
+    if (visit.scope !== committedScope.current) return refuse("ambient-scope");
+    if (session !== visit.session || !session.open || session.scopeEpoch !== floatingScopeEpoch.current ||
+        session.chapterId !== null || session.bookId !== visit.scope.bookId) return refuse("session");
+    if (visit.anchor !== ambientAnchor.current || !visit.anchor.isConnected) return refuse("anchor");
+    if (!visit.source.isConnected) return refuse("source-detached");
+    if (!visit.portal.isConnected || !visit.portal.contains(visit.source)) return refuse("portal");
+    if (visit.source.closest('[data-testid="ambient-idle-avatar-portal"]') !== visit.portal) return refuse("source-portal");
+    if (visit.source.ownerDocument !== visit.anchor.ownerDocument) return refuse("source-document");
     return visit;
   }, [readCheckedEmptyParentVisit]);
   const readCurrentCheckedEmptyOwner = useCallback((parentVisit: object) => {
@@ -880,7 +888,8 @@ export function AmbientPanel({
     const current = visit ? readExpandedEmptyVisit(visit.parentVisit) : null;
     if (!current) return null;
     if (avatar.readRetainedEmptyButton(current.session.owner, current.measurement,
-      current.slotIdentity, current.source, current.portal) !== current.source) {
+      current.slotIdentity, current.source, current.portal, (reason) => { current.retirement ??= reason; }) !== current.source) {
+      current.retirement ??= "retained-unknown";
       current.retired = true;
       return null;
     }
@@ -918,7 +927,7 @@ export function AmbientPanel({
       bookId, chapterId, scopeEpoch: floatingScopeEpoch.current, intent, open: true };
     retireEmptyExpandedVisit();
     if (emptyOpening && source && portal && anchor && bridgeOwner) {
-      emptyExpandedVisit.current = { ...emptyOpening, session, scope, bridge, bridgeOwner, anchor, source, portal, retired: false };
+      emptyExpandedVisit.current = { ...emptyOpening, session, scope, bridge, bridgeOwner, anchor, source, portal, retired: false, retirement: null };
     }
     openingFocus.current = source && source.ownerDocument.activeElement === source ? { intent, source } : null;
     commitFloatingSession(session);
@@ -1429,6 +1438,8 @@ export function AmbientPanel({
     <section ref={attachFloatingFallback} tabIndex={-1} className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
       aria-label="Reading and writing conversation, current fallback" data-testid="ambient-floating-conversation-fallback"
       data-voice-layer-refusal={reason} data-voice-layer-refusal-stage={stage}
+      data-voice-layer-empty-owner-refusal={emptyLayerVisit?.retirement ??
+        (emptyLayerVisit && !emptyLayerVisit.source.isConnected ? "source-detached-at-render" : undefined)}
       data-voice-layer-diagnostic={diagnostic ? JSON.stringify(diagnostic) : undefined}
       data-voice-layer-probe={probe?.name} data-voice-layer-probe-count={probe?.count}>
       <p role="status" className="text-xs text-muted-foreground" data-testid="ambient-floating-conversation-refusal">

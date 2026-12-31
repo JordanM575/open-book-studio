@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Checked-empty avatar retirement diagnostics (JMC-250)
+- Record the first existing owner or retained-avatar check that refuses an explicit empty-book conversation visit, and report the same held native avatar and portal occurrence when the expanded capture falls back. This is failure-only evidence: placement, interaction and qualification gates are unchanged, and no root cause or successful floating layout is claimed.
 ### Keep New Book creation pending through Library handoff
 - Keep the New Book dialog and its create guard active through the awaited Library refresh, guarding dismissal and duplicate submission and disabling the title and description while pending. Close immediately before opening the created book; retain existing create-failure reporting and retry. Mounted fixtures cover the held local callback and the held parent refresh.
 ### Bounded chapter listing pages (JMC-278)
