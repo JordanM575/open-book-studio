@@ -337,8 +337,27 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
       return geometry && sameGeometry(geometry, existing.geometry) ? verifyAmbientIdleAvatarPaint(node, geometry) : null;
     } catch { return null; }
   }, [anchor, owner, readContinuingLandscapeMenu, readCurrentEmptyOwner]);
+  // An explicit checked-empty opening may change protected geometry elsewhere in
+  // the header without moving its exact painted native slot. Re-read the full
+  // current geometry and paint, but never substitute another measurement, portal,
+  // receipt, or button for the source actually admitted by the opener.
+  const readRetainedEmptyButton = useCallback((requestOwner: object, measured: VoiceAvatarMeasurement,
+    slotIdentity: object, source: HTMLButtonElement, expectedPortal: HTMLElement): HTMLButtonElement | null => {
+    const existing = current.current, element = anchor.current, node = host.current;
+    if (owner !== requestOwner || existing?.measurement !== measured || !element?.isConnected ||
+        !node?.isConnected || node !== expectedPortal || !source.isConnected ||
+        !node.contains(source) || source.ownerDocument !== element.ownerDocument ||
+        existing.geometry.checkedEmpty?.receipt !== slotIdentity || existing.geometry.checkedEmpty.anchor !== element)
+      return null;
+    try {
+      const geometry = measureAmbientIdleAvatar(element, node, readContinuingLandscapeMenu, readCurrentEmptyOwner);
+      return geometry?.checkedEmpty?.receipt === slotIdentity && geometry.checkedEmpty.anchor === element &&
+        samePhysicalSlot(existing.geometry, geometry) && verifyAmbientIdleAvatarPaint(node, geometry) === source
+        ? source : null;
+    } catch { return null; }
+  }, [anchor, owner, readContinuingLandscapeMenu, readCurrentEmptyOwner]);
   const owns = useCallback((requestOwner: object, measured: VoiceAvatarMeasurement) =>
     readExposedButton(requestOwner, measured) !== null, [readExposedButton]);
   return { owner, candidate: liveCandidate, hideLauncher, fallbackRequired: eligible && fallbackRequired,
-    portalRef, owns, readExposedButton };
+    portalRef, owns, readExposedButton, readRetainedEmptyButton };
 }
