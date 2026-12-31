@@ -1563,6 +1563,7 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
   let blockAll = false;
   let refuseCompactRead = false;
   let replaceCompactAvatar: HTMLButtonElement | null = null;
+  const replacementReads: Array<{ card: HTMLElement; token: object | null; source: HTMLButtonElement; replacement: HTMLButtonElement; width: string; connected: boolean }> = [];
   const terminalEvents: Array<{ receipt: FloatingVoiceLayerTerminalNoFit; connected: boolean }> = [];
   const transcriptStyle = doc.createElement("style");
   transcriptStyle.textContent = '[data-testid="floating-voice-conversation-transcript"] { overflow-y: auto; position: static; }' +
@@ -1572,7 +1573,7 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
   restore.push(() => transcriptStyle.remove());
   const cardBox = (card: HTMLElement) => {
     const width = Number.parseFloat(card.style.width);
-    if (card.style.visibility === "hidden" && widths.at(-1) !== width) {
+    if (card.style.visibility === "hidden" && (widths.at(-1) !== width || probeCards.at(-1) !== card)) {
       widths.push(width);
       probeCards.push(card);
     }
@@ -1659,7 +1660,11 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     const card = doc.querySelector<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
     if (card?.style.visibility === "hidden" && card.style.width === "260px") {
       if (refuseCompactRead) return null;
-      if (replaceCompactAvatar && avatar.isConnected) avatar.replaceWith(replaceCompactAvatar);
+      if (replaceCompactAvatar && avatar.isConnected) {
+        replacementReads.push({ card, token: current, source: avatar, replacement: replaceCompactAvatar,
+          width: card.style.width, connected: card.isConnected && avatar.isConnected });
+        avatar.replaceWith(replaceCompactAvatar);
+      }
     }
     return current;
   };
@@ -1815,16 +1820,33 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     refuseCompactRead = false;
     // Replace the actual avatar during a separate compact collection while its
     // logical owner stays unchanged. The detached physical input cannot qualify.
+    const priorFallback = body.getByTestId("synthetic-empty-fallback");
     const beforeReplacement = widths.length, replacementToken = {}, replacementIntent = {};
     const replacement = doc.createElement("button");
     replacement.dataset.testid = "floating-voice-avatar-open";
     replaceCompactAvatar = replacement;
     current = replacementToken;
-    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, checkedEmptyContinuation: replacementToken,
-      expandedIntent: replacementIntent }));
+    // The previous refused compact render must not supply this visit's first read.
+    // A fresh mounted Layer starts the actual standard probe under this new intent.
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, key: "replacement-visit",
+      checkedEmptyContinuation: replacementToken, expandedIntent: replacementIntent }));
+    expect(priorFallback.isConnected).toBe(false);
     await testing.waitFor(() => expect(replacement.isConnected).toBe(true));
-    await body.findByTestId("synthetic-empty-fallback");
-    expect(widths.slice(beforeReplacement)).toEqual([280, 260]);
+    const replacementFallback = await body.findByTestId("synthetic-empty-fallback");
+    expect(replacementFallback).not.toBe(priorFallback);
+    // The compact collection itself removes the old native source before a second
+    // geometry read can qualify. Prove the actual 260px probe DOM, not a fake measure.
+    expect(widths.slice(beforeReplacement)).toEqual([280]);
+    expect(replacementReads).toHaveLength(1);
+    const replacementRead = replacementReads[0];
+    if (!replacementRead) throw new Error("Missing exact synthetic compact collection");
+    expect(replacementRead.card).toBe(probeCards[beforeReplacement]);
+    expect(replacementRead.width).toBe("260px");
+    expect(replacementRead.token).toBe(replacementToken);
+    expect(replacementRead.source).toBe(avatar);
+    expect(replacementRead.replacement).toBe(replacement);
+    expect(replacementRead.connected).toBe(true);
+    expect(replacementRead.card.isConnected).toBe(false);
     expect(avatar.isConnected).toBe(false);
     expect(terminalEvents).toHaveLength(0);
     replaceCompactAvatar = null;
@@ -1834,10 +1856,11 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     const beforeTerminal = widths.length;
     const token3 = {}, intent3 = {};
     current = token3;
-    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, checkedEmptyContinuation: token3,
-      expandedIntent: intent3 }));
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, key: "terminal-visit",
+      checkedEmptyContinuation: token3, expandedIntent: intent3 }));
+    expect(replacementFallback.isConnected).toBe(false);
     await testing.waitFor(() => expect(terminalEvents).toHaveLength(1));
-    await body.findByTestId("synthetic-empty-fallback");
+    expect(await body.findByTestId("synthetic-empty-fallback")).not.toBe(replacementFallback);
     expect(widths.slice(beforeTerminal)).toEqual([280, 260, 240]);
     const terminal = terminalEvents[0];
     if (!terminal) throw new Error("Missing actual synthetic terminal occurrence");
@@ -1856,7 +1879,7 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     expect(probeCards.slice(beforeTerminal).every(node => node === terminal.receipt.card)).toBe(true);
     expect(terminal.receipt.card.isConnected).toBe(false);
     avatar.remove();
-    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, avatar: null,
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, key: "terminal-visit", avatar: null,
       checkedEmptyContinuation: token3, expandedIntent: intent3 }));
     await body.findByTestId("synthetic-empty-fallback");
     expect(terminalEvents).toHaveLength(1);

@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Terminal refusal fixture occurrence custody (JMC-250)
+- Isolate the modeled replacement and fresh terminal visits, retain measurement history per actual card, and witness the real compact collection that detaches the original avatar before another geometry read. Preserve the current fallback, no-terminal negative and full three-probe positive checks; no product placement or acceptance change.
 ### Checked-empty terminal measured refusal custody (JMC-250)
 - Retain the historical exact current short checked-empty terminal no-fit occurrence only after both preceding real bounded probe transitions and the genuine final measured refusal. Clear on owner or viewport retirement or a successfully painted placement. This is observation-only custody and a modeled mounted regression; no alternate view, action, placement permission or floating gate change.
 ### Explicit compact conversation intent guard (JMC-250)
