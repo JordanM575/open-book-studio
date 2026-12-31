@@ -299,7 +299,9 @@ describe("chapter rail", () => {
     start();
     testing.fireEvent.dragOver(second!, { dataTransfer: transfer });
     drop();
-    expect(onMoveTo.mock.calls).toEqual([[CHAPTERS[0], 1]]);
+    const expectedChapter = CHAPTERS[0];
+    if (!expectedChapter) throw new Error("Expected first fixture chapter");
+    expect(onMoveTo.mock.calls).toEqual([[expectedChapter, 1]]);
     drop();
     expect(onMoveTo).toHaveBeenCalledTimes(1);
     start();

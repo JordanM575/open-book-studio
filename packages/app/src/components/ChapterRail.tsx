@@ -43,6 +43,7 @@ export function ChapterRail({
 }: Props) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const committedDragOwner = useRef<{ chapters: Chapter[]; busy: boolean } | null>(null);
   const pointerOrigin = useRef<{ chapter: Chapter; row: HTMLLIElement } | null>(null);
   const activeDrag = useRef<{ chapter: Chapter; row: HTMLLIElement; token: string } | null>(null);
   const clearDrag = () => {
@@ -54,6 +55,7 @@ export function ChapterRail({
   // A different chapter list or busy visit retires the exact local gesture,
   // even if the same chapter ID later returns.
   useLayoutEffect(() => {
+    committedDragOwner.current = { chapters, busy };
     pointerOrigin.current = null;
     activeDrag.current = null;
     setDraggingId(null);
@@ -76,13 +78,18 @@ export function ChapterRail({
       document.removeEventListener("pointercancel", cancelPointer, true);
       document.removeEventListener("dragend", cancelAll, true);
       window.removeEventListener("blur", cancelAll);
+      committedDragOwner.current = null;
       pointerOrigin.current = null;
       activeDrag.current = null;
     };
   }, [chapters, busy]);
+  const isCurrentDragOwner = () => {
+    const owner = committedDragOwner.current;
+    return owner !== null && owner.chapters === chapters && owner.busy === busy;
+  };
   const currentDrag = (target: HTMLLIElement) => {
     const active = activeDrag.current;
-    return !busy && chapters.length > 1 && active && active.row.isConnected &&
+    return isCurrentDragOwner() && !busy && chapters.length > 1 && active && active.row.isConnected &&
       target.isConnected && active.row.parentElement === target.parentElement &&
       chapters.includes(active.chapter) ? active : null;
   };
@@ -138,7 +145,7 @@ export function ChapterRail({
                   onPointerDown={(event) => {
                     clearDrag();
                     const target = event.target;
-                    if (!busy && chapters.length > 1 && event.isPrimary && event.button === 0 &&
+                    if (isCurrentDragOwner() && !busy && chapters.length > 1 && event.isPrimary && event.button === 0 &&
                         target instanceof Element && target.closest('[data-testid="chapter-row"]')?.parentElement === event.currentTarget)
                       pointerOrigin.current = { chapter, row: event.currentTarget };
                   }}
@@ -147,7 +154,7 @@ export function ChapterRail({
                   onDragStart={(event) => {
                     const origin = pointerOrigin.current;
                     clearDrag();
-                    if (busy || chapters.length < 2 || origin?.chapter !== chapter ||
+                    if (!isCurrentDragOwner() || busy || chapters.length < 2 || origin?.chapter !== chapter ||
                         origin.row !== event.currentTarget || event.target !== event.currentTarget) {
                       event.preventDefault();
                       return;

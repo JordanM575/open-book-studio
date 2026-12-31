@@ -8,13 +8,15 @@ import {
   UNREADABLE_CHAPTERS_EXPORT_MESSAGE
 } from "@ai-book-studio/core/manuscript-export";
 import { newMatterSection, readMatter, type BookMatter } from "@ai-book-studio/core/matter";
+import { countWords, parseChapterFile, serializeChapter } from "@ai-book-studio/core/markdown";
+import { readChapterStudioMetadata } from "@ai-book-studio/core/portable-metadata";
 import { bookSchema, chapterMetaSchema, type BookDetail, type Chapter } from "@ai-book-studio/core/schema";
 import {
   assertNoUnreadableChapters as desktopAssertNoUnreadableChapters,
   buildMarkdown as desktopBuildMarkdown,
   UNREADABLE_CHAPTERS_EXPORT_MESSAGE as desktopUnreadableMessage
 } from "../src/main/export";
-import { exportPlan as desktopExportPlan } from "../src/main/manuscript-html";
+import { buildManuscriptHtml, exportPlan as desktopExportPlan } from "../src/main/manuscript-html";
 
 const NOW = "2026-11-04T09:00:00.000Z";
 
@@ -78,6 +80,46 @@ describe("portable single-file Markdown manuscript preparation", () => {
     expect(buildMarkdown(book)).toBe(expected);
     expect(encodeMarkdownManuscript(book)).toEqual(new TextEncoder().encode(expected));
     expect(book).toEqual(original);
+  });
+
+  test("reader manuscript preparation never emits hidden chapter narration or tags, including unreadable and newer metadata", () => {
+    const source = detail(MATTER);
+    const first = source.chapters.find((chapter) => chapter.order === 1);
+    if (!first) throw new Error("Missing synthetic visible chapter");
+    const { content, path, hash, wordCount: _wordCount, ...meta } = first;
+    const baseline = parseChapterFile(serializeChapter(meta, content), path, meta);
+    const visible = { ...baseline.meta, content: baseline.content, path, hash, wordCount: countWords(baseline.content) };
+    const ordinary = { ...source, chapters: source.chapters.map((chapter) => chapter.id === first.id ? visible : chapter) };
+    const expectedMarkdown = encodeMarkdownManuscript(ordinary);
+    const expectedHtml = buildManuscriptHtml(ordinary);
+    const expectedPlan = exportPlan(ordinary);
+
+    const hidden = "HIDDEN_READER_CUE\n---\n# synthetic heading\n<!-- author cue -->\nשלום 🌊";
+    const cue = { id: "cue_reader0001", speaker: { kind: "narrator" }, text: hidden } as const;
+    const fixtures = [
+      { status: "supported", metadata: { version: 1, tags: ["HIDDEN_READER_TAG"], narration: [cue], futureEnvelope: { kept: true } } },
+      { status: "invalid", metadata: { version: 1, tags: ["HIDDEN_READER_TAG"], narration: [cue, cue] } },
+      { status: "unsupported", metadata: { version: 9, tags: ["HIDDEN_READER_TAG"], narration: [cue] } }
+    ] as const;
+    for (const fixture of fixtures) {
+      const parsed = parseChapterFile(serializeChapter({ ...meta, studioMetadata: fixture.metadata }, content), path, meta);
+      expect(parsed.hadFrontMatter).toBe(true);
+      expect(parsed.meta.studioMetadata).toEqual(fixture.metadata);
+      expect(readChapterStudioMetadata(parsed.meta.studioMetadata).status).toBe(fixture.status);
+      expect(parsed.content).toBe(baseline.content);
+      expect(countWords(parsed.content)).toBe(visible.wordCount);
+      const chapter = { ...parsed.meta, content: parsed.content, path, hash, wordCount: countWords(parsed.content) };
+      const candidate = { ...source, chapters: source.chapters.map((item) => item.id === first.id ? chapter : item) };
+      const original = structuredClone(candidate);
+      expect(exportPlan(candidate)).toEqual(expectedPlan);
+      expect(encodeMarkdownManuscript(candidate)).toEqual(expectedMarkdown);
+      expect(buildManuscriptHtml(candidate)).toBe(expectedHtml);
+      expect(buildMarkdown(candidate)).not.toContain("HIDDEN_READER_CUE");
+      expect(buildMarkdown(candidate)).not.toContain("HIDDEN_READER_TAG");
+      expect(buildManuscriptHtml(candidate)).not.toContain("HIDDEN_READER_CUE");
+      expect(buildManuscriptHtml(candidate)).not.toContain("HIDDEN_READER_TAG");
+      expect(candidate).toEqual(original);
+    }
   });
 
   test("legacy description title page and omitted title page keep their existing exact form", () => {
