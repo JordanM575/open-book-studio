@@ -37,6 +37,14 @@ export function serializeChapterEnvelope(meta: Record<string, unknown>, content:
   return `---\n${front}\n---\n\n${normalizeBody(content)}`;
 }
 
+/** Replace only the front matter, retaining the exact decoded UTF-8 suffix after its delimiter. */
+export function serializeChapterMetadataOnly(raw: string, metadata: Record<string, unknown>): string {
+  const match = FRONT_MATTER.exec(raw);
+  if (!match) throw new FormatError("Saved chapter has no front matter.");
+  const front = stringifyYaml(metadata, { lineWidth: 0 }).replace(/\n$/, "");
+  return `---\n${front}\n---\n${raw.slice(match[0].length)}`;
+}
+
 /**
  * Reads a chapter file. A file without front matter is still readable (the author may have pasted
  * prose into the folder); the caller supplies fallback metadata so nothing is lost.
