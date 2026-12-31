@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { assessCampaignStageEvidence } from "@ai-book-studio/core/review/campaign-evidence-reread";
+import { assessCampaignFindingEvidence, assessCampaignStageEvidence, summarizeCampaignStageEvidence } from "@ai-book-studio/core/review/campaign-evidence-reread";
 import { REVIEW_LIMITS } from "@ai-book-studio/core/review/contract";
 import { REVIEW_RECORD_LIMITS } from "@ai-book-studio/core/review/record-format";
 import { campaignInput, first, planned, withSynthesis } from "../../../packages/core/tests/review/campaign-fixtures";
@@ -109,6 +109,88 @@ test("synthesis reservation cannot impersonate completed primary evidence", asyn
     planDigest: plan.digest, stageId: stage.stageId, completion: { status: "completed", completedCategories: [...plan.categories] },
     category: "clarity", evidence: [{ evidenceId: "e-1", citation }], reread: { status: "saved", saved: source.saved }
   })).toThrow("evidence-range-stage-required");
+});
+
+test("a completed stage inventory distinguishes missing rereads and no findings from verified reported references", async () => {
+  const { plan, batch, source } = await fixture();
+  const verified = assessCampaignFindingEvidence(plan, { findingId: "verified", batch });
+  const stale = assessCampaignFindingEvidence(plan, { findingId: "stale", batch: { ...batch,
+    reread: { status: "saved", saved: { ...source.saved, version: source.saved.version + 1 } } } });
+  const failed = assessCampaignFindingEvidence(plan, { findingId: "error", batch: { ...batch, reread: { status: "error" } } });
+  const notChecked = assessCampaignFindingEvidence(plan, { findingId: "unchecked", batch: { ...batch, reread: { status: "not-checked" } } });
+  const missing = assessCampaignFindingEvidence(plan, { findingId: "source-missing", batch: { ...batch, reread: { status: "missing" } } });
+  const context = { planDigest: plan.digest, stageId: batch.stageId, category: batch.category, completion: batch.completion };
+  const ledger = summarizeCampaignStageEvidence(plan, { ...context,
+    inventory: { status: "reported", findingIds: ["verified", "missing", "stale", "error", "unchecked", "source-missing"] },
+    checkedBatches: [failed, missing, stale, notChecked, verified]
+  });
+  expect(ledger.status).toBe("incomplete-evidence");
+  expect(ledger.allReportedReferencesVerified).toBe(false);
+  expect(ledger.semanticCoverage).toBe("not-assessed");
+  expect(ledger.inventory).toEqual({ status: "reported", findingIds: ["verified", "missing", "stale", "error", "unchecked", "source-missing"] });
+  expect(ledger.findings.map((finding) => [finding.findingId, finding.status, finding.observations.map((item) => item.status)])).toEqual([
+    ["verified", "references-verified", ["verified-reread"]], ["missing", "missing-reread", []],
+    ["stale", "references-unverified", ["stale"]], ["error", "references-unverified", ["error"]],
+    ["unchecked", "references-unverified", ["not-checked"]], ["source-missing", "references-unverified", ["missing"]]
+  ]);
+  expect(first(first(ledger.findings).observations).citation).toEqual(first(batch.evidence).citation);
+  expect(Object.isFrozen(first(ledger.findings))).toBe(true);
+  expect(JSON.stringify(ledger)).not.toContain(source.saved.body);
+  for (const status of ["not-checked", "missing", "error"] as const) {
+    const unavailable = summarizeCampaignStageEvidence(plan, { ...context, inventory: { status }, checkedBatches: [] });
+    expect(unavailable.status).toBe(`inventory-${status}`);
+    expect(unavailable.findings).toEqual([]);
+    expect(unavailable.allReportedReferencesVerified).toBe(false);
+    expect(unavailable.semanticCoverage).toBe("not-assessed");
+  }
+  const noFindings = summarizeCampaignStageEvidence(plan, { ...context, inventory: { status: "reported", findingIds: [] }, checkedBatches: [] });
+  expect(noFindings.status).toBe("no-findings-reported");
+  expect(noFindings.allReportedReferencesVerified).toBe(false);
+  expect(noFindings.semanticCoverage).toBe("not-assessed");
+  const positive = summarizeCampaignStageEvidence(plan, { ...context, inventory: { status: "reported", findingIds: ["verified"] },
+    checkedBatches: [verified] });
+  expect(positive.status).toBe("all-reported-references-verified");
+  expect(positive.allReportedReferencesVerified).toBe(true);
+  expect(positive.semanticCoverage).toBe("not-assessed");
+  const bounded = summarizeCampaignStageEvidence(plan, { ...context,
+    inventory: { status: "reported", findingIds: Array.from({ length: REVIEW_LIMITS.findings }, (_, i) => `finding-${i}`) }, checkedBatches: [] });
+  expect(bounded.findings).toHaveLength(REVIEW_LIMITS.findings);
+  expect(bounded.findings.every((finding) => finding.status === "missing-reread")).toBe(true);
+  expect(bounded.allReportedReferencesVerified).toBe(false);
+});
+
+test("stage evidence inventory refuses malformed, copied, foreign and repeated batch claims", async () => {
+  const { plan, batch } = await fixture();
+  const verified = assessCampaignFindingEvidence(plan, { findingId: "reported", batch });
+  const duplicate = assessCampaignFindingEvidence(plan, { findingId: "reported", batch });
+  const unknown = assessCampaignFindingEvidence(plan, { findingId: "unreported", batch });
+  const otherCategory = assessCampaignFindingEvidence(plan, { findingId: "reported", batch: { ...batch, category: "character-motivation" } });
+  const context = { planDigest: plan.digest, stageId: batch.stageId, category: batch.category, completion: batch.completion };
+  const manifest = { ...context, inventory: { status: "reported", findingIds: ["reported"] }, checkedBatches: [verified] };
+  for (const bad of [
+    { ...manifest, inventory: { status: "reported", findingIds: ["reported", "reported"] } },
+    { ...manifest, checkedBatches: [verified, verified] },
+    { ...manifest, checkedBatches: Array.from({ length: REVIEW_LIMITS.findings + 1 }, () => verified) },
+    { ...manifest, checkedBatches: [verified, duplicate] },
+    { ...manifest, checkedBatches: [unknown] },
+    { ...manifest, checkedBatches: [structuredClone(verified)] },
+    { ...manifest, inventory: { status: "reported", findingIds: ["unreported"] }, checkedBatches: [{ ...verified, findingId: "unreported" }] },
+    { ...manifest, checkedBatches: [assessCampaignStageEvidence(plan, batch)] },
+    { ...manifest, checkedBatches: [otherCategory] },
+    { ...context, checkedBatches: [] },
+    { ...manifest, inventory: { status: "reported", findingIds: [] } },
+    { ...manifest, inventory: { status: "missing" } },
+    { ...manifest, inventory: { status: "reported", findingIds: Array.from({ length: REVIEW_LIMITS.findings + 1 }, (_, i) => `finding-${i}`) } },
+    { ...manifest, completion: { status: "failed", completedCategories: [] } },
+    { ...manifest, completion: { status: "completed", completedCategories: ["character-motivation"] } }
+  ]) expect(() => summarizeCampaignStageEvidence(plan, bad)).toThrow();
+  expect(() => assessCampaignFindingEvidence(plan, { findingId: "", batch })).toThrow();
+  const otherStage = plan.stages.find((stage) => stage.stageId !== batch.stageId);
+  if (!otherStage) throw new Error("Missing second synthetic range stage");
+  expect(() => summarizeCampaignStageEvidence(plan, { ...manifest, stageId: otherStage.stageId })).toThrow("foreign-evidence-batch");
+  const another = await fixture();
+  expect(another.plan.digest).toBe(plan.digest);
+  expect(() => summarizeCampaignStageEvidence(another.plan, manifest)).toThrow("unvalidated-evidence-batch");
 });
 
 test("position-balanced evidence references retain original stage identity without scoring the story", async () => {
