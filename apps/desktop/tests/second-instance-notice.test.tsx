@@ -82,6 +82,39 @@ describe("a refused second copy", () => {
     expect((await body.findByRole("alert")).textContent).toContain(NOTICE);
   });
 
+  test("an unrelated shell render does not restart the same refusal timer", async () => {
+    const bridge = mockStudio();
+    const mounted = testing.render(React.createElement(App));
+    const body = testing.within(document.body);
+    await body.findByTestId("welcome-view");
+    const originalSetTimeout = globalThis.setTimeout;
+    let expirySchedules = 0;
+    globalThis.setTimeout = ((...args: Parameters<typeof globalThis.setTimeout>) => {
+      if (args[1] === 9000) expirySchedules += 1;
+      return originalSetTimeout(...args);
+    }) as typeof globalThis.setTimeout;
+    try {
+      testing.act(() => bridge.refuseSecondCopy());
+      const notice = body.getByRole("alert");
+      expect(notice.textContent).toContain(NOTICE);
+      expect(expirySchedules).toBe(1);
+
+      mounted.rerender(React.createElement(App));
+      expect(body.getByRole("alert") === notice).toBe(true);
+      expect(expirySchedules).toBe(1);
+
+      testing.fireEvent.click(testing.within(notice).getByRole("button", { name: "Dismiss" }));
+      expect(body.queryByRole("alert")).toBeNull();
+      testing.act(() => bridge.refuseSecondCopy());
+      const next = body.getByRole("alert");
+      expect(next.textContent).toContain(NOTICE);
+      expect(next === notice).toBe(false);
+      expect(expirySchedules).toBe(2);
+    } finally {
+      globalThis.setTimeout = originalSetTimeout;
+    }
+  });
+
   test("the studio stops listening when it closes", async () => {
     const bridge = mockStudio();
     testing.render(React.createElement(App));

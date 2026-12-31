@@ -37,6 +37,8 @@ function Studio() {
   const [conversationRequest, setConversationRequest] = useState<ConversationRequest | null>(null);
   const [bookTitles, setBookTitles] = useState<Record<string, string>>({});
 
+  const dismissNotice = useCallback(() => setNotice(null), []);
+
   const report = useCallback((error: unknown) => {
     setNotice(error instanceof Error ? error.message : String(error));
   }, []);
@@ -252,7 +254,7 @@ function Studio() {
   }
 
   return (
-    <NoticePresentationProvider message={notice} onDismiss={() => setNotice(null)}>
+    <NoticePresentationProvider message={notice} onDismiss={dismissNotice}>
       {library === null ? (
         <WelcomeView onChooseLibrary={chooseLibrary} />
       ) : screen.kind === "workspace" ? (
