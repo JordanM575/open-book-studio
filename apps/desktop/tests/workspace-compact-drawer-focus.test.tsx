@@ -517,7 +517,9 @@ test("saved empty Workspace commits one fresh local Ambient read after its held 
     expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
     expect(view.queryByTestId("manuscript-text")).toBeNull();
     expect(view.queryByRole("button", { name: "Start dictation" })).toBeNull();
-    expect(view.getByRole("button", { name: "Add chapter" })).toBeTruthy();
+    const emptyAdd = view.getByTestId("workspace-empty-add-chapter");
+    expect(view.getAllByRole("button", { name: "Add chapter" })).toContain(emptyAdd);
+    expect(emptyAdd.closest(".workspace-empty-book")).toBeTruthy();
     expect(writes.create).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
 
@@ -554,7 +556,10 @@ test("saved empty Workspace commits one fresh local Ambient read after its held 
     });
     await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(4));
 
-    testing.fireEvent.click(view.getByRole("button", { name: "Add chapter" }));
+    const refreshedAdd = view.getByTestId("workspace-empty-add-chapter");
+    expect(view.getAllByRole("button", { name: "Add chapter" })).toContain(refreshedAdd);
+    expect(refreshedAdd.closest(".workspace-empty-book")).toBeTruthy();
+    testing.fireEvent.click(refreshedAdd);
     await testing.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
     expect(ambient).toHaveBeenCalledTimes(4);
     await testing.act(async () => {
@@ -3461,7 +3466,7 @@ describe("compact Agent sheet layout contract", () => {
     const view = renderWorkspace({ onNotice: notice });
     try {
       const add = await view.findByTestId("workspace-empty-add-chapter");
-      expect(add === view.getByRole("button", { name: "Add chapter" })).toBe(true);
+      expect(view.getAllByRole("button", { name: "Add chapter" })).toContain(add);
       expect(add.tagName).toBe("BUTTON");
       expect(add.getAttribute("type")).toBe("button");
       expect(add.classList.contains("min-h-11")).toBe(true);
