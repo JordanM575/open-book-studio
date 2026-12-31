@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } fro
 import { createPortal } from "react-dom";
 import { FloatingVoiceAvatarIndicator, type VoiceAvatarMeasurement } from "./FloatingVoiceAvatarIndicator";
 import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerProbeReceipt, type FloatingVoiceLayerRefusal, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
-import type { AmbientConversationGeometryDiagnostic, AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
+import type { AmbientConversationEmptySurfaceRefusal, AmbientConversationGeometryDiagnostic, AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
 import { useAmbientIdleAvatar, type RetainedEmptyAvatarRefusal } from "../hooks/use-ambient-idle-avatar";
 import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
 import { captureCheckedEmptyAmbientReceipt, type CheckedEmptyAmbientReceipt } from "../lib/checked-empty-ambient-receipt";
@@ -1434,10 +1434,12 @@ export function AmbientPanel({
   // reachable. The parent must qualify a separate dedicated window before replacing this
   // honest fallback; no modal or new conversation is opened by an observer.
   const fallback = (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage,
-    diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt) => (
+    diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt,
+    emptySurfaceRefusal?: AmbientConversationEmptySurfaceRefusal) => (
     <section ref={attachFloatingFallback} tabIndex={-1} className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
       aria-label="Reading and writing conversation, current fallback" data-testid="ambient-floating-conversation-fallback"
       data-voice-layer-refusal={reason} data-voice-layer-refusal-stage={stage}
+      data-voice-layer-empty-surface-refusal={emptySurfaceRefusal}
       data-voice-layer-empty-owner-refusal={emptyLayerVisit?.retirement ??
         (emptyLayerVisit && !emptyLayerVisit.source.isConnected ? "source-detached-at-render" : undefined)}
       data-voice-layer-diagnostic={diagnostic ? JSON.stringify(diagnostic) : undefined}

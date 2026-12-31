@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Checked-empty editor-surface refusal diagnostics (JMC-250)
+- Preserve the existing unqualified editor-surfaces refusal while reporting a finite secondary category for the first failed checked-empty owner, surface, target, transcript or Options predicate. Retain the original geometry and action checks and the existing first-delivered diagnostic limits; the mounted synthetic cases identify categories without proving a browser root cause or successful floating layout.
 ### Bounded adjacent equal-token editorial candidates (JMC-279)
 - Add a pure bounded lexical scan of adjacent equal normalized tokens separated only by tabs or Unicode space separators, with exact supplied saved-source UTF-16 evidence spans and separate token and eligible-pair counts. Refuse malformed or oversized source identity; retain partial or insufficient-evidence status and count omitted spans. These are candidates for author review, not semantic findings or proof of review coverage.
 ### Unsuppressed popup paint diagnostic (JMC-107, JMC-287)
