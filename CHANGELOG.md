@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Terminal refusal fixture strict card witness (JMC-250)
+- Require the single actual measured card to be present before comparing its identity with the compact collection witness. Preserve the exact replacement/refusal and complete terminal-probe assertions; test type narrowing only.
 ### Terminal refusal fixture occurrence custody (JMC-250)
 - Isolate the modeled replacement and fresh terminal visits, retain measurement history per actual card, and witness the real compact collection that detaches the original avatar before another geometry read. Preserve the current fallback, no-terminal negative and full three-probe positive checks; no product placement or acceptance change.
 ### Checked-empty terminal measured refusal custody (JMC-250)

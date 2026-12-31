@@ -1838,9 +1838,10 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     // geometry read can qualify. Prove the actual 260px probe DOM, not a fake measure.
     expect(widths.slice(beforeReplacement)).toEqual([280]);
     expect(replacementReads).toHaveLength(1);
-    const replacementRead = replacementReads[0];
-    if (!replacementRead) throw new Error("Missing exact synthetic compact collection");
-    expect(replacementRead.card).toBe(probeCards[beforeReplacement]);
+    const replacementRead = replacementReads[0], replacementCard = probeCards[beforeReplacement];
+    expect(probeCards.slice(beforeReplacement)).toHaveLength(1);
+    if (!replacementRead || !replacementCard) throw new Error("Missing exact synthetic compact collection");
+    expect(replacementRead.card).toBe(replacementCard);
     expect(replacementRead.width).toBe("260px");
     expect(replacementRead.token).toBe(replacementToken);
     expect(replacementRead.source).toBe(avatar);
