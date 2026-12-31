@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Bounded chapter listing pages (JMC-278)
+- Keep the full writing-agent table of contents as the default. Explicit pages return up to 50 chapter rows and require a current, same-book listing fingerprint to continue; changed, unreadable or oversized listings refuse rather than silently truncate. Paging bounds the returned projection, not the underlying library read.
 ### Legacy backup import warnings
 - Show every warning the Legacy backup import handler returns, including the archived-conversation notice, in the named **Library operation result** as a list announced politely. The result stays with the library that produced it, clears when a new import starts or fails, and never carries over to a different library.
 ### Spec 039 T016 mounted suggestion Preview/Apply
