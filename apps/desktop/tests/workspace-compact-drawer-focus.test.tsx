@@ -2657,7 +2657,7 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
     clipAdd = false;
     await testing.act(async () => {
-      for (const listener of [...listeners]) listener({ type: "done", turnId: "synthetic-foreign-turn" });
+      for (const listener of [...listeners]) listener({ type: "stopped", turnId: "synthetic-foreign-turn" });
     });
     await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
     const currentAvatar = view.getByTestId("floating-voice-avatar-open");
