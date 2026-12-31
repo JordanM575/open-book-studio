@@ -80,6 +80,7 @@ function renderComposer(
     onCommit?: React.ProfilerOnRenderCallback;
     presentNotices?: boolean;
     chatSheet?: boolean;
+    onClose?: () => void;
     onChooseTurnModel?: (origin: import("@ai-book-studio/app/components/ChatPanel").AgentTurnOptionsOrigin) => void;
   }
 ): ComposerMocks & {
@@ -157,7 +158,7 @@ function renderComposer(
     bookId: BOOK,
     chapterId: CHAPTER,
     chapters: CHAPTERS,
-    onClose: () => {},
+    onClose: fixture?.onClose ?? (() => {}),
     onBeforeSend: async () => {},
     onChanged,
     onReconnect: () => {},
@@ -1638,6 +1639,67 @@ describe("chat composer", () => {
     expect(view.getByText("250 / 1,000")).toBeDefined();
     expect(view.getByText("Chapters")).toBeDefined();
     expect(view.getByText("Estimated from characters. The provider's reported usage is authoritative.")).toBeDefined();
+  });
+
+  test("wide chat header keeps the same native target sizing and truthful active controls", async () => {
+    await withChatViewport(1024, 768, async () => {
+      const seed = emptyThread();
+      const close = mock(() => {});
+      const mocks = renderComposer(null, null, null, seed, undefined, {
+        onClose: close,
+        listThreads: async () => ({ ok: true, data: [{
+          id: seed.id, title: seed.title, createdAt: AT, updatedAt: AT, messageCount: 0, preview: ""
+        }] })
+      });
+      const { input, view } = composer();
+      await testing.waitFor(() => expect(mocks.readThread.mock.calls).toEqual([[BOOK, seed.id]]));
+      const names = ["New conversation", "Conversation history", "Close the writing agent"] as const;
+      const buttons = names.map((name) => view.getByRole("button", { name }));
+      for (const [index, button] of buttons.entries()) {
+        expect(button.tagName).toBe("BUTTON");
+        expect(button.getAttribute("type")).toBe("button");
+        expect(button.getAttribute("data-variant")).toBe("ghost");
+        expect(button.classList.contains("size-11")).toBe(true);
+        expect(button.classList.contains("min-[1000px]:size-7")).toBe(false);
+        expect(button.querySelector("svg")?.getAttribute("width")).toBe(index === 2 ? "16" : "15");
+        expect(button).toHaveProperty("disabled", false);
+        button.focus();
+        expect(document.activeElement === button).toBe(true);
+      }
+      expect(mocks.start).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+
+      testing.fireEvent.change(input, { target: { value: "Synthetic header control question." } });
+      testing.fireEvent.keyDown(input, { key: "Enter" });
+      await testing.waitFor(() => {
+        expect(view.getByTestId("chat-stop")).toBeDefined();
+        expect(view.queryByText("Reading and thinking…") === null).toBe(true);
+      });
+      expect(mocks.start).toHaveBeenCalledTimes(1);
+      expect(names.every((name, index) => view.getByRole("button", { name }) === buttons[index])).toBe(true);
+      expect(buttons[0]).toHaveProperty("disabled", true);
+      expect(buttons[1]).toHaveProperty("disabled", true);
+      const closeButton = view.getByRole("button", { name: "Close the writing agent" });
+      expect(closeButton).toHaveProperty("disabled", false);
+      closeButton.focus();
+      expect(document.activeElement === closeButton).toBe(true);
+      await testing.act(async () => { testing.fireEvent.click(closeButton); });
+      expect(close).toHaveBeenCalledTimes(1);
+      // The fixture observes the Close callback without unmounting; Stop stays available.
+      await testing.act(async () => { testing.fireEvent.click(view.getByTestId("chat-stop")); });
+      expect(mocks.stop).toHaveBeenCalledTimes(1);
+      expect(buttons[0]).toHaveProperty("disabled", true);
+      expect(buttons[1]).toHaveProperty("disabled", true);
+      await testing.act(async () => {
+        mocks.fire({ type: "stopped", turnId: "turn_cmp000001", changed: 0, undoAvailable: false });
+      });
+      expect(buttons[0]).toHaveProperty("disabled", false);
+      expect(buttons[1]).toHaveProperty("disabled", false);
+      expect(view.getByRole("button", { name: "Close the writing agent" }) === closeButton).toBe(true);
+      expect(mocks.start).toHaveBeenCalledTimes(1);
+      expect(mocks.onChanged).toHaveBeenCalledTimes(1);
+      expect(mocks.approve).not.toHaveBeenCalled();
+    });
   });
 
   test("the input and send are keyboard-focusable", async () => {

@@ -149,6 +149,7 @@ export function maySend(state: VoiceSession, request: Request, facts: HostFacts)
     granted(state, facts) && requestMatches(state.requests[request.kind], request) &&
     state.requests[request.kind]?.closed === false &&
     (!request.action || (!!facts.action && sameAction(request.action, facts.action))) &&
+    (request.action?.kind !== "workflow-grant" || (!state.workflowStopped && !facts.workflowRevoked)) &&
     (request.kind === "stt" || (!state.dispatchInhibited &&
       (request.kind !== "tts" || state.speechEnabled)));
 }
@@ -254,8 +255,18 @@ export function reduceVoiceSession(previous: VoiceSession, event: VoiceEvent, fa
       (!state.permissionPending && !granted(state, facts)))) {
     end("The host, source, route or audio permission changed. Start a new conversation.", !facts.available);
   }
-  if (state.confirmation && (!facts.action || !sameAction(state.confirmation.action, facts.action))) {
+  if (state.confirmation && (!facts.action || !sameAction(state.confirmation.action, facts.action) ||
+      (state.confirmation.action.kind === "workflow-grant" && (state.workflowStopped || facts.workflowRevoked)))) {
     update({ confirmation: null });
+  }
+  // Retire only this session and binding's workflow grant. An unresolved slot from a
+  // prior session survives reactivation for receipt-only settlement, not cancellation by
+  // its replacement. A different current named action cannot identify the old owner.
+  const ownedWork = state.requests.work;
+  if (facts.workflowRevoked && state.active && state.token && state.binding &&
+      sameBinding(state.binding, facts.binding) && ownedWork?.action?.kind === "workflow-grant" &&
+      sameToken(state.token, ownedWork) && (!facts.action || sameAction(ownedWork.action, facts.action))) {
+    closeRequest("work");
   }
   if (state.active && state.capture && !state.permissionPending && !mayCapture(state, facts)) {
     update({ capture: false });
@@ -402,6 +413,7 @@ export function reduceVoiceSession(previous: VoiceSession, event: VoiceEvent, fa
       if (!facts.action || !validAction(event.action) || !sameAction(event.action, facts.action) ||
           event.action.sourceDigest !== state.binding?.sourceDigest || state.dispatchInhibited ||
           event.action.text !== state.draft ||
+          (event.action.kind === "workflow-grant" && (state.workflowStopped || facts.workflowRevoked)) ||
           state.confirmed.length >= ANSWER_LIMIT || state.confirmed.some((a) => sameAction(a, event.action)) ||
           state.sequence >= Number.MAX_SAFE_INTEGER) break;
       const confirmation: Confirmation = { ...state.token, id: state.sequence + 1,
@@ -414,7 +426,8 @@ export function reduceVoiceSession(previous: VoiceSession, event: VoiceEvent, fa
       if (!pending || !facts.action || !sameToken(pending, event.confirmation) ||
           pending.id !== event.confirmation.id || pending.text !== event.confirmation.text ||
           !sameAction(pending.action, event.confirmation.action) || !sameAction(pending.action, facts.action) ||
-          state.dispatchInhibited || state.requests.work || !state.binding) break;
+          state.dispatchInhibited || state.requests.work || !state.binding ||
+          (pending.action.kind === "workflow-grant" && (state.workflowStopped || facts.workflowRevoked))) break;
       const request = allocate("work", pending.action);
       if (!request) break;
       effects.push({ type: "confirmed-intent", request, binding: state.binding, confirmation: pending });

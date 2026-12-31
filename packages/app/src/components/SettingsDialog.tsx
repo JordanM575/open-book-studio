@@ -270,7 +270,28 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
   const [connections, setConnections] = useState<ConnectionSummary[] | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
-  const [removing, setRemoving] = useState<string | null>(null);
+  type ConnectionPort = typeof window.studio.connections;
+  type RemovalLedger = { pending: Map<string, ConnectionOperation>; retired: Map<string, ConnectionOperation> };
+  type RemovalOwner = { libraryRoot: string | undefined; read: number; port: ConnectionPort; ledger: RemovalLedger };
+  type RemovalVisit = { owner: RemovalOwner; connections: ConnectionSummary[] };
+  type ConnectionOperation = { visit: RemovalVisit; connection: ConnectionSummary };
+  const connectionPort = window.studio?.connections ?? null;
+  // Connections belong to the bridge's credential store, not a library. This retained
+  // Settings instance carries exact pending/acknowledged IDs only across the same port.
+  const removalLedgers = useRef(new WeakMap<ConnectionPort, RemovalLedger>());
+  const committedRemovalOwner = useRef<RemovalOwner | null>(null);
+  const [listedOwner, setListedOwner] = useState<RemovalOwner | null>(null);
+  const [retiredRows, setRetiredRows] = useState<ReadonlySet<string>>(() => new Set());
+  const busyOperation = useRef<ConnectionOperation | null>(null);
+  // Removal owns a separate exact pending row until acknowledgement, even if another
+  // row becomes the most recent Test/Models operation.
+  const [pendingRemoveRows, setPendingRemoveRows] = useState<ReadonlySet<string>>(() => new Set());
+  type RemovalIntent = { visit: RemovalVisit; connection: ConnectionSummary };
+  const [removalVisit, setRemovalVisit] = useState<RemovalVisit | null>(null);
+  const committedRemovalVisit = useRef<RemovalVisit | null>(null);
+  const [removing, setRemoving] = useState<RemovalIntent | null>(null);
+  const pendingRemoval = useRef<RemovalIntent | null>(null);
+  const latestRemovalIntent = useRef<RemovalIntent | null>(null);
   const [result, setResult] = useState<Record<string, string>>({});
   const [models, setModels] = useState<Record<string, ModelInfo[]>>({});
   /** The author's last explicit Test per connection. Volatile: cleared whenever Settings opens. */
@@ -291,12 +312,18 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
   const [keyBaseUrl, setKeyBaseUrl] = useState("");
   const [addingKey, setAddingKey] = useState(false);
   const [keyResult, setKeyResult] = useState<string | null>(null);
-  const transcriptionConnections = (connections ?? []).filter((connection) => speechModels(connection.provider).length > 0);
-  const speakingConnections = (connections ?? []).filter((connection) => ttsModels(connection.provider).length > 0);
-  const selectedTranscriptionConnection = connections?.find(
+  // A successful removal is an observed fact even if its refresh cannot own the current
+  // UI. Project that row out locally, without replacing the list or retiring other intents.
+  const visibleConnections = listedOwner ? connections?.filter((connection) => !retiredRows.has(connection.id)) ?? null : null;
+  const displayedVoice = !listedOwner ? null : voice?.speakers?.connectionId && retiredRows.has(voice.speakers.connectionId)
+    ? { speakers: { ...voice.speakers, available: false, unavailable: true } }
+    : voice;
+  const transcriptionConnections = (visibleConnections ?? []).filter((connection) => speechModels(connection.provider).length > 0);
+  const speakingConnections = (visibleConnections ?? []).filter((connection) => ttsModels(connection.provider).length > 0);
+  const selectedTranscriptionConnection = visibleConnections?.find(
     (connection) => connection.id === voicePreferences?.transcription.connectionId
   );
-  const selectedSpeakingConnection = connections?.find(
+  const selectedSpeakingConnection = visibleConnections?.find(
     (connection) => connection.id === voicePreferences?.speaking.connectionId
   );
   const transcriptionChoices = selectedTranscriptionConnection
@@ -307,6 +334,44 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
     : [];
   const selectedSpeakingModel = speakingChoices.find((choice) => choice.id === voicePreferences?.speaking.model);
 
+  // Async UI results belong to the committed open/library owner, independently of a
+  // displayed list replacement. An old successful removal still notifies configuration.
+  useLayoutEffect(() => {
+    let ledger = connectionPort ? removalLedgers.current.get(connectionPort) : undefined;
+    if (connectionPort && !ledger) {
+      ledger = { pending: new Map(), retired: new Map() };
+      removalLedgers.current.set(connectionPort, ledger);
+    }
+    committedRemovalOwner.current = open && connectionPort && ledger ? { libraryRoot, read: 0, port: connectionPort, ledger } : null;
+    busyOperation.current = null;
+    latestRemovalIntent.current = null;
+    setBusy(null);
+    setPendingRemoveRows(new Set(ledger?.pending.keys() ?? []));
+    setRetiredRows(new Set(ledger?.retired.keys() ?? []));
+    setListedOwner(null);
+    return () => {
+      committedRemovalOwner.current = null;
+      busyOperation.current = null;
+      latestRemovalIntent.current = null;
+    };
+  }, [open, libraryRoot, connectionPort]);
+
+  // A confirmation belongs to one committed Settings visit and displayed connection list.
+  // Keeping the same saved ID across close/reopen or owner/list replacement is not authority.
+  useLayoutEffect(() => {
+    const owner = committedRemovalOwner.current;
+    const visit = owner && open && owner.libraryRoot === libraryRoot && owner.port === connectionPort &&
+      listedOwner === owner && connections ? { owner, connections } : null;
+    committedRemovalVisit.current = visit;
+    pendingRemoval.current = null;
+    setRemovalVisit(visit);
+    setRemoving(null);
+    return () => {
+      committedRemovalVisit.current = null;
+      pendingRemoval.current = null;
+    };
+  }, [open, libraryRoot, connectionPort, connections, listedOwner]);
+
   useLayoutEffect(() => {
     if (!browserBuild) return;
     storageVisit.current = open ? { read: 0 } : null;
@@ -316,10 +381,17 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
     return () => { storageVisit.current = null; };
   }, [browserBuild, open]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (stillCurrent?: () => boolean) => {
+    const owner = committedRemovalOwner.current;
+    if (!owner || owner.port !== window.studio?.connections || (stillCurrent && !stillCurrent())) return;
+    const ownerRead = ++owner.read;
+    const retiredBeforeRead = new Map(owner.ledger.retired);
     const visit = storageVisit.current;
     const read = visit ? ++visit.read : 0;
-    const isCurrent = () => !browserBuild || (visit !== null && visit === storageVisit.current && read === visit.read);
+    const isCurrent = () => owner === committedRemovalOwner.current && owner.port === window.studio?.connections &&
+      ownerRead === owner.read && (!stillCurrent || stillCurrent()) &&
+      (!browserBuild || (visit !== null && visit === storageVisit.current && read === visit.read));
+    if (!isCurrent()) return;
     // Check times are volatile: a fresh open forgets every previous explicit Test.
       setChecks({});
       setVoice(null);
@@ -328,8 +400,8 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
     try {
       const [providerList, connectionResult, status] = await Promise.all([
         must(window.studio.providers.list()),
-        window.studio.connections.list(),
-        must(window.studio.connections.status())
+        owner.port.list(),
+        must(owner.port.status())
       ]);
       if (!isCurrent()) return;
       setProviders(providerList);
@@ -338,13 +410,24 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
       if (!connectionResult.ok && (!browserBuild || status.available)) {
         throw new Error(connectionResult.error.message);
       }
+      if (connectionResult.ok) {
+        // Only an actually current list started after the exact ACK may supersede it.
+        // A pre-ACK read can disclose the other current rows, but not revive that ID.
+        for (const [id, receipt] of retiredBeforeRead) {
+          if (owner.ledger.retired.get(id) === receipt) owner.ledger.retired.delete(id);
+        }
+        setRetiredRows(new Set(owner.ledger.retired.keys()));
+      }
       setConnections(connectionResult.ok ? connectionResult.data : []);
+      setListedOwner(owner);
       // Voice availability is read, never probed: these calls inspect configured
       // capability and credential metadata, and carry no check time.
       try {
         if (window.studio.voice) {
           const speakers = await window.studio.voice.speakers();
+          if (!isCurrent()) return;
           const settings = await window.studio.voice.settings();
+          if (!isCurrent()) return;
           if (speakers.ok && settings.ok) {
             setVoice({ speakers: speakers.data });
             setVoicePreferences(settings.data);
@@ -355,11 +438,12 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
       } catch {
         // Voice stays "not set up" below when it cannot be read.
       }
-      setVoice({ speakers: null });
+      if (isCurrent()) setVoice({ speakers: null });
     } catch (error) {
       if (!isCurrent()) return;
       onNotice(error);
       setConnections([]);
+      setListedOwner(owner);
       if (browserBuild) setStorageAvailable(false);
     }
   }, [browserBuild, onNotice]);
@@ -398,8 +482,9 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
   };
 
   useEffect(() => {
-    if (open) void refresh();
-  }, [open, refresh]);
+    const owner = committedRemovalOwner.current;
+    if (open && owner && owner.libraryRoot === libraryRoot && owner.port === connectionPort) void refresh();
+  }, [open, libraryRoot, connectionPort, refresh]);
 
   const connect = async (): Promise<void> => {
     if (connectBlocked || waiting) return;
@@ -434,12 +519,34 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
     }
   };
 
-  const test = async (connection: ConnectionSummary): Promise<void> => {
+  const beginConnectionOperation = (connection: ConnectionSummary): ConnectionOperation | null => {
+    if (!open || !removalVisit || committedRemovalVisit.current !== removalVisit ||
+        committedRemovalOwner.current !== removalVisit.owner || removalVisit.owner.libraryRoot !== libraryRoot ||
+        removalVisit.owner.port !== window.studio?.connections || !removalVisit.connections.includes(connection) ||
+        busyOperation.current?.connection.id === connection.id || removalVisit.owner.ledger.pending.has(connection.id) ||
+        removalVisit.owner.ledger.retired.has(connection.id)) return null;
+    const operation = { visit: removalVisit, connection };
+    busyOperation.current = operation;
     setBusy(connection.id);
+    return operation;
+  };
+  const isCurrentConnectionOperation = (operation: ConnectionOperation) =>
+    committedRemovalOwner.current === operation.visit.owner && operation.visit.owner.port === window.studio?.connections &&
+      committedRemovalVisit.current === operation.visit;
+  const finishConnectionOperation = (operation: ConnectionOperation) => {
+    if (busyOperation.current !== operation) return;
+    busyOperation.current = null;
+    setBusy(null);
+  };
+
+  const test = async (connection: ConnectionSummary): Promise<void> => {
+    const operation = beginConnectionOperation(connection);
+    if (!operation) return;
     try {
       // Read the envelope directly so a failure keeps its structured provider code;
       // must() would discard it and leave only the message.
       const response = await window.studio.connections.test(connection.id);
+      if (!isCurrentConnectionOperation(operation)) return;
       const checkedAt = new Date().toISOString();
       if (response.ok) {
         setChecks((current) => ({ ...current, [connection.id]: { status: "success", checkedAt } }));
@@ -460,26 +567,30 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
         });
       }
     } catch (error) {
-      onNotice(error);
+      if (isCurrentConnectionOperation(operation)) onNotice(error);
     } finally {
-      setBusy(null);
+      finishConnectionOperation(operation);
     }
   };
 
   const loadModels = async (connection: ConnectionSummary): Promise<void> => {
-    setBusy(connection.id);
+    const operation = beginConnectionOperation(connection);
+    if (!operation) return;
     try {
       const catalogue = await must(window.studio.providers.models(connection.id));
+      if (!isCurrentConnectionOperation(operation)) return;
       setModels((current) => ({ ...current, [connection.id]: catalogue.models }));
       setResult((current) => ({
         ...current,
         [connection.id]: `${catalogue.models.length} models available${catalogue.fetchedAt ? "" : ""}.`
       }));
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      setResult((current) => ({ ...current, [connection.id]: message }));
+      if (isCurrentConnectionOperation(operation)) {
+        const message = error instanceof Error ? error.message : String(error);
+        setResult((current) => ({ ...current, [connection.id]: message }));
+      }
     } finally {
-      setBusy(null);
+      finishConnectionOperation(operation);
     }
   };
 
@@ -520,16 +631,64 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
     }
   };
 
-  const remove = async (connection: ConnectionSummary): Promise<void> => {    setBusy(connection.id);
-    try {
-      await must(window.studio.connections.remove(connection.id));
-      onVoiceConfigurationChanged?.();
+  const toggleRemoval = (connection: ConnectionSummary) => {
+    if (!open || !removalVisit || committedRemovalVisit.current !== removalVisit ||
+        committedRemovalOwner.current !== removalVisit.owner || removalVisit.owner.libraryRoot !== libraryRoot ||
+        removalVisit.owner.port !== window.studio?.connections || !removalVisit.connections.includes(connection) ||
+        busyOperation.current?.connection.id === connection.id || removalVisit.owner.ledger.pending.has(connection.id) ||
+        removalVisit.owner.ledger.retired.has(connection.id)) return;
+    const previous = pendingRemoval.current;
+    if (previous?.visit === removalVisit && previous.connection === connection) {
+      pendingRemoval.current = null;
+      latestRemovalIntent.current = null;
       setRemoving(null);
-      await refresh();
+      return;
+    }
+    const intent = { visit: removalVisit, connection };
+    pendingRemoval.current = intent;
+    latestRemovalIntent.current = intent;
+    setRemoving(intent);
+  };
+
+  const remove = async (connection: ConnectionSummary, intent: RemovalIntent): Promise<void> => {
+    if (!open || pendingRemoval.current !== intent || latestRemovalIntent.current !== intent ||
+        committedRemovalVisit.current !== intent.visit || intent.connection !== connection) return;
+    const operation = beginConnectionOperation(connection);
+    if (!operation || operation.visit !== intent.visit) return;
+    // Consume the exact confirmation before awaiting. Keep the row unavailable until its
+    // exact removal settles, independently of the most recent other-row Test/Models operation.
+    pendingRemoval.current = null;
+    const { ledger, port } = intent.visit.owner;
+    ledger.pending.set(connection.id, operation);
+    setPendingRemoveRows(new Set(ledger.pending.keys()));
+    const isCurrent = () => committedRemovalOwner.current === intent.visit.owner && port === window.studio?.connections &&
+      busyOperation.current === operation && latestRemovalIntent.current === intent;
+    try {
+      await must(port.remove(connection.id));
+      if (ledger.pending.get(connection.id) === operation) {
+        ledger.retired.set(connection.id, operation);
+        // A successful removal affects this exact global credential ID even across a
+        // different library visit on the same bridge. Do not clear its other UI owners.
+        if (committedRemovalOwner.current?.ledger === ledger && port === window.studio?.connections) {
+          setRetiredRows(new Set(ledger.retired.keys()));
+        }
+      }
+      onVoiceConfigurationChanged?.();
+      if (isCurrent()) await refresh(isCurrent);
     } catch (error) {
-      onNotice(error);
+      if (isCurrent()) onNotice(error);
     } finally {
-      setBusy(null);
+      if (committedRemovalOwner.current === intent.visit.owner) {
+        setRemoving((current) => current === intent ? null : current);
+        if (latestRemovalIntent.current === intent) latestRemovalIntent.current = null;
+      }
+      if (ledger.pending.get(connection.id) === operation) {
+        ledger.pending.delete(connection.id);
+        if (committedRemovalOwner.current?.ledger === ledger && port === window.studio?.connections) {
+          setPendingRemoveRows(new Set(ledger.pending.keys()));
+        }
+      }
+      finishConnectionOperation(operation);
     }
   };
 
@@ -626,7 +785,8 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                     : (credentialStatus.available ? "Unlocked" : "Locked or unavailable")} · {credentialStatus.backend}
                 </p>
                 {(!browserBuild || credentialStatus.available) ? <p className="mt-0.5 text-(length:--text-caption-size) text-muted-foreground">
-                  {credentialStatus.connections} {credentialStatus.connections === 1 ? "connection" : "connections"} ·{" "}
+                  {!listedOwner || retiredRows.size > 0 ? "Connection count awaiting refresh" :
+                    `${credentialStatus.connections} ${credentialStatus.connections === 1 ? "connection" : "connections"}`} ·{" "}
                   {browserBuild ? "keys are stored for this site in this browser profile." : "secrets are encrypted before they reach the credential file."}
                 </p> : null}
                 {credentialStatus.detail ? (
@@ -697,15 +857,15 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
 
         <section ref={connectionsRef} tabIndex={-1} aria-label="Your connections" className="mt-6 outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Your connections</h3>
-          {connections === null ? (
+          {visibleConnections === null ? (
             <p className="mt-2 text-(length:--text-subheadline-size) text-muted-foreground">Reading connections…</p>
-          ) : connections.length === 0 ? (
+          ) : visibleConnections.length === 0 ? (
             <p className="mt-2 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
               No connections yet. Connect OpenRouter above to use the writing agent.
             </p>
           ) : (
             <ul className="mt-2 space-y-3">
-              {connections.map((connection) => (
+              {visibleConnections.map((connection) => (
                 <li
                   key={connection.id}
                   className="rounded-[var(--corner-lg)] border border-border p-3.5"
@@ -721,11 +881,13 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                       </p>
                       <ConnectionStatusLine check={checks[connection.id]} />
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className={removing?.connection === connection
+                      ? "flex min-w-0 flex-wrap items-center justify-end gap-1"
+                      : "flex shrink-0 items-center gap-1"}>
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={busy === connection.id}
+                        disabled={busy === connection.id || pendingRemoveRows.has(connection.id)}
                         onClick={() => void test(connection)}
                         data-testid="connection-test"
                       >
@@ -735,37 +897,41 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={busy === connection.id}
+                        disabled={busy === connection.id || pendingRemoveRows.has(connection.id)}
                         onClick={() => void loadModels(connection)}
                         data-testid="connection-models"
                       >
                         Models
                       </Button>
-                      {removing === connection.id ? (
+                      {/* The existing physical launcher becomes Keep while armed. A separate
+                          confirmation is a new control, so repeated activation of Keep cannot remove. */}
+                      <Button
+                        variant="ghost"
+                        size={removing?.connection === connection ? "sm" : "icon-sm"}
+                        className={removing?.connection === connection ? "min-h-11 min-w-11" : undefined}
+                        aria-label={removing?.connection === connection ? `Keep ${connection.label}` : `Remove ${connection.label}`}
+                        disabled={busy === connection.id || pendingRemoveRows.has(connection.id)}
+                        onClick={() => toggleRemoval(connection)}
+                        data-testid="connection-remove"
+                      >
+                        {removing?.connection === connection ? "Keep" : <Trash2 size={14} />}
+                      </Button>
+                      {removing?.connection === connection ? (
                         <Button
                           variant="danger"
                           size="sm"
-                          disabled={busy === connection.id}
-                          onClick={() => void remove(connection)}
+                          className="min-h-11 min-w-11"
+                          disabled={busy === connection.id || pendingRemoveRows.has(connection.id)}
+                          onClick={() => void remove(connection, removing)}
                           aria-describedby={connection.provider === "openrouter" ? `revoke-${connection.id}` : undefined}
                           data-testid="connection-remove-confirm"
                         >
                           Remove
                         </Button>
-                      ) : (
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`Remove ${connection.label}`}
-                          onClick={() => setRemoving(connection.id)}
-                          data-testid="connection-remove"
-                        >
-                          <Trash2 size={14} />
-                        </Button>
-                      )}
+                      ) : null}
                     </div>
                   </div>
-                  {removing === connection.id && connection.provider === "openrouter" ? (
+                  {removing?.connection === connection && connection.provider === "openrouter" ? (
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2" data-testid="openrouter-revoke-note">
                       <p
                         id={`revoke-${connection.id}`}
@@ -811,7 +977,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
 
         <section ref={voiceRef} tabIndex={-1} aria-label="Voice" className="mt-6 outline-none">
           <h3 className="text-(length:--text-callout-size) font-medium">Voice</h3>
-          <VoiceStatus voice={voice} preferences={voicePreferences} connections={connections} />
+          <VoiceStatus voice={displayedVoice} preferences={voicePreferences} connections={visibleConnections} />
           {build?.target === "web" ? (
             <p className="mt-2 text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground">
               Provider transcription and speaking choices are available in the desktop app only. This build does not send voice requests to a provider.
