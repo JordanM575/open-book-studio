@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Position-balanced scripted continuity receipt checks (JMC-166, JMC-192)
+- Extend the existing synthetic campaign request fixture with explicit continuity scope, checked primary-stage reference inventories, coverage gaps, decisive request inclusion, and scripted report citation outcomes. Distinguish missing or stale rereads, unknown receipts, omitted references, and absent findings. A verified report is not a literary truth verdict; provider usage remains unknown. No provider calls or campaign execution.
 ### First author-visible reader findings regression (JMC-166)
 - Add a synthetic mounted selected-source review fixture checking ordered findings, mixed citation completeness, exact historical quotes, source freshness and read-only navigation. An explicit fixture author save is the only expected Library change. This tests presentation and provenance, not editorial model quality or staged campaign execution.
 ### Stage finding evidence inventory (JMC-282)

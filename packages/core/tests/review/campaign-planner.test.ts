@@ -5,7 +5,8 @@ import { isScalarBoundary, REVIEW_LIMITS, utf8Bytes } from "../../src/review/con
 import { admitCampaignSynthesis, planReviewCampaign } from "../../src/review/campaign-planner";
 import { aggregateCampaignCoverage } from "../../src/review/campaign-coverage";
 import { buildReviewEnvelope, serializeProviderRequest } from "../../src/review/envelope";
-import { verifyReviewCitation } from "../../src/review/findings";
+import { buildReaderRun, verifyReviewCitation } from "../../src/review/findings";
+import { assessCampaignFindingEvidence, summarizeCampaignStageEvidence } from "../../src/review/campaign-evidence-reread";
 import { editReaderProfile, profileSchema } from "../../src/review/profiles";
 import { REVIEW_RECORD_LIMITS } from "../../src/review/record-format";
 import { campaignInput, completed, first, planned, withSynthesis } from "./campaign-fixtures";
@@ -262,6 +263,10 @@ describe("explicit campaign planning", () => {
       const input = await campaignInput();
       const template = first(input.sources);
       input.request.prompt = "Review continuity without editing; cite two distinct exact original passages for a contradiction.";
+      input.profile = profileSchema.parse(await editReaderProfile(input.profile, {
+        name: "Synthetic continuity lens", purpose: "Test continuity", focus: ["continuity"], guidance: "Review only exact original passages."
+      }, "synthetic-continuity"));
+      input.categories = ["continuity"];
       input.sources = Array.from({ length: 22 }, (_, i) => {
         const position = i + 1;
         const passage = position === firstPosition ? locked : position === secondPosition ? corrected ? clean : punched :
@@ -301,12 +306,55 @@ describe("explicit campaign planning", () => {
       const citation = (position: number, quote: string) => {
         const source = plan.sources[position - 1];
         if (!source) throw new Error("Missing synthetic citation source");
-        return { kind: "chapter", sourceId: source.sourceId, identity: source.identity,
+        return { kind: "chapter" as const, sourceId: source.sourceId, identity: source.identity,
           start: neutral.length, end: neutral.length + quote.length, quote };
       };
-      return { decisive, onePass, citation };
+      return { decisive, onePass, citation, plan, input, requests,
+        planning: { actualRequestBytes: actualBytes(requests), requestCount: requests.length,
+          providerCalls: null, inputTokens: null, outputTokens: null, cost: null } };
     };
 
+    // Scripted host facts exercise actual pure contracts. This helper does not
+    // implement the absent retrieval/dispatch coordinator or infer model quality.
+    type Fixture = Awaited<ReturnType<typeof make>>;
+    type Reference = ReturnType<Fixture["citation"]>;
+    const assess = (fixture: Fixture, position: number, reference: Reference,
+      reread: "saved" | "missing" | "not-checked", replacement?: Fixture) => {
+      const { plan } = fixture;
+      const source = fixture.input.sources[position - 1];
+      const stage = plan.stages.find(item => item.kind === "range" && item.origins.some(origin => origin.sourceId === source?.sourceId));
+      const saved = (replacement ?? fixture).input.sources[position - 1]?.saved;
+      if (!source || !stage || !saved) throw new Error("Missing exact synthetic source or stage");
+      const completion = { status: "completed", completedCategories: [...plan.categories] };
+      const context = { planDigest: plan.digest, stageId: stage.stageId, category: "continuity", completion };
+      const findingId = "reference-" + position;
+      const checked = reread === "saved" ? assessCampaignFindingEvidence(plan, { findingId,
+        batch: { ...context, evidence: [{ evidenceId: findingId, citation: reference }],
+          reread: { status: "saved", saved } } }) : reread === "missing" ?
+        assessCampaignFindingEvidence(plan, { findingId, batch: { ...context,
+          evidence: [{ evidenceId: findingId, citation: reference }], reread: { status: "missing" } } }) : null;
+      return { stageId: stage.stageId, ledger: summarizeCampaignStageEvidence(plan, { ...context,
+        inventory: checked ? { status: "reported", findingIds: [findingId] } : { status: "not-checked" },
+        checkedBatches: checked ? [checked] : [] }) };
+    };
+    const scriptedReport = (fixture: Fixture, references: Reference[] | null) => {
+      const envelope = fixture.decisive;
+      return buildReaderRun({ runId: envelope.requestId, envelope,
+        startedAt: fixture.input.plannedAt, completedAt: fixture.input.plannedAt,
+        output: JSON.stringify({ runId: envelope.requestId, readerId: envelope.profile?.id, readerVersion: envelope.profile?.version,
+          findings: references === null ? [] : [{ findingId: "scripted-pair", category: "continuity", claim: "contradiction",
+            interpretation: "Check the card chronology.", runId: envelope.requestId, readerId: envelope.profile?.id,
+            readerVersion: envelope.profile?.version, evidence: references }] }) });
+    };
+    const classify = (covered: boolean, ledgers: ReturnType<typeof assess>["ledger"][],
+      packed: boolean, reported: boolean) => {
+      if (!covered) return "incomplete-coverage";
+      if (ledgers.some(ledger => ledger.inventory.status !== "reported")) return "receipt-unproven";
+      if (!ledgers.every(ledger => ledger.allReportedReferencesVerified)) return "reread-unverified";
+      if (!packed) return "packing-miss";
+      if (!reported) return "report-evidence-miss";
+      return "scripted-reference-chain-complete";
+    };
     for (const [firstPosition, secondPosition] of [[2, 5], [9, 12], [17, 20]] as const) {
       const planted = await make(firstPosition, secondPosition, false, true);
       const a = planted.citation(firstPosition, locked), b = planted.citation(secondPosition, punched);
@@ -317,12 +365,48 @@ describe("explicit campaign planning", () => {
         expect(verifyReviewCitation(envelope, b).status).toBe("verified-captured");
         expect(verifyReviewCitation(envelope, independent).status).toBe("verified-captured");
       }
+      const left = assess(planted, firstPosition, a, "saved");
+      const right = assess(planted, secondPosition, b, "saved");
+      const unrelatedLedger = assess(planted, 22, independent, "saved").ledger;
+      const ledgers = [left.ledger, right.ledger];
+      expect(ledgers.map(ledger => ledger.status)).toEqual(["all-reported-references-verified", "all-reported-references-verified"]);
+      expect(ledgers.map(ledger => ledger.semanticCoverage)).toEqual(["not-assessed", "not-assessed"]);
+      expect(unrelatedLedger.allReportedReferencesVerified).toBe(true);
+      const coverage = aggregateCampaignCoverage(planted.plan, completed(planted.plan));
+      const packed = [a, b].every(ref => verifyReviewCitation(planted.decisive, ref).status === "verified-captured");
+      const report = await scriptedReport(planted, [a, b]);
+      const finding = first(report.findings);
+      expect(finding.evidenceState).toBe("complete");
+      expect(finding.evidence.map(entry => entry.citation)).toEqual([a, b]);
+      expect(classify(coverage.sourceCoverageComplete, ledgers, packed, finding.evidenceState === "complete")).toBe("scripted-reference-chain-complete");
+      const missing = assess(planted, secondPosition, b, "missing").ledger;
+      expect(first(first(missing.findings).observations).status).toBe("missing");
+      expect(classify(true, [left.ledger, missing], packed, false)).toBe("reread-unverified");
+      const unknown = assess(planted, secondPosition, b, "not-checked").ledger;
+      expect(classify(true, [left.ledger, unknown], packed, false)).toBe("receipt-unproven");
+      const partial = aggregateCampaignCoverage(planted.plan, completed(planted.plan).filter(receipt => receipt.stageId !== right.stageId));
+      expect(partial.sourceCoverageComplete).toBe(false);
+      expect(classify(partial.sourceCoverageComplete, ledgers, packed, false)).toBe("incomplete-coverage");
+      const absent = await scriptedReport(planted, null);
+      expect(absent.findings).toEqual([]);
+      expect(classify(true, ledgers, packed, absent.findings.length > 0)).toBe("report-evidence-miss");
+      expect(planted.planning.actualRequestBytes).toBeGreaterThan(0);
+      expect(planted.planning.requestCount).toBe(planted.requests.length);
+      expect([planted.planning.providerCalls, planted.planning.inputTokens, planted.planning.outputTokens, planted.planning.cost]).toEqual([null, null, null, null]);
+
       const omitted = await make(firstPosition, secondPosition, false, false);
       // Actual original retrieval retained all 22; the decisive request omitted
       // one passage. Derived summaries repeat it but cannot supply citation authority.
       expect(verifyReviewCitation(omitted.onePass, b).status).toBe("verified-captured");
       expect(verifyReviewCitation(omitted.decisive, a).status).toBe("verified-captured");
       expect(verifyReviewCitation(omitted.decisive, b)).toEqual({ status: "invalid", reason: "source" });
+      const omittedReport = await scriptedReport(omitted, [a, b]);
+      expect(first(omittedReport.findings).evidenceState).toBe("insufficient-evidence");
+      expect(first(omittedReport.findings).invalidEvidence).toHaveLength(1);
+      const omittedLedgers = [assess(omitted, firstPosition, a, "saved").ledger, assess(omitted, secondPosition, b, "saved").ledger];
+      const omittedPacked = [a, b].every(ref => verifyReviewCitation(omitted.decisive, ref).status === "verified-captured");
+      expect(classify(aggregateCampaignCoverage(omitted.plan, completed(omitted.plan)).sourceCoverageComplete,
+        omittedLedgers, omittedPacked, false)).toBe("packing-miss");
       const corrected = await make(firstPosition, secondPosition, true, true);
       const fixed = corrected.citation(secondPosition, clean);
       for (const envelope of [corrected.onePass, corrected.decisive]) {
@@ -330,6 +414,22 @@ describe("explicit campaign planning", () => {
         expect(verifyReviewCitation(envelope, fixed).status).toBe("verified-captured");
         expect(verifyReviewCitation(envelope, independent).status).toBe("verified-captured");
       }
+      const stale = assess(planted, secondPosition, b, "saved", corrected).ledger;
+      expect(first(first(stale.findings).observations).status).toBe("stale");
+      expect(stale.allReportedReferencesVerified).toBe(false);
+      const fixedLedger = assess(corrected, secondPosition, fixed, "saved").ledger;
+      expect(fixedLedger.allReportedReferencesVerified).toBe(true);
+      expect(assess(corrected, 22, independent, "saved").ledger.allReportedReferencesVerified).toBe(true);
+      const staleReport = await scriptedReport(corrected, [a, b]);
+      expect(first(staleReport.findings).evidenceState).toBe("insufficient-evidence");
+      expect(first(staleReport.findings).invalidEvidence).toHaveLength(1);
+      const cleanReport = await scriptedReport(corrected, null);
+      expect(cleanReport.findings).toEqual([]);
+      // Even a complete report with both exact corrected citations is not an
+      // editorial truth verdict; the explicit spare makes this a gold false alert.
+      const falseAlert = await scriptedReport(corrected, [a, fixed]);
+      expect(first(falseAlert.findings).evidenceState).toBe("complete");
+      expect(first(falseAlert.findings).evidence.map(entry => entry.citation)).toEqual([a, fixed]);
     }
   }, 30_000);
 
