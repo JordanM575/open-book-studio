@@ -95,7 +95,7 @@ function serveCapture(assets) {
   });
 }
 
-const targetReasons=new Set(["target-count","target-handle","target-owner","target-identity","first-scroll-owner","first-scroll-fit","first-scroll-height","first-scroll-width","first-scroll-horizontal","first-scroll-capacity","first-scroll-projection","first-scroll-point","first-scroll-changed","first-scroll-wheel","target-box-no-view","target-box-width","target-box-height","target-box-left","target-box-top","target-box-right","target-box-bottom","ancestor-style","ancestor-overflow","ancestor-clip","target-hit"]);
+const targetReasons=new Set(["target-count","target-handle","target-owner","target-identity","first-scroll-owner","first-scroll-fit","first-scroll-height","first-scroll-width","first-scroll-horizontal","first-scroll-capacity","first-scroll-projection","first-scroll-point","first-scroll-changed","first-scroll-wheel","target-box-no-view","target-box-width","target-box-height","target-box-left","target-box-top","target-box-right","target-box-bottom","ancestor-style","ancestor-overflow","ancestor-clip","target-hit","pan-span","pan-initial-lane","pan-path-lane","pan-initial-state","pan-prestate","pan-event-limit","pan-event-trust","pan-event-click","pan-event-touch","pan-event-owner","pan-event-start","pan-event-move","pan-event-end","pan-event-position","pan-event-hit","pan-events-shape","pan-no-advance","pan-frame-limit","pan-detached","pan-timeout","pan-translation","pan-not-below","pan-budget"]);
 class LibraryRefusal extends Error {}
 const need = (value) => { if (!value) throw new LibraryRefusal("check"); };
 
@@ -258,9 +258,10 @@ async function stablePan(main,before){
   const settled=await main.evaluate((main,before)=>new Promise(resolve=>{
     let last=main.scrollTop,stable=0,frame=0,raf=0;
     const finish=ok=>{clearTimeout(deadline);cancelAnimationFrame(raf);resolve(ok);};
-    const deadline=setTimeout(()=>finish(false),5000);
+    const deadline=setTimeout(()=>finish("pan-timeout"),5000);
     const sample=()=>{
-      if(!main.isConnected||++frame>120){finish(false);return;}
+      if(!main.isConnected){finish("pan-detached");return;}
+      if(++frame>120){finish(main.scrollTop>before?"pan-frame-limit":"pan-no-advance");return;}
       const top=main.scrollTop;
       stable=top===last&&top>before?stable+1:0;
       if(stable>=4){finish(true);return;}
@@ -268,14 +269,15 @@ async function stablePan(main,before){
     };
     raf=requestAnimationFrame(sample);
   }),before);
-  need(settled);
+  if(settled!==true)throw new LibraryRefusal(targetReasons.has(settled)?settled:"pan-timeout");
 }
 async function touchPan(session,owner,main,card,before){
   const x=Math.ceil(before.port.x+4),start=Math.floor(before.port.y+before.port.height-24),end=Math.ceil(before.port.y+24);
-  need(start-end>=48);
+  if(!(start-end>=48))throw new LibraryRefusal("pan-span");
   const ys=Array.from({length:MOVES+1},(_,i)=>Math.round(start+(end-start)*i/MOVES));
   const witness=await main.evaluateHandle((main,{owner,card,x,ys})=>{
-    const state={events:[],valid:true,cleanup:()=>{}};
+    const state={events:[],valid:true,reason:null,cleanup:()=>{}};
+    const fail=reason=>{state.valid=false;if(state.reason===null)state.reason=reason;};
     const safe=(node)=>{
       if(!(node instanceof HTMLElement)||!node.isConnected||!main.contains(node)||!main.isConnected||
         !owner.isConnected||main.closest('[data-testid="library-view"]')!==owner||!card.isConnected||card.closest("main")!==main)return false;
@@ -286,22 +288,26 @@ async function touchPan(session,owner,main,card,before){
       return true;
     };
     const initial=document.elementFromPoint(x,ys[0]);
-    if(!safe(initial)||!ys.every(y=>safe(document.elementFromPoint(x,y)))){state.valid=false;return state;}
+    if(!safe(initial)){fail("pan-initial-lane");return state;}
+    if(!ys.every(y=>safe(document.elementFromPoint(x,y)))){fail("pan-path-lane");return state;}
     let identifier=null,lastIndex=0,moved=false;
     const onEvent=e=>{
-      if(state.events.length>20||!e.isTrusted||e.type==="click"){state.valid=false;return;}
+      if(state.events.length>20){fail("pan-event-limit");return;}
+      if(!e.isTrusted){fail("pan-event-trust");return;}
+      if(e.type==="click"){fail("pan-event-click");return;}
       const touch=e.changedTouches?.[0];
-      if(!touch||e.changedTouches.length!==1||e.target!==initial||!safe(initial)) {state.valid=false;return;}
+      if(!touch||e.changedTouches.length!==1){fail("pan-event-touch");return;}
+      if(e.target!==initial||!safe(initial)){fail("pan-event-owner");return;}
       const index=ys.indexOf(touch.clientY);
       if(e.type==="touchstart"){
-        if(state.events.length!==0||index!==0)state.valid=false;
+        if(state.events.length!==0||index!==0)fail("pan-event-start");
         identifier=touch.identifier;
       }else if(e.type==="touchmove"){
-        if(index<=lastIndex)state.valid=false;
+        if(index<=lastIndex)fail("pan-event-move");
         else moved=true;
-      }else if(!moved||index<lastIndex||(e.type==="touchend"&&index!==ys.length-1))state.valid=false;
-      if(touch.identifier!==identifier||touch.clientX!==x||index<0||
-        !safe(document.elementFromPoint(touch.clientX,touch.clientY)))state.valid=false;
+      }else if(!moved||index<lastIndex||(e.type==="touchend"&&index!==ys.length-1))fail("pan-event-end");
+      if(touch.identifier!==identifier||touch.clientX!==x||index<0)fail("pan-event-position");
+      else if(!safe(document.elementFromPoint(touch.clientX,touch.clientY)))fail("pan-event-hit");
       lastIndex=index;state.events.push({type:e.type,x:touch.clientX,y:touch.clientY});
     };
     const names=["touchstart","touchmove","touchend","touchcancel","click"];
@@ -310,8 +316,9 @@ async function touchPan(session,owner,main,card,before){
     return state;
   },{owner,card,x,ys});
   try{
-    need(await witness.evaluate(s=>s.valid&&s.events.length===0));
-    need(same(before,await firstCardSample(main,card,owner)));
+    const admission=await witness.evaluate(s=>s.valid&&s.events.length===0?null:s.reason??"pan-initial-state");
+    if(admission!==null)throw new LibraryRefusal(targetReasons.has(admission)?admission:"pan-initial-state");
+    if(!same(before,await firstCardSample(main,card,owner)))throw new LibraryRefusal("pan-prestate");
     await session.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y:ys[0],id:1}]});
     try{
       for(const y of ys.slice(1)){
@@ -320,11 +327,12 @@ async function touchPan(session,owner,main,card,before){
       }
     }finally{await session.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});}
     await stablePan(main,before.top);
-    const events=await witness.evaluate(s=>s.valid?s.events:null);
-    need(Array.isArray(events)&&events[0]?.type==="touchstart"&&["touchend","touchcancel"].includes(events.at(-1)?.type)&&
-      events.length>=3&&events.length<=MOVES+2&&events.slice(1,-1).every(e=>e.type==="touchmove"));
+    const observed=await witness.evaluate(s=>({events:s.valid?s.events:null,reason:s.reason}));
+    const events=observed.events;
+    if(!(Array.isArray(events)&&events[0]?.type==="touchstart"&&["touchend","touchcancel"].includes(events.at(-1)?.type)&&
+      events.length>=3&&events.length<=MOVES+2&&events.slice(1,-1).every(e=>e.type==="touchmove")))throw new LibraryRefusal(targetReasons.has(observed.reason)?observed.reason:"pan-events-shape");
     const after=await firstCardSample(main,card,owner);
-    need(after.top>before.top&&same(before.port,after.port)&&after.max===before.max&&same(after.card,{...before.card,y:before.card.y-(after.top-before.top)}));
+    if(!(after.top>before.top&&same(before.port,after.port)&&after.max===before.max&&same(after.card,{...before.card,y:before.card.y-(after.top-before.top)})))throw new LibraryRefusal("pan-translation");
     return {before,after,events,point:{x,start,end},trusted:true,stable:true};
   }finally{await witness.evaluate(s=>s.cleanup());await witness.dispose();}
 }
@@ -543,10 +551,10 @@ async function one(browser,origin,size,theme,mode){
       // nonadvancing gesture refuses; no replay, no synthetic scrolling or wheel.
       let current=before;
       for(let budget=0;budget<MAX_PANS&&!inside(current);budget++){
-        need(current.card.y+current.card.height>current.port.y+current.port.height);
+        if(!(current.card.y+current.card.height>current.port.y+current.port.height))throw new LibraryRefusal("pan-not-below");
         const pan=await touchPan(session,owner,main,card,current);touch.push(pan);current=pan.after;
       }
-      need(touch.length>0&&inside(current));
+      if(!(touch.length>0&&inside(current)))throw new LibraryRefusal("pan-budget");
       stage="target";const p=await target(locator,false,true,card);final=p.proof;await p.handle.dispose();
       shots.push(await shot(page,size,theme,"touch-exposed"));
       const fresh=await target(locator,false,true,card);need(same(fresh.proof,final));await fresh.handle.dispose();
