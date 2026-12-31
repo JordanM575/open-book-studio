@@ -152,8 +152,75 @@ function fallbackProof(p){
   return keys(p,["box","outer","selection","draft","localFallback","clip","hit"])&&target(p.box)&&inside(p.box,p.outer)&&
     inside(p.box,{x:0,y:0,...fallbackSize})&&same(p.selection,positiveSelection)&&p.draft===21&&p.localFallback===true&&p.clip===true&&p.hit===true;
 }
+// Event-time receipt independently binds each existing action to its exact slot.
+const actionOrder=["avatar-open","options-open","options-close","collapse","avatar-reopen",...(fallbackOnly?["fallback-collapse","fallback-reopen"]:[])];
+function nativeEventProof(value,action,size,expected=null){
+  if(!keys(value,["action","events","press"])||value.action!==action||!same(value.events,{down:1,click:1,valid:true})||
+    !keys(value.press,["before","down","click"])||!keys(value.press.before,["box","current"]))return false;
+  const p=value.press,idle=p.before.box,baseline=p.before.current;
+  const current=o=>keys(o,["owner","frame","viewport","scroll"])&&box(o.owner)&&box(o.frame)&&
+    same(o.viewport,{x:0,y:0,width:size.width,height:size.height})&&Array.isArray(o.scroll)&&o.scroll.length===4&&o.scroll.every(finite);
+  const actual=e=>e&&target(e.box)&&current(e.current)&&same(e.current,baseline)&&
+    inside(e.box,e.current.frame)&&inside(e.box,e.current.viewport);
+  if(!target(idle)||!current(baseline)||!inside(idle,baseline.frame)||!inside(idle,baseline.viewport))return false;
+  if(action==="avatar-open"||action==="avatar-reopen"){
+    if(!same(idle,baseline.owner)||!inside(baseline.owner,baseline.frame))return false;
+  }else if(!same(baseline.owner,baseline.frame))return false;
+  if(expected&&((expected.box&&!same(idle,expected.box))||
+    (expected.owner&&!same(baseline.owner,expected.owner))||(expected.frame&&!same(baseline.frame,expected.frame))))return false;
+  if(!keys(p.click,["kind","box","current"])||p.click.kind!=="idle"||!actual(p.click)||!same(p.click.box,idle)||!actual(p.down))return false;
+  const d=p.down;
+  if(d.kind==="idle")return keys(d,["kind","box","current"])&&same(d.box,idle);
+  return d.kind==="native-y-one"&&keys(d,["kind","box","current","active","transform","translate","native","clip","hit","sharedButton","primaryMouse"])&&
+    d.active===true&&d.transform==="none"&&d.translate==="y-one"&&d.native===true&&d.clip===true&&d.hit===true&&d.sharedButton===true&&d.primaryMouse===true&&
+    d.box.x===idle.x&&d.box.y===idle.y+1&&d.box.width===idle.width&&d.box.height===idle.height;
+}
+function pressContractRegression(){
+  const viewport={x:0,y:0,width:100,height:100},frame={x:10,y:10,width:52,height:52},targetBox={x:14,y:14,width:44,height:44};
+  const current={owner:targetBox,frame,viewport,scroll:[0,0,0,0]},idle={kind:"idle",box:targetBox,current};
+  const active={kind:"native-y-one",box:{...targetBox,y:15},current,active:true,transform:"none",translate:"y-one",native:true,clip:true,hit:true,sharedButton:true,primaryMouse:true};
+  const base={action:"avatar-open",events:{down:1,click:1,valid:true},press:{before:{box:targetBox,current},down:idle,click:idle}};
+  const withDown=down=>({...base,press:{...base.press,down}});
+  const expected={box:targetBox,owner:targetBox,frame};
+  refuse(nativeEventProof(base,"avatar-open",viewport,expected)&&nativeEventProof(withDown(active),"avatar-open",viewport,expected));
+  for(const down of [
+    {...active,box:{...active.box,x:15}},{...active,box:{...active.box,y:14.5}},{...active,box:{...active.box,y:16}},
+    {...active,box:{...active.box,width:45}},{...active,box:{...active.box,height:43}},
+    {...active,active:false},{...active,transform:"other"},{...active,translate:"other"},{...active,native:false},
+    {...active,clip:false},{...active,hit:false},{...active,sharedButton:false},{...active,primaryMouse:false},{...active,current:{...current,owner:{...targetBox,y:15}}},
+    {...active,current:{...current,frame:{...frame,y:11}}},{...active,current:{...current,scroll:[1,0,0,0]}},
+    {...active,kind:"idle"},{...idle,box:active.box}
+  ])refuse(!nativeEventProof(withDown(down),"avatar-open",viewport,expected));
+  refuse(!nativeEventProof({...base,action:"avatar-reopen"},"avatar-open",viewport,expected)&&
+    !nativeEventProof({...base,events:{down:2,click:1,valid:true}},"avatar-open",viewport,expected)&&
+    !nativeEventProof({...base,press:{...base.press,click:active}},"avatar-open",viewport,expected)&&
+    !nativeEventProof({...base,press:{...base.press,click:{...idle,box:active.box}}},"avatar-open",viewport,expected)&&
+    !nativeEventProof(base,"avatar-open",viewport,{...expected,frame:{...frame,y:11}}));
+  const tight={...current,frame:targetBox};
+  refuse(!nativeEventProof({...base,press:{before:{box:targetBox,current:tight},down:{...active,current:tight},click:{...idle,current:tight}}},
+    "avatar-open",viewport));
+}
+function actionsProof(c,size){
+  if(!Array.isArray(c.events)||!same(c.events.map(e=>e.action),actionOrder)||new Set(c.events.map(e=>e.action)).size!==actionOrder.length)return false;
+  const proof=phase=>c.proofs.find(p=>p.phase===phase)?.proof;
+  const idle=proof("idle"),opened=proof("opened"),options=proof("options"),draft=proof("draft");
+  if(!idle||!opened||!options||!draft)return false;
+  const role=(p,name)=>p.roles.find(r=>r.name===name)?.box;
+  const avatar={box:idle.rects.avatar,owner:idle.rects.aside,frame:idle.rects.slot};
+  const expected=[avatar,{box:role(opened,"menu-toggle"),owner:opened.panel,frame:opened.panel},
+    {box:role(options,"menu-toggle"),owner:options.panel,frame:options.panel},
+    {box:role(draft,"close"),owner:draft.panel,frame:draft.panel},avatar];
+  if(expected.some(v=>!box(v.box)||!box(v.owner)||!box(v.frame)))return false;
+  if(fallbackOnly){
+    const fallback=proof("fallback-before");
+    if(!fallback||!box(fallback.outer))return false;
+    expected.push({owner:fallback.outer,frame:fallback.outer},null);
+  }
+  return c.events.every((e,i)=>nativeEventProof(e,actionOrder[i],i>=5?fallbackSize:size,expected[i]));
+}
 async function main(){
   refuse(same(process.argv.slice(2),["--verify-only"])&&process.env.GITHUB_REF==="refs/heads/main"&&size&&["short","wide","fallback-short","fallback-wide"].includes(partition));
+  pressContractRegression();
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
   refuse(hex(commit,40)&&hex(tree,40)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
   const pins=JSON.parse(process.env.CAPTURE_PINS??"null");refuse(Array.isArray(pins)&&pins.length===PIN_COUNT&&new Set(pins.map(x=>x[0])).size===PIN_COUNT);
@@ -165,7 +232,7 @@ async function main(){
 
   const r=JSON.parse((await read(join(out,"receipt.json"),1024*1024)).toString("utf8"));
   refuse(keys(r,["version","partition","commit","tree","pins","lockSha256","build","browserVersion","cells","captures","qualified","notRun"])&&
-    r.version==="checked-empty-expanded-avatar-v1"&&r.partition===partition&&r.qualified===true&&r.commit===commit&&r.tree===tree&&same(r.pins,pins)&&
+    r.version==="checked-empty-expanded-avatar-v2"&&r.partition===partition&&r.qualified===true&&r.commit===commit&&r.tree===tree&&same(r.pins,pins)&&
     r.lockSha256===sha256(await read(join(root,"bun.lock"),512*1024))&&typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){2,3}$/.test(r.browserVersion)&&
     same(r.notRun,[...NOT_RUN,...(fallbackOnly?[]:["Responsive fallback caret"])]));
   const build=await captureBuild();refuse(same(r.build,{digest:build.digest,files:build.files}));
@@ -175,7 +242,7 @@ async function main(){
     const c=r.cells[i];
     refuse(keys(c,["cell","theme","size","proofs","events","range","fallback","emptyBefore","emptyAfter","emptyCold","ambient","sourceSafe"])&&
       c.cell===e.cell&&c.theme===e.theme&&same(c.size,e.size)&&Array.isArray(c.proofs)&&same(c.proofs.map(p=>p.phase),phases)&&
-      Array.isArray(c.events)&&c.events.length===(fallbackOnly?7:5)&&c.events.every(v=>same(v,{down:1,click:1,valid:true}))&&
+      Array.isArray(c.events)&&c.events.length===(fallbackOnly?7:5)&&
       hex(c.emptyBefore,64)&&c.emptyBefore===c.emptyAfter&&c.emptyBefore===c.emptyCold&&
       same(c.ambient,{chapterNull:true,chapters:0,words:0,lastOrder:0,working:false})&&c.sourceSafe===true&&
       keys(c.range,["before","changed","after","native","restored","events"])&&[c.range.before,c.range.changed,c.range.after].every(x=>finite(x)&&x>=.25&&x<=4&&Number.isInteger(x*4))&&
@@ -191,6 +258,7 @@ async function main(){
       const b=await read(join(out,name),a.bytes);refuse(b.length===a.bytes&&sha256(b)===a.sha256&&verifyPng(b,psize,total)===a.rgbaSha256);
       total+=b.length;names.push(name);pixelKeys.push(a.rgbaSha256);
     }
+    refuse(actionsProof(c,e.size));
   }
   refuse(total<=128*1024*1024&&new Set(names).size===2*phases.length&&same((await readdir(out)).sort(),[...names,"receipt.json"].sort())&&
     git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&git("status","--porcelain","--untracked-files=no")==="");

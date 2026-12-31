@@ -350,10 +350,52 @@ async function expanded(page,h,layer,baseline,theme,phase){
   },{h,layer,baseline,theme,phase,DRAFT,CARD,LAYER});
   refuse(result,"expanded-geometry");return result;
 }
-async function trustedClick(page,handle){
-  const watch=await handle.evaluateHandle(n=>{
+async function trustedClick(page,handle,action,owner,frame){
+  const watch=await handle.evaluateHandle((n,{action,owner,frame})=>{
     const doc=n.ownerDocument,s={down:0,click:0,valid:true},box=n.getBoundingClientRect();
-    const css=getComputedStyle(n),witness={before:null,down:null,click:null};
+    const css=getComputedStyle(n),witness={before:null,down:null,click:null},press={before:null,down:null,click:null};
+    const boxOf=r=>({x:r.x,y:r.y,width:r.width,height:r.height});
+    const good=b=>b&&Object.values(b).every(Number.isFinite)&&b.width>0&&b.height>0;
+    const sameBox=(a,b)=>good(a)&&good(b)&&a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height;
+    const inside=(a,b)=>good(a)&&good(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+    const specs={
+      "avatar-open":["floating-voice-avatar-open","floating-voice-avatar","workspace-ambient-avatar-slot"],
+      "options-open":["floating-voice-conversation-options","floating-voice-conversation-card","floating-voice-conversation-card"],
+      "options-close":["floating-voice-conversation-options","floating-voice-conversation-card","floating-voice-conversation-card"],
+      "collapse":["floating-voice-conversation-close","floating-voice-conversation-card","floating-voice-conversation-card"],
+      "avatar-reopen":["floating-voice-avatar-open","floating-voice-avatar","workspace-ambient-avatar-slot"],
+      "fallback-collapse":["ambient-floating-conversation-collapse","ambient-floating-conversation-fallback","ambient-floating-conversation-fallback"],
+      "fallback-reopen":["ambient-toggle","ambient-panel","ambient-panel"]
+    };
+    const unique=(id,node)=>{const matches=doc.querySelectorAll('[data-testid="'+id+'"]');return matches.length===1&&matches[0]===node;};
+    const readCurrent=()=>{
+      const spec=specs[action],view=doc.defaultView,vv=view?.visualViewport;
+      if(!spec||!view||!vv||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||vv.width!==view.innerWidth||vv.height!==view.innerHeight||
+        !(n instanceof HTMLButtonElement)||n.type!=="button"||n.disabled||n.tabIndex<0||
+        n.closest('[hidden],[inert],[aria-hidden=true],[aria-disabled=true]')||
+        ![n,owner,frame].every(node=>node instanceof HTMLElement&&node.isConnected&&node.ownerDocument===doc)||
+        !unique(spec[0],n)||!unique(spec[1],owner)||!unique(spec[2],frame)||!owner.contains(n))return null;
+      if(action==="avatar-open"||action==="avatar-reopen"){
+        const portal=owner.parentElement,workspace=frame.closest('[data-testid="workspace-view"]');
+        if(n.parentElement!==owner||!portal||!unique("ambient-idle-avatar-portal",portal)||portal.parentElement!==doc.body||
+          !workspace||!unique("workspace-view",workspace)||frame.closest('[data-testid="workspace-header"]')?.parentElement!==workspace||
+          n.getAttribute("aria-expanded")!=="false")return null;
+      }else if(["options-open","options-close","collapse"].includes(action)){
+        const portal=owner.parentElement;
+        if(owner!==frame||!portal||!unique("floating-voice-conversation-portal",portal)||portal.parentElement!==doc.body||
+          owner.getAttribute("data-paint-qualified")!=="true"||
+          (action==="options-open"&&n.getAttribute("aria-expanded")!=="false")||
+          (action==="options-close"&&n.getAttribute("aria-expanded")!=="true"))return null;
+      }else{
+        const workspace=owner.closest('[data-testid="workspace-view"]');
+        if(owner!==frame||!workspace||!unique("workspace-view",workspace))return null;
+      }
+      const current={owner:boxOf(owner.getBoundingClientRect()),frame:boxOf(frame.getBoundingClientRect()),
+        viewport:{x:0,y:0,width:vv.width,height:vv.height},scroll:[owner.scrollTop,owner.scrollLeft,frame.scrollTop,frame.scrollLeft]};
+      return [current.owner,current.frame,current.viewport].every(good)&&current.scroll.every(Number.isFinite)?current:null;
+    };
+    const sameCurrent=(a,b)=>a&&b&&sameBox(a.owner,b.owner)&&sameBox(a.frame,b.frame)&&sameBox(a.viewport,b.viewport)&&
+      a.scroll.length===b.scroll.length&&a.scroll.every((v,i)=>v===b.scroll[i]);
     const beforeFailure=()=>{
       if(!(n instanceof HTMLButtonElement))return "native";
       if(n.disabled)return "disabled";
@@ -367,20 +409,57 @@ async function trustedClick(page,handle){
       return null;
     };
     witness.before=beforeFailure();
+    const initialCurrent=witness.before===null?readCurrent():null,initialBox=boxOf(box);
+    if(witness.before===null&&(!initialCurrent||!inside(initialBox,initialCurrent.frame)||!inside(initialBox,initialCurrent.viewport)))
+      witness.before="action-owner";
     const before=witness.before===null;
     s.valid=before;
+    if(before)press.before={box:initialBox,current:initialCurrent};
     const why=code=>({code,delta:[]});
     const delta=d=>d===0?"same":d===1?"plus-one":d===-1?"minus-one":!Number.isFinite(d)?"nonfinite":d>0?"plus-other":"minus-other";
-    const check=e=>{
-      const r=n.getBoundingClientRect();
+    // The shared native Button has the observed active:translate-y-px rule.
+    // Only the exact first trusted mouse down may use that own 1px translation.
+    // Its entire current native target must still be within the same retained frame.
+    const checkedNativePress=(r,current)=>{
+      const view=doc.defaultView,style=view?.getComputedStyle(n);
+      if(!view||!style||n.dataset.slot!=="button"||!n.classList.contains("active:translate-y-px")||
+        !n.matches(":active")||style.transform!=="none"||!/^0px 1px(?: 0px)?$/.test(style.translate)||
+        style.pointerEvents!=="auto"||[style.rotate,style.scale].some(v=>v&&v!=="none"))return why("press-style");
+      if(r.width<44||r.height<44||!inside(r,current.frame)||!inside(r,current.viewport))return why("press-clip");
+      for(let a=n;a;a=a.parentElement){
+        const cs=a===n?style:view.getComputedStyle(a),ar=a.getBoundingClientRect(),x=ar.left+a.clientLeft,y=ar.top+a.clientTop;
+        if((a===n&&!sameBox(boxOf(ar),r))||cs.display==="none"||cs.visibility!=="visible"||Number(cs.opacity)!==1||
+          [cs.transform,cs.rotate,cs.scale,cs.clipPath,cs.maskImage].some(v=>v&&v!=="none")||(a!==n&&cs.translate&&cs.translate!=="none")||
+          !["visible","auto","scroll","hidden","clip","overlay"].includes(cs.overflowX)||!["visible","auto","scroll","hidden","clip","overlay"].includes(cs.overflowY)||
+          (a!==n&&cs.overflowX!=="visible"&&(r.x<x||r.x+r.width>x+a.clientWidth))||
+          (a!==n&&cs.overflowY!=="visible"&&(r.y<y||r.y+r.height>y+a.clientHeight)))return why("press-clip");
+      }
+      if(![[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]
+        .every(([x,y])=>n.contains(doc.elementFromPoint(r.x+r.width*x,r.y+r.height*y))))return why("press-hit");
+      return null;
+    };
+    const check=(e,type)=>{
+      const r=boxOf(n.getBoundingClientRect());
       if(!before)return why("before");
       if(!e.isTrusted)return why("trust");
       if(e.button!==0)return why("button");
       if(!n.isConnected)return why("detached");
-      if(r.x!==box.x||r.y!==box.y||r.width!==box.width||r.height!==box.height)
-        return {code:"event-box",delta:[delta(r.x-box.x),delta(r.y-box.y),delta(r.width-box.width),delta(r.height-box.height)]};
+      const changed=!sameBox(r,initialBox);
+      const rectFailure={code:"event-box",delta:[delta(r.x-box.x),delta(r.y-box.y),delta(r.width-box.width),delta(r.height-box.height)]};
+      if(changed&&(type!=="down"||s.down!==1||e.pointerType!=="mouse"||e.isPrimary!==true||
+        r.x!==box.x||r.y!==box.y+1||r.width!==box.width||r.height!==box.height))return rectFailure;
+      const current=readCurrent();
+      if(!sameCurrent(current,initialCurrent)||!inside(r,current.frame)||!inside(r,current.viewport))return why("action-owner");
+      let receipt={kind:"idle",box:r,current};
+      if(changed){
+        let failure;
+        try{failure=checkedNativePress(r,current);}catch{return {...why("press-check"),delta:rectFailure.delta};}
+        if(failure)return {...failure,delta:rectFailure.delta};
+        receipt={kind:"native-y-one",box:r,current,active:true,transform:"none",translate:"y-one",native:true,clip:true,hit:true,sharedButton:true,primaryMouse:true};
+      }
       if(!n.contains(e.target))return why("target");
       if(!n.contains(doc.elementFromPoint(e.clientX,e.clientY)))return why("event-hit");
+      press[type]=receipt;
       return null;
     };
     const styleCategory=(value,individual)=>{
@@ -402,20 +481,20 @@ async function trustedClick(page,handle){
       }catch{/* diagnostic only */}
       witness[type]={...failure,active,transform,translate};
     };
-    const down=e=>{s.down++;const failure=check(e);if(failure)record("down",failure);else if(e.pointerType!=="mouse")record("down",why("pointer-type"));};
-    const click=e=>{s.click++;const failure=check(e);if(failure)record("click",failure);};
+    const down=e=>{s.down++;const failure=check(e,"down");if(failure)record("down",failure);else if(e.pointerType!=="mouse")record("down",why("pointer-type"));};
+    const click=e=>{s.click++;const failure=check(e,"click");if(failure)record("click",failure);};
     n.addEventListener("pointerdown",down,true);n.addEventListener("click",click,true);
-    return {s,witness,dispose(){n.removeEventListener("pointerdown",down,true);n.removeEventListener("click",click,true);}};
-  });
+    return {s,witness,press,dispose(){n.removeEventListener("pointerdown",down,true);n.removeEventListener("click",click,true);}};
+  },{action,owner,frame});
   const report=async value=>{
     try{
       const witness=await watch.evaluate(w=>w.witness);
-      const beforeCodes=["native","disabled","tab-index","hidden","visibility","pointer-events","minimum-size","viewport","before-hit"];
-      const codes=["before","trust","button","detached","event-box","target","event-hit","pointer-type"];
+      const beforeCodes=["native","disabled","tab-index","hidden","visibility","pointer-events","minimum-size","viewport","before-hit","action-owner"];
+      const codes=["before","trust","button","detached","event-box","target","event-hit","pointer-type","action-owner","press-style","press-clip","press-hit","press-check"];
       const deltas=["same","plus-one","minus-one","plus-other","minus-other","nonfinite"];
       const styles=["none","y-one","other","unknown"];
       const finite=w=>w===null||(w&&codes.includes(w.code)&&Array.isArray(w.delta)&&
-        (w.code==="event-box"?w.delta.length===4&&w.delta.every(d=>deltas.includes(d)):w.delta.length===0)&&
+        (["event-box","press-style","press-clip","press-hit","press-check"].includes(w.code)?w.delta.length===4&&w.delta.every(d=>deltas.includes(d)):w.delta.length===0)&&
         ["yes","no","unknown"].includes(w.active)&&styles.includes(w.transform)&&styles.includes(w.translate));
       const count=v=>v===0?"0":v===1?"1":Number.isSafeInteger(v)&&v>=2?"2+":"unknown";
       const compact=w=>w===null?"none":[w.code,w.delta.join(".")||"none",w.active,w.transform,w.translate].join(",");
@@ -435,7 +514,9 @@ async function trustedClick(page,handle){
     await handle.click({timeout:5000});
     const value=await watch.evaluate(w=>w.s);
     if(!same(value,{down:1,click:1,valid:true}))await report(value);
-    refuse(same(value,{down:1,click:1,valid:true}),"event");return value;
+    refuse(same(value,{down:1,click:1,valid:true}),"event");
+    const press=await watch.evaluate(w=>w.press);refuse(press?.before&&press.down&&press.click,"event");
+    return {action,events:value,press};
   }finally{await watch.evaluate(w=>w.dispose());await watch.dispose();}
 }
 async function one(browser,origin,size,theme,commit){
@@ -480,12 +561,12 @@ async function one(browser,origin,size,theme,commit){
         refuse(same(proof,await read()),"unstable-frame");safe();frames.push({phase,png,proof,size:fallbackOnly&&phase.startsWith("fallback-")?fallbackSize:size});
       };
       await snapshot("idle",()=>measure(page,handles,size,theme));
-      stage="expand";events.push(await trustedClick(page,handles.avatar));
+      stage="expand";events.push(await trustedClick(page,handles.avatar,"avatar-open",handles.aside,handles.slot));
       let layer=await expandReady(page);held.push(layer);
       const read=phase=>expanded(page,handles,layer,idle,theme,phase);
       await snapshot("opened",()=>read("opened"));
       stage="options";const options=await keep('[data-testid="floating-voice-conversation-options"]');
-      events.push(await trustedClick(page,options));
+      events.push(await trustedClick(page,options,"options-open",layer,layer));
       await page.waitForFunction(()=>document.querySelector('[data-testid="floating-voice-conversation-options"]')?.getAttribute("aria-expanded")==="true");
       await stable(page);let opt=await read("options");
       const speed=await keep('[data-testid="ambient-reading-speed"]'),tr=await keep('[data-testid="floating-voice-conversation-transcript"]');
@@ -521,14 +602,14 @@ async function one(browser,origin,size,theme,commit){
       }finally{await rangeWatch.evaluate(w=>w.dispose());await rangeWatch.dispose();}
       await snapshot("options",()=>read("options"));
       const rangeReceipt={before:Number(beforeSpeed.value),changed:expectedValue,after:Number(await speed.evaluate(n=>n.value)),native:true,restored:true,events:rangeEvents};
-      events.push(await trustedClick(page,options));
+      events.push(await trustedClick(page,options,"options-close",layer,layer));
       await page.waitForFunction(()=>document.querySelector('[data-testid="floating-voice-conversation-options"]')?.getAttribute("aria-expanded")==="false");
       stage="draft";const field=await keep('[data-testid="ambient-input"]');
       await field.click();refuse(await field.evaluate(n=>n.isConnected&&n===n.ownerDocument.activeElement),"physical-owner");await field.type(DRAFT);
       await field.press("Home");for(let i=0;i<5;i++)await field.press("ArrowRight");for(let i=0;i<4;i++)await field.press("Shift+ArrowRight");
       await snapshot("draft",()=>read("draft"));
       const close=await keep('[data-testid="floating-voice-conversation-close"]');
-      events.push(await trustedClick(page,close));await page.locator(CARD).waitFor({state:"detached"});
+      events.push(await trustedClick(page,close,"collapse",layer,layer));await page.locator(CARD).waitFor({state:"detached"});
       refuse(await layer.evaluate(n=>!n.isConnected),"physical-owner");
       await page.getByRole("button",{name:"Open conversation, draft retained",exact:true}).waitFor();
       for(const key of ["portal","aside","avatar"]) {
@@ -536,7 +617,7 @@ async function one(browser,origin,size,theme,commit){
       }
       await stable(page);
       const collapsed=await measure(page,handles,size,theme,true);refuse(same(collapsed,idle),"unstable-frame");
-      events.push(await trustedClick(page,handles.avatar));layer=await expandReady(page);held.push(layer);
+      events.push(await trustedClick(page,handles.avatar,"avatar-reopen",handles.aside,handles.slot));layer=await expandReady(page);held.push(layer);
       await page.waitForFunction(()=>{const n=document.querySelector('[data-testid="ambient-input"]');return n instanceof HTMLInputElement&&n===document.activeElement&&n.selectionStart===5&&n.selectionEnd===9;});
       await snapshot("reopened",()=>read("reopened"));
       let fallbackReceipt=null;
@@ -570,10 +651,10 @@ async function one(browser,origin,size,theme,commit){
           return {box,outer,selection:{start:5,end:9,focused:true},draft:DRAFT.length,localFallback:true,clip:true,hit:true};
         },{first:owner,input:field,fallbackSelector,DRAFT});refuse(proof,"fallback");return proof;};
         await snapshot("fallback-before",fallbackRead);
-        const collapse=await keep(fallbackSelector+' [data-testid="ambient-floating-conversation-collapse"]');events.push(await trustedClick(page,collapse));
+        const collapse=await keep(fallbackSelector+' [data-testid="ambient-floating-conversation-collapse"]');events.push(await trustedClick(page,collapse,"fallback-collapse",first,first));
         await page.locator(fallbackSelector).waitFor({state:"detached"});
         const local=await keep('[data-testid="ambient-toggle"]');
-        events.push(await trustedClick(page,local));await page.locator(fallbackSelector).waitFor({state:"visible"});
+        events.push(await trustedClick(page,local,"fallback-reopen",handles.anchor,handles.anchor));await page.locator(fallbackSelector).waitFor({state:"visible"});
         const restoredOwner=await keep(fallbackSelector),restored=await keep(fallbackSelector+' [data-testid="ambient-input"]');
         await page.waitForFunction(({n,DRAFT})=>n.isConnected&&n===document.activeElement&&n.value===DRAFT&&n.selectionStart===5&&n.selectionEnd===9,{n:restored,DRAFT});
         // Independent exact current local fallback owner; the previously removed node cannot be reused.
@@ -624,7 +705,7 @@ async function main(){
     }
     cells.push({...record,proofs});
   }
-  const receipt={version:"checked-empty-expanded-avatar-v1",partition,commit,tree,pins:sourcePins,lockSha256,build:{digest:build.digest,files:build.files},
+  const receipt={version:"checked-empty-expanded-avatar-v2",partition,commit,tree,pins:sourcePins,lockSha256,build:{digest:build.digest,files:build.files},
     browserVersion,cells,captures,qualified:true,notRun:[...NOT_RUN,...(fallbackOnly?[]:["Responsive fallback caret"])]};
   const manifest=Buffer.from(JSON.stringify(receipt,null,2)+"\n");await writeFile(join(out,"receipt.json"),manifest,{flag:"wx",mode:0o600});
   refuse((await readCaptureFile(join(out,"receipt.json"),await lstat(join(out,"receipt.json"),{bigint:true}),manifest.length)).equals(manifest)&&
