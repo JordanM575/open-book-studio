@@ -176,8 +176,10 @@ async function main(){
     for(const mode of ["touch","keyboard"]){
       diagnosticMode=mode;diagnostic="distinct-route-pixels";
       const visible=mode==="touch"?"touch-exposed":"keyboard-focused";
-      need(pixels.get(c.cell+"-"+mode+"-initial")!==pixels.get(c.cell+"-"+visible)&&
-        pixels.get(c.cell+"-"+visible)!==pixels.get(c.cell+"-"+mode+"-opened"));
+      const initialDigest=pixels.get(c.cell+"-"+mode+"-initial.png"),visibleDigest=pixels.get(c.cell+"-"+visible+".png"),
+        openedDigest=pixels.get(c.cell+"-"+mode+"-opened.png");
+      need([initialDigest,visibleDigest,openedDigest].every(digest=>hex(digest,64))&&
+        initialDigest!==visibleDigest&&visibleDigest!==openedDigest);
     }
   }
   diagnosticCell="none";diagnosticMode="none";diagnostic="distinct-theme-pixels";
