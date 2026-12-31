@@ -333,8 +333,9 @@ async function mediaReceipt(page,theme,mode){
   refuse(same(value,{dark:theme==="dark",reduced:mode==="reduced-transparency",contrast:mode==="contrast-more",forced:mode==="forced-colors"}),"media-preference");
   return value;
 }
-async function popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,substrate=false,trace=null,diagnosticStage=null){
-  const result=await page.evaluate(({dialog,close,field,retainedTitle,owners,mode,phase,substrate,diagnosticStage})=>{
+async function popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,substrate=false,trace=null,diagnosticStage=null,modelStage=diagnosticStage){
+  const edgeStage=phase==="open"&&cell==="480x280-light-reduced-transparency"?modelStage:null;
+  const result=await page.evaluate(({dialog,close,field,retainedTitle,owners,mode,phase,substrate,diagnosticStage,edgeStage})=>{
     const one=(root,selector)=>{const a=root.querySelectorAll(selector);return a.length===1?a[0]:null;};
     const frame=dialog.parentElement,heading=one(dialog,':scope > [data-slot="dialog-heading-row"]'),body=one(dialog,':scope > [data-slot="dialog-scroll-body"]'),footer=one(dialog,':scope > [data-slot="dialog-footer-frame"]');
     const title=heading&&one(heading,'[data-slot="dialog-title"]'),desc=heading&&one(heading,'[data-slot="dialog-description"]'),overlay=one(document,'[data-slot="dialog-overlay"]');
@@ -580,12 +581,56 @@ async function popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,p
       }
       if(diagnosticStage==="after-restored"&&!bodyDiagnostic)bodyDiagnostic={status:"unknown",regions:[]};
     }
-    return {bodyDiagnostic,dialog:d,frame:f,heading:h,body:b,footer:ft,scroll:{dialog:sw(dialog),body:sw(body)},material:{supported,dialogRGBA,scrimRGBA,filter:filter==="none"?"none":"light-blur",forcedSystem},density,firstModelVisible,
+    // Additional synchronous reads inside the existing evidence evaluations may
+    // perturb paint timing. This optional witness never participates in acceptance.
+    let modelEdgeDiagnostic=null;
+    if(edgeStage){
+      const stages=["before-original","after-original","before-hidden","after-hidden","before-restored","after-restored"];
+      const groups=["corner","border","outline","clip","elevation","state","transition"];
+      try{
+        const model=one(body,'button[data-testid="agent-turn-model"]'),refs=model&&chain(model);
+        if(!(model instanceof HTMLButtonElement)||!refs||!refs.includes(body)||!refs.includes(dialog)||
+          refs.some(n=>!n.isConnected||n.ownerDocument!==dialog.ownerDocument)||typeof CSSTransition!=="function")throw Error("edge owner");
+        const values=groups.map(()=>[]);
+        for(const n of refs){
+          const cs=getComputedStyle(n),read=names=>names.map(name=>{
+            const value=cs.getPropertyValue(name);
+            if(typeof value!=="string"||!value.length||value.length>512)throw Error("edge style");
+            return value;
+          });
+          values[0].push(read(["border-top-left-radius","border-top-right-radius","border-bottom-right-radius","border-bottom-left-radius"]));
+          values[1].push(read(["border-top-style","border-right-style","border-bottom-style","border-left-style","border-top-width","border-right-width","border-bottom-width","border-left-width","border-top-color","border-right-color","border-bottom-color","border-left-color"]));
+          values[2].push(read(["outline-style","outline-width","outline-color","outline-offset"]));
+          values[3].push(read(["background-clip","background-origin","overflow-x","overflow-y","clip-path","mask-image"]));
+          values[4].push(read(["background-color","box-shadow","filter","backdrop-filter","mix-blend-mode","isolation","will-change","contain"]));
+          values[5].push([n.matches(":focus"),n.matches(":focus-visible"),n.matches(":hover"),n.matches(":active")]);
+          const animations=n.getAnimations();
+          if(animations.length>32)throw Error("edge animations");
+          const transitions=animations.filter(a=>a instanceof CSSTransition);
+          values[6].push([transitions.some(a=>a.playState==="running"),transitions.some(a=>a.pending)]);
+        }
+        const scalar=values.map(x=>JSON.stringify(x));
+        if(scalar.reduce((sum,x)=>sum+x.length,0)>65536)throw Error("edge limit");
+        const old=owners.modelEdgeTrace,index=stages.indexOf(edgeStage);
+        if(index===0&&!old){
+          owners.modelEdgeTrace={refs,first:scalar,last:scalar,next:1,rows:[]};
+        }else if(index>0&&old&&!old.invalid&&old.next===index&&refs.length===old.refs.length&&refs.every((n,i)=>n===old.refs[i])){
+          old.rows.push({stage:edgeStage,baseline:scalar.map((x,i)=>x===old.first[i]),previous:scalar.map((x,i)=>x===old.last[i])});
+          old.last=scalar;old.next++;
+          if(index===stages.length-1)modelEdgeDiagnostic={status:"observed",rows:old.rows};
+        }else throw Error("edge stage");
+      }catch{
+        owners.modelEdgeTrace={invalid:true};
+      }
+      if(edgeStage==="after-restored"&&!modelEdgeDiagnostic)modelEdgeDiagnostic={status:"unknown"};
+    }
+    return {modelEdgeDiagnostic,bodyDiagnostic,dialog:d,frame:f,heading:h,body:b,footer:ft,scroll:{dialog:sw(dialog),body:sw(body)},material:{supported,dialogRGBA,scrimRGBA,filter:filter==="none"?"none":"light-blur",forcedSystem},density,firstModelVisible,
       text:{role:phase==="open"?"title":"guidance",box:cr,owner:ob,fg,regions},fieldSelection,paintSignature,focused:phase==="scrolled"&&document.activeElement===field&&field.matches(":focus-visible")};
-  },{dialog,close,field,retainedTitle,owners,mode,phase,substrate,diagnosticStage});
+  },{dialog,close,field,retainedTitle,owners,mode,phase,substrate,diagnosticStage,edgeStage});
   if(!result)return null;
-  const {paintSignature,bodyDiagnostic,...evidence}=result;
+  const {paintSignature,bodyDiagnostic,modelEdgeDiagnostic,...evidence}=result;
   if(trace&&diagnosticStage==="after-restored")trace.bodyDiagnostic=bodyDiagnostic;
+  if(trace&&edgeStage==="after-restored")trace.modelEdgeDiagnostic=modelEdgeDiagnostic;
   // Bounded resolved CSS stays in this process solely to hash; the receipt
   // never serializes raw selectors/styles or arbitrary source text.
   const boundedPaint=typeof paintSignature==="string"&&Buffer.byteLength(paintSignature)<=64*1024;
@@ -702,12 +747,12 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
     if(style===null)reportSubstrateRefusal(phase,"inline-color");
     refuse(style!==null,"popup-substrate");
     await stableFrame(page);
-    hiddenEvidence=await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true);
+    hiddenEvidence=await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true,trace,null,"before-hidden");
     const hiddenExpected={...evidence,text:{...evidence.text,fg:[0,0,0,0]}};
     requireSubstrateEvidence(hiddenExpected,hiddenEvidence,phase,"hidden-evidence");
     diagnostic=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
     await stableFrame(page);
-    requireSubstrateEvidence(hiddenEvidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true),phase,"hidden-after-image");
+    requireSubstrateEvidence(hiddenEvidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,true,trace,null,"after-hidden"),phase,"hidden-after-image");
   }finally{
     if(style!==null)restored=await page.evaluate(({n,receipt,dialog,field,title,owners,phase})=>{
         const current=(el,prior)=>{let a=el;for(const p of prior){if(a!==p)return false;a=a.parentElement;}return a===null;};
@@ -752,6 +797,15 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
         if(counts.hiddenOriginal+counts.hiddenRestored+counts.hiddenNeither!==failureWitness.changedPixels)throw Error("diagnostic family");
         console.error("[popup-model-hidden-stage] "+Object.entries(counts).map(([k,n])=>k+"="+n).join(" "));
       }catch{try{console.error("[popup-model-hidden-stage] unavailable");}catch{/* reporting cannot replace the original refusal */}}
+      try{
+        const groups=["corner","border","outline","clip","elevation","state","transition"];
+        const stages=["after-original","before-hidden","after-hidden","before-restored","after-restored"];
+        const witness=trace?.modelEdgeDiagnostic;
+        if(witness?.status!=="observed"||!Array.isArray(witness.rows)||witness.rows.length!==stages.length||
+          !witness.rows.every((row,i)=>row?.stage===stages[i]&&[row.baseline,row.previous].every(a=>Array.isArray(a)&&a.length===groups.length&&a.every(v=>typeof v==="boolean"))))throw Error("edge witness");
+        const labels=a=>groups.map((g,i)=>g+"="+(a[i]?"same":"changed")).join(",");
+        for(const row of witness.rows)console.error("[popup-model-edge-stage] stage="+row.stage+" baseline="+labels(row.baseline)+" previous="+labels(row.previous));
+      }catch{try{console.error("[popup-model-edge-stage] unavailable");}catch{/* reporting cannot replace the original refusal */}}
       throw new PopupPixelRefusal(original,after,failureWitness);
     }
   }
