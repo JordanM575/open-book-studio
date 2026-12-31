@@ -39,6 +39,14 @@ export type AmbientConversationGeometryStage =
   "paint-targets" | "paint-signature" | "paint-card-bounds" | "paint-card-exposure" | "paint-card-hit" |
   `paint-target-exposure-${AmbientConversationTargetRole}` | "paint-exception";
 
+/** Secondary finite category for the existing checked-empty editor-surfaces refusal. */
+export type AmbientConversationEmptySurfaceRefusal =
+  "continuation-start" | "manuscript-present" | "empty-shell" | "empty-child" |
+  "ancestor-style" | "ancestor-client" | "outer-available" | "add-exposure" |
+  "label-exposure" | `label-fragments-${"heading" | "guidance"}-${"count" | "shape" | "outside-label" | "outside-clip"}` |
+  "transcript-shape" | "transcript-minimum" |
+  "continuation-end" | "options-wrapper" | "options-client" | "options-controls" |
+  "option-identity" | "option-kind" | "option-bounds" | "option-reach" | "option-paint";
 export type AmbientConversationDiagnosticKind = "avatar" | "surface" | "control" | "prose" | "selection" | "focus";
 type DiagnosticRect = readonly [number, number, number, number];
 export interface AmbientConversationGeometryDiagnostic {
@@ -73,7 +81,8 @@ export type AmbientConversationLayerPlacement =
       checkedEmpty?: CheckedEmptySurface;
       overlapsInactiveProse: boolean; signature: string; slotSignature: string }>
   | Readonly<{ kind: "no-fit"; reason: "unqualified" | "invalid-geometry" | "blocking-modal" |
-      "protected-space" | "insufficient-space"; stage?: AmbientConversationGeometryStage; diagnostic?: AmbientConversationGeometryDiagnostic; fallback: "checked-dedicated-presentation" }>;
+      "protected-space" | "insufficient-space"; stage?: AmbientConversationGeometryStage; diagnostic?: AmbientConversationGeometryDiagnostic;
+       emptySurfaceRefusal?: AmbientConversationEmptySurfaceRefusal; fallback: "checked-dedicated-presentation" }>;
 
 const ROLES = ["status", "alert", "close", "move", "composer", "send", "listening-stop", "turn-stop", "reading-stop",
   "retry-listening-stop", "retry-turn-stop", "pending-listening-stop", "pending-turn-stop", "details", "collapse-blocked", "menu-toggle", "reading-toggle", "listening-start"] as const;
@@ -89,8 +98,10 @@ const px = (value: string): number | null => /^\d+(?:\.\d+)?px$/.test(value.trim
 const opaque = (value: unknown): value is object => !!value && typeof value === "object";
 const frozen = (rect: VoicePlacementRect): Readonly<VoicePlacementRect> => Object.freeze({ ...rect });
 const noFit = (reason: Extract<AmbientConversationLayerPlacement, { kind: "no-fit" }>["reason"],
-  stage: AmbientConversationGeometryStage, diagnostic?: AmbientConversationGeometryDiagnostic): AmbientConversationLayerPlacement =>
-  Object.freeze({ kind: "no-fit", reason, stage, ...(diagnostic ? { diagnostic } : {}), fallback: "checked-dedicated-presentation" });
+  stage: AmbientConversationGeometryStage, diagnostic?: AmbientConversationGeometryDiagnostic,
+  emptySurfaceRefusal?: AmbientConversationEmptySurfaceRefusal): AmbientConversationLayerPlacement =>
+  Object.freeze({ kind: "no-fit", reason, stage, ...(diagnostic ? { diagnostic } : {}),
+    ...(emptySurfaceRefusal ? { emptySurfaceRefusal } : {}), fallback: "checked-dedicated-presentation" });
 
 // Advisory evidence only. Rounded CSS-pixel geometry cannot be used as a placement receipt.
 const coarse = (n: number) => Math.max(-16384, Math.min(16384, Math.round(n / 8) * 8)) || 0;
@@ -221,28 +232,31 @@ function optionReachableInTranscript(element: HTMLElement, transcript: HTMLEleme
 }
 
 function checkedEmptyOptions(input: AmbientConversationLayerInput, transcript: HTMLElement,
-  view: Window): { details: HTMLElement | null; options: ReadonlyArray<{ name: string; element: HTMLElement }> } | null {
+  view: Window, refuse: (reason: AmbientConversationEmptySurfaceRefusal) => null):
+  { details: HTMLElement | null; options: ReadonlyArray<{ name: string; element: HTMLElement }> } | null {
   const wrappers = transcript.querySelectorAll<HTMLElement>('[data-testid="floating-voice-conversation-details"]');
-  if (wrappers.length > 1) return null;
+  if (wrappers.length > 1) return refuse("options-wrapper");
   const details = wrappers[0] ?? null, client = transcriptClient(transcript, view);
-  if (!client || (details && details.parentElement !== transcript)) return null;
+  if (!client) return refuse("options-client");
+  if (details && details.parentElement !== transcript) return refuse("options-wrapper");
   const options: Array<{ name: string; element: HTMLElement }> = [], names = new Set<string>();
   const seen = input.card.querySelectorAll<HTMLElement>(CONTROLS + ",[contenteditable=true]");
-  if (seen.length > 128) return null;
+  if (seen.length > 128) return refuse("options-controls");
   for (const element of seen) {
     if (element === details || (details?.hidden && details.contains(element)) || element.matches(":disabled")) continue;
     if (element.hasAttribute("data-voice-layer-target")) continue;
     const name = element.getAttribute("data-voice-layer-option");
     if (!details || details.hidden || !details.contains(element) || !name || !EMPTY_OPTIONS.has(name) ||
-        names.has(name) || element.tabIndex < 0 || element.closest('[hidden],[aria-disabled="true"]')) return null;
+        names.has(name) || element.tabIndex < 0 || element.closest('[hidden],[aria-disabled="true"]')) return refuse("option-identity");
     if (name === "reading-speed" ? element.tagName !== "INPUT" || element.getAttribute("type") !== "range" :
-        name === "reading-voice" ? element.tagName !== "SELECT" : element.tagName !== "BUTTON") return null;
+        name === "reading-voice" ? element.tagName !== "SELECT" : element.tagName !== "BUTTON") return refuse("option-kind");
     const rect = sizeBox(element);
-    if (!rect || rect.width < 44 || rect.height < 44 || rect.x < client.x || rect.x + rect.width > client.x + client.width ||
-        !optionReachableInTranscript(element, transcript, client, rect, view)) return null;
+    if (!rect || rect.width < 44 || rect.height < 44 || rect.x < client.x || rect.x + rect.width > client.x + client.width)
+      return refuse("option-bounds");
+    if (!optionReachableInTranscript(element, transcript, client, rect, view)) return refuse("option-reach");
     // A clipped/offscreen descendant can be reached by scrolling the exact transcript;
     // it never acquires action permission until its whole native target is exposed.
-    if (input.card.style.visibility !== "hidden" && contains(client, rect) && !exposed(element, client, true)) return null;
+    if (input.card.style.visibility !== "hidden" && contains(client, rect) && !exposed(element, client, true)) return refuse("option-paint");
     names.add(name);
     options.push(Object.freeze({ name, element }));
   }
@@ -252,21 +266,21 @@ function checkedEmptyOptions(input: AmbientConversationLayerInput, transcript: H
 /** The explicitly admitted empty owner has an actual scrollport, but no manuscript.
  * Measure only its real usable client clip and protect every actual text/control box. */
 function checkedEmptySurface(input: AmbientConversationLayerInput, workspace: HTMLElement, safe: VoicePlacementRect,
-  measuredCard: VoicePlacementRect, view: Window): CheckedEmptySurface | null {
+  measuredCard: VoicePlacementRect, view: Window, refuse: (reason: AmbientConversationEmptySurfaceRefusal) => null): CheckedEmptySurface | null {
   const identity = input.checkedEmptyContinuation, read = input.readCheckedEmptyContinuation;
-  if (!identity || !read || read() !== identity ||
-      workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')) return null;
+  if (!identity || !read || read() !== identity) return refuse("continuation-start");
+  if (workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')) return refuse("manuscript-present");
   const outers = workspace.querySelectorAll<HTMLElement>("main.workspace-main > section.thin-scroll");
   const cards = workspace.querySelectorAll<HTMLElement>(".workspace-empty-book");
   const outer = outers.length === 1 ? outers[0] : null, emptyCard = cards.length === 1 ? cards[0] : null;
-  if (!outer || !emptyCard || emptyCard.parentElement !== outer || emptyCard.children.length !== 3) return null;
+  if (!outer || !emptyCard || emptyCard.parentElement !== outer || emptyCard.children.length !== 3) return refuse("empty-shell");
   const [heading, guidance, add] = [...emptyCard.children];
   const doc = workspace.ownerDocument, win = doc.defaultView;
   if (!win || win !== view || !(heading instanceof win.HTMLElement) || heading.tagName !== "H2" ||
       !(guidance instanceof win.HTMLElement) || guidance.tagName !== "P" ||
       !(add instanceof win.HTMLButtonElement) || add.type !== "button" ||
       add.getAttribute("data-testid") !== "workspace-empty-add-chapter" ||
-      input.card.ownerDocument !== doc) return null;
+      input.card.ownerDocument !== doc) return refuse("empty-child");
   let available: VoicePlacementRect | null = safe;
   for (let node: HTMLElement | null = outer; node; node = node.parentElement) {
     const style = view.getComputedStyle(node);
@@ -276,36 +290,39 @@ function checkedEmptySurface(input: AmbientConversationLayerInput, workspace: HT
         (style.rotate && style.rotate !== "none") || (style.translate && style.translate !== "none") ||
         (style.clipPath && style.clipPath !== "none") || (style.maskImage && style.maskImage !== "none") ||
         style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
-        (style.opacity && Number(style.opacity) === 0)) return null;
+        (style.opacity && Number(style.opacity) === 0)) return refuse("ancestor-style");
     if (node !== outer && !CLIPPING.has(x) && !CLIPPING.has(y)) continue;
     const bounds = sizeBox(node);
-    if (!bounds || !positive(node.clientWidth) || !positive(node.clientHeight)) return null;
+    if (!bounds || !positive(node.clientWidth) || !positive(node.clientHeight)) return refuse("ancestor-client");
     const client = { x: bounds.x + node.clientLeft, y: bounds.y + node.clientTop,
       width: node.clientWidth, height: node.clientHeight };
-    if (![client.x, client.y, client.width, client.height].every(Number.isFinite) || !contains(bounds, client)) return null;
-    if (!available) return null;
+    if (![client.x, client.y, client.width, client.height].every(Number.isFinite) || !contains(bounds, client)) return refuse("ancestor-client");
+    if (!available) return refuse("outer-available");
     const clipped = { x: node === outer || CLIPPING.has(x) ? client.x : available.x,
       y: node === outer || CLIPPING.has(y) ? client.y : available.y,
       width: node === outer || CLIPPING.has(x) ? client.width : available.width,
       height: node === outer || CLIPPING.has(y) ? client.height : available.height };
     available = intersect(available, clipped);
   }
-  if (!available || !positive(available.width) || !positive(available.height)) return null;
+  if (!available || !positive(available.width) || !positive(available.height)) return refuse("outer-available");
   const addDom = checkedAmbientExposedTarget(add), addRect = addDom ? box(addDom) : null;
-  if (!addRect || !contains(available, addRect)) return null;
+  if (!addRect || !contains(available, addRect)) return refuse("add-exposure");
   const protectedRects = [addRect];
   for (const label of [heading, guidance]) {
     const r = paintedBox(label, view);
     if (!r || !exposed(label, available, false) || label.childNodes.length !== 1 ||
-        label.firstChild?.nodeType !== 3 || !label.textContent?.trim()) return null;
+        label.firstChild?.nodeType !== 3 || !label.textContent?.trim()) return refuse("label-exposure");
     protectedRects.push(r);
     const range = doc.createRange();
     range.selectNodeContents(label.firstChild);
     const fragments = range.getClientRects();
-    if (fragments.length < 1 || fragments.length > 32) return null;
+    const labelKind = label === heading ? "heading" : "guidance";
+    if (fragments.length < 1 || fragments.length > 32) return refuse(`label-fragments-${labelKind}-count`);
     for (const fragment of fragments) {
       const text = box(fragment);
-      if (!text || !positive(text.width) || !positive(text.height) || !contains(r, text) || !contains(available, text)) return null;
+      if (!text || !positive(text.width) || !positive(text.height)) return refuse(`label-fragments-${labelKind}-shape`);
+      if (!contains(r, text)) return refuse(`label-fragments-${labelKind}-outside-label`);
+      if (!contains(available, text)) return refuse(`label-fragments-${labelKind}-outside-clip`);
       protectedRects.push(text);
     }
   }
@@ -313,9 +330,11 @@ function checkedEmptySurface(input: AmbientConversationLayerInput, workspace: HT
   const transcript = transcripts.length === 1 ? transcripts[0] : null;
   const transcriptRect = transcript && sizeBox(transcript);
   const populated = !!transcript?.querySelector('[data-testid="floating-voice-human-message"],[data-testid="floating-voice-assistant-message"]');
-  if (!transcript || transcript.parentElement !== input.card || !transcriptRect || !contains(measuredCard, transcriptRect) ||
-      transcriptRect.height < (populated ? 64 : 48) || read() !== identity) return null;
-  const disclosure = checkedEmptyOptions(input, transcript, view);
+  if (!transcript || transcript.parentElement !== input.card || !transcriptRect || !contains(measuredCard, transcriptRect))
+    return refuse("transcript-shape");
+  if (transcriptRect.height < (populated ? 64 : 48)) return refuse("transcript-minimum");
+  if (read() !== identity) return refuse("continuation-end");
+  const disclosure = checkedEmptyOptions(input, transcript, view, refuse);
   if (!disclosure) return null;
   return { identity, read, outer, emptyCard, add, heading, guidance, transcript, ...disclosure, available, protectedRects };
 }
@@ -403,8 +422,12 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     const outer = editor?.closest<HTMLElement>("main.workspace-main > section.thin-scroll");
     const inner = editor?.closest<HTMLElement>(".cm-scroller");
     const outerRect = outer && paintedBox(outer, view), innerRect = inner && paintedBox(inner, view);
-    const emptySurface = input.checkedEmptyContinuation ? checkedEmptySurface(input, workspace, safe, measuredCard, view) : null;
-    if (input.checkedEmptyContinuation && !emptySurface) return noFit("unqualified", "editor-surfaces");
+    let emptySurfaceRefusal: AmbientConversationEmptySurfaceRefusal | undefined;
+    const emptySurface = input.checkedEmptyContinuation ? checkedEmptySurface(input, workspace, safe, measuredCard, view, (reason) => {
+      emptySurfaceRefusal = reason;
+      return null;
+    }) : null;
+    if (input.checkedEmptyContinuation && !emptySurface) return noFit("unqualified", "editor-surfaces", undefined, emptySurfaceRefusal);
     const scrollClip = outerRect && innerRect ? intersect(outerRect, innerRect) : null;
     if (!emptySurface && (!editor || !inner || !outer?.contains(inner) || !scrollClip)) return noFit("unqualified", "editor-surfaces");
     const searchSafe = emptySurface?.available ?? safe;

@@ -1690,7 +1690,24 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     expect(card.style.position).toBe("fixed");
     expect(card.getBoundingClientRect().width).toBe(240);
     expect(card.getAttribute("data-inactive-prose-overlap")).toBe("false");
-    expect(body.getByTestId("floating-voice-conversation-transcript").getBoundingClientRect().height).toBe(64);
+    const compactTranscript = body.getByTestId("floating-voice-conversation-transcript");
+    expect(compactTranscript.getBoundingClientRect().height).toBe(64);
+    // Declaration witness only: the synthetic fixture still models actual bounds.
+    // The real card protects the same minimum even before paint; blank messages
+    // cannot manufacture the populated transcript's larger minimum.
+    expect(compactTranscript.style.minHeight).toBe("48px");
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props,
+      messages: [{ id: "blank", role: "assistant" as const, text: "   " }] }));
+    expect(body.queryByTestId("floating-voice-assistant-message")).toBeNull();
+    expect(body.getByTestId("floating-voice-conversation-transcript").style.minHeight).toBe("48px");
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props,
+      messages: [{ id: "local", role: "human" as const, text: "Synthetic retained words" }] }));
+    expect(body.getByTestId("floating-voice-human-message")).toBeTruthy();
+    expect(body.getByTestId("floating-voice-conversation-transcript").style.minHeight).toBe("64px");
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, props));
+    expect(body.queryByTestId("floating-voice-human-message")).toBeNull();
+    expect(body.getByTestId("floating-voice-conversation-transcript") === compactTranscript).toBe(true);
+    expect(compactTranscript.style.minHeight).toBe("48px");
     expect(testing.within(card).getByRole("button", { name: "Reading actions & options" }).textContent?.trim()).toBe("Options");
     expect(document.elementFromPoint(430, 192) === add).toBe(true);
     const mic = testing.within(card).getByRole("button", { name: "Speak to the agent" });
