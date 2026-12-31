@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { FloatingVoiceAvatarIndicator, type VoiceAvatarMeasurement } from "./FloatingVoiceAvatarIndicator";
-import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerProbeReceipt, type FloatingVoiceLayerRefusal, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
+import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerProbeReceipt, type FloatingVoiceLayerRefusal, type FloatingVoiceLayerTerminalNoFit, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
 import type { AmbientConversationEmptySurfaceRefusal, AmbientConversationGeometryDiagnostic, AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
 import { useAmbientIdleAvatar, type RetainedEmptyAvatarRefusal } from "../hooks/use-ambient-idle-avatar";
 import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
@@ -160,7 +160,11 @@ export function AmbientPanel({
     retirement: EmptyExpandedRetirement | null;
   };
   const emptyExpandedVisit = useRef<EmptyExpandedVisit | null>(null);
+  // Historical terminal occurrence: the native source may later detach. The future
+  // alternate action must independently establish its current owner and invoker.
+  const terminalEmptyNoFit = useRef<FloatingVoiceLayerTerminalNoFit | null>(null);
   const retireEmptyExpandedVisit = useCallback(() => {
+    terminalEmptyNoFit.current = null;
     if (emptyExpandedVisit.current) emptyExpandedVisit.current.retired = true;
     emptyExpandedVisit.current = null;
   }, []);
@@ -245,7 +249,10 @@ export function AmbientPanel({
   const [floatingLayerReceipt, setFloatingLayerReceipt] = useState<Extract<AmbientConversationLayerPlacement, { kind: "placed" }> | null>(null);
   const currentFloatingLayerReceipt = useRef<Extract<AmbientConversationLayerPlacement, { kind: "placed" }> | null>(null);
   const receiveFloatingLayer = useCallback((receipt: Extract<AmbientConversationLayerPlacement, { kind: "placed" }> | null) => {
-    if (receipt) openingFocus.current = null;
+    if (receipt) {
+      terminalEmptyNoFit.current = null;
+      openingFocus.current = null;
+    }
     currentFloatingLayerReceipt.current = receipt;
     setFloatingLayerReceipt(receipt);
   }, []);
@@ -895,6 +902,15 @@ export function AmbientPanel({
     }
     return current;
   }, [readExpandedEmptyVisit, avatar.readRetainedEmptyButton]);
+  const receiveTerminalEmptyNoFit = useCallback((receipt: FloatingVoiceLayerTerminalNoFit) => {
+    const visit = emptyExpandedVisit.current;
+    if (!visit || readExpandedEmptyVisit(visit.parentVisit) !== visit || receipt.continuation !== visit ||
+        receipt.owner !== visit.session.owner || receipt.expandedIntent !== visit.session.intent ||
+        receipt.layoutRevision !== visit.session.intent || receipt.anchor !== visit.anchor || receipt.avatar !== visit.source ||
+        !receipt.card.isConnected || receipt.card.ownerDocument !== visit.anchor.ownerDocument ||
+        terminalEmptyNoFit.current) return;
+    terminalEmptyNoFit.current = receipt;
+  }, [readExpandedEmptyVisit]);
   const openFloatingDetails = useCallback((source?: HTMLButtonElement, emptyOpening?: EmptySlotOpening) => {
     const previous = floatingSessionRef.current;
     if (priorDraft()) return;
@@ -1019,6 +1035,37 @@ export function AmbientPanel({
   const floatingSendEnabled = !running && !startUnconfirmed && dictation.state === "idle" && !!input.trim();
   const checkedEmptyExpanded = floatingOpenCurrent && chapterId === null && emptyExpandedVisit.current?.session === floatingSession;
   const emptyLayerVisit = checkedEmptyExpanded ? emptyExpandedVisit.current : null;
+  // Source loss after the actual measured refusal is expected. It does not make this
+  // historical occurrence actionable. Clear on current parent/session/bridge loss,
+  // or a new viewport occurrence; do not revive a retired physical avatar.
+  useLayoutEffect(() => {
+    const receipt = terminalEmptyNoFit.current;
+    if (!receipt) return;
+    const visit = emptyExpandedVisit.current, session = floatingSessionRef.current;
+    if (!visit || receipt.continuation !== visit || session !== visit.session || !session.open ||
+        session.scopeEpoch !== floatingScopeEpoch.current || visit.scope !== committedScope.current ||
+        visit.bridge !== window.studio || visit.bridgeOwner !== landscapeBridgeOwner.current || visit.bridgeOwner.retired ||
+        visit.anchor !== ambientAnchor.current || !visit.anchor.isConnected ||
+        emptyParentVisit !== visit.parentVisit) terminalEmptyNoFit.current = null;
+  });
+  useLayoutEffect(() => {
+    const session = floatingSession;
+    if (!checkedEmptyExpanded || !session || floatingSessionRef.current !== session) return;
+    const view = ambientAnchor.current?.ownerDocument.defaultView;
+    if (!view) return;
+    const retire = () => {
+      const receipt = terminalEmptyNoFit.current;
+      if (floatingSessionRef.current === session && receipt?.owner === session.owner &&
+          receipt.expandedIntent === session.intent) terminalEmptyNoFit.current = null;
+    };
+    view.addEventListener("resize", retire);
+    const viewport = view.visualViewport;
+    viewport?.addEventListener("resize", retire);
+    return () => {
+      view.removeEventListener("resize", retire);
+      viewport?.removeEventListener("resize", retire);
+    };
+  }, [checkedEmptyExpanded, floatingSession]);
   // The admitted native source is already part of this exact explicit visit.
   // The Layer's collect/paint reads must still validate current continuation and
   // real geometry; this candidate is not a permit to use a stale cached button.
@@ -1522,7 +1569,7 @@ export function AmbientPanel({
           status={statusContent} actions={<>{readingSafetyControls}{floatingSafetyActions}</>} composer={conversationComposer}
           details={<><div className="flex flex-wrap items-center gap-2">{actions.some((action) => action.id === "where_am_i" && action.available) ? null : locationControl}{floatingOrdinaryActions}</div>{readingOptions}</>}
           required={requiredLayerTargets} checkedFallback={fallback}
-          onPresentation={receiveFloatingLayer} />
+          onPresentation={receiveFloatingLayer} onTerminalMeasuredNoFit={receiveTerminalEmptyNoFit} />
       ) : null}
     </>
   );

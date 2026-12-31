@@ -61,6 +61,20 @@ type Placed = Extract<AmbientConversationLayerPlacement, { kind: "placed" }>;
 export type FloatingVoiceLayerRefusal = Extract<AmbientConversationLayerPlacement, { kind: "no-fit" }>["reason"] |
   "avatar-unavailable" | "owner-protected" | "paint-unqualified" | "targets-unavailable";
 export type FloatingVoiceLayerProbeReceipt = Readonly<{ name: "standard" | "compact" | "narrow"; count: 1 | 2 | 3 }>;
+/** Historical measurement occurrence only: neither a current input nor a placement permit. */
+export interface FloatingVoiceLayerTerminalNoFit {
+  readonly owner: object;
+  readonly layoutRevision: object;
+  readonly expandedIntent: object;
+  readonly continuation: object;
+  readonly anchor: HTMLElement;
+  readonly avatar: HTMLButtonElement;
+  readonly card: HTMLElement;
+  readonly reason: "protected-space" | "insufficient-space";
+  readonly stage: "overlap-refused" | "card-size";
+  readonly probe: "narrow";
+  readonly count: 3;
+}
 
 interface LayerProps {
   mode: "legacy-reading-actions" | "trusted-discuss";
@@ -96,6 +110,7 @@ interface LayerProps {
     emptySurfaceRefusal?: AmbientConversationEmptySurfaceRefusal) => ReactElement;
   /** Actual painted evidence only; owner must retain its fallback until this is positive. */
   onPresentation: (receipt: Placed | null) => void;
+  onTerminalMeasuredNoFit?: ((receipt: FloatingVoiceLayerTerminalNoFit) => void) | undefined;
 }
 
 const CORNERS: readonly VoicePlacementCorner[] = ["top-right", "bottom-right", "bottom-left", "top-left"];
@@ -125,7 +140,7 @@ const SAFETY_ACTIONS = new Set<AmbientConversationTargetRole>([
 export function FloatingVoiceConversationLayer({
   mode, owner, layoutRevision, expandedIntent, allowInactiveProseOverlap, readEditorComposing,
   checkedEmptyContinuation, readCheckedEmptyContinuation, retainedEmptyDraft, registerEmptyInteractionRead, anchor, avatar, open, protectedOwner, collapseAllowed, onCollapse,
-  messages, status, actions, composer, details, required, checkedFallback, onPresentation
+  messages, status, actions, composer, details, required, checkedFallback, onPresentation, onTerminalMeasuredNoFit
 }: LayerProps) {
   const requested = open;
   const portalRef = useRef<HTMLElement | null>(null);
@@ -152,6 +167,9 @@ export function FloatingVoiceConversationLayer({
   const detailsFocus = useRef<{ intent: object; source: HTMLButtonElement } | null>(null);
   const current = useRef<{ input: AmbientConversationLayerInput; placement: Placed } | null>(null);
   const published = useRef<Placed | null>(null);
+  const terminalReported = useRef<FloatingVoiceLayerTerminalNoFit | null>(null);
+  const terminalProgress = useRef<{ owner: object; revision: object; intent: object; continuation: object;
+    anchor: HTMLElement; avatar: HTMLButtonElement; card: HTMLElement; count: 1 | 2 } | null>(null);
   const focusedIntent = useRef<object | null>(null);
   const committed = useRef<{ owner: object; layoutRevision: object; expandedIntent: object;
     anchor: HTMLElement | null; avatar: HTMLButtonElement | null; emptyContinuation: object | undefined } | null>(null);
@@ -199,6 +217,7 @@ export function FloatingVoiceConversationLayer({
   const measure = useCallback(() => {
     const input = collect();
     if (!input) {
+      terminalProgress.current = null;
       current.current = null;
       publish(null);
       setVerified(null);
@@ -211,6 +230,7 @@ export function FloatingVoiceConversationLayer({
     let next: AmbientConversationLayerPlacement;
     try { next = measureAmbientConversationLayer(input); }
     catch { next = { kind: "no-fit", reason: "unqualified", fallback: "checked-dedicated-presentation" }; }
+    if (next.kind === "placed") terminalProgress.current = null;
     const previous = current.current;
     if (next.kind === "placed" && previous?.placement.kind === "placed" &&
         previous.input.owner === input.owner && previous.input.layoutRevision === input.layoutRevision &&
@@ -232,7 +252,41 @@ export function FloatingVoiceConversationLayer({
       publish(next);
       return;
     }
-    if (next.kind === "no-fit" && (next.reason === "protected-space" || next.reason === "insufficient-space") && trySmallerProbe()) return;
+    const terminalCandidate = shortEmpty && input.checkedEmptyContinuation &&
+      !protectedOwner && collapseAllowed && !retainedEmptyDraft && next.kind === "no-fit" &&
+      ((next.reason === "protected-space" && next.stage === "overlap-refused") ||
+       (next.reason === "insufficient-space" && next.stage === "card-size"));
+    const progress = terminalProgress.current;
+    const sameProgress = !!progress && progress.owner === input.owner && progress.revision === input.layoutRevision &&
+      progress.intent === input.expandedIntent && progress.continuation === input.checkedEmptyContinuation &&
+      progress.anchor === input.anchor && progress.avatar === input.avatar && progress.card === input.card;
+    if (next.kind === "no-fit" && (next.reason === "protected-space" || next.reason === "insufficient-space") && trySmallerProbe()) {
+      // Record only an actual successful bounded probe transition, never an inherited
+      // narrow render from an earlier visit before React commits the new index.
+      if (terminalCandidate && input.checkedEmptyContinuation && (probe.count === 1 ||
+          (probe.count === 2 && sameProgress && progress.count === 1))) {
+        terminalProgress.current = { owner: input.owner, revision: input.layoutRevision, intent: input.expandedIntent,
+          continuation: input.checkedEmptyContinuation, anchor: input.anchor, avatar: input.avatar, card: input.card, count: probe.count };
+      } else if (!terminalCandidate || !sameProgress || progress.count !== probe.count) terminalProgress.current = null;
+      return;
+    }
+    terminalProgress.current = null;
+    // Only the final real short checked-empty probe with both preceding transitions
+    // may report exhaustion, synchronously before fallback paint detaches this source.
+    if (terminalCandidate && input.checkedEmptyContinuation && probe.name === "narrow" && probe.count === 3 &&
+        sameProgress && progress.count === 2 && next.kind === "no-fit" &&
+        ((next.reason === "protected-space" && next.stage === "overlap-refused") ||
+         (next.reason === "insufficient-space" && next.stage === "card-size"))) {
+      const previousTerminal = terminalReported.current;
+      if (!previousTerminal || previousTerminal.owner !== input.owner || previousTerminal.expandedIntent !== input.expandedIntent ||
+          previousTerminal.continuation !== input.checkedEmptyContinuation) {
+        const receipt: FloatingVoiceLayerTerminalNoFit = Object.freeze({ owner: input.owner, layoutRevision: input.layoutRevision,
+          expandedIntent: input.expandedIntent, continuation: input.checkedEmptyContinuation, anchor: input.anchor,
+          avatar: input.avatar, card: input.card, reason: next.reason, stage: next.stage, probe: "narrow", count: 3 });
+        terminalReported.current = receipt;
+        try { onTerminalMeasuredNoFit?.(receipt); } catch { /* Observation only; retain the existing fallback. */ }
+      }
+    }
     publish(null);
     setVerified(null);
     setRefusal(next.kind === "no-fit" ? next.reason : null);
@@ -240,9 +294,17 @@ export function FloatingVoiceConversationLayer({
     setRefusalDiagnostic(next.kind === "no-fit" ? next.diagnostic : undefined);
     current.current = next.kind === "placed" ? { input, placement: next } : null;
     setPlacement(next);
-  }, [collect, publish, trySmallerProbe]);
+  }, [collect, publish, trySmallerProbe, shortEmpty, probe.name, probe.count, protectedOwner, collapseAllowed,
+    retainedEmptyDraft, onTerminalMeasuredNoFit]);
 
   useLayoutEffect(() => {
+    const oldTerminal = terminalReported.current;
+    if (oldTerminal && (!requested || oldTerminal.owner !== owner || oldTerminal.layoutRevision !== layoutRevision ||
+        oldTerminal.expandedIntent !== expandedIntent || oldTerminal.continuation !== checkedEmptyContinuation)) terminalReported.current = null;
+    const oldProgress = terminalProgress.current;
+    if (oldProgress && (!requested || oldProgress.owner !== owner || oldProgress.revision !== layoutRevision ||
+        oldProgress.intent !== expandedIntent || oldProgress.continuation !== checkedEmptyContinuation ||
+        oldProgress.anchor !== anchor || oldProgress.avatar !== avatar)) terminalProgress.current = null;
     committed.current = requested ? { owner, layoutRevision, expandedIntent, anchor, avatar, emptyContinuation: checkedEmptyContinuation } : null;
     current.current = null;
     publish(null);
@@ -342,6 +404,8 @@ export function FloatingVoiceConversationLayer({
       attributeFilter: ["class", "style", "hidden", "role", "data-testid", "data-state", "aria-hidden", "aria-modal",
         "aria-disabled", "disabled", "tabindex", "inert", "open"] });
     const onResize = () => {
+      terminalReported.current = null;
+      terminalProgress.current = null;
       // A genuine viewport resize can retry an explicit idle expanded intent. Mutation of
       // our own fallback/portal cannot spin repeated probes or manufacture a modal.
       if (noFit && !protectedOwner) {

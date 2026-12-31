@@ -7,6 +7,14 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Terminal refusal fixture strict card witness (JMC-250)
+- Require the single actual measured card to be present before comparing its identity with the compact collection witness. Preserve the exact replacement/refusal and complete terminal-probe assertions; test type narrowing only.
+### Terminal refusal fixture occurrence custody (JMC-250)
+- Isolate the modeled replacement and fresh terminal visits, retain measurement history per actual card, and witness the real compact collection that detaches the original avatar before another geometry read. Preserve the current fallback, no-terminal negative and full three-probe positive checks; no product placement or acceptance change.
+### Checked-empty terminal measured refusal custody (JMC-250)
+- Retain the historical exact current short checked-empty terminal no-fit occurrence only after both preceding real bounded probe transitions and the genuine final measured refusal. Clear on owner or viewport retirement or a successfully painted placement. This is observation-only custody and a modeled mounted regression; no alternate view, action, placement permission or floating gate change.
+### Explicit compact conversation intent guard (JMC-250)
+- Add an isolated local presentation-intent contract and synthetic tests for exact terminal refusal, current owner and physical action occurrence, one handoff, stale-owner retirement, and safe close. It is not connected to any rendered action or pane, and grants no placement or dispatch authority. Existing floating behavior and verification remain unchanged.
 ### First author-visible reader findings regression (JMC-166)
 - Add a synthetic mounted selected-source review fixture checking ordered findings, mixed citation completeness, exact historical quotes, source freshness and read-only navigation. An explicit fixture author save is the only expected Library change. This tests presentation and provenance, not editorial model quality or staged campaign execution.
 ### Stage finding evidence inventory (JMC-282)
