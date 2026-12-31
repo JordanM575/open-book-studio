@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Saved suggestion retry ownership fixtures
+- Keep the real positive save-retry timing and production backoff unchanged. The three negative ownership fixtures assert the actual 2,000 ms schedule and release that exact callback at a controlled due boundary, preserving the existing held-save, refusal and cold-readback checks without waiting out the real delay. Test-only; these negative cases do not measure elapsed backoff.
 ### Legacy backup import warnings
 - Show every warning the Legacy backup import handler returns, including the archived-conversation notice, in the named **Library operation result** as a list announced politely. The result stays with the library that produced it, clears when a new import starts or fails, and never carries over to a different library.
 ### Spec 039 T016 mounted suggestion Preview/Apply
