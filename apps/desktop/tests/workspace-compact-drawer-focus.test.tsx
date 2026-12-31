@@ -2619,8 +2619,13 @@ test("checked empty short Workspace mounts the header avatar only after idle and
   override(document, "elementsFromPoint", { value: hits });
   override(window, "innerWidth", { value: 568 });
   override(window, "innerHeight", { value: 320 });
-  override(window, "visualViewport", { value: { width: 568, height: 320, scale: 1, offsetLeft: 0, offsetTop: 0,
-    addEventListener: () => {}, removeEventListener: () => {} } });
+  override(window, "visualViewport", { value: {
+    // A two-pixel change outside the reserved 450..502 slot changes the measured
+    // viewport signature while leaving its exact safe rectangle and paint intact.
+    get width() { return document.querySelector('[data-testid="floating-voice-avatar-open"][aria-expanded="true"]') ? 566 : 568; },
+    height: 320, scale: 1, offsetLeft: 0, offsetTop: 0,
+    addEventListener: () => {}, removeEventListener: () => {}
+  } });
   override(window, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} } });
   try {
     const view = renderWorkspace({}, child => React.createElement("div", {
@@ -2686,19 +2691,104 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     const notice = await view.findByTestId("external-change");
     testing.fireEvent.click(testing.within(notice).getByRole("button", { name: "Refresh" }));
     await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
-    const currentAvatar = view.getByTestId("floating-voice-avatar-open");
+    let currentAvatar = view.getByTestId("floating-voice-avatar-open");
     expect(currentAvatar === staleAvatar).toBe(false);
     expect(document.elementFromPoint(476, 28) === currentAvatar).toBe(true);
     currentAvatar.focus();
     expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
-    testing.fireEvent.click(currentAvatar);
-    const expanded = await view.findByTestId("ambient-floating-conversation-fallback");
+    const { measureAmbientIdleAvatar, verifyAmbientIdleAvatarPaint } = await import("@ai-book-studio/app/lib/ambient-idle-avatar");
+    const exactHost = currentAvatar.closest<HTMLElement>('[data-testid="ambient-idle-avatar-portal"]');
+    if (!exactHost?.isConnected) throw new Error("Missing exact current avatar portal");
+    // Independent geometry witness on the mounted DOM. This fixture receipt is
+    // never supplied to the mounted product's actual parent or action reader.
+    const geometryFixtureReceipt = Object.freeze({});
+    const readGeometryFixtureReceipt = () => geometryFixtureReceipt;
+    const beforeGeometry = measureAmbientIdleAvatar(panel, exactHost, undefined, readGeometryFixtureReceipt);
+    if (!beforeGeometry) throw new Error("Missing exact pre-open avatar geometry");
+    expect(verifyAmbientIdleAvatarPaint(exactHost, beforeGeometry) === currentAvatar).toBe(true);
+    expect(window.visualViewport?.width).toBe(568);
+    const probes: HTMLElement[] = [], refusals: string[] = [];
+    const observe = (node: Node) => {
+      if (!(node instanceof HTMLElement)) return;
+      for (const candidate of [node, ...node.querySelectorAll<HTMLElement>(
+        '[data-testid="floating-voice-conversation-card"],[data-testid="ambient-floating-conversation-fallback"]')]) {
+        if (candidate.matches('[data-testid="floating-voice-conversation-card"]') && !probes.includes(candidate)) probes.push(candidate);
+        if (candidate.matches('[data-testid="ambient-floating-conversation-fallback"]')) {
+          const reason = candidate.getAttribute("data-voice-layer-refusal");
+          if (reason) refusals.push(reason);
+        }
+      }
+    };
+    const openingObserver = new MutationObserver(records => {
+      for (const record of records) {
+        for (const node of record.addedNodes) observe(node);
+        if (record.type === "attributes") observe(record.target);
+      }
+    });
+    openingObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-voice-layer-refusal"] });
+    let observedExpanded: HTMLElement | null = null;
+    try {
+      testing.fireEvent.click(currentAvatar);
+      observedExpanded = await view.findByTestId("ambient-floating-conversation-fallback");
+      await testing.waitFor(() => expect(probes.length).toBeGreaterThan(0));
+      // The synthetic model intentionally has no real card bounds. Passing the
+      // source handoff must reach actual measurement, not claim a fitting card.
+      expect(observedExpanded.getAttribute("data-voice-layer-refusal")).toBe("invalid-geometry");
+      expect(observedExpanded.getAttribute("data-voice-layer-refusal-stage")).toBe("safe-geometry");
+      expect(refusals).not.toContain("avatar-unavailable");
+      expect(window.visualViewport?.width).toBe(566);
+      const afterGeometry = measureAmbientIdleAvatar(panel, exactHost, undefined, readGeometryFixtureReceipt);
+      if (!afterGeometry) throw new Error("Missing exact post-open avatar geometry");
+      expect(afterGeometry.signature).not.toBe(beforeGeometry.signature);
+      expect(afterGeometry.placement).toEqual(beforeGeometry.placement);
+      expect(afterGeometry.header === beforeGeometry.header && afterGeometry.region === beforeGeometry.region &&
+        afterGeometry.portalTarget === beforeGeometry.portalTarget &&
+        afterGeometry.sourceNodes.length === beforeGeometry.sourceNodes.length &&
+        afterGeometry.sourceNodes.every((node, index) => node === beforeGeometry.sourceNodes[index])).toBe(true);
+      expect(verifyAmbientIdleAvatarPaint(exactHost, afterGeometry) === currentAvatar).toBe(true);
+    } finally { openingObserver.disconnect(); }
+    if (!observedExpanded) throw new Error("Missing actual expanded fallback");
+    let expanded = observedExpanded;
     expect(testing.within(expanded).getByTestId("ambient-floating-conversation-collapse")).toBeTruthy();
     expect(view.queryByTestId("floating-voice-conversation-card")).toBeNull();
     // Even while the empty expanded layer has no fit, the exact same current avatar
     // may remain independently exposed; the idle predicate is not reused as active authority.
     expect(view.getByTestId("floating-voice-avatar-open") === currentAvatar).toBe(true);
     expect(document.elementFromPoint(476, 28) === currentAvatar).toBe(true);
+    // A clipped current Add target invalidates the exact expanded native source.
+    // Re-exposing the same geometry must not revive that already retired visit.
+    clipAdd = true;
+    // Scroll schedules the existing geometry readers without the Layer's
+    // deliberate viewport-resize retry. Observe a real queued synthetic frame.
+    await testing.act(async () => {
+      window.dispatchEvent(new Event("scroll"));
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+    });
+    await testing.waitFor(() => expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull());
+    expect(currentAvatar.isConnected).toBe(false);
+    expect(view.queryByTestId("floating-voice-conversation-card")).toBeNull();
+    expect(view.getAllByTestId("ambient-floating-conversation-fallback")).toHaveLength(1);
+    clipAdd = false;
+    await testing.act(async () => {
+      window.dispatchEvent(new Event("scroll"));
+      await new Promise<void>(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())));
+    });
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(view.queryByTestId("floating-voice-conversation-card")).toBeNull();
+    const currentFallbacks = view.getAllByTestId("ambient-floating-conversation-fallback");
+    expect(currentFallbacks).toHaveLength(1);
+    if (!currentFallbacks[0]?.isConnected) throw new Error("Missing current retained fallback");
+    expect(view.getByTestId("ambient-panel") === panel).toBe(true);
+    expanded = currentFallbacks[0];
+    testing.fireEvent.click(testing.within(expanded).getByTestId("ambient-floating-conversation-collapse"));
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    const freshAvatar = view.getByTestId("floating-voice-avatar-open");
+    expect(freshAvatar === currentAvatar).toBe(false);
+    currentAvatar = freshAvatar;
+    currentAvatar.focus();
+    testing.fireEvent.click(currentAvatar);
+    expanded = await view.findByTestId("ambient-floating-conversation-fallback");
+    expect(view.getByTestId("floating-voice-avatar-open") === currentAvatar).toBe(true);
     // The real existing status refresh observes B even if A is restored before a paint.
     // The expanded slot may not revive from A's nominally matching parent/bridge values.
     const originalBridge = window.studio;
