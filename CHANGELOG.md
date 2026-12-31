@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Position-balanced scripted continuity receipt checks (JMC-166, JMC-192)
+- Extend the existing synthetic campaign request fixture with explicit continuity scope, checked primary-stage reference inventories, coverage gaps, decisive request inclusion, and scripted report citation outcomes. Distinguish missing or stale rereads, unknown receipts, omitted references, and absent findings. A verified report is not a literary truth verdict; provider usage remains unknown. No provider calls or campaign execution.
 ### Terminal refusal fixture strict card witness (JMC-250)
 - Require the single actual measured card to be present before comparing its identity with the compact collection witness. Preserve the exact replacement/refusal and complete terminal-probe assertions; test type narrowing only.
 ### Terminal refusal fixture occurrence custody (JMC-250)
