@@ -51,6 +51,87 @@ describe("chapter tools", () => {
     expect(JSON.stringify(result)).toContain(chapter.id);
   });
 
+  test("explicit chapter listing pages keep the full default, current order and same-book continuation", async () => {
+    const { tools, library, book, chapter, root } = await fixture("alpha beta.\n");
+    await library.createChapter(book.id, { title: "Second", content: "two words.\n" });
+    const third = await library.createChapter(book.id, { title: "Third", content: "three words.\n" });
+    const before = await library.readBook(book.id);
+    const full = await run(tools, "table_of_contents", {});
+    expect(full).toEqual({
+      ok: true, message: "3 chapters in The Salt Road.", title: before.book.title, outline: before.book.outline,
+      chapters: before.chapters.map(({ id, title, order, wordCount }) => ({ id, title, order, wordCount }))
+    });
+    const row = ({ id, title, order, wordCount, version, hash }: typeof chapter) => ({ id, title, order, wordCount, version, fileHash: hash });
+    const fingerprint = (result: Record<string, unknown>): string => {
+      const page = result["chapterPage"];
+      if (!page || typeof page !== "object" || !("listingFingerprint" in page) || typeof page.listingFingerprint !== "string") {
+        throw new Error("Missing checked chapter listing fingerprint");
+      }
+      expect(page.listingFingerprint).toMatch(/^[0-9a-f]{64}$/);
+      return page.listingFingerprint;
+    };
+    const first = await run(tools, "table_of_contents", { page: { start: 0, limit: 2 } });
+    const sameListing = fingerprint(first);
+    expect(first).toEqual({
+      ok: true, message: "Read chapter listing rows 0–2 (zero-based, end exclusive). This is not the full table or outline.",
+      bookId: book.id, title: before.book.title, fullTableOfContents: false,
+      chapterPage: { start: 0, limit: 2, endExclusive: 2, total: 3, nextStart: 2,
+        listingFingerprint: sameListing, rows: before.chapters.slice(0, 2).map(row) }
+    });
+    const next = await run(tools, "table_of_contents", { page: { start: 2, limit: 2, listingFingerprint: sameListing } });
+    expect(next).toEqual({
+      ok: true, message: "Read chapter listing rows 2–3 (zero-based, end exclusive). This is not the full table or outline.",
+      bookId: book.id, title: before.book.title, fullTableOfContents: false,
+      chapterPage: { start: 2, limit: 2, endExclusive: 3, total: 3, nextStart: null,
+        listingFingerprint: sameListing, rows: before.chapters.slice(2).map(row) }
+    });
+    expect(first["outline"]).toBeUndefined();
+    expect(first["chapters"]).toBeUndefined();
+    expect(await library.readBook(book.id)).toEqual(before);
+    const last = await run(tools, "table_of_contents", { page: { start: 3, limit: 2, listingFingerprint: sameListing } });
+    expect(last).toEqual({ ok: false, message: "That start is outside the current chapter listing. No page was returned." });
+    for (const page of [null, {}, { start: -1, limit: 2 }, { start: 1.5, limit: 2 },
+      { start: 0, limit: 0 }, { start: 0, limit: 51 }, { start: 1, limit: 1 },
+      { start: 1, limit: 1, listingFingerprint: "not a digest" }, { start: 0, limit: 1, bookId: "foreign" }]) {
+      expect(await run(tools, "table_of_contents", { page })).toEqual({
+        ok: false, message: "Choose a valid chapter page; continuing requires its listing fingerprint."
+      });
+    }
+
+    const empty = await library.createBook({ title: "Empty synthetic book" });
+    const emptyTools = createChapterTools(library, empty.id);
+    const emptyPage = await run(emptyTools, "table_of_contents", { page: { start: 0, limit: 2 } });
+    const foreignFingerprint = fingerprint(emptyPage);
+    expect(emptyPage).toEqual({
+      ok: true, message: "Read chapter listing rows 0–0 (zero-based, end exclusive). This is not the full table or outline.",
+      bookId: empty.id, title: empty.title, fullTableOfContents: false,
+      chapterPage: { start: 0, limit: 2, endExclusive: 0, total: 0, nextStart: null, listingFingerprint: foreignFingerprint, rows: [] }
+    });
+    expect(await run(emptyTools, "table_of_contents", { page: { start: 1, limit: 2, listingFingerprint: foreignFingerprint } })).toEqual({
+      ok: false, message: "That start is outside the current chapter listing. No page was returned."
+    });
+    const staleRefusal = { ok: false, message: "The chapter listing changed. Restart at zero; no page was returned." };
+    expect(await run(tools, "table_of_contents", { page: { start: 2, limit: 2, listingFingerprint: foreignFingerprint } })).toEqual(staleRefusal);
+
+    const saved = await library.saveChapter(book.id, chapter.id, "gamma beta.\n", { baseVersion: chapter.version, baseHash: chapter.hash });
+    expect(saved.status).toBe("saved");
+    const edited = await library.readChapter(book.id, chapter.id);
+    expect(edited.wordCount).toBe(chapter.wordCount);
+    expect(edited.hash).not.toBe(chapter.hash);
+    expect(await run(tools, "table_of_contents", { page: { start: 2, limit: 2, listingFingerprint: sameListing } })).toEqual(staleRefusal);
+    const afterEdit = fingerprint(await run(tools, "table_of_contents", { page: { start: 0, limit: 2 } }));
+    expect(afterEdit).not.toBe(sameListing);
+    expect((await library.moveChapterTo(book.id, third.id, 0)).status).toBe("saved");
+    const reordered = await library.readBook(book.id);
+    expect(reordered.chapters[0]?.id).toBe(third.id);
+    expect(await run(tools, "table_of_contents", { page: { start: 2, limit: 2, listingFingerprint: afterEdit } })).toEqual(staleRefusal);
+    const current = await run(tools, "table_of_contents", { page: { start: 0, limit: 2 } });
+    expect(current["chapterPage"]).toMatchObject({ rows: reordered.chapters.slice(0, 2).map(row), total: 3 });
+    const reopened = await Library.open(root);
+    expect(await reopened.readBook(book.id)).toEqual(reordered);
+    expect((await reopened.readBook(empty.id)).chapters).toEqual([]);
+  });
+
   test("reads a chapter by id", async () => {
     const { tools, chapter } = await fixture();
     const result = await run(tools, "read_chapter", { chapterId: chapter.id });

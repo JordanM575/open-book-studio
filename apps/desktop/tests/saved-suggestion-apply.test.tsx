@@ -423,10 +423,26 @@ describe("mounted suggestion preview and apply", () => {
       let retryCommitted = false;
       let readbacks = 0;
       const operations: Promise<unknown>[] = [];
+      // The exact positive variant keeps the ordinary real-time retry. The three
+      // negative ownership variants test the same actual scheduled closure at a
+      // controlled due boundary, not elapsed wall time. Keep all other timers real.
+      const controlledRetry = variant !== "exact";
+      type TimerHandle = number | ReturnType<typeof globalThis.setTimeout>;
+      type HeldRetry = { handle: TimerHandle; delay: number; callback: () => void; due: boolean; fired: boolean; cancelled: boolean };
+      const heldRetries: HeldRetry[] = [];
+      let captureRetry = false;
+      const scheduleDescriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout");
+      const cancelDescriptor = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout");
+      const schedule = globalThis.setTimeout.bind(globalThis), cancel = globalThis.clearTimeout.bind(globalThis);
+      const submitted: Parameters<typeof save>[] = [];
       f.studio.chapters.save = (...args) => {
         const call = ++saves;
+        submitted.push(args);
         const operation = (async () => {
-          if (call === 1) throw new Error("synthetic failure before write");
+          if (call === 1) {
+            captureRetry = controlledRetry;
+            throw new Error("synthetic failure before write");
+          }
           if (call === 2) await saveGate;
           const result = await save(...args);
           if (call === 2) retryCommitted = true;
@@ -459,8 +475,64 @@ describe("mounted suggestion preview and apply", () => {
       };
 
       try {
+        if (controlledRetry) {
+          Object.defineProperty(globalThis, "setTimeout", { configurable: true, writable: true, value:
+            (handler: Parameters<typeof globalThis.setTimeout>[0], delay?: number, ...args: unknown[]) => {
+              if (!captureRetry || delay !== 2_000) return schedule(handler, delay, ...args);
+              if (saves !== 1 || typeof handler !== "function" || args.length !== 0 || heldRetries.length !== 0) {
+                throw new Error("Expected one actual default text-save retry after the first rejection");
+              }
+              // Allocate the actual native handle at the asserted production delay;
+              // its due notification cannot replay the held original callback.
+              const handle = schedule(() => {
+                if (!entry.cancelled && !entry.fired) entry.due = true;
+              }, delay);
+              const entry: HeldRetry = { handle, delay, callback: () => handler(...args), due: false, fired: false, cancelled: false };
+              heldRetries.push(entry);
+              return handle;
+            }
+          });
+          Object.defineProperty(globalThis, "clearTimeout", { configurable: true, writable: true, value:
+            (handle: TimerHandle) => {
+              const entry = heldRetries.find(item => item.handle === handle);
+              if (entry) entry.cancelled = true;
+              cancel(handle);
+            }
+          });
+        }
         click("Apply replacement");
         await testing.within(dialog).findByText(/ordinary editor may retry while text remains unsaved/);
+        if (controlledRetry) {
+          // Only the actual current failed-save effect may supply a retry here.
+          // Wait for committed error and one native scheduled callback, not a
+          // shorter real delay, then advance that single fixture due boundary.
+          await testing.act(async () => { await Promise.resolve(); });
+          expect(heldRetries).toHaveLength(1);
+          const retry = required(heldRetries[0]);
+          expect(retry.delay).toBe(2_000);
+          expect(retry.cancelled).toBe(false);
+          expect(retry.fired).toBe(false);
+          expect(saves).toBe(1);
+          expect(submitted[0]).toEqual([{
+            bookId: f.book.id, chapterId: f.chapter.id, content: expected,
+            baseVersion: f.chapter.version, baseHash: f.chapter.hash
+          }]);
+          captureRetry = false;
+          await testing.act(async () => {
+            // Cancel only the native due notification, not a product-cancelled
+            // callback. The real original closure enters the ordinary save queue
+            // once; there is no independent fake save or second retry.
+            if (retry.cancelled || retry.fired) throw new Error("Retired or replayed retry callback");
+            cancel(retry.handle);
+            retry.fired = true;
+            retry.callback();
+            await Promise.resolve();
+          });
+          expect(retry.fired).toBe(true);
+          expect(saves).toBe(2);
+          expect(submitted).toHaveLength(2);
+          expect(submitted[1]).toEqual(submitted[0]);
+        }
         await testing.waitFor(() => { expect(saves).toBe(2); }, { timeout: 7000 });
         const before = await open(f.book.id);
         if (!before.ok) throw new Error(JSON.stringify(before.error));
@@ -511,19 +583,46 @@ describe("mounted suggestion preview and apply", () => {
         expect(reloaded.rawJson).toBe(f.saved.report.rawJson);
         expect(errors).toEqual([]);
       } finally {
-        releaseSave();
-        releaseRead();
-        const drain = async () => {
-          for (let index = 0; index < operations.length; index++) {
-            await Promise.allSettled([required(operations[index])]);
+        captureRetry = false;
+        try {
+          try {
+            for (const entry of heldRetries) {
+              if (!entry.cancelled && !entry.fired) {
+                entry.cancelled = true;
+                cancel(entry.handle);
+              }
+            }
+          } finally {
+            releaseSave();
+            releaseRead();
+            const drain = async () => {
+              for (let index = 0; index < operations.length; index++) {
+                await Promise.allSettled([required(operations[index])]);
+              }
+            };
+            try {
+              await testing.act(drain);
+            } finally {
+              try { testing.cleanup(); }
+              finally {
+                // Unmount cancels debounce/retry timers and may enqueue a final ordinary save.
+                // Give that queue a microtask and join any newly tracked port operation too.
+                await Promise.resolve();
+                await drain();
+              }
+            }
           }
-        };
-        await testing.act(drain);
-        testing.cleanup();
-        // Unmount cancels debounce/retry timers and may enqueue a final ordinary save.
-        // Give that queue a microtask and join any newly tracked port operation too.
-        await Promise.resolve();
-        await drain();
+        } finally {
+          if (controlledRetry) {
+            try {
+              if (scheduleDescriptor) Object.defineProperty(globalThis, "setTimeout", scheduleDescriptor);
+              else Reflect.deleteProperty(globalThis, "setTimeout");
+            } finally {
+              if (cancelDescriptor) Object.defineProperty(globalThis, "clearTimeout", cancelDescriptor);
+              else Reflect.deleteProperty(globalThis, "clearTimeout");
+            }
+          }
+        }
       }
     }, 20000);
   }
