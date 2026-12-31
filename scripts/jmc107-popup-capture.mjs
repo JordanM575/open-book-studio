@@ -732,7 +732,28 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
       if(imageStep==="restored-image-pixels")failureWitness=reportRestoredPixelDifference(beforePixels,afterPixels,evidence,phase,trace?.bodyDiagnostic);
     }catch{/* diagnostic only; still refuse the original byte mismatch */}
     reportSubstrateRefusal(phase,imageStep);
-    if(failureWitness)throw new PopupPixelRefusal(original,after,failureWitness);
+    if(failureWitness){
+      // Compare the already captured title-suppressed diagnostic only for this
+      // exact admitted failure family. No additional screenshot or acceptance.
+      try{
+        const a=PNG.sync.read(original,{checkCRC:true}),b=PNG.sync.read(after,{checkCRC:true}),h=PNG.sync.read(diagnostic,{checkCRC:true});
+        const r=failureWitness.modelBox,counts={hiddenOriginal:0,hiddenRestored:0,hiddenNeither:0,hiddenOnly:0};
+        if(a.width!==b.width||a.width!==h.width||a.height!==b.height||a.height!==h.height||
+          a.data.length!==4*a.width*a.height||b.data.length!==a.data.length||h.data.length!==a.data.length)throw Error("diagnostic shape");
+        const eq=(x,y,p)=>x[p]===y[p]&&x[p+1]===y[p+1]&&x[p+2]===y[p+2]&&x[p+3]===y[p+3];
+        for(let y=0;y<a.height;y++)for(let x=0;x<a.width;x++){
+          if(x+.5<r.x||x+.5>=r.x+r.width||y+.5<r.y||y+.5>=r.y+r.height)continue;
+          const p=4*(y*a.width+x),sameAB=eq(a.data,b.data,p),sameAH=eq(a.data,h.data,p),sameBH=eq(b.data,h.data,p);
+          if(sameAB){if(!sameAH)counts.hiddenOnly++;}
+          else if(sameAH)counts.hiddenOriginal++;
+          else if(sameBH)counts.hiddenRestored++;
+          else counts.hiddenNeither++;
+        }
+        if(counts.hiddenOriginal+counts.hiddenRestored+counts.hiddenNeither!==failureWitness.changedPixels)throw Error("diagnostic family");
+        console.error("[popup-model-hidden-stage] "+Object.entries(counts).map(([k,n])=>k+"="+n).join(" "));
+      }catch{try{console.error("[popup-model-hidden-stage] unavailable");}catch{/* reporting cannot replace the original refusal */}}
+      throw new PopupPixelRefusal(original,after,failureWitness);
+    }
   }
   refuse(sameImage,"popup-substrate");
   return {contrast:minimumContrast(original,diagnostic,evidence.text,phase),aux:[{phase,kind:"diagnostic-substrate",png:diagnostic,evidence:hiddenEvidence},{phase,kind:"restored-original",png:after,evidence}]};

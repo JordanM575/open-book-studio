@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Popup restoration diagnostic stages (JMC-107)
+- On the already admitted synthetic model-button pixel refusal, classify how the existing title-suppressed diagnostic frame relates to the original and restored pixels. Keep the strict byte and decoded-pixel equality requirements, original failure-pair custody and refusal unchanged; no additional screenshot, root-cause conclusion or successful popup qualification is claimed.
 ### Checked-empty avatar retirement diagnostics (JMC-250)
 - Record the first existing owner or retained-avatar check that refuses an explicit empty-book conversation visit, and report the same held native avatar and portal occurrence when the expanded capture falls back. This is failure-only evidence: placement, interaction and qualification gates are unchanged, and no root cause or successful floating layout is claimed.
 ### Keep New Book creation pending through Library handoff
