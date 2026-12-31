@@ -302,20 +302,30 @@ async function drag(fromIndex: number, toIndex: number): Promise<void> {
   const items = view().getAllByTestId("chapter-item");
   const source = items[fromIndex];
   const target = items[toIndex];
-  if (!source || !target) throw new Error("the rail lost a chapter");
+  if (!(source instanceof HTMLLIElement) || !(target instanceof HTMLLIElement) ||
+      !source.isConnected || !target.isConnected || source.parentElement !== target.parentElement ||
+      source.getAttribute("draggable") !== "true") throw new Error("the rail lost a draggable local chapter");
+  // Happy DOM 21.0.4 exposes the React-rendered enumerated attribute, not
+  // HTMLElement.draggable. Require the exact explicit true value here.
+  const row = testing.within(source).getByTestId("chapter-row");
+  if (!(row instanceof HTMLButtonElement) || row.parentElement !== source) throw new Error("the rail lost its native source row");
   const store = new Map<string, string>();
   const dataTransfer = {
     effectAllowed: "uninitialized",
     dropEffect: "none",
+    get types() { return [...store.keys()]; },
     setData: (format: string, value: string) => void store.set(format, value),
     getData: (format: string) => store.get(format) ?? ""
   };
   await testing.act(async () => {
-    testing.fireEvent.dragStart(source, { dataTransfer });
+    testing.fireEvent.pointerDown(row, { pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1 });
+    const started = testing.fireEvent.dragStart(source, { dataTransfer });
+    if (!started || !store.get("application/x-open-book-chapter-rail")) throw new Error("the local chapter drag was not admitted");
   });
   await testing.act(async () => {
-    testing.fireEvent.dragOver(target, { dataTransfer });
-    testing.fireEvent.drop(target, { dataTransfer });
+    if (testing.fireEvent.dragOver(target, { dataTransfer })) throw new Error("the local chapter drag over was not admitted");
+    if (testing.fireEvent.drop(target, { dataTransfer })) throw new Error("the local chapter drop was not admitted");
+    testing.fireEvent.dragEnd(source, { dataTransfer });
   });
 }
 

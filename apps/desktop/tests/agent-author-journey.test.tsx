@@ -1516,7 +1516,10 @@ test("confirmed Hands-free Discuss revokes a changed saved source before dispatc
   const rejectedWords = "Synthetic words from the old saved source.";
   const confirmedWords = "Describe the current synthetic lantern.";
   const reply = "Synthetic current-source response.";
-  const journey = await createJourney(() => [replyStream(reply)]);
+  const journey = await createJourney((chapterId) => [
+    toolStream([{ name: "read_chapter", input: { chapterId } }]),
+    replyStream(reply)
+  ]);
   const { library, bookId, chapterId } = journey;
   const voiceStarts: AgentTurnInput[] = [];
   const voiceTurns: string[] = [];
@@ -1753,8 +1756,34 @@ test("confirmed Hands-free Discuss revokes a changed saved source before dispatc
     expect(voiceTurns).toHaveLength(1);
     expect(journey.starts).toEqual([]);
     expect(journey.factoryCalls()).toBe(1);
-    expect(journey.model.doStreamCalls).toHaveLength(1);
-    expect(journey.model.doStreamCalls[0]?.tools?.map((tool) => tool.name).sort()).toEqual([...READ_TOOL_NAMES].sort());
+    expect(journey.model.doStreamCalls).toHaveLength(2);
+    for (const call of journey.model.doStreamCalls) {
+      expect(call.tools?.map((tool) => tool.name).sort()).toEqual([...READ_TOOL_NAMES].sort());
+    }
+    const expectedRead = {
+      ok: true, message: `Read “${current.title}”.`, id: chapterId,
+      title: current.title, wordCount: current.wordCount, text: current.content
+    };
+    const readEvents = journey.delivered.filter((event) => event.type === "tool" && event.status === "end");
+    expect(readEvents).toEqual([expect.objectContaining({
+      type: "tool", status: "end", turnId: voiceTurns[0], name: "read_chapter",
+      output: expectedRead
+    })]);
+    const readEvent = readEvents[0];
+    if (!readEvent || readEvent.type !== "tool") throw new Error("Missing exact Hands-free read receipt");
+    expect(readEvent.output).toEqual(expectedRead);
+    expect(journey.delivered.filter((event) => event.type === "tool" && event.status === "start"))
+      .toEqual([expect.objectContaining({
+        type: "tool", status: "start", turnId: voiceTurns[0], id: readEvent.id,
+        name: "read_chapter", input: { chapterId }
+      })]);
+    const continuation = journey.model.doStreamCalls[1]?.prompt.filter((message) => message.role === "tool");
+    expect(continuation).toEqual([expect.objectContaining({
+      role: "tool", content: [expect.objectContaining({
+        type: "tool-result", toolCallId: readEvent.id, toolName: "read_chapter",
+        output: { type: "json", value: readEvent.output }
+      })]
+    })]);
     expect(journey.delivered.filter((event) => event.type === "done" || event.type === "error" || event.type === "stopped"))
       .toEqual([expect.objectContaining({ type: "done", turnId: voiceTurns[0], changed: 0 })]);
     expect(journey.delivered.some((event) => event.type === "approval")).toBe(false);
@@ -1777,6 +1806,12 @@ test("confirmed Hands-free Discuss revokes a changed saved source before dispatc
     expect(freshCold.messages[0]?.parts).toContainEqual({ type: "text", text: confirmedWords });
     expect(freshCold.messages[1]).toMatchObject({ turnId: voiceTurns[0] });
     expect(freshCold.messages[1]?.parts).toContainEqual({ type: "text", text: reply });
+    const readParts = freshCold.messages[1]?.parts.filter((part) => part.type === "tool-result");
+    expect(readParts).toEqual([expect.objectContaining({
+      type: "tool-result", id: readEvent.id, name: "read_chapter",
+      output: readEvent.output
+    })]);
+    expect(journey.model.doStreamCalls).toHaveLength(2);
     expect(freshCold.checkpointTurns).toEqual([]);
     expect(freshCold.plans).toEqual([]);
     expect(await reopened.readChapter(bookId, chapterId)).toEqual(current);
