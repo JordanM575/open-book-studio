@@ -177,7 +177,7 @@ async function main(){
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
   need(hex(commit,40)&&hex(tree,40)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
   const pins=JSON.parse(process.env.CAPTURE_PINS??"null");
-  need(Array.isArray(pins)&&pins.length===41);
+  need(Array.isArray(pins)&&pins.length===42);
   const pinMap=new Map();
   for(const [path,sha,size] of pins){
     need(typeof path==="string"&&/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+$/.test(path)&&!path.split("/").some(p=>p==="."||p==="..")&&
