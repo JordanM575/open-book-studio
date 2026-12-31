@@ -1704,6 +1704,23 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     testing.fireEvent.click(options);
     const speed = await testing.within(card).findByRole("slider", { name: "Synthetic reading speed" });
     const voice = testing.within(card).getByRole("combobox", { name: "Synthetic reading voice" });
+    // Happy DOM's indexed select Proxy binds closest() to its underlying receiver.
+    // Restore native self-match identity only on this retained synthetic select;
+    // ancestor matches and every other element still use the ordinary DOM path.
+    const originalVoiceClosest = voice.closest;
+    const nativeVoiceSelf = voice.closest("select");
+    expect(voice.matches("select")).toBe(true);
+    expect(nativeVoiceSelf).toBeInstanceOf(HTMLSelectElement);
+    expect(voice.isSameNode(nativeVoiceSelf)).toBe(true);
+    expect(nativeVoiceSelf?.ownerDocument).toBe(doc);
+    expect(nativeVoiceSelf?.parentElement).toBe(voice.parentElement);
+    override(voice, "closest", { value: function(this: HTMLElement, selector: string) {
+      if ((this === voice || this === nativeVoiceSelf) && voice.matches(selector)) return voice;
+      return originalVoiceClosest.call(this, selector);
+    } });
+    expect(voice.closest("select")).toBe(voice);
+    expect(voice.closest("button,input,select,textarea,a[href],[role=button],[role=menuitem],[role=tab],[contenteditable=true]")).toBe(voice);
+    expect(voice.closest('[data-testid="floating-voice-conversation-card"]')).toBe(card);
     await testing.waitFor(() => expect(canUse(speed)).toBe(true));
     expect(canUse(voice)).toBe(false);
     testing.fireEvent.change(speed, { target: { value: "60" } });

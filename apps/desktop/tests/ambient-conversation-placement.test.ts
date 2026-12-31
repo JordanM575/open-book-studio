@@ -63,6 +63,9 @@ function fixture(withMenu = false) {
   let emptyAdd: HTMLButtonElement | null = null;
   let emptyTranscript: HTMLElement | null = null;
   const optionElements: HTMLElement[] = [];
+  // Happy DOM SELECT methods bind their receiver to the backing native element.
+  // Keep the geometry model keyed by the same real fixture control, not a second owner.
+  const geometryReceivers = new Map<Element, Element>();
   const prose = Array.from({ length: 28 }, (_, i) => new DOMRect(16, 80 + i * 25, 361, 22));
   const fixed = new Map<Element, DOMRect>([
     [root, new DOMRect(0, 0, 393, 852)], [workspace, new DOMRect(0, 0, 393, 852)],
@@ -78,7 +81,8 @@ function fixture(withMenu = false) {
     [send, new DOMRect(236, 154, 44, 48)], [menu, new DOMRect(148, 60, 120, 44)],
     [reading, new DOMRect(12, 106, 44, 44)]
   ]);
-  const rectFor = (el: Element) => {
+  const rectFor = (receiver: Element) => {
+    const el = geometryReceivers.get(receiver) ?? receiver;
     const r = rel.get(el);
     return r ? new DOMRect(cardX + r.x, cardY + r.y, r.width, r.height) : fixed.get(el) ?? new DOMRect(0, 0, 0, 0);
   };
@@ -223,6 +227,13 @@ function fixture(withMenu = false) {
           details.style.position = "static"; details.style.overflow = "visible";
           speed.style.position = "static"; voice.style.position = "static";
           details.append(speed, voice); transcript.append(details); optionElements.push(speed, voice);
+          // In the pinned synthetic DOM, closest('select') returns the backing receiver
+          // rather than its Proxy. Only its exact native self may alias fixture geometry.
+          const receiver = voice.closest("select");
+          if (!(receiver instanceof HTMLSelectElement) || !voice.isSameNode(receiver) ||
+              receiver.ownerDocument !== doc || receiver.parentElement !== details ||
+              receiver.getAttribute("data-voice-layer-option") !== "reading-voice") throw new Error("Missing exact synthetic select receiver");
+          geometryReceivers.set(receiver, voice);
           rel.set(speed, new DOMRect(8, 100, 244, 44)); rel.set(voice, new DOMRect(8, 148, 244, 44));
           return { details, speed, voice };
         } };
@@ -262,6 +273,9 @@ describe("independent floating Ambient conversation card geometry", () => {
     const f = fixture();
     try {
       const empty = f.checkedEmpty(), { details, speed, voice } = empty.addOptions();
+      expect(speed.getBoundingClientRect()).toMatchObject({ x: 8, y: 100, width: 244, height: 44 });
+      expect(voice.getBoundingClientRect()).toMatchObject({ x: 8, y: 148, width: 244, height: 44 });
+      expect(voice.getClientRects()).toHaveLength(1);
       const placed = measure(empty.input);
       if (placed.kind !== "placed") throw new Error("Missing synthetic empty Options placement");
       f.paint(placed);
@@ -281,6 +295,7 @@ describe("independent floating Ambient conversation card geometry", () => {
       expect(empty.transcript.scrollTop).toBe(48);
       f.resizeTarget(speed, new DOMRect(8, 52, 244, 44));
       f.resizeTarget(voice, new DOMRect(8, 100, 244, 44));
+      expect(voice.getBoundingClientRect()).toMatchObject({ y: placed.rect.y + 100, width: 244, height: 44 });
       expect(verifyInteraction(empty.input, placed, speed)).toBe(false);
       expect(verifyInteraction(empty.input, placed, voice)).toBe(true);
       const unknown = document.createElement("button");
