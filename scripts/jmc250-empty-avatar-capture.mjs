@@ -257,15 +257,72 @@ async function measure(page,handles,size,theme){
 async function addClick(page,handles,proof){
   const add=handles.add,watch=await page.evaluateHandle(({h,expected})=>{
     const n=h.add,doc=n.ownerDocument,state={down:0,click:0,valid:true};
-    const sameRect=(node,b)=>{const r=node.getBoundingClientRect();return r.x===b.x&&r.y===b.y&&r.width===b.width&&r.height===b.height;};
-    const check=e=>{const hit=doc.elementFromPoint(e.clientX,e.clientY);return e.isTrusted&&e.button===0&&e.target instanceof Node&&n.contains(e.target)&&n.contains(hit)&&n.isConnected&&h.card.isConnected&&h.section.isConnected&&h.workspace.isConnected&&sameRect(n,expected.rects.add)&&sameRect(h.section,expected.rects.section)&&h.section.scrollTop===expected.scrollTop;};
-    const down=e=>{state.down++;if(!check(e)||e.pointerType!=="mouse")state.valid=false;};
-    const click=e=>{state.click++;if(!check(e))state.valid=false;};
+    const witness={down:null,click:null};
+    const delta=d=>d===0?"same":d===1?"plus-one":d===-1?"minus-one":!Number.isFinite(d)?"nonfinite":d>0?"plus-other":"minus-other";
+    const rectFailure=(node,b,code)=>{const r=node.getBoundingClientRect();
+      if(r.x===b.x&&r.y===b.y&&r.width===b.width&&r.height===b.height)return null;
+      return {code,delta:[delta(r.x-b.x),delta(r.y-b.y),delta(r.width-b.width),delta(r.height-b.height)]};
+    };
+    const why=code=>({code,delta:[]});
+    const check=e=>{
+      const hit=doc.elementFromPoint(e.clientX,e.clientY);
+      if(!e.isTrusted)return why("trust");
+      if(e.button!==0)return why("button");
+      if(!(e.target instanceof Node))return why("target-node");
+      if(!n.contains(e.target))return why("target-owner");
+      if(!n.contains(hit))return why("hit");
+      if(!n.isConnected)return why("add-detached");
+      if(!h.card.isConnected)return why("card-detached");
+      if(!h.section.isConnected)return why("section-detached");
+      if(!h.workspace.isConnected)return why("workspace-detached");
+      const addBox=rectFailure(n,expected.rects.add,"add-box");if(addBox)return addBox;
+      const sectionBox=rectFailure(h.section,expected.rects.section,"section-box");if(sectionBox)return sectionBox;
+      if(h.section.scrollTop!==expected.scrollTop)return why("scroll");
+      return null;
+    };
+    const styleCategory=(value,individual)=>{
+      if(typeof value!=="string"||!value)return "unknown";
+      if(value==="none")return "none";
+      if(individual&&/^0px 1px(?: 0px)?$/.test(value))return "y-one";
+      if(!individual&&/^matrix\(1,\s*0,\s*0,\s*1,\s*0,\s*1\)$/.test(value))return "y-one";
+      return "other";
+    };
+    const record=(type,failure)=>{
+      state.valid=false;
+      if(witness[type]!==null)return;
+      let active="unknown",transform="unknown",translate="unknown";
+      // Failure-only diagnostic: never read these styles on the successful path.
+      try{active=n.matches(":active")?"yes":"no";const s=doc.defaultView?.getComputedStyle(n);
+        if(s){transform=styleCategory(s.transform,false);translate=styleCategory(s.translate,true);}
+      }catch{/* keep finite unknown */}
+      witness[type]={...failure,active,transform,translate};
+    };
+    const down=e=>{state.down++;const failure=check(e);if(failure)record("down",failure);else if(e.pointerType!=="mouse")record("down",why("pointer-type"));};
+    const click=e=>{state.click++;const failure=check(e);if(failure)record("click",failure);};
     doc.addEventListener("pointerdown",down,true);doc.addEventListener("click",click,true);
-    return {state,dispose(){doc.removeEventListener("pointerdown",down,true);doc.removeEventListener("click",click,true);}};
+    return {state,witness,dispose(){doc.removeEventListener("pointerdown",down,true);doc.removeEventListener("click",click,true);}};
   },{h:handles,expected:proof});
   try{
     await add.click({timeout:5000});const events=await watch.evaluate(w=>w.state);
+    if(!same(events,{down:1,click:1,valid:true})){
+      try{
+        const witness=await watch.evaluate(w=>w.witness);
+        const codes=["trust","button","target-node","target-owner","hit","add-detached","card-detached","section-detached","workspace-detached","add-box","section-box","scroll","pointer-type"];
+        const deltas=["same","plus-one","minus-one","plus-other","minus-other","nonfinite"];
+        const styles=["none","y-one","other","unknown"];
+        const finite=w=>w===null||(w&&codes.includes(w.code)&&Array.isArray(w.delta)&&
+          (["add-box","section-box"].includes(w.code)?w.delta.length===4&&w.delta.every(d=>deltas.includes(d)):w.delta.length===0)&&
+          ["yes","no","unknown"].includes(w.active)&&styles.includes(w.transform)&&styles.includes(w.translate));
+        const count=v=>v===0?"0":v===1?"1":Number.isSafeInteger(v)&&v>=2?"2+":"unknown";
+        const compact=w=>w===null?"none":[w.code,w.delta.join(".")||"none",w.active,w.transform,w.translate].join(",");
+        if(witness&&finite(witness.down)&&finite(witness.click))
+          console.error("[empty-avatar-add-event] down="+count(events.down)+" click="+count(events.click)+" first-down="+compact(witness.down)+" first-click="+compact(witness.click));
+        else console.error("[empty-avatar-add-event] unavailable");
+      }catch{
+        // An unavailable diagnostic cannot replace the original strict event refusal.
+        try{console.error("[empty-avatar-add-event] unavailable");}catch{/* diagnostic only */}
+      }
+    }
     refuse(same(events,{down:1,click:1,valid:true}),"add-event");
     return events;
   }finally{await watch.evaluate(w=>w.dispose());await watch.dispose();}
