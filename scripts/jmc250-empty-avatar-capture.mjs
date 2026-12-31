@@ -257,14 +257,60 @@ async function measure(page,handles,size,theme){
 async function addClick(page,handles,proof){
   const add=handles.add,watch=await page.evaluateHandle(({h,expected})=>{
     const n=h.add,doc=n.ownerDocument,state={down:0,click:0,valid:true};
-    const witness={down:null,click:null};
+    const witness={down:null,click:null},press={down:null,click:null};
     const delta=d=>d===0?"same":d===1?"plus-one":d===-1?"minus-one":!Number.isFinite(d)?"nonfinite":d>0?"plus-other":"minus-other";
-    const rectFailure=(node,b,code)=>{const r=node.getBoundingClientRect();
+    const rectFailure=(r,b,code)=>{
       if(r.x===b.x&&r.y===b.y&&r.width===b.width&&r.height===b.height)return null;
       return {code,delta:[delta(r.x-b.x),delta(r.y-b.y),delta(r.width-b.width),delta(r.height-b.height)]};
     };
     const why=code=>({code,delta:[]});
-    const check=e=>{
+    const boxOf=r=>({x:r.x,y:r.y,width:r.width,height:r.height});
+    const good=b=>Object.values(b).every(Number.isFinite)&&b.width>0&&b.height>0;
+    const inside=(b,c)=>good(b)&&good(c)&&b.x>=c.x&&b.y>=c.y&&b.x+b.width<=c.x+c.width&&b.y+b.height<=c.y+c.height;
+    const overlap=(a,b)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
+    const sameBox=(a,b)=>good(a)&&good(b)&&a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height;
+    // The exact active CSS translation was observed on the trusted mouse down.
+    // This is not a tolerance for arbitrary movement, later click, or another owner.
+    const checkedNativePress=box=>{
+      const view=doc.defaultView,unique=(scope,selector,node)=>{const matches=scope.querySelectorAll(selector);return matches.length===1&&matches[0]===node;};
+      if(!view||!unique(doc,'button[data-testid="workspace-empty-add-chapter"]',n)||
+        !unique(doc,'[data-testid="workspace-view"]',h.workspace)||!unique(h.workspace,':scope > main.workspace-main',h.main)||
+        !unique(h.main,':scope > section.thin-scroll',h.section)||!unique(h.section,':scope > .workspace-empty-book',h.card)||
+        h.card.parentElement!==h.section||h.section.parentElement!==h.main||h.main.parentElement!==h.workspace||!h.card.contains(n)||
+        !unique(doc,'button[data-testid="floating-voice-avatar-open"]',h.avatar)||
+        !unique(doc,'[data-testid="floating-voice-avatar"]',h.aside)||!unique(doc,'[data-testid="ambient-idle-avatar-portal"]',h.portal)||
+        !(h.avatar instanceof HTMLButtonElement)||h.avatar.parentElement!==h.aside||h.aside.parentElement!==h.portal||
+        h.portal.parentElement!==doc.body||[n,h.workspace,h.main,h.section,h.card,h.avatar,h.aside,h.portal].some(node=>!node.isConnected||node.ownerDocument!==doc))
+        return why("press-owner");
+      const card=boxOf(h.card.getBoundingClientRect()),main=boxOf(h.main.getBoundingClientRect()),section=boxOf(h.section.getBoundingClientRect()),
+        avatar=boxOf(h.avatar.getBoundingClientRect());
+      const client={x:section.x+h.section.clientLeft,y:section.y+h.section.clientTop,width:h.section.clientWidth,height:h.section.clientHeight};
+      const current={card,main,section,avatar,client,scrollLeft:h.section.scrollLeft,scrollTop:h.section.scrollTop};
+      if(!sameBox(card,expected.rects.card)||!sameBox(main,expected.rects.main)||!sameBox(section,expected.rects.section)||
+        !sameBox(avatar,expected.rects.avatar)||!sameBox(client,expected.client)||current.scrollLeft!==0||current.scrollTop!==expected.scrollTop)
+        return why("press-owner-frame");
+      if(!(n instanceof HTMLButtonElement)||n.type!=="button"||n.disabled||n.tabIndex<0||n.closest('[hidden],[inert],[aria-hidden="true"]')||
+        box.width<44||box.height<44)return why("press-native");
+      const style=view.getComputedStyle(n),vv=view.visualViewport;
+      if(!n.matches(":active")||style.transform!=="none"||!/^0px 1px(?: 0px)?$/.test(style.translate)||
+        style.pointerEvents!=="auto"||[style.rotate,style.scale].some(v=>v&&v!=="none"))return why("press-style");
+      if(!vv||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||vv.width!==view.innerWidth||vv.height!==view.innerHeight||
+        !inside(box,{x:0,y:0,width:vv.width,height:vv.height})||!inside(box,expected.safe)||
+        !inside(box,current.card)||!inside(box,current.section)||!inside(box,current.client)||overlap(box,current.avatar))return why("press-clip");
+      for(let a=n;a;a=a.parentElement){
+        const css=a===n?style:view.getComputedStyle(a),r=a.getBoundingClientRect(),x=r.left+a.clientLeft,y=r.top+a.clientTop;
+        if((a===n&&(r.x!==box.x||r.y!==box.y||r.width!==box.width||r.height!==box.height))||
+          css.display==="none"||css.visibility!=="visible"||Number(css.opacity)!==1||
+          [css.transform,css.rotate,css.scale,css.clipPath,css.maskImage].some(v=>v&&v!=="none")||(a!==n&&css.translate&&css.translate!=="none")||
+          !["visible","auto","scroll","hidden","clip","overlay"].includes(css.overflowX)||!["visible","auto","scroll","hidden","clip","overlay"].includes(css.overflowY)||
+          (a!==n&&css.overflowX!=="visible"&&(box.x<x||box.x+box.width>x+a.clientWidth))||
+          (a!==n&&css.overflowY!=="visible"&&(box.y<y||box.y+box.height>y+a.clientHeight)))return why("press-clip");
+      }
+      if(![[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]
+        .every(([x,y])=>n.contains(doc.elementFromPoint(box.x+box.width*x,box.y+box.height*y))))return why("press-hit");
+      return {current};
+    };
+    const check=(e,type)=>{
       const hit=doc.elementFromPoint(e.clientX,e.clientY);
       if(!e.isTrusted)return why("trust");
       if(e.button!==0)return why("button");
@@ -275,9 +321,23 @@ async function addClick(page,handles,proof){
       if(!h.card.isConnected)return why("card-detached");
       if(!h.section.isConnected)return why("section-detached");
       if(!h.workspace.isConnected)return why("workspace-detached");
-      const addBox=rectFailure(n,expected.rects.add,"add-box");if(addBox)return addBox;
-      const sectionBox=rectFailure(h.section,expected.rects.section,"section-box");if(sectionBox)return sectionBox;
+      const box=boxOf(n.getBoundingClientRect()),idle=expected.rects.add;
+      const addBox=rectFailure(box,idle,"add-box");
+      let receipt={kind:"idle",box};
+      if(addBox){
+        if(type!=="down"||state.down!==1||e.pointerType!=="mouse"||box.x!==idle.x||box.y!==idle.y+1||
+          box.width!==idle.width||box.height!==idle.height)return addBox;
+        let admitted;
+        try{admitted=checkedNativePress(box);}catch{return {...why("press-check"),delta:addBox.delta};}
+        if("code" in admitted)return {...admitted,delta:addBox.delta};
+        receipt={kind:"native-y-one",box,active:true,transform:"none",translate:"y-one",native:true,clip:true,hit:true,current:admitted.current};
+      }
+      const section=boxOf(h.section.getBoundingClientRect()),sectionBox=rectFailure(section,expected.rects.section,"section-box");if(sectionBox)return sectionBox;
       if(h.section.scrollTop!==expected.scrollTop)return why("scroll");
+      const sectionClient={x:section.x+h.section.clientLeft,y:section.y+h.section.clientTop,width:h.section.clientWidth,height:h.section.clientHeight};
+      if(!sameBox(sectionClient,expected.client))return why("section-client");
+      const scrollLeft=h.section.scrollLeft;if(scrollLeft!==0)return why("scroll-left");
+      press[type]={...receipt,sectionClient,scrollLeft};
       return null;
     };
     const styleCategory=(value,individual)=>{
@@ -291,27 +351,27 @@ async function addClick(page,handles,proof){
       state.valid=false;
       if(witness[type]!==null)return;
       let active="unknown",transform="unknown",translate="unknown";
-      // Failure-only diagnostic: never read these styles on the successful path.
+      // Failure-only diagnostic. The separate exact translated-press gate reads its own required styles.
       try{active=n.matches(":active")?"yes":"no";const s=doc.defaultView?.getComputedStyle(n);
         if(s){transform=styleCategory(s.transform,false);translate=styleCategory(s.translate,true);}
       }catch{/* keep finite unknown */}
       witness[type]={...failure,active,transform,translate};
     };
-    const down=e=>{state.down++;const failure=check(e);if(failure)record("down",failure);else if(e.pointerType!=="mouse")record("down",why("pointer-type"));};
-    const click=e=>{state.click++;const failure=check(e);if(failure)record("click",failure);};
+    const down=e=>{state.down++;const failure=check(e,"down");if(failure)record("down",failure);else if(e.pointerType!=="mouse")record("down",why("pointer-type"));};
+    const click=e=>{state.click++;const failure=check(e,"click");if(failure)record("click",failure);};
     doc.addEventListener("pointerdown",down,true);doc.addEventListener("click",click,true);
-    return {state,witness,dispose(){doc.removeEventListener("pointerdown",down,true);doc.removeEventListener("click",click,true);}};
+    return {state,witness,press,dispose(){doc.removeEventListener("pointerdown",down,true);doc.removeEventListener("click",click,true);}};
   },{h:handles,expected:proof});
   try{
     await add.click({timeout:5000});const events=await watch.evaluate(w=>w.state);
     if(!same(events,{down:1,click:1,valid:true})){
       try{
         const witness=await watch.evaluate(w=>w.witness);
-        const codes=["trust","button","target-node","target-owner","hit","add-detached","card-detached","section-detached","workspace-detached","add-box","section-box","scroll","pointer-type"];
+        const codes=["trust","button","target-node","target-owner","hit","add-detached","card-detached","section-detached","workspace-detached","add-box","section-box","scroll","section-client","scroll-left","pointer-type","press-owner","press-owner-frame","press-native","press-style","press-clip","press-hit","press-check"];
         const deltas=["same","plus-one","minus-one","plus-other","minus-other","nonfinite"];
         const styles=["none","y-one","other","unknown"];
         const finite=w=>w===null||(w&&codes.includes(w.code)&&Array.isArray(w.delta)&&
-          (["add-box","section-box"].includes(w.code)?w.delta.length===4&&w.delta.every(d=>deltas.includes(d)):w.delta.length===0)&&
+          (["add-box","section-box","press-owner","press-owner-frame","press-native","press-style","press-clip","press-hit","press-check"].includes(w.code)?w.delta.length===4&&w.delta.every(d=>deltas.includes(d)):w.delta.length===0)&&
           ["yes","no","unknown"].includes(w.active)&&styles.includes(w.transform)&&styles.includes(w.translate));
         const count=v=>v===0?"0":v===1?"1":Number.isSafeInteger(v)&&v>=2?"2+":"unknown";
         const compact=w=>w===null?"none":[w.code,w.delta.join(".")||"none",w.active,w.transform,w.translate].join(",");
@@ -324,7 +384,9 @@ async function addClick(page,handles,proof){
       }
     }
     refuse(same(events,{down:1,click:1,valid:true}),"add-event");
-    return events;
+    const press=await watch.evaluate(w=>w.press);
+    refuse(press?.down&&press.click,"add-event");
+    return {events,press};
   }finally{await watch.evaluate(w=>w.dispose());await watch.dispose();}
 }
 async function one(browser,origin,size,theme,commit){
@@ -365,14 +427,14 @@ async function one(browser,origin,size,theme,commit){
       refuse(same(proof,await measure(page,handles,size,theme)),"unstable-frame");
       const after=await source(page,commit,bookId,0);refuse(same(before,after),"source-read");
       safe();stage="add";
-      refuse(same(proof,await measure(page,handles,size,theme)),"unstable-frame");const events=await addClick(page,handles,proof);
+      refuse(same(proof,await measure(page,handles,size,theme)),"unstable-frame");const {events,press}=await addClick(page,handles,proof);
       await page.getByTestId("manuscript-text").waitFor({state:"visible"});
       refuse(await handles.card.evaluate(n=>!n.isConnected)&&await handles.add.evaluate(n=>!n.isConnected)&&
         await page.locator(SELECTORS.card).count()===0&&await page.locator(SELECTORS.add).count()===0&&await page.getByTestId("manuscript-text").count()===1,"empty-retired");
       const added=await source(page,commit,bookId,1);safe();
       stage="cold";await page.reload();await page.getByTestId("library-view").waitFor();
       const cold=await source(page,commit,bookId,1);refuse(same(added,cold),"cold-added");safe();
-      result={png,proof,events,emptyBefore:before.digest,emptyAfter:after.digest,emptyCold:created.digest,
+      result={png,proof,events,press,emptyBefore:before.digest,emptyAfter:after.digest,emptyCold:created.digest,
         ambient:before.ambient,added:added.digest,addedCold:cold.digest,chapter:added.chapter,emptyRetired:true,sourceSafe:true};
     }finally{for(const h of Object.values(handles))await h.dispose();}
   }finally{await context.close();}
@@ -403,7 +465,7 @@ async function main(){
     await writeFile(path,png,{flag:"wx",mode:0o600});refuse((await readCaptureFile(path,await lstat(path,{bigint:true}),png.length)).equals(png),"custody");
     captures.push({name,cell:record.cell,bytes:png.length,sha256:digest,rgbaSha256});cells.push(record);
   }
-  const receipt={version:"checked-empty-collapsed-avatar-v1",commit,tree,pins:sourcePins,lockSha256,build:{digest:build.digest,files:build.files},browserVersion,cells,captures,qualified:true,
+  const receipt={version:"checked-empty-collapsed-avatar-v2",commit,tree,pins:sourcePins,lockSha256,build:{digest:build.digest,files:build.files},browserVersion,cells,captures,qualified:true,
     notRun:["Avatar activation and expanded overlay","Retained draft and active Stop","Touch and keyboard","Native/macOS/iOS","Live provider/voice","Whole-screen contrast or full header title","Controlled same-build A/B"]};
   const manifest=Buffer.from(JSON.stringify(receipt,null,2)+"\n");await writeFile(join(out,"receipt.json"),manifest,{flag:"wx",mode:0o600});
   refuse((await readCaptureFile(join(out,"receipt.json"),await lstat(join(out,"receipt.json"),{bigint:true}),manifest.length)).equals(manifest)&&
