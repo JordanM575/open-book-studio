@@ -8,6 +8,7 @@ import { measureAmbientIdleAvatar, verifyAmbientIdleAvatarPaint } from "@ai-book
 import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 import type { AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/ambient-conversation-placement";
 import type { FloatingVoiceLayerTerminalNoFit } from "@ai-book-studio/app/components/FloatingVoiceConversationLayer";
+import { readTrustedCompactConversationInvoker } from "@ai-book-studio/app/lib/compact-conversation-native-choice";
 
 /**
  * The minimal mode, end to end through its own component.
@@ -1887,6 +1888,42 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
   } finally {
     unmount?.(); root.remove();
     for (const reset of restore.reverse()) reset();
+  }
+});
+
+test("synthetic mounted click cannot establish the future compact conversation native choice", () => {
+  const fallback = document.createElement("section"), invoker = document.createElement("button");
+  invoker.type = "button";
+  invoker.textContent = "Synthetic compact choice";
+  fallback.append(invoker);
+  document.body.append(fallback);
+  const observed: Array<HTMLButtonElement | null> = [];
+  const trusted: boolean[] = [];
+  const activate = (event: MouseEvent) => {
+    trusted.push(event.isTrusted === true);
+    observed.push(readTrustedCompactConversationInvoker(event, invoker, fallback));
+  };
+  invoker.addEventListener("click", activate);
+  try {
+    testing.fireEvent.click(invoker);
+    expect(trusted).toEqual([false]);
+    expect(observed).toEqual([null]);
+    expect(readTrustedCompactConversationInvoker(new window.MouseEvent("click"), invoker, fallback)).toBeNull();
+    const ancestorReads: Array<HTMLButtonElement | null> = [];
+    const ancestor = (event: MouseEvent) => {
+      expect(event.currentTarget).toBe(fallback);
+      ancestorReads.push(readTrustedCompactConversationInvoker(event, invoker, fallback));
+    };
+    fallback.addEventListener("click", ancestor);
+    try {
+      testing.fireEvent.click(invoker);
+      expect(ancestorReads).toEqual([null]);
+    } finally {
+      fallback.removeEventListener("click", ancestor);
+    }
+  } finally {
+    invoker.removeEventListener("click", activate);
+    fallback.remove();
   }
 });
 

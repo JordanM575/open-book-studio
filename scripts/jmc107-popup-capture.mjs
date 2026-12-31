@@ -1048,7 +1048,7 @@ async function runPopup(page,mode,aa=false,paired=false){
 
 async function capturePins(){
   const entries=JSON.parse(process.env.CAPTURE_PINS??"null");
-  refuse(Array.isArray(entries)&&entries.length===44&&new Set(entries.map(x=>x[0])).size===44,"source-admission");
+  refuse(Array.isArray(entries)&&entries.length===46&&new Set(entries.map(x=>x[0])).size===46&&["packages/app/src/lib/compact-conversation-registry.ts","packages/app/src/lib/compact-conversation-intent.ts"].every(path=>entries.some(pin=>pin[0]===path)),"source-admission");
   for(const entry of entries){
     refuse(Array.isArray(entry)&&entry.length===3&&/^(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]+$/.test(entry[0])&&!entry[0].split("/").some(x=>x==="."||x==="..")&&/^[a-f0-9]{40}$/.test(entry[1])&&Number.isSafeInteger(entry[2])&&entry[2]>0&&entry[2]<=512*1024,"source-admission");
     const path=join(root,entry[0]);refuse(await realpath(path)===path,"tracked-source-path");const bytes=await readCaptureFile(path,await lstat(path,{bigint:true}),entry[2]);
