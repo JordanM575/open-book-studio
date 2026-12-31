@@ -382,6 +382,44 @@ async function tabToCard(page,card){
     return count;
   }finally{await order.dispose();}
 }
+// The Library may reveal the actual already-focused card on its next native
+// animation frame. Observe that endpoint once, unconditionally before the
+// first strict target admission. This never scrolls, focuses, retries or
+// accepts a clipped target, and the existing action/cold gates still follow.
+async function observeCardFocusFrame(main,card,owner){
+  const result=await main.evaluate((main,{card,owner})=>new Promise(resolve=>{
+    const doc=main.ownerDocument,view=doc.defaultView;
+    if(!view){resolve(false);return;}
+    let raf=0,timer=0,done=false,invalid=false,observer=null;
+    const inputs=["focusin","focusout","keydown","pointerdown","wheel"];
+    const invalidate=()=>{invalid=true;};
+    const current=()=>main instanceof HTMLElement&&card instanceof HTMLButtonElement&&owner instanceof HTMLElement&&
+      main.isConnected&&card.isConnected&&owner.isConnected&&main.parentElement===owner&&main.matches("main.thin-scroll")&&
+      card.matches('button[data-testid="book-card"]')&&card.closest("main")===main&&
+      owner.matches('[data-testid="library-view"]')&&document.querySelectorAll('[data-testid="library-view"]').length===1&&
+      document.querySelector('[data-testid="library-view"]')===owner&&owner.querySelectorAll("main.thin-scroll").length===1&&
+      doc.activeElement===card&&card.matches(":focus-visible")&&!card.disabled&&card.tabIndex>=0&&
+      !card.closest('[hidden],[inert],[aria-hidden="true"]');
+    const removal=records=>records.some(record=>[...record.removedNodes].some(node=>node===card||node===main||node===owner||node.contains(card)||node.contains(main)||node.contains(owner)));
+    const finish=ok=>{
+      if(done)return;done=true;view.clearTimeout(timer);view.cancelAnimationFrame(raf);
+      for(const input of inputs)doc.removeEventListener(input,invalidate,true);
+      observer?.disconnect();resolve(ok);
+    };
+    try{
+      if(!current()){finish(false);return;}
+      for(const input of inputs)doc.addEventListener(input,invalidate,{capture:true,passive:true});
+      observer=new MutationObserver(records=>{if(removal(records))invalid=true;});
+      observer.observe(doc,{subtree:true,childList:true});
+      timer=view.setTimeout(()=>finish(false),1000);
+      raf=view.requestAnimationFrame(()=>{
+        try{finish(!invalid&&!removal(observer.takeRecords())&&current());}catch{finish(false);}
+      });
+    }catch{finish(false);}
+  }),{card,owner});
+  need(result===true);
+}
+
 // Failure-only witness of the retained physical focus and Library scrollport.
 // No second target admission or action. The original refusal remains final.
 async function reportKeyboardFocusRefusal(main,card,owner){
@@ -519,6 +557,8 @@ async function one(browser,origin,size,theme,mode){
       stage="tab";const witness=await keyWitness(page);
       try{
         tabs=await tabToCard(page,card);
+        stage="focus-frame";await observeCardFocusFrame(main,card,owner);
+        const endpoint=await firstCardSample(main,card,owner);
         stage="focus";
         try{
           const p=await target(locator,false,true,card);final=p.proof;await p.handle.dispose();
@@ -532,6 +572,7 @@ async function one(browser,origin,size,theme,mode){
         shots.push(await shot(page,size,theme,"keyboard-focused",cue));
         const fresh=await target(locator,false,true,card);need(same(fresh.proof,final)&&same(await focusCue(card),cue));await fresh.handle.dispose();
         after=await firstCardSample(main,card,owner);
+        need(same(after,endpoint));
         need(after.top>before.top&&inside(after)&&same(before.port,after.port)&&after.max===before.max&&same(after.card,{...before.card,y:before.card.y-(after.top-before.top)}));
         need(await routeWitness.evaluate(s=>s.valid&&s.calls.length===0));
         stage="enter";await page.keyboard.press("Enter");
