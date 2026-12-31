@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Stage finding evidence inventory (JMC-282)
+- Bind each caller-supplied finding ID when its original stage/category references are locally assessed. Distinguish unavailable or unexamined inventories, zero reported findings, missing rereads, and unverified, stale or error references; retain exact original citation observations. Verified reported references do not establish semantic review coverage or host, file or execution authority. Synthetic fixtures only; no provider calls, persistence or synthesis execution.
 ### Retire observed stale voice check-in handoffs (JMC-281)
 - Keep the bounded answer de-duplication ledger while retiring an issued answer's advisory delivery eligibility after an observed workflow revoke or missing or changed current question. Restoring the same question cannot revive that held eligibility; a distinct current question can be explicitly answered. This is a reducer and synthetic regression change, not durable answer settlement or host execution authority.
 ### Checked-empty short conversation transcript minimum (JMC-250)
