@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Checked-empty heading typography and label-fragment diagnostics (JMC-250)
+- Apply the existing title-3 line-height token to the actual empty-book title. Distinguish heading and guidance Range failures by count, shape, label containment or available-clip containment in the existing finite editor-surface refusal. Keep every original strict geometry and action check; the token alignment is a narrow design correction, not proof of the earlier refusal's cause or of a successful floating conversation.
 ### Paired popup paint diagnostic (JMC-107, JMC-287)
 - In an explicitly selected diagnostic-only synthetic run, require an exact unsuppressed A/A comparison before one existing title-only suppression/restoration observation on the same retained dialog. Preserve all original strict comparisons and refusal, report unrun or unavailable branches honestly, and publish no screenshots or qualification. The additional observation can affect timing and does not establish cause.
 ### Checked-empty editor-surface refusal diagnostics (JMC-250)

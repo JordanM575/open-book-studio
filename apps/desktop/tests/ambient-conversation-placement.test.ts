@@ -59,7 +59,7 @@ function fixture(withMenu = false) {
   let cardX = 0, cardY = 0, selectionBlocks = false, cardSelection = false, edgeCovered = false;
   let knownEmptySelection = false, caretSelection = false, coveredTarget: HTMLElement | null = null;
   let uncertainIntersection: unknown = false;
-  const emptyLabels = new Map<Element, DOMRect>();
+  const emptyLabels = new Map<Element, readonly DOMRect[]>();
   let emptyAdd: HTMLButtonElement | null = null;
   let emptyTranscript: HTMLElement | null = null;
   const optionElements: HTMLElement[] = [];
@@ -104,7 +104,7 @@ function fixture(withMenu = false) {
   override(Object.getPrototypeOf(doc.createRange()), "getClientRects", function(this: Range) {
     const label = this.startContainer.parentElement;
     const emptyLabel = label && emptyLabels.get(label);
-    return (emptyLabel ? [emptyLabel] : this.collapsed ? [new DOMRect(200, 120, 0, 22)] : prose) as unknown as DOMRectList;
+    return (emptyLabel ?? (this.collapsed ? [new DOMRect(200, 120, 0, 22)] : prose)) as unknown as DOMRectList;
   });
   override(doc, "getSelection", () => selectionBlocks
     ? { rangeCount: 1, getRangeAt: () => ({ getClientRects: () => [new DOMRect(16, 60, 361, 720)] }) }
@@ -188,8 +188,8 @@ function fixture(withMenu = false) {
       fixed.set(heading, new DOMRect(316, 80, 218, 20));
       fixed.set(guidance, new DOMRect(316, 112, 218, 40));
       fixed.set(add, new DOMRect(350, 170, 160, 44));
-      emptyLabels.set(heading, new DOMRect(328, 82, 130, 16));
-      emptyLabels.set(guidance, new DOMRect(326, 116, 184, 18));
+      emptyLabels.set(heading, [new DOMRect(328, 82, 130, 16)]);
+      emptyLabels.set(guidance, [new DOMRect(326, 116, 184, 18)]);
       for (const node of [outer, main, workspace, root, doc.body, doc.documentElement]) {
         const style = node.style.cssText;
         node.style.overflow = node === outer ? "auto" : "visible";
@@ -220,6 +220,7 @@ function fixture(withMenu = false) {
       const read = () => current;
       return { input: { ...input, checkedEmptyContinuation: identity, readCheckedEmptyContinuation: read },
         add, heading, guidance, transcript, retire: () => { current = null; }, replace: (token: object) => { current = token; },
+        setLabelFragments: (label: HTMLElement, fragments: readonly DOMRect[]) => { emptyLabels.set(label, fragments); },
         addOptions: () => {
           const details = doc.createElement("div"); details.dataset.testid = "floating-voice-conversation-details"; details.tabIndex = -1;
           const speed = doc.createElement("input"); speed.type = "range"; speed.setAttribute("data-voice-layer-option", "reading-speed");
@@ -366,8 +367,21 @@ describe("independent floating Ambient conversation card geometry", () => {
       refusal("label-exposure");
       empty.heading.textContent = before;
       f.fixed.set(empty.heading, new DOMRect(316, 80, 60, 20));
-      refusal("label-fragments");
+      refusal("label-fragments-heading-outside-label");
       f.fixed.set(empty.heading, new DOMRect(316, 80, 218, 20));
+      empty.setLabelFragments(empty.heading, []);
+      refusal("label-fragments-heading-count");
+      empty.setLabelFragments(empty.heading, [new DOMRect(328, 82, 0, 16)]);
+      refusal("label-fragments-heading-shape");
+      empty.setLabelFragments(empty.heading, [new DOMRect(328, 82, 130, 16)]);
+      empty.setLabelFragments(empty.guidance, []);
+      refusal("label-fragments-guidance-count");
+      empty.setLabelFragments(empty.guidance, [new DOMRect(326, 116, 184, 0)]);
+      refusal("label-fragments-guidance-shape");
+      empty.setLabelFragments(empty.guidance, [new DOMRect(326, 110, 184, 18)]);
+      refusal("label-fragments-guidance-outside-label");
+      empty.setLabelFragments(empty.guidance, [new DOMRect(326, 116, 184, 18)]);
+      expect(measure(empty.input)).toMatchObject({ kind: "placed" });
       f.resizeTarget(empty.transcript, new DOMRect(8, 100, 244, 0));
       refusal("transcript-shape");
       f.resizeTarget(empty.transcript, new DOMRect(8, 100, 244, 48));

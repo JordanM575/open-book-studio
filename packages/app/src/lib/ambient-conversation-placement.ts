@@ -43,7 +43,8 @@ export type AmbientConversationGeometryStage =
 export type AmbientConversationEmptySurfaceRefusal =
   "continuation-start" | "manuscript-present" | "empty-shell" | "empty-child" |
   "ancestor-style" | "ancestor-client" | "outer-available" | "add-exposure" |
-  "label-exposure" | "label-fragments" | "transcript-shape" | "transcript-minimum" |
+  "label-exposure" | `label-fragments-${"heading" | "guidance"}-${"count" | "shape" | "outside-label" | "outside-clip"}` |
+  "transcript-shape" | "transcript-minimum" |
   "continuation-end" | "options-wrapper" | "options-client" | "options-controls" |
   "option-identity" | "option-kind" | "option-bounds" | "option-reach" | "option-paint";
 export type AmbientConversationDiagnosticKind = "avatar" | "surface" | "control" | "prose" | "selection" | "focus";
@@ -315,10 +316,13 @@ function checkedEmptySurface(input: AmbientConversationLayerInput, workspace: HT
     const range = doc.createRange();
     range.selectNodeContents(label.firstChild);
     const fragments = range.getClientRects();
-    if (fragments.length < 1 || fragments.length > 32) return refuse("label-fragments");
+    const labelKind = label === heading ? "heading" : "guidance";
+    if (fragments.length < 1 || fragments.length > 32) return refuse(`label-fragments-${labelKind}-count`);
     for (const fragment of fragments) {
       const text = box(fragment);
-      if (!text || !positive(text.width) || !positive(text.height) || !contains(r, text) || !contains(available, text)) return refuse("label-fragments");
+      if (!text || !positive(text.width) || !positive(text.height)) return refuse(`label-fragments-${labelKind}-shape`);
+      if (!contains(r, text)) return refuse(`label-fragments-${labelKind}-outside-label`);
+      if (!contains(available, text)) return refuse(`label-fragments-${labelKind}-outside-clip`);
       protectedRects.push(text);
     }
   }

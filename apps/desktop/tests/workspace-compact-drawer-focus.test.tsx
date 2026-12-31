@@ -511,7 +511,8 @@ test("saved empty Workspace commits one fresh local Ambient read after its held 
     await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toBe("Synthetic empty book."));
     expect(view.getByTestId("ambient-panel").hidden).toBe(false);
     await testing.act(async () => { gate.resolve({ ok: true, data: detail }); await gate.promise; });
-    await view.findByRole("heading", { name: "An empty book" });
+    const emptyHeading = await view.findByRole("heading", { name: "An empty book" });
+    expect(emptyHeading.classList.contains("leading-[var(--text-title-3-leading)]")).toBe(true);
     await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(2));
     expect(view.getByTestId("ambient-panel").hidden).toBe(false);
     expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
