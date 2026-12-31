@@ -33,8 +33,10 @@ function frozenSelection(selection: ScopedToolSelection): ScopedToolSelection {
   });
 }
 
-/** Accept decoded plain JSON data; descriptors avoid ordinary getter invocation.
- * Proxy reflective traps are not an isolation boundary. */
+/** Accept decoded plain JSON data in the receiving realm; descriptors avoid
+ * ordinary getter invocation. Foreign-realm/custom-prototype arrays are not
+ * the local decoded JSON array shape. Proxy reflective traps are not an
+ * isolation or resource boundary. */
 function readRequest(raw: unknown): ScopedToolPackRequest | null {
   try {
     if (!raw || typeof raw !== "object") return null;
@@ -52,6 +54,10 @@ function readRequest(raw: unknown): ScopedToolPackRequest | null {
     const length: unknown = Object.getOwnPropertyDescriptor(names, "length")?.value;
     if (packId.length === 0 || packId.length > maxPackId || typeof length !== "number" ||
       !Number.isSafeInteger(length) || length === 0 || length > maxNames || length < 0) return null;
+    // A decoded array has only its own dense indexed data and length. Check
+    // the bounded logical length first; never iterate caller-supplied contents.
+    // Reflection is intentional only for the plain decoded JSON contract.
+    if (Object.getPrototypeOf(names) !== Array.prototype || Reflect.ownKeys(names).length !== length + 1) return null;
     const toolNames: string[] = [];
     for (let i = 0; i < length; i++) {
       const name: unknown = Object.getOwnPropertyDescriptor(names, String(i))?.value;

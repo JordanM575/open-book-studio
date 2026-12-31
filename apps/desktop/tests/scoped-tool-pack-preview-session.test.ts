@@ -148,6 +148,62 @@ describe("first-party tool pack preview lifecycle (not dispatch authority)", () 
     expect(getterReads).toBe(0);
   });
 
+  test("only local dense plain-array request data can select a preview; extra keys and custom prototypes never run", () => {
+    const current = context();
+    let getterReads = 0;
+    let iteratorReads = 0;
+    const indexedAccessor = ["append_to_chapter"];
+    Object.defineProperty(indexedAccessor, "0", {
+      get() { getterReads += 1; return "append_to_chapter"; }
+    });
+    const ownIterator = ["append_to_chapter"];
+    Object.defineProperty(ownIterator, Symbol.iterator, {
+      get() { iteratorReads += 1; return Array.prototype[Symbol.iterator]; }
+    });
+    const extraAccessor = ["append_to_chapter"];
+    Object.defineProperty(extraAccessor, "extra", {
+      get() { getterReads += 1; return true; }
+    });
+    const extraSymbol = ["append_to_chapter"];
+    Object.defineProperty(extraSymbol, Symbol("unexpected"), { value: true });
+    const customPrototype = ["append_to_chapter"];
+    Object.setPrototypeOf(customPrototype, Object.create(Array.prototype, {
+      [Symbol.iterator]: { get() { iteratorReads += 1; return Array.prototype[Symbol.iterator]; } }
+    }));
+    const nullPrototype = ["append_to_chapter"];
+    Object.setPrototypeOf(nullPrototype, null);
+    class CustomArray extends Array<string> {}
+    const subclass = new CustomArray("append_to_chapter");
+    const sparseWithExtra = Array<string>(1);
+    Object.defineProperty(sparseWithExtra, "extra", { value: "append_to_chapter" });
+
+    for (const toolNames of [indexedAccessor, ownIterator, extraAccessor, extraSymbol,
+      customPrototype, nullPrototype, subclass, sparseWithExtra]) {
+      const session = createScopedToolPackPreviewSession();
+      const initial = session.observe(current);
+      const selected = session.activate(current, initial.generation, request());
+      expect(selected.selection).toMatchObject({ activatedPack: "chapter-draft", dispatchAllowed: false });
+      const refused = session.activate(current, selected.generation, { ...request(), toolNames });
+      expect(refused.refusal).toBe("malformed-request");
+      expect(refused.generation).toBeGreaterThan(selected.generation);
+      expect(refused.relistRequired).toBe(true);
+      expect(refused.selection).toMatchObject({ toolNames: READ_TOOL_NAMES, activatedPack: null, dispatchAllowed: false });
+      expect(refused.dispatchAllowed).toBe(false);
+      expect(session.observe(current).selection).toEqual(refused.selection);
+      expect(session.activate(current, selected.generation, request()).refusal).toBe("stale-generation");
+    }
+    expect(getterReads).toBe(0);
+    expect(iteratorReads).toBe(0);
+
+    const session = createScopedToolPackPreviewSession();
+    const frozen = Object.freeze(["append_to_chapter"]);
+    const selected = session.activate(current, session.observe(current).generation, { ...request(), toolNames: frozen });
+    expect(selected.refusal).toBeNull();
+    expect(selected.selection).toEqual({ status: "selected", toolNames: [...READ_TOOL_NAMES, "append_to_chapter"],
+      activatedPack: "chapter-draft", approvalRequiredToolNames: [], dispatchAllowed: false });
+    expect(selected.dispatchAllowed).toBe(false);
+  });
+
   test("Discuss/proposal cannot activate and destructive preview keeps approval markers, never authority", () => {
     for (const current of [context({ mode: "discuss" }), context({ phase: "plan-proposal" })]) {
       const session = createScopedToolPackPreviewSession();
