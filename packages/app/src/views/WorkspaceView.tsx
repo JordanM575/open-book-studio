@@ -5556,7 +5556,7 @@ export function WorkspaceView({
             />
           ) : (
             <div className="workspace-empty-book glass mx-auto mt-10 max-w-[520px] rounded-[var(--corner-xl)] px-8 py-12 text-center">
-              <h2 className="text-(length:--text-title-3-size) font-semibold">An empty book</h2>
+              <h2 className="text-(length:--text-title-3-size) leading-[var(--text-title-3-leading)] font-semibold">An empty book</h2>
               <p className="mx-auto mt-2 max-w-[34ch] text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
                 Add the first chapter and start writing. Each chapter is its own file in your library.
               </p>
