@@ -192,7 +192,14 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
   const addKeyRef = useRef<HTMLElement>(null);
   const aboutRef = useRef<HTMLElement>(null);
   const [jumpDestination, setJumpDestination] = useState<SettingsDestination>(section ?? "appearance");
+  const pendingDestinationFocus = useRef<{ timer: number } | null>(null);
+  const cancelDestinationFocus = useCallback(() => {
+    const pending = pendingDestinationFocus.current;
+    pendingDestinationFocus.current = null;
+    if (pending) window.clearTimeout(pending.timer);
+  }, []);
   const jumpToSection = (destination: SettingsDestination) => {
+    cancelDestinationFocus();
     const target = {
       appearance: appearanceRef, providers: providersRef, connections: connectionsRef,
       voice: voiceRef, otherProviders: otherProvidersRef, addKey: addKeyRef,
@@ -232,18 +239,33 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
     })();
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    cancelDestinationFocus();
     if (!open) return;
     setJumpDestination(section ?? "appearance");
     if (!section) return;
     const destination = section === "appearance" ? appearanceRef : section === "providers" ? providersRef : libraryRef;
-    // Radix mounts the content on open; wait one frame before scrolling inside it.
-    const timer = window.setTimeout(() => {
-      destination.current?.scrollIntoView({ block: "start" });
-      destination.current?.focus({ preventScroll: true });
+    // Radix mounts the content on open. The delayed contextual entry belongs
+    // to this visit only, and never overrides a newer author interaction.
+    const initialTarget = destination.current;
+    const initialOwner = initialTarget?.closest('[data-testid="settings-dialog"][data-slot="dialog-content"][data-state="open"]');
+    const pending = { timer: 0 };
+    pendingDestinationFocus.current = pending;
+    pending.timer = window.setTimeout(() => {
+      if (pendingDestinationFocus.current !== pending) return;
+      pendingDestinationFocus.current = null;
+      const target = destination.current;
+      const owner = target?.closest<HTMLElement>('[data-testid="settings-dialog"][data-slot="dialog-content"][data-state="open"]');
+      if (!target?.isConnected || (initialTarget && target !== initialTarget) || !owner?.isConnected || (initialOwner && owner !== initialOwner) ||
+        owner.closest('[inert],[aria-hidden="true"]') || owner.ownerDocument.querySelectorAll('[data-testid="settings-dialog"]').length !== 1 ||
+        owner.ownerDocument.querySelector('[data-testid="settings-dialog"]') !== owner) return;
+      const active = owner.ownerDocument.activeElement;
+      if (active !== owner.ownerDocument.body && !owner.contains(active)) return;
+      target.scrollIntoView({ block: "start" });
+      target.focus({ preventScroll: true });
     }, 80);
-    return () => window.clearTimeout(timer);
-  }, [open, section]);
+    return cancelDestinationFocus;
+  }, [open, section, cancelDestinationFocus]);
   const [providers, setProviders] = useState<ProviderDescription[]>([]);
   const [connections, setConnections] = useState<ConnectionSummary[] | null>(null);
   const [waiting, setWaiting] = useState(false);
@@ -520,6 +542,10 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
     >
       <DialogContent
         title="Settings"
+        data-testid="settings-dialog"
+        onPointerDownCapture={cancelDestinationFocus}
+        onKeyDownCapture={cancelDestinationFocus}
+        onWheelCapture={cancelDestinationFocus}
         onCloseAutoFocus={onCloseAutoFocus}
         data-more-dialog-epoch={moreFocusEpoch}
         data-agent-dialog-epoch={agentFocusEpoch}
@@ -539,7 +565,10 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                 className="min-w-0 flex-1 [&>select]:min-h-11"
                 value={jumpDestination}
                 disabled={waiting}
-                onChange={(event) => setJumpDestination(event.target.value as SettingsDestination)}
+                onChange={(event) => {
+                  cancelDestinationFocus();
+                  setJumpDestination(event.target.value as SettingsDestination);
+                }}
               >
                 {SETTINGS_DESTINATIONS.map(({ id, label }) => <NativeSelectOption key={id} value={id}>{label}</NativeSelectOption>)}
               </NativeSelect>

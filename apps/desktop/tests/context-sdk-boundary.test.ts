@@ -130,11 +130,32 @@ test("synthetic SDK boundary refuses the enlarged tool-result request before a s
             throw new Error("Unexpected synthetic instructions or tool catalog.");
           }
           const toolMessages = params.prompt.filter((message) => message.role === "tool");
-          // Independently verify the exact emitted receipt with Node's UTF-8 byte counter.
-          expect(envelope.bytes.promptAndTools).toBe(Buffer.byteLength(JSON.stringify({
-            prompt: params.prompt, tools: params.tools ?? []
-          }), "utf8"));
-          expect(envelope.bytes.toolMessages).toBe(Buffer.byteLength(JSON.stringify(toolMessages), "utf8"));
+          // Derive every component from the actual SDK request, including its generated
+          // book/chapter identities. These are independent JSON byte counts, not additive
+          // wire bytes, real tokenizer output, or provider-reported usage/cost.
+          const jsonBytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
+          const systemMessages = params.prompt.filter((message) => message.role === "system");
+          const historyMessages = params.prompt.filter((message) =>
+            message.role === "user" || message.role === "assistant");
+          const tools = params.tools ?? [];
+          const expectedBytes = Object.freeze({
+            systemMessages: jsonBytes(systemMessages),
+            historyMessages: jsonBytes(historyMessages),
+            toolMessages: jsonBytes(toolMessages),
+            toolDefinitions: jsonBytes(tools),
+            promptAndTools: jsonBytes({ prompt: params.prompt, tools })
+          });
+          expect(envelope).toEqual({
+            measurement: "sdk-json-utf8",
+            bytes: expectedBytes,
+            contextWindowTokens: WINDOW,
+            requestedOutputTokens: OUTPUT,
+            inputTokens: null,
+            admission: "unqualified"
+          });
+          expect(expectedBytes.systemMessages).toBeGreaterThan(2);
+          expect(expectedBytes.historyMessages).toBeGreaterThan(2);
+          expect(expectedBytes.toolDefinitions).toBeGreaterThan(2);
           const toolParts = toolMessages.flatMap((message) => message.content);
           const exactResult = toolParts.length === 1 && toolParts.some((part) => {
             if (part.type !== "tool-result" || part.toolCallId !== CALL_ID ||
@@ -208,6 +229,9 @@ test("synthetic SDK boundary refuses the enlarged tool-result request before a s
     // Checked read and failed attempt remain in the independently reopened thread; no fake reply.
     const thread = await reopened.threads.read(book.id, started.threadId);
     expect(thread?.messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+    // A failed synthetic attempt has no persisted authoritative provider usage or cost.
+    // The test's explicit estimates and measured JSON bytes do not become that record.
+    expect(thread?.messages[1]?.usage).toBeUndefined();
     const parts = thread?.messages[1]?.parts ?? [];
     expect(parts.filter((part) => part.type === "tool-result")).toEqual([
       expect.objectContaining({ type: "tool-result", id: CALL_ID, name: "read_chapter",

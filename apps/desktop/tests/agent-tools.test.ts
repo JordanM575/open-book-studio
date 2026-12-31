@@ -651,6 +651,34 @@ describe("chapter tools", () => {
     expect(exact.matches).toEqual([]);
   });
 
+  test("bounds oversized chapter search evidence without claiming the full chapter is bounded", async () => {
+    // Exactly 239 UTF-16 units before a supplementary scalar at the snippet boundary.
+    const prefix = "Synthetic common ".padEnd(239, "x");
+    const longLine = prefix + "🌊" + " omitted tail";
+    const overflowLine = "Synthetic overflow only";
+    const content = [...Array<string>(200).fill(longLine), overflowLine].join("\n") + "\n";
+    const { tools, chapter, library, book, root } = await fixture(content);
+    const before = await library.readChapter(book.id, chapter.id);
+    const full = await run(tools, "read_chapter", { chapterId: chapter.id });
+    expect(full.ok).toBe(true);
+    expect(full.text).toEqual(before.content);
+    const exact = await run(tools, "find_in_chapter", { chapterId: chapter.id, query: "common" });
+    const expectedMatches = Array.from({ length: 200 }, (_, index) => ({ line: index + 1, text: prefix }));
+    expect(exact.ok).toBe(true);
+    expect(exact.total).toEqual(200);
+    expect(exact.truncated).toEqual(false);
+    expect(exact.matches).toEqual(expectedMatches);
+    const over = await run(tools, "find_in_chapter", { chapterId: chapter.id, query: "Synthetic" });
+    expect(over.ok).toBe(true);
+    expect(over.total).toEqual(201);
+    expect(over.truncated).toEqual(true);
+    expect(over.matches).toEqual(expectedMatches);
+    expect(JSON.stringify(over)).not.toContain("omitted tail");
+    expect(JSON.stringify(over)).not.toContain("overflow only");
+    const reopened = await Library.open(root);
+    expect(await reopened.readChapter(book.id, chapter.id)).toEqual(before);
+  });
+
   test("finds text across chapters", async () => {
     const { tools, library, book } = await fixture("The door was open.\n");
     await library.createChapter(book.id, { title: "The Light", content: "The light was out.\n" });
