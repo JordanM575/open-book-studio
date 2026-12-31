@@ -287,11 +287,11 @@ describe("book settings", () => {
   });
 });
 
-function newBook(books: Record<string, unknown>) {
+function newBook(books: Record<string, unknown>, onCreated = mock(async (_bookId: string) => {})) {
   studio(books);
   const handlers = {
     onOpenChange: mock((_open: boolean) => {}),
-    onCreated: mock(async (_bookId: string) => {}),
+    onCreated,
     onNotice: mock((_error: unknown) => {})
   };
   testing.render(React.createElement(NewBookDialog, { open: true, ...handlers }));
@@ -302,7 +302,9 @@ describe("new book", () => {
   test("creates the book from the trimmed title and line, then hands over its id", async () => {
     const call = pending<unknown>();
     const create = mock(() => call.promise);
-    const { page, onCreated } = newBook({ create });
+    const handoff = pending<void>();
+    const onCreated = mock((_bookId: string) => handoff.promise);
+    const { page, onOpenChange } = newBook({ create }, onCreated);
     const button = page.getByRole("button", { name: "Create book" }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     const input = page.getByRole("textbox", { name: "Title" });
@@ -335,11 +337,43 @@ describe("new book", () => {
     testing.fireEvent.click(button);
     expect(((await page.findByRole("button", { name: "Creating…" })) as HTMLButtonElement).disabled).toBe(true);
     expect(create).toHaveBeenCalledWith({ title: "The Lighthouse", description: "A keeper and her letters." });
+    expect((input as HTMLInputElement).disabled).toBe(true);
+    expect((page.getByRole("textbox", { name: /What is it about/ }) as HTMLTextAreaElement).disabled).toBe(true);
+    const cancel = page.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    const close = testing.within(dialog).getByRole("button", { name: "Close" }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(true);
+    expect(close.disabled).toBe(true);
+    expect(testing.within(dialog).getByRole("status").textContent).toBe("Creating your book. Please wait.");
+    expect(form.getAttribute("aria-busy")).toBe("true");
+    testing.fireEvent.click(cancel);
+    testing.fireEvent.click(close);
+    testing.fireEvent.keyDown(dialog, { key: "Escape" });
+    testing.fireEvent.submit(form);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
 
     await testing.act(async () => {
       call.settle({ ok: true, data: { id: "book_created01", title: "The Lighthouse" } });
     });
     await testing.waitFor(() => expect(onCreated).toHaveBeenCalledWith("book_created01"));
+    expect(onCreated).toHaveBeenCalledTimes(1);
+    // The create ACK is not the completed parent handoff. Keep this visit
+    // locked until the original refresh/navigation callback has settled.
+    expect(page.getByRole("dialog", { name: "New book" }) === dialog).toBe(true);
+    expect(cancel.disabled).toBe(true);
+    expect(close.disabled).toBe(true);
+    expect((input as HTMLInputElement).disabled).toBe(true);
+    testing.fireEvent.keyDown(dialog, { key: "Escape" });
+    testing.fireEvent.submit(form);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+    await testing.act(async () => handoff.settle(undefined));
+    await testing.waitFor(() => expect(cancel.disabled).toBe(false));
+    expect(close.disabled).toBe(false);
+    expect(form.getAttribute("aria-busy")).toBe("false");
+    testing.fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
   test("optional book details persist exact tags and a chosen narrator without a provider call", async () => {
