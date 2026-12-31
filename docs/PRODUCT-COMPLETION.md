@@ -24,6 +24,45 @@ hands-free operation, inline-underlined critique, short-brief onboarding and con
 multi-agent full-book authoring with human check-ins. Four additional requirement IDs map to
 L05/L09/L12; the earlier foreground-only review slices do not complete these journeys.
 
+## Review capabilities and evidence · December 30, 2026
+
+[JMC-205](https://linear.app/jmclaughlin575/issue/JMC-205/refresh-authoritative-product-capability-and-evidence-register)
+compares desktop and web source version `0.1.0` at `89a911c0c36fd8ec2b51e38f62cf2d340ed1babc`
+(tree `aaf02c25646e6be1a7aad80bdebd1c9b68ac2f56`) with the November 9
+[lanes](product-completion.json) and November 8 [requirements](completion-requirements.json).
+The [spec owners](SPEC-DAG.md#requirement-ownership) and [retained critique work](RETAINED-DELIVERY.md#current-accepted-contract-implementation)
+stay in force. Linear links track follow-up work separately from requirement IDs.
+
+The three commands under [Workspace → More](../packages/app/src/views/WorkspaceView.tsx) have
+different limits. The classifications below describe the November requirements.
+
+- **Review manuscript** · L08 · REQ-REVIEW-001 · partial · [034](../specs/034-manuscript-review/tasks.md) · [JMC-279](https://linear.app/jmclaughlin575/issue/JMC-279/expand-deterministic-manuscript-review-depth-with-transparent).
+  The local [analyzer](../packages/core/src/review/index.ts) reports saved word counts and repetition
+  findings. The [dialog](../packages/app/src/components/ReviewReportDialog.tsx) shows chapter length
+  spread. Workspace omits `onRunWithEditorialMetrics`, so named word and paragraph length controls
+  are unavailable. Inline navigation and retained report integration remain open.
+- **Reader review** · L09 · REQ-REVIEW-003 · missing · [039](../specs/039-reader-continuity-review/tasks.md) · [JMC-192](https://linear.app/jmclaughlin575/issue/JMC-192/durable-manuscript-review-campaign-coverage-retention-and-resumable).
+  Desktop [prepares selected saved chapters](../packages/app/src/components/reader-review/ReaderReviewHost.tsx)
+  for inspection before the author starts a [provider request](../apps/desktop/src/main/review/service.ts).
+  The [web adapter](../apps/web/src/runtime/browser-api.ts) refuses Reader review but exposes saved records.
+  [Desktop startup](../apps/desktop/src/main/index.ts) supplies no campaign coordinator identity.
+  Resumable whole-book review remains open.
+- **Saved reviews** · L09 · REQ-REVIEW-004 · missing · 039 · [JMC-190](https://linear.app/jmclaughlin575/issue/JMC-190/reader-source-bound-review-findings-exact-underlines-and-checked).
+  Since the [README baseline](../README.md#feature-status), eligible saved findings have gained
+  [Preview suggested replacement](../packages/app/src/components/saved-review/SavedReviewsPanel.tsx).
+  **Apply replacement** rechecks one citation, saves through the ordinary chapter writer and
+  [checks the saved body, version and hash](../packages/core/src/review/suggestion.ts) before reporting
+  success. Inline overlap handling, durable undo and T016 acceptance remain open.
+
+| Evidence tier | What the record establishes for these commands |
+| --- | --- |
+| Source | Static inspection only. The [mounted suggestion test](../apps/desktop/tests/saved-suggestion-apply.test.tsx) uses a simulated DOM, superseding the [smoke-only description](ARCHITECTURE.md#known-debts). |
+| Hosted CI | Both [Verify](../.github/workflows/verify.yml) jobs (`verify` and `e2e`) need a passing run tied to this SHA. Neither result was checked here. |
+| Actual browser | No browser rendering or interaction verified here. [039 T009](../specs/039-reader-continuity-review/tasks.md) exercised web refusal inside Electron at `e796143`. |
+| Native | T009 also records synthetic unpackaged macOS arm64 journeys at `e796143`. No current native or device run verified here. |
+| Live provider | No live request verified. [JMC-166](https://linear.app/jmclaughlin575/issue/JMC-166/evaluate-complete-manuscript-with-independent-autocrit-style-review) separately tracks editorial quality. |
+| Signed/store | No signed package or store acceptance verified. L23 and L24 remain gated. |
+
 ## Two completion milestones
 
 - **L23: desktop release sign-off.** Complete the supported desktop product and its installation,
