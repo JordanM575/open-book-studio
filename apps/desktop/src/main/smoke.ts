@@ -2279,16 +2279,28 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           const items = document.querySelectorAll('[data-testid="chapter-item"]');
           const source = items[1];
           const target = items[0];
-          if (!source || !target) return false;
+          if (!(source instanceof HTMLLIElement) || !(target instanceof HTMLLIElement) ||
+              !source.isConnected || !target.isConnected || source.parentElement !== target.parentElement) return false;
+          const row = source.querySelector('[data-testid="chapter-row"]');
+          if (!(row instanceof HTMLButtonElement) || row.parentElement !== source || !source.draggable) return false;
           const data = new DataTransfer();
-          source.dispatchEvent(new DragEvent("dragstart", { dataTransfer: data, bubbles: true, cancelable: true }));
+          // Synthetic Chromium smoke drives the same local pointer-origin event
+          // sequence; it does not bypass admission or claim a physical drag.
+          row.dispatchEvent(new PointerEvent("pointerdown", {
+            pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: 1, bubbles: true, cancelable: true
+          }));
+          const started = source.dispatchEvent(new DragEvent("dragstart", { dataTransfer: data, bubbles: true, cancelable: true }));
+          const type = "application/x-open-book-chapter-rail";
+          if (!started || !data.types.includes(type) || !data.getData(type)) return false;
           await new Promise((resolve) => setTimeout(resolve, 30));
-          target.dispatchEvent(new DragEvent("dragover", { dataTransfer: data, bubbles: true, cancelable: true }));
-          target.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
-          return true;
+          const over = target.dispatchEvent(new DragEvent("dragover", { dataTransfer: data, bubbles: true, cancelable: true }));
+          if (over) return false;
+          const drop = target.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
+          source.dispatchEvent(new DragEvent("dragend", { dataTransfer: data, bubbles: true }));
+          return !drop;
         })()`
       );
-      if (!dropped) throw new Error("the chapter items were not found");
+      if (!dropped) throw new Error("the synthetic local chapter drag was not admitted");
       await waitUntil(async () => {
         const after = await evaluate<string[]>(
           win,

@@ -53,8 +53,8 @@ async function target(locator, disabled = false, card = false, retained = null) 
   if (typeof proof==="string"||!proof) { await handle.dispose(); throw new LibraryRefusal(targetReasons.has(proof)?proof:"check"); }
   return {handle,proof};
 }
-async function click(locator, card = false, beforeClick = () => {}) {
-  const p = await target(locator,false,card);
+async function click(locator, card = false, beforeClick = () => {}, retained = null) {
+  const p = await target(locator,false,card,retained);
   // Reuse the exact validated physical handle; not a new locator resolution.
   beforeClick();await p.handle.click({timeout:5000});
   return p;
@@ -113,7 +113,7 @@ function firstCardDelta(sample){
   if(card.y-delta<port.y||card.y+card.height-delta>port.y+port.height)throw new LibraryRefusal("first-scroll-projection");
   return delta;
 }
-async function revealFirstCard(page,library,locator,mark){
+async function revealLibraryTarget(page,library,locator,mark){
   mark("first-card-scroll-admission");
   const mains=library.locator("main.thin-scroll");
   if(await library.count()!==1||await mains.count()!==1||await locator.count()!==1)throw new LibraryRefusal("first-scroll-owner");
@@ -203,8 +203,8 @@ async function one(browser, origin, size, theme, sha256) {
       need(decoded.width===size.width&&decoded.height===size.height);
       shots.push({name,png,pixels:sha256(decoded.data)});
     };
-    const action=async(id, locator, card=false)=>{
-      operation=id+"-target";const p=await click(locator,card,()=>{operation=id+"-click";}); actions.push({id,...p.proof});return p.handle;
+    const action=async(id, locator, card=false,retained=null)=>{
+      operation=id+"-target";const p=await click(locator,card,()=>{operation=id+"-click";},retained); actions.push({id,...p.proof});return p.handle;
     };
     const probe=async(id,locator,disabled=false,card=false,retained=null)=>{
       operation=id+"-probe";const p=await target(locator,disabled,card,retained);actions.push({id,...p.proof});await p.handle.dispose();
@@ -236,7 +236,11 @@ async function one(browser, origin, size, theme, sha256) {
     await action("cancel-create",form.getByRole("button",{name:"Cancel",exact:true}));
     operation="cancel-form-close";await form.waitFor({state:"detached",timeout:5000});operation="cancel-focus-return";await focused(page,header);
     operation="cancel-readback";need((await readBooks(page)).length===0);
-    await action("empty-new",emptyOpen);
+    // The empty CTA is inside the same real scrollable Library as cards.
+    // Preserve the original empty-library screenshot, then deliberately reveal
+    // only the exact current native target if it fits the actual scrollport.
+    const emptyRevealed=await revealLibraryTarget(page,library,emptyOpen,label=>{operation=label.replace("first-card","empty-new");});
+    try{await action("empty-new",emptyOpen,false,emptyRevealed.card);}finally{await emptyRevealed.card.dispose();}
     operation="first-form-visible";await wait(form);operation="first-fill";await fill(title,description);
     await action("create-first",create);
     operation="first-form-close";await form.waitFor({state:"detached",timeout:10000});
@@ -254,7 +258,7 @@ async function one(browser, origin, size, theme, sha256) {
     const card=library.getByTestId("book-card").filter({has:page.getByRole("heading",{name:title,exact:true})});
     const manage=library.getByRole("button",{name:"Manage "+title,exact:true});
     operation="first-card-visible";await wait(card);
-    const revealed=await revealFirstCard(page,library,card,label=>{operation=label;});
+    const revealed=await revealLibraryTarget(page,library,card,label=>{operation=label;});
     try{await probe("first-card",card,false,true,revealed.card);}finally{await revealed.card.dispose();}
     await probe("first-manage",manage);
     const otherCard=library.getByTestId("book-card").filter({has:page.getByRole("heading",{name:otherTitle,exact:true})});
@@ -282,10 +286,10 @@ async function one(browser, origin, size, theme, sha256) {
     await shot("closed");
     operation="final-cold-reload";await page.reload();operation="final-cold-library";await wait(library);operation="final-cold-readback";need(same(await readBooks(page),baseline));
     operation="final-custody";need(!violation&&same(shots.map(x=>x.name),phases));
-    return {shots,actions,firstCardScroll:revealed.receipt,cold:true,actualCreate:true,cancelUnchanged:true,deleteCanceled:true,openerReturned:true};
+    return {shots,actions,emptyNewScroll:emptyRevealed.receipt,firstCardScroll:revealed.receipt,cold:true,actualCreate:true,cancelUnchanged:true,deleteCanceled:true,openerReturned:true};
   } catch(error) {
     const ids=["browser-storage","header-new","disabled-create","cancel-create","empty-new","create-first","create-second-open","create-second","first-card","first-manage","second-card","second-manage","first-card-restored","first-manage-restored","manage","delete-intent","confirm-not-clicked","keep-focused","keep","delete-restored-focus","close-manage","manage-restored-focus"];
-    const finite=new Set(["admission","welcome-goto","welcome-visible","welcome-theme","empty-library-visible","empty-library-readback","empty-form-visible","first-fill-cancel","cancel-form-close","cancel-focus-return","cancel-readback","first-form-visible","first-fill","first-form-close","first-workspace","first-heading","first-readback","manage-visible","manage-fields","delete-scroll","keep-visible","keep-scroll","keep-target","keep-focus","delete-restored-visible","delete-restored-target","delete-restored-focus","keep-readback","manage-close","manage-focus-return","manage-readback","final-cold-reload","final-cold-library","final-cold-readback","final-custody","first-cold-reload","first-cold-library","first-cold-readback","second-form","second-fill","second-form-close","second-heading","second-readback","second-cold-reload","second-cold-library","second-cold-readback","first-card-visible","first-card-scroll-admission","first-card-wheel-target","first-card-wheel","first-card-scroll-settled","first-card-scroll-readback","second-card-scroll","first-card-restore-scroll",...phases.flatMap(p=>["theme","image","decode"].map(k=>"shot-"+p+"-"+k)),...ids.flatMap(id=>["target","click","probe"].map(k=>id+"-"+k))]);
+    const finite=new Set(["admission","welcome-goto","welcome-visible","welcome-theme","empty-library-visible","empty-library-readback","empty-form-visible","first-fill-cancel","cancel-form-close","cancel-focus-return","cancel-readback","first-form-visible","first-fill","first-form-close","first-workspace","first-heading","first-readback","manage-visible","manage-fields","delete-scroll","keep-visible","keep-scroll","keep-target","keep-focus","delete-restored-visible","delete-restored-target","delete-restored-focus","keep-readback","manage-close","manage-focus-return","manage-readback","final-cold-reload","final-cold-library","final-cold-readback","final-custody","first-cold-reload","first-cold-library","first-cold-readback","second-form","second-fill","second-form-close","second-heading","second-readback","second-cold-reload","second-cold-library","second-cold-readback","empty-new-scroll-admission","empty-new-wheel-target","empty-new-wheel","empty-new-scroll-settled","empty-new-scroll-readback","first-card-visible","first-card-scroll-admission","first-card-wheel-target","first-card-wheel","first-card-scroll-settled","first-card-scroll-readback","second-card-scroll","first-card-restore-scroll",...phases.flatMap(p=>["theme","image","decode"].map(k=>"shot-"+p+"-"+k)),...ids.flatMap(id=>["target","click","probe"].map(k=>id+"-"+k))]);
     const reason=error instanceof LibraryRefusal&&(targetReasons.has(error.message)||error.message==="check")?error.message:
       error instanceof Error&&error.name==="TimeoutError"?"timeout":error instanceof TypeError?"type-error":error instanceof RangeError?"range-error":error instanceof Error?"error":"unknown";
     console.error("[library-first-run] refused "+theme+" "+size.width+"x"+size.height+" "+phase+" operation="+(finite.has(operation)?operation:"unknown")+" reason="+reason);
