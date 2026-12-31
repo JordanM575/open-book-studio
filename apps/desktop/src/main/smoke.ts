@@ -2216,6 +2216,17 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
       return "own writes quiet for 1.5 s; banner 0.3 s after a save, refresh and the external line";
     });
 
+    // The drag smoke owns a subsequent local gesture, not the renderer's pending
+    // acknowledgement of the keyboard move's final save. Read the actual visible rail.
+    const visibleChapterRail = `(() => {
+      const rails = [...document.querySelectorAll('[data-testid="chapter-rail"]')].filter((rail) => {
+        const box = rail.getBoundingClientRect(), style = getComputedStyle(rail);
+        return rail.isConnected && !rail.closest('[hidden],[inert],[aria-hidden="true"]') &&
+          box.width > 0 && box.height > 0 && style.display !== "none" && style.visibility === "visible";
+      });
+      return rails.length === 1 ? rails[0] : null;
+    })()`;
+    let priorDragSave: { chapterId: string; wordCount: number } | null = null;
     await check("a chapter can move with the keyboard", async () => {
       const before = await evaluate<string[]>(
         win,
@@ -2264,25 +2275,57 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
         "the words typed after the move to save"
       );
       if ((await library.listConflicts(book.id)).length !== copies) throw new Error("the save after the move left a conflict copy");
+      const priorChapter = detail.chapters.find((chapter) => chapter.id === openId);
+      const savedAfterMove = await library.readChapter(book.id, openId);
+      if (!priorChapter || savedAfterMove.id !== openId || !savedAfterMove.content.includes(sentence) ||
+          savedAfterMove.wordCount <= priorChapter.wordCount) {
+        throw new Error("the keyboard move's final save has no forward chapter word-count receipt");
+      }
+      priorDragSave = { chapterId: openId, wordCount: savedAfterMove.wordCount };
       return "⌘⌥↓ moved The Light below The Door, and the next words saved with no conflict copy";
     });
 
     await check("a chapter can be dragged to a new position", async () => {
+      const prior = priorDragSave;
+      if (!prior) throw new Error("the previous keyboard save receipt was unavailable");
+      const expectedCount = `${new Intl.NumberFormat("en-US").format(prior.wordCount)} ${prior.wordCount === 1 ? "word" : "words"}`;
+      // Disk visibility alone is earlier than the ordinary renderer onSaved commit.
+      // Require both current Saved status and the changed exact rail count before
+      // starting the sole gesture. This is a prior-action acknowledgement, not a retry.
+      await waitUntil(() => evaluate<boolean>(win, `(() => {
+        const rail = ${visibleChapterRail};
+        const status = document.querySelectorAll('[data-testid="save-status"]');
+        if (!rail || status.length !== 1 || status[0].textContent?.trim() !== "Saved") return false;
+        const selected = rail.querySelectorAll('[data-testid="chapter-row"][aria-current="page"]');
+        if (selected.length !== 1 || selected[0].getAttribute("data-chapter-id") !== ${JSON.stringify(prior.chapterId)}) return false;
+        const title = selected[0].querySelector('[data-testid="chapter-title"]');
+        const count = title?.nextElementSibling;
+        return count instanceof HTMLSpanElement && count.parentElement === title.parentElement &&
+          count.textContent?.trim() === ${JSON.stringify(expectedCount)};
+      })()`), "the keyboard save's current renderer acknowledgement");
       const before = await evaluate<string[]>(
         win,
-        `[...document.querySelectorAll('[data-testid="chapter-row"]')].map((row) => row.getAttribute('data-chapter-id') ?? '')`
+        `[...((${visibleChapterRail})?.querySelectorAll('[data-testid="chapter-row"]') ?? [])].map((row) => row.getAttribute('data-chapter-id') ?? '')`
       );
       if (before.length < 2) throw new Error(`only ${before.length} chapter row(s)`);
-      const dropped = await evaluate<boolean>(
+      const admission = await evaluate<string>(
         win,
         `(async () => {
-          const items = document.querySelectorAll('[data-testid="chapter-item"]');
+          const rail = ${visibleChapterRail};
+          if (!rail) return "rail-unavailable";
+          const items = rail.querySelectorAll('[data-testid="chapter-item"]');
           const source = items[1];
           const target = items[0];
           if (!(source instanceof HTMLLIElement) || !(target instanceof HTMLLIElement) ||
-              !source.isConnected || !target.isConnected || source.parentElement !== target.parentElement) return false;
+              !source.isConnected || !target.isConnected || source.parentElement !== target.parentElement) return "source-target";
           const row = source.querySelector('[data-testid="chapter-row"]');
-          if (!(row instanceof HTMLButtonElement) || row.parentElement !== source || !source.draggable) return false;
+          const targetRow = target.querySelector('[data-testid="chapter-row"]');
+          if (!(row instanceof HTMLButtonElement) || row.parentElement !== source || !source.draggable ||
+              !(targetRow instanceof HTMLButtonElement) || targetRow.parentElement !== target) return "source-row";
+          const expected = ${JSON.stringify(before)};
+          const ids = [...rail.querySelectorAll('[data-testid="chapter-row"]')].map((r) => r.getAttribute("data-chapter-id") ?? "");
+          if (JSON.stringify(ids) !== JSON.stringify(expected) || row.getAttribute("data-chapter-id") !== expected[1] ||
+              targetRow.getAttribute("data-chapter-id") !== expected[0]) return "owner-order";
           const data = new DataTransfer();
           // Synthetic Chromium smoke drives the same local pointer-origin event
           // sequence; it does not bypass admission or claim a physical drag.
@@ -2291,20 +2334,25 @@ export async function runSmoke(win: BrowserWindow, studio: Studio): Promise<void
           }));
           const started = source.dispatchEvent(new DragEvent("dragstart", { dataTransfer: data, bubbles: true, cancelable: true }));
           const type = "application/x-open-book-chapter-rail";
-          if (!started || !data.types.includes(type) || !data.getData(type)) return false;
+          if (!started) return "dragstart-refused";
+          if (!data.types.includes(type) || !data.getData(type)) return "local-token-unavailable";
           await new Promise((resolve) => setTimeout(resolve, 30));
           const over = target.dispatchEvent(new DragEvent("dragover", { dataTransfer: data, bubbles: true, cancelable: true }));
-          if (over) return false;
+          if (over) return "dragover-refused";
           const drop = target.dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
           source.dispatchEvent(new DragEvent("dragend", { dataTransfer: data, bubbles: true }));
-          return !drop;
+          return drop ? "drop-refused" : "admitted";
         })()`
       );
-      if (!dropped) throw new Error("the synthetic local chapter drag was not admitted");
+      if (admission !== "admitted") {
+        const reason = ["rail-unavailable", "source-target", "source-row", "owner-order", "dragstart-refused",
+          "local-token-unavailable", "dragover-refused", "drop-refused"].includes(admission) ? admission : "unknown";
+        throw new Error(`the synthetic local chapter drag was not admitted (${reason})`);
+      }
       await waitUntil(async () => {
         const after = await evaluate<string[]>(
           win,
-          `[...document.querySelectorAll('[data-testid="chapter-row"]')].map((row) => row.getAttribute('data-chapter-id') ?? '')`
+          `[...((${visibleChapterRail})?.querySelectorAll('[data-testid="chapter-row"]') ?? [])].map((row) => row.getAttribute('data-chapter-id') ?? '')`
         );
         return after[0] === before[1] && after[1] === before[0];
       }, "the dragged chapter order");

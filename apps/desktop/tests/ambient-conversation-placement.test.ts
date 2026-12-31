@@ -59,7 +59,7 @@ function fixture(withMenu = false) {
   let cardX = 0, cardY = 0, selectionBlocks = false, cardSelection = false, edgeCovered = false;
   let knownEmptySelection = false, caretSelection = false, coveredTarget: HTMLElement | null = null;
   let uncertainIntersection: unknown = false;
-  const emptyLabels = new Map<Element, DOMRect>();
+  const emptyLabels = new Map<Element, readonly DOMRect[]>();
   let emptyAdd: HTMLButtonElement | null = null;
   let emptyTranscript: HTMLElement | null = null;
   const optionElements: HTMLElement[] = [];
@@ -104,7 +104,7 @@ function fixture(withMenu = false) {
   override(Object.getPrototypeOf(doc.createRange()), "getClientRects", function(this: Range) {
     const label = this.startContainer.parentElement;
     const emptyLabel = label && emptyLabels.get(label);
-    return (emptyLabel ? [emptyLabel] : this.collapsed ? [new DOMRect(200, 120, 0, 22)] : prose) as unknown as DOMRectList;
+    return (emptyLabel ?? (this.collapsed ? [new DOMRect(200, 120, 0, 22)] : prose)) as unknown as DOMRectList;
   });
   override(doc, "getSelection", () => selectionBlocks
     ? { rangeCount: 1, getRangeAt: () => ({ getClientRects: () => [new DOMRect(16, 60, 361, 720)] }) }
@@ -188,8 +188,8 @@ function fixture(withMenu = false) {
       fixed.set(heading, new DOMRect(316, 80, 218, 20));
       fixed.set(guidance, new DOMRect(316, 112, 218, 40));
       fixed.set(add, new DOMRect(350, 170, 160, 44));
-      emptyLabels.set(heading, new DOMRect(328, 82, 130, 16));
-      emptyLabels.set(guidance, new DOMRect(326, 116, 184, 18));
+      emptyLabels.set(heading, [new DOMRect(328, 82, 130, 16)]);
+      emptyLabels.set(guidance, [new DOMRect(326, 116, 184, 18)]);
       for (const node of [outer, main, workspace, root, doc.body, doc.documentElement]) {
         const style = node.style.cssText;
         node.style.overflow = node === outer ? "auto" : "visible";
@@ -220,6 +220,7 @@ function fixture(withMenu = false) {
       const read = () => current;
       return { input: { ...input, checkedEmptyContinuation: identity, readCheckedEmptyContinuation: read },
         add, heading, guidance, transcript, retire: () => { current = null; }, replace: (token: object) => { current = token; },
+        setLabelFragments: (label: HTMLElement, fragments: readonly DOMRect[]) => { emptyLabels.set(label, fragments); },
         addOptions: () => {
           const details = doc.createElement("div"); details.dataset.testid = "floating-voice-conversation-details"; details.tabIndex = -1;
           const speed = doc.createElement("input"); speed.type = "range"; speed.setAttribute("data-voice-layer-option", "reading-speed");
@@ -260,6 +261,7 @@ describe("independent floating Ambient conversation card geometry", () => {
       const nextIdentity = {};
       empty.replace(nextIdentity);
       expect(verify(empty.input, placed)).toBe(false);
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal: "continuation-start" });
       const rebound = { ...empty.input, checkedEmptyContinuation: nextIdentity };
       const next = measure(rebound);
       expect(next).toMatchObject({ kind: "placed", overlapsInactiveProse: false });
@@ -283,10 +285,10 @@ describe("independent floating Ambient conversation card geometry", () => {
       expect(verifyInteraction(empty.input, placed, voice)).toBe(false);
       // A target beyond the exact logical scroll extent is not a scroll-owned invoker.
       f.resizeTarget(voice, new DOMRect(8, 220, 244, 44));
-      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal: "option-reach" });
       f.resizeTarget(voice, new DOMRect(8, 148, 244, 44));
       details.style.overflowY = "auto";
-      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal: "option-reach" });
       details.style.overflowY = "visible";
       // Scrolling reveals the other exact control; actual scrollTop and modeled rect
       // displacement must agree, without placement or owner substitution.
@@ -316,20 +318,120 @@ describe("independent floating Ambient conversation card geometry", () => {
       f.paint(placed);
       expect(verify(empty.input, placed)).toBe(true);
       f.fixed.set(empty.add, new DOMRect(350, 300, 160, 44));
-      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal: "add-exposure" });
       f.fixed.set(empty.add, new DOMRect(350, 170, 160, 44));
       f.outer.append(f.inner);
-      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal: "manuscript-present" });
       f.inner.remove();
       f.resizeTarget(empty.transcript, new DOMRect(8, 100, 244, 40));
-      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal: "transcript-minimum" });
       f.resizeTarget(empty.transcript, new DOMRect(8, 100, 244, 48));
       const message = document.createElement("p"); message.dataset.testid = "floating-voice-human-message";
       empty.transcript.append(message);
-      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal: "transcript-minimum" });
       message.remove();
       f.resizeTarget(f.stop, new DOMRect(8, 54, 120, 40));
       expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "target-bounds-turn-stop" });
+    } finally { f.dispose(); }
+  });
+
+  test("checked empty editor-surfaces keeps the first finite structural refusal without changing admission", () => {
+    const f = fixture();
+    try {
+      const empty = f.checkedEmpty();
+      const refusal = (emptySurfaceRefusal: string) =>
+        expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal });
+      expect(measure(empty.input)).toMatchObject({ kind: "placed" });
+      const ordinary = measure(f.input);
+      expect(ordinary).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      expect(ordinary).not.toHaveProperty("emptySurfaceRefusal");
+      const extra = document.createElement("div");
+      const card = empty.add.parentElement;
+      if (!card) throw new Error("Missing synthetic empty card");
+      card.append(extra);
+      refusal("empty-shell");
+      extra.remove();
+      empty.add.type = "submit";
+      refusal("empty-child");
+      empty.add.type = "button";
+      f.outer.style.transform = "translateX(1px)";
+      refusal("ancestor-style");
+      f.outer.style.transform = "none";
+      f.fixed.set(f.outer, new DOMRect(16, 60, 0, 252));
+      refusal("ancestor-client");
+      f.fixed.set(f.outer, new DOMRect(600, 60, 536, 252));
+      refusal("outer-available");
+      f.fixed.set(f.outer, new DOMRect(16, 60, 536, 252));
+      const before = empty.heading.textContent;
+      empty.heading.textContent = "";
+      refusal("label-exposure");
+      empty.heading.textContent = before;
+      f.fixed.set(empty.heading, new DOMRect(316, 80, 60, 20));
+      refusal("label-fragments-heading-outside-label");
+      f.fixed.set(empty.heading, new DOMRect(316, 80, 218, 20));
+      empty.setLabelFragments(empty.heading, []);
+      refusal("label-fragments-heading-count");
+      empty.setLabelFragments(empty.heading, [new DOMRect(328, 82, 0, 16)]);
+      refusal("label-fragments-heading-shape");
+      empty.setLabelFragments(empty.heading, [new DOMRect(328, 82, 130, 16)]);
+      empty.setLabelFragments(empty.guidance, []);
+      refusal("label-fragments-guidance-count");
+      empty.setLabelFragments(empty.guidance, [new DOMRect(326, 116, 184, 0)]);
+      refusal("label-fragments-guidance-shape");
+      empty.setLabelFragments(empty.guidance, [new DOMRect(326, 110, 184, 18)]);
+      refusal("label-fragments-guidance-outside-label");
+      empty.setLabelFragments(empty.guidance, [new DOMRect(326, 116, 184, 18)]);
+      expect(measure(empty.input)).toMatchObject({ kind: "placed" });
+      f.resizeTarget(empty.transcript, new DOMRect(8, 100, 244, 0));
+      refusal("transcript-shape");
+      f.resizeTarget(empty.transcript, new DOMRect(8, 100, 244, 48));
+      const identity = empty.input.checkedEmptyContinuation;
+      let reads = 0;
+      const changed = { ...empty.input, readCheckedEmptyContinuation: () => ++reads === 1 ? identity : null };
+      expect(measure(changed)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal: "continuation-end" });
+      expect(reads).toBe(2);
+      expect(measure(empty.input)).toMatchObject({ kind: "placed" });
+    } finally { f.dispose(); }
+  });
+
+  test("checked empty editor-surfaces preserves exact finite Options refusal categories", () => {
+    const f = fixture();
+    try {
+      const empty = f.checkedEmpty();
+      const refusal = (emptySurfaceRefusal: string) =>
+        expect(measure(empty.input)).toMatchObject({ kind: "no-fit", reason: "unqualified", stage: "editor-surfaces", emptySurfaceRefusal });
+      const duplicate = [document.createElement("div"), document.createElement("div")];
+      for (const node of duplicate) {
+        node.dataset.testid = "floating-voice-conversation-details";
+        empty.transcript.append(node);
+      }
+      refusal("options-wrapper");
+      for (const node of duplicate) node.remove();
+      empty.transcript.style.overflowY = "visible";
+      refusal("options-client");
+      empty.transcript.style.overflowY = "auto";
+      const controls = Array.from({ length: 129 }, () => document.createElement("button"));
+      f.card.append(...controls);
+      refusal("options-controls");
+      for (const control of controls) control.remove();
+      const { details, speed } = empty.addOptions();
+      const unknown = document.createElement("button");
+      details.append(unknown);
+      refusal("option-identity");
+      unknown.remove();
+      speed.type = "text";
+      refusal("option-kind");
+      speed.type = "range";
+      f.resizeTarget(speed, new DOMRect(8, 100, 43, 44));
+      refusal("option-bounds");
+      f.resizeTarget(speed, new DOMRect(8, 100, 244, 44));
+      const placed = measure(empty.input);
+      if (placed.kind !== "placed") throw new Error("Missing synthetic checked-empty card");
+      f.paint(placed);
+      f.coverTarget(speed);
+      refusal("option-paint");
+      f.coverTarget(null);
+      expect(verify(empty.input, placed)).toBe(true);
     } finally { f.dispose(); }
   });
 

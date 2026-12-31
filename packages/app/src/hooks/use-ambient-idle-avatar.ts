@@ -34,6 +34,11 @@ function sameGeometry(a: AmbientAvatarGeometry, b: AmbientAvatarGeometry): boole
   return a.signature === b.signature && samePhysicalSlot(a, b);
 }
 
+/** Finite diagnostic of the first rejected existing retained-native predicate. */
+export type RetainedEmptyAvatarRefusal = "retained-owner" | "retained-measurement" | "retained-anchor" |
+  "retained-portal" | "retained-source" | "retained-document" | "retained-receipt" | "retained-measure" |
+  "retained-geometry-identity" | "retained-slot" | "retained-paint" | "retained-exception";
+
 interface Candidate {
   readonly bookId: string;
   readonly chapterId: string | null;
@@ -342,19 +347,26 @@ export function useAmbientIdleAvatar({ eligible, bookId, chapterId, anchor, loca
   // current geometry and paint, but never substitute another measurement, portal,
   // receipt, or button for the source actually admitted by the opener.
   const readRetainedEmptyButton = useCallback((requestOwner: object, measured: VoiceAvatarMeasurement,
-    slotIdentity: object, source: HTMLButtonElement, expectedPortal: HTMLElement): HTMLButtonElement | null => {
+    slotIdentity: object, source: HTMLButtonElement, expectedPortal: HTMLElement,
+    onRefusal?: (reason: RetainedEmptyAvatarRefusal) => void): HTMLButtonElement | null => {
     const existing = current.current, element = anchor.current, node = host.current;
-    if (owner !== requestOwner || existing?.measurement !== measured || !element?.isConnected ||
-        !node?.isConnected || node !== expectedPortal || !source.isConnected ||
-        !node.contains(source) || source.ownerDocument !== element.ownerDocument ||
-        existing.geometry.checkedEmpty?.receipt !== slotIdentity || existing.geometry.checkedEmpty.anchor !== element)
-      return null;
+    const refused = (reason: RetainedEmptyAvatarRefusal): null => { onRefusal?.(reason); return null; };
+    if (owner !== requestOwner) return refused("retained-owner");
+    if (existing?.measurement !== measured) return refused("retained-measurement");
+    if (!element?.isConnected) return refused("retained-anchor");
+    if (!node?.isConnected || node !== expectedPortal) return refused("retained-portal");
+    if (!source.isConnected || !node.contains(source)) return refused("retained-source");
+    if (source.ownerDocument !== element.ownerDocument) return refused("retained-document");
+    if (existing.geometry.checkedEmpty?.receipt !== slotIdentity || existing.geometry.checkedEmpty.anchor !== element)
+      return refused("retained-receipt");
     try {
       const geometry = measureAmbientIdleAvatar(element, node, readContinuingLandscapeMenu, readCurrentEmptyOwner);
-      return geometry?.checkedEmpty?.receipt === slotIdentity && geometry.checkedEmpty.anchor === element &&
-        samePhysicalSlot(existing.geometry, geometry) && verifyAmbientIdleAvatarPaint(node, geometry) === source
-        ? source : null;
-    } catch { return null; }
+      if (!geometry) return refused("retained-measure");
+      if (geometry.checkedEmpty?.receipt !== slotIdentity || geometry.checkedEmpty.anchor !== element)
+        return refused("retained-geometry-identity");
+      if (!samePhysicalSlot(existing.geometry, geometry)) return refused("retained-slot");
+      return verifyAmbientIdleAvatarPaint(node, geometry) === source ? source : refused("retained-paint");
+    } catch { return refused("retained-exception"); }
   }, [anchor, owner, readContinuingLandscapeMenu, readCurrentEmptyOwner]);
   const owns = useCallback((requestOwner: object, measured: VoiceAvatarMeasurement) =>
     readExposedButton(requestOwner, measured) !== null, [readExposedButton]);
