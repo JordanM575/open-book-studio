@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Bounded adjacent equal-token editorial candidates (JMC-279)
+- Add a pure bounded lexical scan of adjacent equal normalized tokens separated only by tabs or Unicode space separators, with exact supplied saved-source UTF-16 evidence spans and separate token and eligible-pair counts. Refuse malformed or oversized source identity; retain partial or insufficient-evidence status and count omitted spans. These are candidates for author review, not semantic findings or proof of review coverage.
 ### Unsuppressed popup paint diagnostic (JMC-107, JMC-287)
 - Compare a synthetic popup's actual original open frame with one separate unsuppressed observation in an explicitly selected diagnostic-only run. Preserve current source, owner and strict byte/pixel comparison; publish no screenshots or causal product conclusion. The original restoration refusal, qualification and artifact rules remain unchanged.
 ### Chapter drag smoke ownership receipts (JMC-216)
