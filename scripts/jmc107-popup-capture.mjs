@@ -896,7 +896,7 @@ async function runPopup(page,mode){
 
 async function capturePins(){
   const entries=JSON.parse(process.env.CAPTURE_PINS??"null");
-  refuse(Array.isArray(entries)&&entries.length===42&&new Set(entries.map(x=>x[0])).size===42,"source-admission");
+  refuse(Array.isArray(entries)&&entries.length===44&&new Set(entries.map(x=>x[0])).size===44,"source-admission");
   for(const entry of entries){
     refuse(Array.isArray(entry)&&entry.length===3&&/^(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]+$/.test(entry[0])&&!entry[0].split("/").some(x=>x==="."||x==="..")&&/^[a-f0-9]{40}$/.test(entry[1])&&Number.isSafeInteger(entry[2])&&entry[2]>0&&entry[2]<=512*1024,"source-admission");
     const path=join(root,entry[0]);refuse(await realpath(path)===path,"tracked-source-path");const bytes=await readCaptureFile(path,await lstat(path,{bigint:true}),entry[2]);

@@ -1,9 +1,9 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactElement, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Move, X } from "lucide-react";
 import { Button } from "@ai-book-studio/ui/button";
 import {
-  measureAmbientConversationLayer, sameMeasuredAmbientConversationSlot, verifyAmbientConversationLayerPaint,
+  measureAmbientConversationLayer, sameMeasuredAmbientConversationSlot, verifyAmbientConversationLayerPaint, verifyCheckedEmptyInteraction,
   type AmbientConversationGeometryDiagnostic, type AmbientConversationGeometryStage, type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
 } from "../lib/ambient-conversation-placement";
 import type { VoicePlacementCorner } from "../lib/floating-voice-placement";
@@ -67,6 +67,10 @@ interface LayerProps {
   expandedIntent: object;
   allowInactiveProseOverlap: boolean;
   readEditorComposing?: (() => boolean | null) | undefined;
+  checkedEmptyContinuation?: object | undefined;
+  readCheckedEmptyContinuation?: (() => object | null) | undefined;
+  retainedEmptyDraft?: boolean | undefined;
+  registerEmptyInteractionRead?: ((read: (target: HTMLElement) => boolean) => () => void) | undefined;
   anchor: HTMLElement | null;
   avatar: HTMLButtonElement | null;
   open: boolean;
@@ -98,6 +102,13 @@ const PROBES = [
   { name: "compact", count: 2, width: 360, height: 440 },
   { name: "narrow", count: 3, width: 300, height: 380 }
 ] as const;
+// Explicit checked-empty short-landscape probes retain real 44px native targets.
+// Width/height declarations are only bounds; the measured card must still actually fit.
+const EMPTY_PROBES = [
+  { name: "standard", count: 1, width: 280, height: 220 },
+  { name: "compact", count: 2, width: 260, height: 220 },
+  { name: "narrow", count: 3, width: 240, height: 220 }
+] as const;
 const SAFETY_ACTIONS = new Set<AmbientConversationTargetRole>([
   "listening-stop", "turn-stop", "reading-stop", "retry-listening-stop", "retry-turn-stop"
 ]);
@@ -107,14 +118,19 @@ const SAFETY_ACTIONS = new Set<AmbientConversationTargetRole>([
  * cannot displace the manuscript and cannot authorize an action before actual paint verifies.
  * Competing modal or no-fit keeps the owner-supplied checked dedicated presentation. */
 export function FloatingVoiceConversationLayer({
-  mode, owner, layoutRevision, expandedIntent, allowInactiveProseOverlap, readEditorComposing, anchor, avatar, open, protectedOwner, collapseAllowed, onCollapse,
+  mode, owner, layoutRevision, expandedIntent, allowInactiveProseOverlap, readEditorComposing,
+  checkedEmptyContinuation, readCheckedEmptyContinuation, retainedEmptyDraft, registerEmptyInteractionRead, anchor, avatar, open, protectedOwner, collapseAllowed, onCollapse,
   messages, status, actions, composer, details, required, checkedFallback, onPresentation
 }: LayerProps) {
   const requested = open;
   const portalRef = useRef<HTMLElement | null>(null);
   const [placement, setPlacement] = useState<AmbientConversationLayerPlacement | null>(null);
   const [probeIndex, setProbeIndex] = useState(0);
-  const probe = PROBES[probeIndex] ?? PROBES[0];
+  const viewport = anchor?.ownerDocument.defaultView?.visualViewport;
+  const shortEmpty = mode === "legacy-reading-actions" && !!checkedEmptyContinuation && !!viewport && viewport.scale === 1 &&
+    viewport.width >= 480 && viewport.width <= 699 && viewport.height <= 480 && viewport.width > viewport.height;
+  const probes = shortEmpty ? EMPTY_PROBES : PROBES;
+  const probe = probes[probeIndex] ?? probes[0];
   const [refusal, setRefusal] = useState<FloatingVoiceLayerRefusal | null>(null);
   const [refusalStage, setRefusalStage] = useState<AmbientConversationGeometryStage | undefined>(undefined);
   const [refusalDiagnostic, setRefusalDiagnostic] = useState<AmbientConversationGeometryDiagnostic | undefined>(undefined);
@@ -129,14 +145,16 @@ export function FloatingVoiceConversationLayer({
   const published = useRef<Placed | null>(null);
   const focusedIntent = useRef<object | null>(null);
   const committed = useRef<{ owner: object; layoutRevision: object; expandedIntent: object;
-    anchor: HTMLElement | null; avatar: HTMLButtonElement | null } | null>(null);
+    anchor: HTMLElement | null; avatar: HTMLButtonElement | null; emptyContinuation: object | undefined } | null>(null);
 
   const collect = useCallback((): AmbientConversationLayerInput | null => {
     const card = portalRef.current;
     const visit = committed.current;
     if (!requested || !visit || visit.owner !== owner || visit.layoutRevision !== layoutRevision ||
         visit.expandedIntent !== expandedIntent || visit.anchor !== anchor || visit.avatar !== avatar ||
-        !anchor || !avatar || !card || !anchor.isConnected || !avatar.isConnected || !card.isConnected) return null;
+        visit.emptyContinuation !== checkedEmptyContinuation || !anchor || !avatar || !card || !anchor.isConnected || !avatar.isConnected || !card.isConnected) return null;
+    if (checkedEmptyContinuation && (mode !== "legacy-reading-actions" ||
+        readCheckedEmptyContinuation?.() !== checkedEmptyContinuation)) return null;
     const measured = [...card.querySelectorAll<HTMLElement>("[data-voice-layer-target]")].map((element) => ({
       role: element.getAttribute("data-voice-layer-target") as AmbientConversationTargetRole, element
     }));
@@ -145,9 +163,10 @@ export function FloatingVoiceConversationLayer({
     if (required.some((role) => !measured.some((entry) => entry.role === role))) return null;
     return { owner, layoutRevision, expandedIntent, allowInactiveProseOverlap, collapseAllowed: collapseAllowed && !protectedOwner,
       ...(readEditorComposing ? { readEditorComposing } : {}),
+      ...(checkedEmptyContinuation && readCheckedEmptyContinuation ? { checkedEmptyContinuation, readCheckedEmptyContinuation } : {}),
       anchor, avatar, card, targets: measured, preferredCorner: corner };
   }, [requested, anchor, avatar, owner, layoutRevision, expandedIntent, allowInactiveProseOverlap, collapseAllowed,
-    protectedOwner, readEditorComposing, required, corner]);
+    protectedOwner, readEditorComposing, required, corner, mode, checkedEmptyContinuation, readCheckedEmptyContinuation]);
 
   const publish = useCallback((receipt: Placed | null) => {
     if (published.current === receipt) return;
@@ -156,7 +175,7 @@ export function FloatingVoiceConversationLayer({
   }, [onPresentation]);
 
   const trySmallerProbe = useCallback(() => {
-    if (protectedOwner || !collapseAllowed || probeIndex + 1 >= PROBES.length) return false;
+    if (protectedOwner || !collapseAllowed || (checkedEmptyContinuation && retainedEmptyDraft) || probeIndex + 1 >= probes.length) return false;
     current.current = null;
     publish(null);
     setVerified(null);
@@ -166,7 +185,7 @@ export function FloatingVoiceConversationLayer({
     setRefusalDiagnostic(undefined);
     setProbeIndex(probeIndex + 1);
     return true;
-  }, [protectedOwner, collapseAllowed, probeIndex, publish]);
+  }, [protectedOwner, collapseAllowed, probeIndex, publish, probes.length, checkedEmptyContinuation, retainedEmptyDraft]);
 
   const measure = useCallback(() => {
     const input = collect();
@@ -215,7 +234,7 @@ export function FloatingVoiceConversationLayer({
   }, [collect, publish, trySmallerProbe]);
 
   useLayoutEffect(() => {
-    committed.current = requested ? { owner, layoutRevision, expandedIntent, anchor, avatar } : null;
+    committed.current = requested ? { owner, layoutRevision, expandedIntent, anchor, avatar, emptyContinuation: checkedEmptyContinuation } : null;
     current.current = null;
     publish(null);
     setVerified(null);
@@ -226,12 +245,24 @@ export function FloatingVoiceConversationLayer({
     setProbeIndex(0);
     if (!requested || !anchor || !avatar) return;
     // The actual probe mounts off flow, then its real DOM shape is measured by the effect below.
-  }, [requested, anchor, avatar, owner, layoutRevision, expandedIntent, publish]);
+  }, [requested, anchor, avatar, owner, layoutRevision, expandedIntent, publish, checkedEmptyContinuation]);
 
   const placed = placement?.kind === "placed" && placement.owner === owner && placement.layoutRevision === layoutRevision &&
     current.current?.input.expandedIntent === expandedIntent ? placement : null;
   const qualified = placed !== null && verified === placed && current.current?.placement === placed;
   const noFit = placement?.kind === "no-fit";
+  const readEmptyInteraction = useCallback((target?: HTMLElement): boolean => {
+    if (!checkedEmptyContinuation) return false;
+    try {
+      const input = collect();
+      if (!input || !placed || !qualified) return false;
+      return target ? verifyCheckedEmptyInteraction(input, placed, target) : verifyAmbientConversationLayerPaint(input, placed);
+    } catch { return false; }
+  }, [checkedEmptyContinuation, collect, placed, qualified]);
+  useLayoutEffect(() => {
+    if (!checkedEmptyContinuation || !registerEmptyInteractionRead) return;
+    return registerEmptyInteractionRead((target) => readEmptyInteraction(target));
+  }, [checkedEmptyContinuation, registerEmptyInteractionRead, readEmptyInteraction]);
   useLayoutEffect(() => {
     if (!requested || !anchor || !avatar || noFit) return;
     const input = collect();
@@ -273,6 +304,7 @@ export function FloatingVoiceConversationLayer({
     }
   }, [requested, anchor, avatar, placed, noFit, collect, measure, qualified, publish, corner, expandedIntent]);
 
+  const checkedEmptyNodes = placed?.checkedEmpty;
   useLayoutEffect(() => {
     if (!requested || !anchor || !avatar) return;
     const doc = anchor.ownerDocument;
@@ -292,6 +324,10 @@ export function FloatingVoiceConversationLayer({
     const observer = new view.ResizeObserver(schedule);
     observer.observe(anchor.closest('[data-testid="workspace-view"]') ?? anchor);
     if (portalRef.current) observer.observe(portalRef.current);
+    if (checkedEmptyNodes) {
+      for (const node of [checkedEmptyNodes.outer, checkedEmptyNodes.emptyCard, checkedEmptyNodes.add,
+        checkedEmptyNodes.heading, checkedEmptyNodes.guidance, checkedEmptyNodes.transcript]) observer.observe(node);
+    }
     const mutation = new view.MutationObserver(schedule);
     mutation.observe(doc.documentElement, { childList: true, subtree: true, characterData: true, attributes: true,
       attributeFilter: ["class", "style", "hidden", "role", "data-testid", "data-state", "aria-hidden", "aria-modal",
@@ -335,7 +371,7 @@ export function FloatingVoiceConversationLayer({
       viewport?.removeEventListener("resize", onResize);
       viewport?.removeEventListener("scroll", schedule);
     };
-  }, [requested, anchor, avatar, measure, noFit, protectedOwner]);
+  }, [requested, anchor, avatar, measure, noFit, protectedOwner, checkedEmptyNodes]);
 
   useLayoutEffect(() => () => { committed.current = null; current.current = null; publish(null); }, [publish]);
   useLayoutEffect(() => {
@@ -361,7 +397,7 @@ export function FloatingVoiceConversationLayer({
   if (!doc?.body || !avatar) return checkedFallback("avatar-unavailable");
   if (noFit) return checkedFallback(refusal ?? "paint-unqualified", refusalStage, refusalDiagnostic,
     refusal === "targets-unavailable" ? undefined : { name: probe.name, count: probe.count });
-  if (protectedOwner && !placed) return checkedFallback("owner-protected");
+  if ((protectedOwner || (checkedEmptyContinuation && retainedEmptyDraft)) && !placed) return checkedFallback("owner-protected");
   const canCollapse = collapseAllowed && !protectedOwner;
   const close = () => { if (qualified && canCollapse) onCollapse(); };
   const reachableSafetyAction = (target: EventTarget | null): boolean => {
@@ -373,6 +409,18 @@ export function FloatingVoiceConversationLayer({
     return !!button && !!role && SAFETY_ACTIONS.has(role) && required.includes(role) &&
       !!portalRef.current?.contains(button) && checkedAmbientExposedTarget(button) !== null;
   };
+  const emptyInteractionQualified = (target: EventTarget | null, navigation = false): boolean => {
+    if (!checkedEmptyContinuation) return true;
+    if (navigation || !(target instanceof Element)) return readEmptyInteraction();
+    const actionable = target.closest<HTMLElement>("button,input,select,textarea,a[href],[role=button],[role=menuitem],[role=tab],[contenteditable=true]");
+    return readEmptyInteraction(actionable ?? undefined);
+  };
+  const guardEmptyMutation = (event: SyntheticEvent<HTMLElement>) => {
+    if (!checkedEmptyContinuation || emptyInteractionQualified(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    measure();
+  };
   const changePosition = () => {
     if (!qualified) return;
     const next = CORNERS[(CORNERS.indexOf(corner) + 1) % CORNERS.length];
@@ -383,19 +431,29 @@ export function FloatingVoiceConversationLayer({
       <aside ref={portalRef} tabIndex={-1} aria-label={mode === "legacy-reading-actions" ? "Reading and writing conversation" : "Hands-free Discuss conversation"}
         data-testid="floating-voice-conversation-card" data-voice-mode={mode} data-paint-qualified={qualified ? "true" : "false"}
         data-inactive-prose-overlap={qualified && placed ? String(placed.overlapsInactiveProse) : undefined}
-        data-voice-layer-probe={probe.name}
+        data-voice-layer-probe={probe.name} data-checked-empty-layout={shortEmpty ? "compact" : undefined}
         className="glass-strong fixed z-[35] flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--corner-xl)] border border-[var(--glass-outline)] shadow-[var(--elevation-2)]"
         style={placed ? { position: "fixed", zIndex: 35, left: placed.rect.x, top: placed.rect.y, width: placed.rect.width, height: placed.rect.height } :
           { position: "fixed", zIndex: 35, left: 0, top: 0, width: probe.width, maxWidth: "calc(100vw - 24px)",
             maxHeight: `min(${probe.height}px, calc(100dvh - 32px))`, visibility: "hidden" }}
         inert={!placed}
         aria-hidden={!placed || undefined}
-        onClickCapture={(event) => { if (!qualified && !reachableSafetyAction(event.target)) { event.preventDefault(); event.stopPropagation(); } }}
+        onBeforeInputCapture={guardEmptyMutation} onInputCapture={guardEmptyMutation} onChangeCapture={guardEmptyMutation}
+        onPasteCapture={guardEmptyMutation} onCompositionStartCapture={guardEmptyMutation}
+        onCompositionUpdateCapture={guardEmptyMutation} onCompositionEndCapture={guardEmptyMutation}
+        onClickCapture={(event) => {
+          if ((!qualified || !emptyInteractionQualified(event.target)) && !reachableSafetyAction(event.target)) {
+            event.preventDefault(); event.stopPropagation();
+            if (checkedEmptyContinuation) measure();
+          }
+        }}
         onKeyDownCapture={(event) => {
-          if (!qualified && !reachableSafetyAction(event.target)) { event.preventDefault(); event.stopPropagation(); }
-          else if (event.key === "Escape" && canCollapse) { event.preventDefault(); close(); }
+          if ((!qualified || !emptyInteractionQualified(event.target, event.key === "Tab")) && !reachableSafetyAction(event.target)) {
+            event.preventDefault(); event.stopPropagation();
+            if (checkedEmptyContinuation) measure();
+          } else if (event.key === "Escape" && canCollapse) { event.preventDefault(); close(); }
         }}>
-        <header className="flex shrink-0 items-start gap-[var(--space-2)] border-b border-[var(--glass-outline)] p-[var(--space-2)]">
+        <header className={`flex shrink-0 items-start border-b border-[var(--glass-outline)] ${shortEmpty ? "gap-[var(--space-1)] p-[var(--space-1)]" : "gap-[var(--space-2)] p-[var(--space-2)]"}`}>
           <div className="min-w-0 flex-1" data-voice-layer-target="status">{status}</div>
           <Button type="button" variant="ghost" size="icon" className={targets} aria-label="Move conversation"
             title="Move conversation" data-testid="floating-voice-conversation-move" data-voice-layer-target="move"
@@ -407,22 +465,23 @@ export function FloatingVoiceConversationLayer({
           ) : <span role="status" data-testid="floating-voice-conversation-collapse-blocked" data-voice-layer-target="collapse-blocked"
             className="max-w-[9rem] wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">Finish or resolve the current work before collapsing.</span>}
         </header>
-        <div ref={transcriptRef} className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-[var(--space-3)]"
+        <div ref={transcriptRef} className={`thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain ${shortEmpty ? "p-[var(--space-1)]" : "p-[var(--space-3)]"}`}
           data-testid="floating-voice-conversation-transcript">
           {details ? <div ref={detailsRef} id={detailsId} tabIndex={-1} hidden={!detailsOpen}
             data-testid="floating-voice-conversation-details">{details}</div> : null}
           <FloatingVoiceConversationBubbles messages={messages} />
         </div>
-        <footer className="shrink-0 space-y-[var(--space-2)] border-t border-[var(--glass-outline)] p-[var(--space-2)]"
+        <footer className={`shrink-0 border-t border-[var(--glass-outline)] ${shortEmpty ? "space-y-[var(--space-1)] p-[var(--space-1)]" : "space-y-[var(--space-2)] p-[var(--space-2)]"}`}
           data-testid="floating-voice-conversation-footer">
-          <div className="flex flex-wrap items-center gap-[var(--space-2)]">{actions}
+          <div className={`flex flex-wrap items-center ${shortEmpty ? "gap-[var(--space-1)]" : "gap-[var(--space-2)]"}`}>{actions}
             {details ? <Button type="button" variant="ghost" className="min-h-11 min-w-11 max-w-full whitespace-normal"
+              aria-label={shortEmpty ? "Reading actions & options" : undefined}
               aria-expanded={detailsOpen} aria-controls={detailsId} data-testid="floating-voice-conversation-options" data-voice-layer-target="menu-toggle"
               onClick={(event) => {
                 if (!qualified || current.current?.placement !== placed || !checkedAmbientExposedTarget(event.currentTarget)) return;
                 detailsFocus.current = detailsOpen ? null : { intent: expandedIntent, source: event.currentTarget };
                 setDetailsOpen(!detailsOpen);
-              }}><ChevronDown size={16} aria-hidden="true" className={detailsOpen ? "rotate-180" : undefined} /> Reading actions &amp; options</Button> : null}
+              }}><ChevronDown size={16} aria-hidden="true" className={detailsOpen ? "rotate-180" : undefined} /> {shortEmpty ? "Options" : "Reading actions & options"}</Button> : null}
           </div>
           {composer}
         </footer>

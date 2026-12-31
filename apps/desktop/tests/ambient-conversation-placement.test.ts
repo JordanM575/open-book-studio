@@ -5,9 +5,11 @@ import type { AmbientConversationGeometryStage, AmbientConversationLayerInput, A
 let measure!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").measureAmbientConversationLayer;
 let verify!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").verifyAmbientConversationLayerPaint;
 let sameSlot!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").sameMeasuredAmbientConversationSlot;
+let verifyInteraction!: typeof import("@ai-book-studio/app/lib/ambient-conversation-placement").verifyCheckedEmptyInteraction;
 beforeAll(async () => {
   await mountDom();
-  ({ measureAmbientConversationLayer: measure, verifyAmbientConversationLayerPaint: verify, sameMeasuredAmbientConversationSlot: sameSlot } =
+  ({ measureAmbientConversationLayer: measure, verifyAmbientConversationLayerPaint: verify, sameMeasuredAmbientConversationSlot: sameSlot,
+    verifyCheckedEmptyInteraction: verifyInteraction } =
     await import("@ai-book-studio/app/lib/ambient-conversation-placement"));
 });
 afterAll(async () => { await unmountDom(); });
@@ -57,6 +59,13 @@ function fixture(withMenu = false) {
   let cardX = 0, cardY = 0, selectionBlocks = false, cardSelection = false, edgeCovered = false;
   let knownEmptySelection = false, caretSelection = false, coveredTarget: HTMLElement | null = null;
   let uncertainIntersection: unknown = false;
+  const emptyLabels = new Map<Element, DOMRect>();
+  let emptyAdd: HTMLButtonElement | null = null;
+  let emptyTranscript: HTMLElement | null = null;
+  const optionElements: HTMLElement[] = [];
+  // Happy DOM SELECT methods bind their receiver to the backing native element.
+  // Keep the geometry model keyed by the same real fixture control, not a second owner.
+  const geometryReceivers = new Map<Element, Element>();
   const prose = Array.from({ length: 28 }, (_, i) => new DOMRect(16, 80 + i * 25, 361, 22));
   const fixed = new Map<Element, DOMRect>([
     [root, new DOMRect(0, 0, 393, 852)], [workspace, new DOMRect(0, 0, 393, 852)],
@@ -72,7 +81,8 @@ function fixture(withMenu = false) {
     [send, new DOMRect(236, 154, 44, 48)], [menu, new DOMRect(148, 60, 120, 44)],
     [reading, new DOMRect(12, 106, 44, 44)]
   ]);
-  const rectFor = (el: Element) => {
+  const rectFor = (receiver: Element) => {
+    const el = geometryReceivers.get(receiver) ?? receiver;
     const r = rel.get(el);
     return r ? new DOMRect(cardX + r.x, cardY + r.y, r.width, r.height) : fixed.get(el) ?? new DOMRect(0, 0, 0, 0);
   };
@@ -92,7 +102,9 @@ function fixture(withMenu = false) {
     return r.width || r.height ? [r] as unknown as DOMRectList : [] as unknown as DOMRectList;
   });
   override(Object.getPrototypeOf(doc.createRange()), "getClientRects", function(this: Range) {
-    return (this.collapsed ? [new DOMRect(200, 120, 0, 22)] : prose) as unknown as DOMRectList;
+    const label = this.startContainer.parentElement;
+    const emptyLabel = label && emptyLabels.get(label);
+    return (emptyLabel ? [emptyLabel] : this.collapsed ? [new DOMRect(200, 120, 0, 22)] : prose) as unknown as DOMRectList;
   });
   override(doc, "getSelection", () => selectionBlocks
     ? { rangeCount: 1, getRangeAt: () => ({ getClientRects: () => [new DOMRect(16, 60, 361, 720)] }) }
@@ -106,8 +118,11 @@ function fixture(withMenu = false) {
       if (edgeCovered && x <= cardX + 2.5) return editor;
       if (coveredTarget && within(rectFor(coveredTarget), x, y) && x <= rectFor(coveredTarget).x + 2.5) return editor;
       for (const { element } of targets) if (within(rectFor(element), x, y)) return element;
+      for (const element of optionElements) if (within(rectFor(element), x, y)) return element;
+      if (emptyTranscript && within(rectFor(emptyTranscript), x, y)) return emptyTranscript;
       return card;
     }
+    if (emptyAdd && within(rectFor(emptyAdd), x, y)) return emptyAdd;
     return editor;
   });
   function paint(value: AmbientConversationLayerPlacement) {
@@ -153,11 +168,171 @@ function fixture(withMenu = false) {
       fixed.set(avatar, new DOMRect(width - 60, 8, 44, 44));
       prose.splice(0, prose.length, ...Array.from({ length: 28 }, (_, i) => new DOMRect(16, 80 + i * 25, width - 32, 22)));
     },
+    checkedEmpty: () => {
+      inner.remove();
+      nav.remove();
+      viewport.width = 568; viewport.height = 320;
+      fixed.set(root, new DOMRect(0, 0, 568, 320));
+      fixed.set(workspace, new DOMRect(0, 0, 568, 320));
+      fixed.set(header, new DOMRect(0, 0, 568, 56));
+      fixed.set(outer, new DOMRect(16, 60, 536, 252));
+      fixed.set(avatar, new DOMRect(508, 8, 44, 44));
+      const emptyCard = doc.createElement("div"); emptyCard.className = "workspace-empty-book";
+      const heading = doc.createElement("h2"); heading.textContent = "An empty book";
+      const guidance = doc.createElement("p"); guidance.textContent = "Add the first chapter.";
+      const add = doc.createElement("button"); add.type = "button"; add.dataset.testid = "workspace-empty-add-chapter";
+      add.textContent = "Add chapter"; emptyAdd = add;
+      emptyCard.append(heading, guidance, add); outer.append(emptyCard);
+      // Actual synthetic blank side region: this is not a claim about current centered browser pixels.
+      fixed.set(emptyCard, new DOMRect(300, 72, 250, 152));
+      fixed.set(heading, new DOMRect(316, 80, 218, 20));
+      fixed.set(guidance, new DOMRect(316, 112, 218, 40));
+      fixed.set(add, new DOMRect(350, 170, 160, 44));
+      emptyLabels.set(heading, new DOMRect(328, 82, 130, 16));
+      emptyLabels.set(guidance, new DOMRect(326, 116, 184, 18));
+      for (const node of [outer, main, workspace, root, doc.body, doc.documentElement]) {
+        const style = node.style.cssText;
+        node.style.overflow = node === outer ? "auto" : "visible";
+        restore.push(() => { node.style.cssText = style; });
+      }
+      for (const [key, getter] of [
+        ["clientWidth", function(this: HTMLElement) { return rectFor(this).width; }],
+        ["clientHeight", function(this: HTMLElement) { return rectFor(this).height; }],
+        ["clientLeft", () => 0], ["clientTop", () => 0],
+      ] as const) {
+        const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, key);
+        Object.defineProperty(HTMLElement.prototype, key, { configurable: true, get: getter });
+        restore.push(() => { if (previous) Object.defineProperty(HTMLElement.prototype, key, previous); else Reflect.deleteProperty(HTMLElement.prototype, key); });
+      }
+      const transcript = doc.createElement("div"); transcript.dataset.testid = "floating-voice-conversation-transcript";
+      transcript.style.overflowY = "auto";
+      transcript.style.position = "static";
+      Object.defineProperty(transcript, "scrollHeight", { configurable: true,
+        get: () => optionElements.length ? 96 : transcript.clientHeight });
+      card.append(transcript); emptyTranscript = transcript;
+      for (const { role, element } of targets) element.setAttribute("data-voice-layer-target", role);
+      rel.set(card, new DOMRect(0, 0, 260, 200)); rel.set(status, new DOMRect(8, 8, 104, 32));
+      rel.set(move, new DOMRect(158, 8, 44, 44)); rel.set(close, new DOMRect(208, 8, 44, 44));
+      rel.set(stop, new DOMRect(8, 54, 120, 44)); rel.set(transcript, new DOMRect(8, 100, 244, 48));
+      rel.set(composer, new DOMRect(8, 150, 190, 44)); rel.set(send, new DOMRect(208, 150, 44, 44));
+      const identity = {};
+      let current: object | null = identity;
+      const read = () => current;
+      return { input: { ...input, checkedEmptyContinuation: identity, readCheckedEmptyContinuation: read },
+        add, heading, guidance, transcript, retire: () => { current = null; }, replace: (token: object) => { current = token; },
+        addOptions: () => {
+          const details = doc.createElement("div"); details.dataset.testid = "floating-voice-conversation-details"; details.tabIndex = -1;
+          const speed = doc.createElement("input"); speed.type = "range"; speed.setAttribute("data-voice-layer-option", "reading-speed");
+          const voice = doc.createElement("select"); voice.setAttribute("data-voice-layer-option", "reading-voice");
+          details.style.position = "static"; details.style.overflow = "visible";
+          speed.style.position = "static"; voice.style.position = "static";
+          details.append(speed, voice); transcript.append(details); optionElements.push(speed, voice);
+          // In the pinned synthetic DOM, closest('select') returns the backing receiver
+          // rather than its Proxy. Only its exact native self may alias fixture geometry.
+          const receiver = voice.closest("select");
+          if (!(receiver instanceof HTMLSelectElement) || !voice.isSameNode(receiver) ||
+              receiver.ownerDocument !== doc || receiver.parentElement !== details ||
+              receiver.getAttribute("data-voice-layer-option") !== "reading-voice") throw new Error("Missing exact synthetic select receiver");
+          geometryReceivers.set(receiver, voice);
+          rel.set(speed, new DOMRect(8, 100, 244, 44)); rel.set(voice, new DOMRect(8, 148, 244, 44));
+          return { details, speed, voice };
+        } };
+    },
     coverEdge: () => { edgeCovered = true; },
     dispose: () => { root.remove(); card.remove(); avatar.remove(); for (const reset of restore.reverse()) reset(); } };
 }
 
 describe("independent floating Ambient conversation card geometry", () => {
+  test("checked empty compact card uses measured real blank space, never inactive prose or stale continuation", () => {
+    const f = fixture();
+    try {
+      const empty = f.checkedEmpty();
+      expect(measure(f.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      const placed = measure(empty.input);
+      if (placed.kind !== "placed") throw new Error("Expected synthetic blank-side compact card");
+      expect(placed.overlapsInactiveProse).toBe(false);
+      expect(placed.rect.width).toBe(260);
+      expect(placed.rect.x + placed.rect.width).toBeLessThan(empty.heading.getBoundingClientRect().x);
+      expect(verify(empty.input, placed)).toBe(false);
+      f.paint(placed);
+      expect(verify(empty.input, placed)).toBe(true);
+      expect(document.elementFromPoint(430, 192) === empty.add).toBe(true);
+      const nextIdentity = {};
+      empty.replace(nextIdentity);
+      expect(verify(empty.input, placed)).toBe(false);
+      const rebound = { ...empty.input, checkedEmptyContinuation: nextIdentity };
+      const next = measure(rebound);
+      expect(next).toMatchObject({ kind: "placed", overlapsInactiveProse: false });
+      expect(sameSlot(placed, next)).toBe(false);
+      empty.retire();
+      expect(verify(rebound, next)).toBe(false);
+    } finally { f.dispose(); }
+  });
+
+  test("checked empty Options only admit exact native invokers fully exposed in their current transcript", () => {
+    const f = fixture();
+    try {
+      const empty = f.checkedEmpty(), { details, speed, voice } = empty.addOptions();
+      expect(speed.getBoundingClientRect()).toMatchObject({ x: 8, y: 100, width: 244, height: 44 });
+      expect(voice.getBoundingClientRect()).toMatchObject({ x: 8, y: 148, width: 244, height: 44 });
+      expect(voice.getClientRects()).toHaveLength(1);
+      const placed = measure(empty.input);
+      if (placed.kind !== "placed") throw new Error("Missing synthetic empty Options placement");
+      f.paint(placed);
+      expect(verifyInteraction(empty.input, placed, speed)).toBe(true);
+      expect(verifyInteraction(empty.input, placed, voice)).toBe(false);
+      // A target beyond the exact logical scroll extent is not a scroll-owned invoker.
+      f.resizeTarget(voice, new DOMRect(8, 220, 244, 44));
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      f.resizeTarget(voice, new DOMRect(8, 148, 244, 44));
+      details.style.overflowY = "auto";
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      details.style.overflowY = "visible";
+      // Scrolling reveals the other exact control; actual scrollTop and modeled rect
+      // displacement must agree, without placement or owner substitution.
+      expect(empty.transcript.scrollHeight).toBe(96);
+      empty.transcript.scrollTop = 48;
+      expect(empty.transcript.scrollTop).toBe(48);
+      f.resizeTarget(speed, new DOMRect(8, 52, 244, 44));
+      f.resizeTarget(voice, new DOMRect(8, 100, 244, 44));
+      expect(voice.getBoundingClientRect()).toMatchObject({ y: placed.rect.y + 100, width: 244, height: 44 });
+      expect(verifyInteraction(empty.input, placed, speed)).toBe(false);
+      expect(verifyInteraction(empty.input, placed, voice)).toBe(true);
+      const unknown = document.createElement("button");
+      details.append(unknown);
+      expect(verifyInteraction(empty.input, placed, voice)).toBe(false);
+      unknown.remove();
+      empty.retire();
+      expect(verifyInteraction(empty.input, placed, voice)).toBe(false);
+    } finally { f.dispose(); }
+  });
+
+  test("checked empty compact no-fit refuses clipped Add, actual editor, and undersized transcript or Stop", () => {
+    const f = fixture();
+    try {
+      const empty = f.checkedEmpty();
+      const placed = measure(empty.input);
+      expect(placed).toMatchObject({ kind: "placed" });
+      f.paint(placed);
+      expect(verify(empty.input, placed)).toBe(true);
+      f.fixed.set(empty.add, new DOMRect(350, 300, 160, 44));
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      f.fixed.set(empty.add, new DOMRect(350, 170, 160, 44));
+      f.outer.append(f.inner);
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      f.inner.remove();
+      f.resizeTarget(empty.transcript, new DOMRect(8, 100, 244, 40));
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      f.resizeTarget(empty.transcript, new DOMRect(8, 100, 244, 48));
+      const message = document.createElement("p"); message.dataset.testid = "floating-voice-human-message";
+      empty.transcript.append(message);
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "editor-surfaces" });
+      message.remove();
+      f.resizeTarget(f.stop, new DOMRect(8, 54, 120, 40));
+      expect(measure(empty.input)).toMatchObject({ kind: "no-fit", stage: "target-bounds-turn-stop" });
+    } finally { f.dispose(); }
+  });
+
   test("explicit expanded bubbles can cover inactive background only when no text-free placement fits", () => {
     const f = fixture();
     try {
