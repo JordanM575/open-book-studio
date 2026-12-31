@@ -784,8 +784,10 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
         open={creating}
         onOpenChange={setCreating}
         onCreated={async (bookId) => {
-          setCreating(false);
+          // Keep the existing dialog visit and its pending create guard alive
+          // through this handoff. Close immediately before the existing route.
           await refresh();
+          setCreating(false);
           onOpenBook(bookId);
         }}
         onNotice={onNotice}
