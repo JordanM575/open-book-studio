@@ -741,6 +741,14 @@ export class AgentRuntime {
     try {
       const catalogue = await this.providers.models(connectionId);
       const selected = findModel(catalogue, modelId);
+      // The catalogue can disclose training even when the model ID does not.
+      // Honor the same model fact as the picker before constructing the model.
+      if (selected?.trainingOnData === true && !book.allowContributorTraining) {
+        throw new ProviderError(
+          "invalid-request",
+          "This model may use this book's content to train its provider's models. Allow Contributor training for this book in the model picker, or choose a model without this policy."
+        );
+      }
       if (input.model) {
         if (!selected) {
           throw new ProviderError("not-found", "That model is no longer offered on this connection.");

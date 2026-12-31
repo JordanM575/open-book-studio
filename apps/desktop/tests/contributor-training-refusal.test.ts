@@ -129,3 +129,95 @@ test("contributor refusal observes the selected model and current stored book op
     await rm(root, { recursive: true, force: true });
   }
 });
+
+/**
+ * Catalogue-declared training is also refused for ordinary model IDs. This
+ * synthetic test permits metadata lookup to discover the policy; it does not
+ * establish general consent, zero network traffic, or live revocation.
+ */
+test("catalogue training policy refuses explicit and cold default model before model construction", async () => {
+  const root = await mkdtemp(join(tmpdir(), "studio-catalogue-training-refusal-"));
+  try {
+    const library = await Library.open(root);
+    const other = await library.createBook({ title: "Synthetic opted-in book" });
+    await library.updateBook(other.id, { allowContributorTraining: true });
+    const book = await library.createBook({ title: "Synthetic opted-out book" });
+    const chapter = await library.createChapter(book.id, {
+      title: "Synthetic chapter", content: "The synthetic harbor remained unchanged.\n"
+    });
+    const modelId = "synthetic-standard-id";
+    await library.updateBook(book.id, {
+      defaultProvider: "openrouter", defaultConnectionId: CONNECTION, defaultModelId: "synthetic-default-id"
+    });
+    const before = await library.readChapter(book.id, chapter.id);
+    const storageBefore = await turnStorage(root, book.id);
+    expect(["absent", "empty"]).toContain(storageBefore.threads);
+    expect(["absent", "empty"]).toContain(storageBefore.checkpoints);
+    const calls = { credentials: [] as string[], catalogue: [] as string[], model: 0, outcomes: 0 };
+    const events: AgentEvent[] = [];
+    const providers = {
+      credential: async (connectionId: string) => {
+        calls.credentials.push(connectionId);
+        return { id: CONNECTION, provider: "openrouter" };
+      },
+      models: async (connectionId: string) => {
+        calls.catalogue.push(connectionId);
+        return {
+          fetchedAt: "2026-11-03T12:00:00.000Z",
+          models: [{
+            id: modelId, name: "Synthetic catalogue model", contextLength: 32000,
+            supportsTools: true, supportsImages: false, inputPricePerMillion: 0,
+            outputPricePerMillion: 0, trainingOnData: true
+          }]
+        };
+      }
+    } as unknown as ProviderService;
+    const createRuntime = (store: Library) => new AgentRuntime(
+      { library: store, requireLibrary: () => store } as unknown as Studio,
+      providers, (event) => { events.push(event); }, () => {
+        calls.model += 1;
+        throw new Error("Synthetic refusal reached model construction.");
+      }, () => { calls.outcomes += 1; }
+    );
+    const request = {
+      bookId: book.id, chapterId: chapter.id, mode: "edit" as const,
+      prompt: "Change the synthetic chapter."
+    };
+    const refusal = {
+      code: "invalid-request",
+      message: expect.stringMatching(/may use this book's content to train/)
+    };
+    const runtime = createRuntime(library);
+    expect((await library.readBook(book.id)).book.allowContributorTraining).toBe(false);
+    await expect(runtime.start({
+      ...request, model: { connectionId: CONNECTION, modelId }
+    })).rejects.toMatchObject(refusal);
+    expect(runtime.isWorking(book.id)).toBe(false);
+    expect(calls).toEqual({ credentials: [CONNECTION], catalogue: [CONNECTION], model: 0, outcomes: 0 });
+    expect(events).toEqual([]);
+    expect(await turnStorage(root, book.id)).toEqual(storageBefore);
+
+    // The selected row remains ordinary-named after grant/withdrawal, and
+    // the default path must enforce the persisted setting after a cold reopen.
+    await library.updateBook(book.id, { allowContributorTraining: true, defaultModelId: modelId });
+    expect((await library.readBook(book.id)).book.allowContributorTraining).toBe(true);
+    await library.updateBook(book.id, { allowContributorTraining: false });
+    const reopened = await Library.open(root);
+    const restoredBook = (await reopened.readBook(book.id)).book;
+    expect(restoredBook.defaultModelId).toBe(modelId);
+    expect(restoredBook.allowContributorTraining).toBe(false);
+    expect((await reopened.readBook(other.id)).book.allowContributorTraining).toBe(true);
+    const coldRuntime = createRuntime(reopened);
+    await expect(coldRuntime.start(request)).rejects.toMatchObject(refusal);
+    expect(coldRuntime.isWorking(book.id)).toBe(false);
+    expect(calls).toEqual({ credentials: [CONNECTION, CONNECTION], catalogue: [CONNECTION, CONNECTION], model: 0, outcomes: 0 });
+    expect(events).toEqual([]);
+    expect(await turnStorage(root, book.id)).toEqual(storageBefore);
+    const restored = await reopened.readChapter(book.id, chapter.id);
+    expect(restored.content).toBe(before.content);
+    expect(restored.hash).toBe(before.hash);
+    expect(restored.version).toBe(before.version);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
