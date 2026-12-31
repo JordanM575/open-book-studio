@@ -225,6 +225,132 @@ test("stale host action/source or permission cannot confirm an earlier readback"
   }
 });
 
+test("Stop work stays sticky across Continue for a new workflow grant, not ordinary named actions", () => {
+  const a = { ...action("New workflow direction."), kind: "workflow-grant" as const };
+  const h = harness({ host: { ...facts(), action: a } });
+  h.send(stop("stop-work"));
+  h.send({ type: "continue", token });
+  expect(h.state.workflowStopped).toBe(true);
+  expect(h.state.dispatchInhibited).toBe(false);
+  h.transcript(a.text);
+  expect(h.send({ type: "prepare", token, action: a }).effects).toEqual([]);
+  expect(h.state.confirmation).toBeNull();
+  expect(h.state.requests.work).toBeNull();
+
+  const edit = { ...a, kind: "edit" as const };
+  h.setHost({ ...h.host, action: edit });
+  h.send({ type: "prepare", token, action: edit });
+  const ordinary = confirmation(h.state);
+  expect(h.send({ type: "confirm", token, confirmation: ordinary }).effects.map((e) => e.type))
+    .toEqual(["confirmed-intent", "start-capture"]);
+  expect(maySend(h.state, request(h.state, "work"), h.host)).toBe(true);
+
+  const discuss = harness();
+  discuss.send(stop("stop-work"));
+  discuss.send({ type: "continue", token });
+  discuss.transcript("A read-only question.");
+  expect(discuss.send({ type: "send", token }).effects.map((e) => e.type))
+    .toEqual(["submit-discuss", "start-capture"]);
+});
+
+test("an observed workflow revoke retires pending confirmation and refuses its old replay after restore", () => {
+  const a = { ...action("Synthetic workflow direction."), kind: "workflow-grant" as const };
+  const h = harness({ host: { ...facts(), action: a } });
+  h.transcript(a.text);
+  h.send({ type: "prepare", token, action: a });
+  const pending = confirmation(h.state);
+  h.setHost({ ...h.host, workflowRevoked: true });
+  expect(h.send({ type: "observe" }).effects).toEqual([]);
+  expect(h.state.confirmation).toBeNull();
+  expect(h.send({ type: "prepare", token, action: a }).effects).toEqual([]);
+  expect(h.send({ type: "confirm", token, confirmation: pending }).effects).toEqual([]);
+  expect(h.state.requests.work).toBeNull();
+
+  h.setHost({ ...h.host, workflowRevoked: false });
+  expect(h.send({ type: "confirm", token, confirmation: pending }).effects).toEqual([]);
+  expect(h.state.requests.work).toBeNull();
+  expect(h.state.draft).toBe(a.text);
+  h.send({ type: "prepare", token, action: a });
+  const reviewed = confirmation(h.state);
+  expect(reviewed.id).toBeGreaterThan(pending.id);
+  expect(h.send({ type: "confirm", token, confirmation: pending }).effects).toEqual([]);
+  expect(h.send({ type: "confirm", token, confirmation: reviewed }).effects.map((e) => e.type))
+    .toEqual(["confirmed-intent", "start-capture"]);
+});
+
+test("a revoked workflow grant cannot send or revive but its exact late receipt can settle", () => {
+  const a = { ...action("Synthetic workflow direction."), kind: "workflow-grant" as const };
+  const h = harness({ host: { ...facts(), action: a } });
+  h.transcript(a.text);
+  h.send({ type: "prepare", token, action: a });
+  const pending = confirmation(h.state);
+  expect(h.send({ type: "confirm", token, confirmation: pending }).effects.map((e) => e.type))
+    .toEqual(["confirmed-intent", "start-capture"]);
+  const issued = request(h.state, "work");
+  expect(maySend(h.state, issued, h.host)).toBe(true);
+  h.setHost({ ...h.host, workflowRevoked: true });
+  expect(maySend(h.state, issued, h.host)).toBe(false);
+  const retired = h.send({ type: "observe" });
+  expect(retired.effects).toEqual([{ type: "cancel-request", request: { ...issued, closed: true } }]);
+  expect(h.state.requests.work).toEqual({ ...issued, closed: true });
+  expect(h.send({ type: "observe" }).effects).toEqual([]);
+
+  h.setHost({ ...h.host, workflowRevoked: false });
+  expect(maySend(h.state, issued, h.host)).toBe(false);
+  expect(h.send({ type: "confirm", token, confirmation: pending }).effects).toEqual([]);
+  h.send({ type: "settled", request: { ...issued, id: issued.id + 1 } });
+  expect(h.state.requests.work).toEqual({ ...issued, closed: true });
+  h.send({ type: "settled", request: issued });
+  expect(h.state.requests.work).toBeNull();
+  expect(h.send({ type: "settled", request: issued }).effects).toEqual([]);
+});
+
+test("a replacement session's workflow revoke cannot cancel the old generation's retained receipt slot", () => {
+  const first = { ...action("First workflow direction."), kind: "workflow-grant" as const };
+  const h = harness({ host: { ...facts(), action: first } });
+  h.transcript(first.text);
+  h.send({ type: "prepare", token, action: first });
+  h.send({ type: "confirm", token, confirmation: confirmation(h.state) });
+  const issued = request(h.state, "work");
+  expect(maySend(h.state, issued, h.host)).toBe(true);
+  h.send({ type: "end", token, reason: "scope-change" });
+  expect(h.state.requests.work).toEqual(issued);
+
+  const next = { sessionId: "replacement-session", generation: token.generation + 1 };
+  const second = { ...first, actionId: "replacement-action", text: "Second workflow direction.",
+    targetId: "replacement-chapter", sourceDigest: "replacement-source", digest: "replacement-payload" };
+  h.setHost({ ...facts(), binding: { ...facts().binding, chapterId: second.targetId,
+    sourceDigest: second.sourceDigest, scopeRevision: 2 }, grant: grant(next), action: second });
+  h.send({ type: "start", ...next, autoSendDiscuss: false });
+  h.send({ type: "permission", token: next, granted: true });
+  expect(h.state.token).toEqual(next);
+  expect(h.state.requests.work).toEqual(issued);
+
+  h.setHost({ ...h.host, workflowRevoked: true });
+  const revoked = h.send({ type: "observe" });
+  expect(revoked.effects).toEqual([]);
+  expect(h.state.requests.work).toEqual(issued);
+  expect(maySend(h.state, issued, h.host)).toBe(false);
+  h.send({ type: "settled", request: { ...issued, id: issued.id + 1 } });
+  expect(h.state.requests.work).toEqual(issued);
+  h.send({ type: "settled", request: issued });
+  expect(h.state.requests.work).toBeNull();
+
+  h.setHost({ ...h.host, workflowRevoked: false });
+  h.send({ type: "segment", token: next, segmentId: 1 });
+  h.send({ type: "transcript", token: next, request: request(h.state, "stt"), text: second.text });
+  h.send({ type: "prepare", token: next, action: second });
+  const fresh = confirmation(h.state);
+  expect(h.send({ type: "confirm", token: next, confirmation: fresh }).effects.map((e) => e.type))
+    .toEqual(["confirmed-intent", "start-capture"]);
+  const newWork = request(h.state, "work");
+  expect(newWork.generation).toBe(next.generation);
+  expect(newWork.action).toEqual(second);
+  expect(maySend(h.state, newWork, h.host)).toBe(true);
+  h.send({ type: "settled", request: issued });
+  expect(h.state.requests.work).toEqual(newWork);
+});
+
 test("before-send correction replaces only pending text and cancels stale recognition", () => {
   const h = harness();
   h.send({ type: "segment", token, segmentId: 1 });
