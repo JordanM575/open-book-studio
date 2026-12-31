@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Checked-empty expansion occurrence diagnostics (JMC-250)
+- On the synthetic expanded-conversation refusal, retain the first delivered probe and fallback occurrence categories around the existing native avatar action. Report ambiguous, changed-in-delivery or unavailable observation honestly; keep the original placement refusal, screenshot qualification and cold-source checks unchanged. This does not establish the first hook-clear cause or a successful floating layout.
 ### Popup restoration diagnostic stages (JMC-107)
 - On the already admitted synthetic model-button pixel refusal, classify how the existing title-suppressed diagnostic frame relates to the original and restored pixels. Keep the strict byte and decoded-pixel equality requirements, original failure-pair custody and refusal unchanged; no additional screenshot, root-cause conclusion or successful popup qualification is claimed.
 ### Checked-empty avatar retirement diagnostics (JMC-250)
