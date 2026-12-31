@@ -261,6 +261,9 @@ describe("entering a model id by hand", () => {
 
     await enterId(view, "muse-spark-1.3");
 
+    expect(mocks.addModel).toHaveBeenCalledTimes(1);
+    expect(mocks.edit).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
     await testing.waitFor(() => expect(button(view, "Use this model").disabled).toBe(false));
     expect(view.getByTestId("manual-model-result").textContent).toBe("Muse Spark 1.3 answered, so it is saved on Meta.");
     testing.fireEvent.click(button(view, "Use this model"));

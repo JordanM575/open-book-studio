@@ -60,6 +60,8 @@ function ModelPickerVisit({
   const [connections, setConnections] = useState<ConnectionSummary[]>([]);
   const [connectionId, setConnectionId] = useState<string | null>(initialConnectionId);
   const [models, setModels] = useState<ModelInfo[]>([]);
+  // Catalogue or explicitly checked manual rows belong only to this selected connection.
+  const [modelsConnectionId, setModelsConnectionId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [chosen, setChosen] = useState<string | null>(initialModelId);
   const [allowContributor, setAllowContributor] = useState(book.allowContributorTraining);
@@ -129,6 +131,8 @@ function ModelPickerVisit({
       emitCatalogues(connectionList);
     } catch (cause) {
       if (signal.aborted || visit.aborted) return;
+      connectionsRef.current = [];
+      setConnections([]);
       setConnectionsLoaded(true);
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -144,6 +148,14 @@ function ModelPickerVisit({
   // Reset before paint and retire each lookup when its inputs change.
   useLayoutEffect(() => {
     setConnectionsLoaded(false);
+    // A same-mounted visit can change its initial choice or consent. Retire
+    // old connection and catalogue rows before the new read, even without a handoff.
+    connectionsRef.current = [];
+    setConnections([]);
+    setModels([]);
+    setModelsConnectionId(null);
+    setListFailed(false);
+    setLoading(false);
     const visit = visitRef.current?.signal;
     if (!open || !visit || visit.aborted) return;
     const lookup = new AbortController();
@@ -151,12 +163,6 @@ function ModelPickerVisit({
     setChecking(false);
     // A handoff starts with no selection until the connection and the candidate are verified.
     const seed = handoffRef.current;
-    if (seed) {
-      setConnections([]);
-      setModels([]);
-      setListFailed(false);
-      setLoading(false);
-    }
     setConnectionId(seed ? null : initialConnectionId);
     setChosen(seed ? null : initialModelId);
     setAllowContributor(book.allowContributorTraining);
@@ -173,10 +179,12 @@ function ModelPickerVisit({
     setError(null);
     setListFailed(false);
     setModels([]);
+    setModelsConnectionId(null);
     try {
       const catalogue = await must(window.studio.providers.models(id));
       if (signal.aborted || visit.aborted) return;
       setModels(catalogue.models);
+      setModelsConnectionId(id);
       let catalogues = cataloguesRef.current.get(provider);
       if (!catalogues) {
         catalogues = new Map();
@@ -226,6 +234,8 @@ function ModelPickerVisit({
   const savedModelMissing =
     !handoff &&
     !loading &&
+    !listFailed &&
+    modelsConnectionId === connectionId &&
     models.length > 0 &&
     connectionId === initialConnectionId &&
     initialModelId !== null &&
@@ -248,6 +258,15 @@ function ModelPickerVisit({
     return query ? sorted.filter((model) => `${model.name} ${model.id}`.toLowerCase().includes(query)) : sorted;
   }, [models, search]);
   const chosenModel = models.find((model) => model.id === chosen) ?? null;
+  const currentChoiceReady = connectionsLoaded && !loading && connection !== null &&
+    connection.planUsable !== false && modelsConnectionId === connection.id && canRunAgent(chosenModel);
+  const currentChoiceRefusal = !handoff && connectionsLoaded && !loading && connection !== null
+    ? connection.planUsable === false ? "The saved plan cannot be used right now. Choose another connection."
+      : chosen && !currentChoiceReady && !savedModelMissing
+        ? (modelsConnectionId === connection.id && chosenModel ? unavailableReason(chosenModel) : null) ??
+          "A usable model has not been verified for this connection. Choose or check a model."
+        : null
+    : null;
   const contributor = isContributorModel(chosenModel);
   const warning = contributorWarning(chosenModel);
   const manualVisible = manualAllowed && connection !== null && (manualOpen || listFailed);
@@ -283,6 +302,7 @@ function ModelPickerVisit({
       const model = await must(window.studio.providers.addModel(connection.id, id));
       if (!isCurrent()) return;
       setModels((current) => [...current.filter((item) => item.id !== model.id), model]);
+      setModelsConnectionId(connection.id);
       setManualId("");
       setSearch("");
       const reason = unavailableReason(model);
@@ -306,6 +326,15 @@ function ModelPickerVisit({
   const save = async (): Promise<void> => {
     const visit = visitRef.current?.signal;
     if (!visit || visit.aborted || !connection || !chosen || savingRef.current || manualCheckRef.current) return;
+    if (!handoff) {
+      // Use only the current, already observed connection and its usable model rows.
+      // This is local picker eligibility, not proof of credentials or provider readiness.
+      const current = connectionsRef.current.find((item) => item.id === connection.id);
+      if (!currentChoiceReady || current !== connection) {
+        setError(currentChoiceRefusal ?? "Choose a usable model on the current connection. Nothing has changed.");
+        return;
+      }
+    }
     if (handoff) {
       // Revalidation on confirmation: the connection must still be present and usable, and the
       // chosen model still listed and able to run the agent. Otherwise nothing is picked.
@@ -399,7 +428,7 @@ function ModelPickerVisit({
             <Button
               className="h-auto min-h-8 min-w-0 whitespace-normal py-2"
               onClick={() => void save()}
-              disabled={!connection || !chosen || saving || checking || connections.length === 0 || (contributor && !allowContributor) || (handoff !== undefined && loading)}
+              disabled={!connection || !chosen || saving || checking || connections.length === 0 || (contributor && !allowContributor) || (handoff !== undefined ? loading : !currentChoiceReady)}
             >
               {saving ? <Loader2 size={15} className="animate-spin" /> : null}
               {turnMode ? "Use for this turn" : "Use this model"}
@@ -407,7 +436,7 @@ function ModelPickerVisit({
           </DialogFooter>
         )}
       >
-        {handoffPending ? (
+        {handoffPending || (!handoff && !connectionsLoaded) ? (
           <p role="status" className="flex items-center gap-2 py-6 text-(length:--text-subheadline-size) text-muted-foreground">
             <Loader2 size={14} className="animate-spin" aria-hidden /> Loading connections…
           </p>
@@ -417,6 +446,10 @@ function ModelPickerVisit({
               No usable connection is available for this model. Nothing has changed.
             </p>
           </div>
+        ) : !handoff && connections.length === 0 && error ? (
+          <p role="alert" className="py-6 text-(length:--text-subheadline-size) text-destructive-text">
+            {error}
+          </p>
         ) : connections.length === 0 ? (
           <div className="py-6">
             <p className="text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
@@ -467,6 +500,9 @@ function ModelPickerVisit({
               </div>
             </div>
 
+            {currentChoiceRefusal ? (
+              <p role="status" className="rounded-[var(--corner-md)] border border-[var(--border)] bg-[var(--accent)] px-3 py-2 text-(length:--text-subheadline-size) text-muted-foreground">{currentChoiceRefusal}</p>
+            ) : null}
             {savedModelMissing ? (
               <p className="rounded-[var(--corner-md)] border border-[var(--border)] bg-[var(--accent)] px-3 py-2 text-(length:--text-subheadline-size) text-muted-foreground">
                 The {turnMode ? "chosen" : "saved"} model is no longer offered on this connection. Choose

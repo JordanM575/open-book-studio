@@ -1731,7 +1731,7 @@ describe("conversation rename cancellation", () => {
       expect(mocks.onNotice).not.toHaveBeenCalled();
     }
 
-    return { open, close, queryDialog, dialog, closeButton, expectNoActions };
+    return { open, close, queryDialog, dialog, closeButton, expectNoActions, mocks };
   }
 
   async function resolveList(request: ListRequest, data = rows) {
@@ -1779,6 +1779,61 @@ describe("conversation rename cancellation", () => {
       document.removeEventListener("focusin", onFocus);
     }
   }
+
+  test("acknowledged rename returns actual focused Save to the exact restored row, not its duplicate title", async () => {
+    const history = await conversations();
+    await resolveList(history.open());
+    const dialog = history.dialog();
+    const first = rowFor(dialog, earlier);
+    const row = rowFor(dialog, target);
+    const firstRename = testing.within(first).getByRole("button", { name: renameName });
+    const oldRename = testing.within(row).getByRole("button", { name: renameName });
+    const reply = Promise.withResolvers<Result<ThreadSummary>>();
+    history.mocks.rename.mockImplementation(() => reply.promise);
+    beginRename(row);
+    const save = testing.within(row).getByRole("button", { name: "Save" });
+    save.focus();
+    expect(document.activeElement).toBe(save);
+    testing.fireEvent.click(save);
+    expect(history.mocks.rename.mock.calls).toEqual([[BOOK, target.id, unsavedTitle]]);
+    expect(save.isConnected).toBe(true);
+    expect(document.activeElement).toBe(save);
+    await testing.act(async () => reply.resolve({ ok: true, data: { ...target, title: unsavedTitle } }));
+    expect(save.isConnected).toBe(false);
+    expect(history.dialog()).toBe(dialog);
+    expect(rowFor(dialog, target)).toBe(row);
+    expect(rowFor(dialog, earlier)).toBe(first);
+    const restored = testing.within(row).getByRole("button", { name: `Rename ${unsavedTitle}` });
+    expect(restored).not.toBe(oldRename);
+    expect(document.activeElement).toBe(restored);
+    expect(testing.within(first).getByRole("button", { name: renameName })).toBe(firstRename);
+    expect(history.mocks.start).not.toHaveBeenCalled();
+    expect(history.mocks.onNotice).not.toHaveBeenCalled();
+  });
+
+  test("a held rename acknowledgement updates only its row without stealing a new focus choice", async () => {
+    const history = await conversations();
+    await resolveList(history.open());
+    const dialog = history.dialog();
+    const row = rowFor(dialog, target);
+    const earlierRename = testing.within(rowFor(dialog, earlier)).getByRole("button", { name: renameName });
+    const reply = Promise.withResolvers<Result<ThreadSummary>>();
+    history.mocks.rename.mockImplementation(() => reply.promise);
+    beginRename(row);
+    const save = testing.within(row).getByRole("button", { name: "Save" });
+    save.focus();
+    testing.fireEvent.click(save);
+    expect(history.mocks.rename.mock.calls).toEqual([[BOOK, target.id, unsavedTitle]]);
+    expect(save.isConnected).toBe(true);
+    earlierRename.focus();
+    expect(document.activeElement).toBe(earlierRename);
+    const entries = await observeReturningRename(() => testing.act(async () => reply.resolve({ ok: true, data: { ...target, title: unsavedTitle } })));
+    expect(testing.within(row).getByRole("button", { name: `Rename ${unsavedTitle}` })).toBeTruthy();
+    expect(document.activeElement).toBe(earlierRename);
+    expect(entries).toEqual([]);
+    expect(history.mocks.start).not.toHaveBeenCalled();
+    expect(history.mocks.onNotice).not.toHaveBeenCalled();
+  });
 
   test("matched cancel focuses the same row with duplicate titles", async () => {
     const history = await conversations();
