@@ -1904,7 +1904,7 @@ export function ChatPanel({
               onClick={(event) => startNew(event.currentTarget)}
               disabled={running}
               aria-label="New conversation"
-              className="size-11 min-[1000px]:size-7 disabled:text-muted-foreground disabled:opacity-100"
+              className="size-11 disabled:text-muted-foreground disabled:opacity-100"
               data-testid="agent-new-thread"
             >
               <Plus size={15} />
@@ -1917,7 +1917,7 @@ export function ChatPanel({
               onClick={(event) => void openHistory(event.currentTarget)}
               disabled={running}
               aria-label="Conversation history"
-              className="size-11 min-[1000px]:size-7 disabled:text-muted-foreground disabled:opacity-100"
+              className="size-11 disabled:text-muted-foreground disabled:opacity-100"
               data-testid="agent-history"
             >
               <History size={15} />
@@ -1929,7 +1929,7 @@ export function ChatPanel({
               size="icon-sm"
               onClick={onClose}
               aria-label="Close the writing agent"
-              className="size-11 min-[1000px]:size-7"
+              className="size-11"
             >
               <X size={16} />
             </Button>

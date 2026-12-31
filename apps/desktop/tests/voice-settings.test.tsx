@@ -41,14 +41,38 @@ const CONNECTIONS: ConnectionSummary[] = [
   }
 ];
 
-function mockStudio(initial: VoicePreferences = DEFAULT_VOICE_PREFERENCES, beforeSave?: Promise<void>) {
+function mockStudio(initial: VoicePreferences = DEFAULT_VOICE_PREFERENCES, beforeSave?: Promise<void>,
+  held?: { remove?: Promise<void>; test?: Promise<void>; staleRefresh?: Promise<void>;
+    retireRemoved?: boolean; reopenList?: Promise<void>; extraConnection?: ConnectionSummary;
+    restoreOnRead?: number }) {
   let saved = initial;
   const updateSettings = mock(async (preferences: VoicePreferences) => {
     if (beforeSave) await beforeSave;
     saved = preferences;
     return { ok: true as const, data: preferences };
   });
-  const testConnection = mock(async () => ({ ok: true as const, data: { message: "Connected." } }));
+  let currentConnections = held?.extraConnection ? [...CONNECTIONS, held.extraConnection] : CONNECTIONS;
+  const removeConnection = mock(async (id: string) => {
+    await held?.remove;
+    if (held?.retireRemoved) currentConnections = currentConnections.filter((entry) => entry.id !== id);
+    return { ok: true as const, data: null };
+  });
+  const testConnection = mock(async () => {
+    await held?.test;
+    return { ok: true as const, data: { message: "Connected." } };
+  });
+  let connectionReads = 0;
+  const listConnections = mock(async () => {
+    connectionReads++;
+    if (connectionReads === 2 && held?.staleRefresh) {
+      await held.staleRefresh;
+      return { ok: true as const, data: CONNECTIONS.slice(0, 1) };
+    }
+    if (held?.restoreOnRead === connectionReads) currentConnections = [...CONNECTIONS];
+    const listed = currentConnections;
+    if (connectionReads === 2 && held?.reopenList) await held.reopenList;
+    return { ok: true as const, data: listed };
+  });
   const loadModels = mock(async () => ({ ok: true as const, data: { models: [], fetchedAt: null } }));
   const voice = {
     connections: mock(async () => ({ ok: true as const, data: CONNECTIONS })),
@@ -75,14 +99,14 @@ function mockStudio(initial: VoicePreferences = DEFAULT_VOICE_PREFERENCES, befor
     platform: "darwin",
     providers: { list: mock(async () => ({ ok: true as const, data: [] })), models: loadModels },
     connections: {
-      list: mock(async () => ({ ok: true as const, data: CONNECTIONS })),
+      list: listConnections,
       status: mock(async () => ({
         ok: true as const,
         data: { available: true, backend: "Synthetic keychain", detail: "", connections: CONNECTIONS.length }
       })),
       test: testConnection,
       check: mock(async () => ({ ok: true as const, data: { available: true, backend: "Synthetic", detail: "", connections: 2 } })),
-      remove: mock(async () => ({ ok: true as const, data: null })),
+      remove: removeConnection,
       startOpenRouter: mock(async () => ({ ok: true as const, data: CONNECTIONS[0] })),
       cancelOpenRouter: mock(async () => ({ ok: true as const, data: null })),
       addKey: mock(async () => ({ ok: true as const, data: CONNECTIONS[0] }))
@@ -95,7 +119,7 @@ function mockStudio(initial: VoicePreferences = DEFAULT_VOICE_PREFERENCES, befor
       updateSettings: mock(async () => ({ ok: true as const, data: { checkIntervalMinutes: 15, lastScanAt: null } }))
     }
   };
-  return { updateSettings, testConnection, loadModels, voice };
+  return { updateSettings, testConnection, loadModels, voice, removeConnection, listConnections };
 }
 
 function renderSettings(onVoiceConfigurationChanged?: () => void) {
@@ -192,6 +216,329 @@ describe("voice provider choices in Settings", () => {
     expect(changed).not.toHaveBeenCalled();
     await testing.fireEvent.click(body.getByTestId("connection-remove-confirm"));
     await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  });
+
+  test("connection removal confirmation is local to the current Settings visit and exact owner", async () => {
+    const { removeConnection, testConnection, loadModels, updateSettings } = mockStudio();
+    const changed = mock(() => {});
+    const onNotice = mock((_error: unknown) => {});
+    const onOpenChange = mock((_open: boolean) => {});
+    const props = { open: true, libraryRoot: "/synthetic/library-a", onOpenChange, onNotice,
+      onVoiceConfigurationChanged: changed, theme: { choice: "system" as const, set: () => {} } };
+    const view = testing.render(React.createElement(SettingsDialog, props));
+    const body = testing.within(document.body);
+    const launcher = async () => await body.findByRole("button", { name: "Remove OpenRouter account" });
+    const assertUnarmed = () => {
+      expect(body.queryByTestId("connection-remove-confirm")).toBeNull();
+      expect(body.queryByTestId("openrouter-revoke-note")).toBeNull();
+      expect(removeConnection).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+    };
+
+    const firstLauncher = await launcher();
+    firstLauncher.focus();
+    testing.fireEvent.click(firstLauncher);
+    const keep = body.getByRole("button", { name: "Keep OpenRouter account" });
+    expect(keep).toBe(firstLauncher);
+    expect(document.activeElement).toBe(keep);
+    expect(body.getByTestId("connection-remove-confirm")).not.toBe(keep);
+    expect(body.getByTestId("openrouter-revoke-note")).toBeTruthy();
+    expect(body.getByRole("button", { name: "Remove Meta account" })).toBeTruthy();
+    expect(removeConnection).not.toHaveBeenCalled();
+    const retainedConfirm = body.getByTestId("connection-remove-confirm");
+    view.rerender(React.createElement(SettingsDialog, { ...props, theme: { ...props.theme } }));
+    expect(body.getByTestId("connection-remove-confirm")).toBe(retainedConfirm);
+    expect(body.getByRole("button", { name: "Keep OpenRouter account" })).toBe(keep);
+    testing.fireEvent.click(keep);
+    expect(await launcher()).toBe(firstLauncher);
+    expect(document.activeElement).toBe(firstLauncher);
+    assertUnarmed();
+
+    testing.fireEvent.click(firstLauncher);
+    const oldConfirm = body.getByTestId("connection-remove-confirm");
+    testing.fireEvent.click(body.getByRole("button", { name: "Done" }));
+    expect(onOpenChange.mock.calls).toEqual([[false]]);
+    view.rerender(React.createElement(SettingsDialog, { ...props, open: false }));
+    await testing.waitFor(() => expect(body.queryByTestId("connection-remove-confirm")).toBeNull());
+    view.rerender(React.createElement(SettingsDialog, props));
+    const reopenedLauncher = await launcher();
+    expect(oldConfirm.isConnected).toBe(false);
+    testing.fireEvent.click(oldConfirm);
+    assertUnarmed();
+
+    testing.fireEvent.click(reopenedLauncher);
+    const ownerConfirm = body.getByTestId("connection-remove-confirm");
+    view.rerender(React.createElement(SettingsDialog, { ...props, libraryRoot: "/synthetic/library-b" }));
+    assertUnarmed();
+    expect(ownerConfirm.isConnected).toBe(false);
+    testing.fireEvent.click(ownerConfirm);
+    assertUnarmed();
+    view.rerender(React.createElement(SettingsDialog, props));
+    assertUnarmed();
+
+    testing.fireEvent.click(await launcher());
+    expect(body.getByTestId("openrouter-revoke-note")).toBeTruthy();
+    expect(removeConnection).not.toHaveBeenCalled();
+    testing.fireEvent.click(body.getByTestId("connection-remove-confirm"));
+    await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+    expect(testConnection).not.toHaveBeenCalled();
+    expect(loadModels).not.toHaveBeenCalled();
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(onNotice).not.toHaveBeenCalled();
+  });
+
+  test.each(["remove", "refresh"] as const)("late %s settlement does not retire a current confirmation or busy row", async (holdAt) => {
+    let releaseOld = () => {};
+    let releaseTest = () => {};
+    const heldOld = new Promise<void>((resolve) => { releaseOld = resolve; });
+    const heldTest = new Promise<void>((resolve) => { releaseTest = resolve; });
+    const extraConnection = {
+      id: "conn_unrelated01", provider: "meta", label: "Unrelated account", kind: "api-key", createdAt: "2026-11-04T12:00:00.000Z"
+    } as const;
+    const { removeConnection, testConnection, listConnections, loadModels, updateSettings } =
+      mockStudio(DEFAULT_VOICE_PREFERENCES, undefined, holdAt === "remove"
+        ? { remove: heldOld, test: heldTest, retireRemoved: true, extraConnection }
+        : { staleRefresh: heldOld, test: heldTest, retireRemoved: true, extraConnection });
+    const changed = mock(() => {});
+    const onNotice = mock((_error: unknown) => {});
+    const props = { open: true, libraryRoot: "/synthetic/library-a", onOpenChange: () => {}, onNotice,
+      onVoiceConfigurationChanged: changed, theme: { choice: "system" as const, set: () => {} } };
+    const view = testing.render(React.createElement(SettingsDialog, props));
+    const body = testing.within(document.body);
+    const row = (id: string) => {
+      const card = body.getAllByTestId("connection-card").find((item) => item.getAttribute("data-connection-id") === id);
+      if (!card) throw new Error("Missing current synthetic connection row");
+      return testing.within(card);
+    };
+    try {
+      await body.findByRole("button", { name: "Remove OpenRouter account" });
+      testing.fireEvent.click(body.getByRole("button", { name: "Remove OpenRouter account" }));
+      testing.fireEvent.click(body.getByTestId("connection-remove-confirm"));
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+      if (holdAt === "remove") expect(changed).not.toHaveBeenCalled();
+      else {
+        await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+        await testing.waitFor(() => expect(listConnections).toHaveBeenCalledTimes(2));
+      }
+      view.rerender(React.createElement(SettingsDialog, { ...props, open: false }));
+      await testing.waitFor(() => expect(body.queryByTestId("connection-remove-confirm")).toBeNull());
+      view.rerender(React.createElement(SettingsDialog, { ...props, libraryRoot: "/synthetic/library-b" }));
+      await testing.waitFor(() => expect(listConnections).toHaveBeenCalledTimes(holdAt === "remove" ? 2 : 3));
+      await testing.waitFor(() => expect(body.getByRole("button", { name: "Remove Meta account" })).toBeTruthy());
+      await testing.waitFor(() => expect(body.getByTestId("voice-preferences")).toBeTruthy());
+      if (holdAt === "remove") {
+        const pendingLauncher = body.getByRole("button", { name: "Remove OpenRouter account" }) as HTMLButtonElement;
+        expect(pendingLauncher.disabled).toBe(true);
+        testing.fireEvent.click(pendingLauncher);
+        expect(body.queryByTestId("connection-remove-confirm")).toBeNull();
+        expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+      } else expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      testing.fireEvent.click(body.getByRole("button", { name: "Remove Meta account" }));
+      const freshConfirm = body.getByTestId("connection-remove-confirm");
+      const testButton = row("conn_unrelated01").getByTestId("connection-test") as HTMLButtonElement;
+      testing.fireEvent.click(testButton);
+      expect(testConnection).toHaveBeenCalledTimes(1);
+      expect(testButton.disabled).toBe(true);
+      const readsBeforeAck = listConnections.mock.calls.length;
+      await testing.act(async () => { releaseOld(); await heldOld; });
+      await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+      expect(listConnections.mock.calls.length).toBe(readsBeforeAck);
+      expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      expect(body.getByTestId("connection-remove-confirm")).toBe(freshConfirm);
+      expect(testButton.disabled).toBe(true);
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+
+      await testing.act(async () => { releaseTest(); });
+      await testing.waitFor(() => expect(testButton.disabled).toBe(false));
+      expect(body.getByTestId("connection-remove-confirm")).toBe(freshConfirm);
+      testing.fireEvent.click(freshConfirm);
+      await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+      await testing.waitFor(() => expect(body.queryByTestId("connection-remove-confirm")).toBeNull());
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"], ["conn_meta000001"]]);
+      expect(listConnections.mock.calls.length).toBeGreaterThan(readsBeforeAck);
+      expect(loadModels).not.toHaveBeenCalled();
+      expect(updateSettings).not.toHaveBeenCalled();
+      expect(onNotice).not.toHaveBeenCalled();
+    } finally {
+      releaseOld();
+      releaseTest();
+    }
+  });
+
+  test("pending removal stays unavailable while a different row Test owns the busy indicator", async () => {
+    let releaseRemove = () => {};
+    let releaseTest = () => {};
+    let releaseList = () => {};
+    const heldRemove = new Promise<void>((resolve) => { releaseRemove = resolve; });
+    const heldTest = new Promise<void>((resolve) => { releaseTest = resolve; });
+    const heldList = new Promise<void>((resolve) => { releaseList = resolve; });
+    const { removeConnection, testConnection, listConnections } =
+      mockStudio(DEFAULT_VOICE_PREFERENCES, undefined, { remove: heldRemove, test: heldTest, retireRemoved: true, reopenList: heldList });
+    const changed = mock(() => {});
+    const props = { open: true, onOpenChange: () => {}, onNotice: () => {}, onVoiceConfigurationChanged: changed,
+      theme: { choice: "system" as const, set: () => {} } };
+    const view = testing.render(React.createElement(SettingsDialog, props));
+    const body = testing.within(document.body);
+    try {
+      await body.findByRole("button", { name: "Remove OpenRouter account" });
+      testing.fireEvent.click(body.getByRole("button", { name: "Remove OpenRouter account" }));
+      const confirm = body.getByTestId("connection-remove-confirm") as HTMLButtonElement;
+      testing.fireEvent.click(confirm);
+      const keep = body.getByRole("button", { name: "Keep OpenRouter account" }) as HTMLButtonElement;
+      const metaCard = body.getAllByTestId("connection-card").find((item) => item.getAttribute("data-connection-id") === "conn_meta000001");
+      if (!metaCard) throw new Error("Missing current synthetic Meta row");
+      const testButton = testing.within(metaCard).getByTestId("connection-test") as HTMLButtonElement;
+      testing.fireEvent.click(testButton);
+      expect(testConnection).toHaveBeenCalledTimes(1);
+      expect(confirm.disabled).toBe(true);
+      expect(keep.disabled).toBe(true);
+      expect(testButton.disabled).toBe(true);
+      testing.fireEvent.click(confirm);
+      testing.fireEvent.click(keep);
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+      const readsBeforeAck = listConnections.mock.calls.length;
+      await testing.act(async () => { releaseRemove(); await heldRemove; });
+      await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+      await testing.waitFor(() => expect(body.queryByTestId("connection-remove-confirm")).toBeNull());
+      expect(listConnections.mock.calls.length).toBe(readsBeforeAck);
+      expect(testButton.disabled).toBe(true);
+      expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      expect(body.queryByRole("button", { name: "Keep OpenRouter account" })).toBeNull();
+      testing.fireEvent.click(confirm);
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+      await testing.act(async () => { releaseTest(); await heldTest; });
+      await testing.waitFor(() => expect(testButton.disabled).toBe(false));
+      expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      expect(listConnections.mock.calls.length).toBe(readsBeforeAck);
+
+      view.rerender(React.createElement(SettingsDialog, { ...props, open: false }));
+      view.rerender(React.createElement(SettingsDialog, props));
+      await testing.waitFor(() => expect(listConnections).toHaveBeenCalledTimes(2));
+      expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      expect(body.queryByRole("button", { name: "Remove Meta account" })).toBeNull();
+      await testing.act(async () => { releaseList(); await heldList; });
+      await body.findByRole("button", { name: "Remove Meta account" });
+      expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+    } finally {
+      releaseRemove();
+      releaseTest();
+      releaseList();
+    }
+  });
+
+  test("a successful removal projects out only its row while a different confirmation stays armed", async () => {
+    let releaseRemove = () => {};
+    const heldRemove = new Promise<void>((resolve) => { releaseRemove = resolve; });
+    const { removeConnection, listConnections } =
+      mockStudio(DEFAULT_VOICE_PREFERENCES, undefined, { remove: heldRemove, retireRemoved: true });
+    const changed = mock(() => {});
+    renderSettings(changed);
+    const body = testing.within(document.body);
+    try {
+      await body.findByRole("button", { name: "Remove OpenRouter account" });
+      testing.fireEvent.click(body.getByRole("button", { name: "Remove OpenRouter account" }));
+      const oldConfirm = body.getByTestId("connection-remove-confirm");
+      testing.fireEvent.click(oldConfirm);
+      testing.fireEvent.click(body.getByRole("button", { name: "Remove Meta account" }));
+      const currentConfirm = body.getByTestId("connection-remove-confirm");
+      const currentKeep = body.getByRole("button", { name: "Keep Meta account" });
+      expect(currentConfirm).not.toBe(oldConfirm);
+      expect((body.getByRole("button", { name: "Remove OpenRouter account" }) as HTMLButtonElement).disabled).toBe(true);
+      const readsBeforeAck = listConnections.mock.calls.length;
+      await testing.act(async () => { releaseRemove(); await heldRemove; });
+      await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+      expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      expect(body.getByTestId("connection-remove-confirm")).toBe(currentConfirm);
+      expect(body.getByRole("button", { name: "Keep Meta account" })).toBe(currentKeep);
+      expect(listConnections.mock.calls.length).toBe(readsBeforeAck);
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+      testing.fireEvent.click(currentConfirm);
+      await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+      await testing.waitFor(() => expect(body.queryByTestId("connection-remove-confirm")).toBeNull());
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"], ["conn_meta000001"]]);
+      expect(listConnections.mock.calls.length).toBeGreaterThan(readsBeforeAck);
+    } finally {
+      releaseRemove();
+    }
+  });
+
+  test("a pre-ACK same-port list response cannot revive the removed ID; a fresh post-ACK list may restore it", async () => {
+    let releaseRemove = () => {};
+    let releaseList = () => {};
+    const heldRemove = new Promise<void>((resolve) => { releaseRemove = resolve; });
+    const heldList = new Promise<void>((resolve) => { releaseList = resolve; });
+    const { removeConnection, listConnections } = mockStudio(DEFAULT_VOICE_PREFERENCES, undefined, {
+      remove: heldRemove, reopenList: heldList, retireRemoved: true, restoreOnRead: 3
+    });
+    const changed = mock(() => {});
+    const props = { open: true, libraryRoot: "/synthetic/library-a", onOpenChange: () => {}, onNotice: () => {},
+      onVoiceConfigurationChanged: changed, theme: { choice: "system" as const, set: () => {} } };
+    const view = testing.render(React.createElement(SettingsDialog, props));
+    const body = testing.within(document.body);
+    try {
+      await body.findByRole("button", { name: "Remove OpenRouter account" });
+      testing.fireEvent.click(body.getByRole("button", { name: "Remove OpenRouter account" }));
+      testing.fireEvent.click(body.getByTestId("connection-remove-confirm"));
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+      view.rerender(React.createElement(SettingsDialog, { ...props, open: false }));
+      view.rerender(React.createElement(SettingsDialog, { ...props, libraryRoot: "/synthetic/library-b" }));
+      await testing.waitFor(() => expect(listConnections).toHaveBeenCalledTimes(2));
+      expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      await testing.act(async () => { releaseRemove(); await heldRemove; });
+      await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+      await testing.act(async () => { releaseList(); await heldList; });
+      await body.findByRole("button", { name: "Remove Meta account" });
+      expect(body.queryByRole("button", { name: "Remove OpenRouter account" })).toBeNull();
+      expect(listConnections).toHaveBeenCalledTimes(2);
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+
+      view.rerender(React.createElement(SettingsDialog, { ...props, open: false }));
+      view.rerender(React.createElement(SettingsDialog, props));
+      await testing.waitFor(() => expect(listConnections).toHaveBeenCalledTimes(3));
+      const restored = await body.findByRole("button", { name: "Remove OpenRouter account" }) as HTMLButtonElement;
+      expect(restored.disabled).toBe(false);
+      expect(body.queryByTestId("connection-remove-confirm")).toBeNull();
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+      testing.fireEvent.click(restored);
+      expect(body.getByTestId("connection-remove-confirm")).toBeTruthy();
+      expect(removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+    } finally {
+      releaseRemove();
+      releaseList();
+    }
+  });
+
+  test("a different connection API does not inherit a pending or acknowledged removal against the same ID", async () => {
+    let releaseRemove = () => {};
+    const heldRemove = new Promise<void>((resolve) => { releaseRemove = resolve; });
+    const old = mockStudio(DEFAULT_VOICE_PREFERENCES, undefined, { remove: heldRemove, retireRemoved: true });
+    const changed = mock(() => {});
+    const props = { open: true, onOpenChange: () => {}, onNotice: () => {},
+      onVoiceConfigurationChanged: changed, theme: { choice: "system" as const, set: () => {} } };
+    const view = testing.render(React.createElement(SettingsDialog, props));
+    const body = testing.within(document.body);
+    try {
+      await body.findByRole("button", { name: "Remove OpenRouter account" });
+      testing.fireEvent.click(body.getByRole("button", { name: "Remove OpenRouter account" }));
+      testing.fireEvent.click(body.getByTestId("connection-remove-confirm"));
+      expect(old.removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+      view.rerender(React.createElement(SettingsDialog, { ...props, open: false }));
+      const replacement = mockStudio();
+      view.rerender(React.createElement(SettingsDialog, props));
+      const launcher = await body.findByRole("button", { name: "Remove OpenRouter account" }) as HTMLButtonElement;
+      expect(launcher.disabled).toBe(false);
+      testing.fireEvent.click(launcher);
+      const currentConfirm = body.getByTestId("connection-remove-confirm");
+      await testing.act(async () => { releaseRemove(); await heldRemove; });
+      await testing.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+      expect(body.getByTestId("connection-remove-confirm")).toBe(currentConfirm);
+      expect(replacement.removeConnection).not.toHaveBeenCalled();
+      expect(old.removeConnection.mock.calls).toEqual([["conn_openrouter01"]]);
+    } finally {
+      releaseRemove();
+    }
   });
 
   test("a save finishing after Settings closes refreshes the still-mounted ambient panel", async () => {
