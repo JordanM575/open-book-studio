@@ -7,6 +7,10 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Checked-empty terminal measured refusal custody (JMC-250)
+- Retain the historical exact current short checked-empty terminal no-fit occurrence only after both preceding real bounded probe transitions and the genuine final measured refusal. Clear on owner or viewport retirement or a successfully painted placement. This is observation-only custody and a modeled mounted regression; no alternate view, action, placement permission or floating gate change.
+### Explicit compact conversation intent guard (JMC-250)
+- Add an isolated local presentation-intent contract and synthetic tests for exact terminal refusal, current owner and physical action occurrence, one handoff, stale-owner retirement, and safe close. It is not connected to any rendered action or pane, and grants no placement or dispatch authority. Existing floating behavior and verification remain unchanged.
 ### Stage finding evidence inventory (JMC-282)
 - Bind each caller-supplied finding ID when its original stage/category references are locally assessed. Distinguish unavailable or unexamined inventories, zero reported findings, missing rereads, and unverified, stale or error references; retain exact original citation observations. Verified reported references do not establish semantic review coverage or host, file or execution authority. Synthetic fixtures only; no provider calls, persistence or synthesis execution.
 ### Retire observed stale voice check-in handoffs (JMC-281)

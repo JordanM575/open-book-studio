@@ -7,6 +7,7 @@ import type { AmbientIdleMoreAccess, AmbientIdleMoreOffer, AmbientIdleMoreReceip
 import { measureAmbientIdleAvatar, verifyAmbientIdleAvatarPaint } from "@ai-book-studio/app/lib/ambient-idle-avatar";
 import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 import type { AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/ambient-conversation-placement";
+import type { FloatingVoiceLayerTerminalNoFit } from "@ai-book-studio/app/components/FloatingVoiceConversationLayer";
 
 /**
  * The minimal mode, end to end through its own component.
@@ -1558,6 +1559,11 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     restore.push(() => { node.style.cssText = style; });
   }
   const widths: number[] = [];
+  const probeCards: HTMLElement[] = [];
+  let blockAll = false;
+  let refuseCompactRead = false;
+  let replaceCompactAvatar: HTMLButtonElement | null = null;
+  const terminalEvents: Array<{ receipt: FloatingVoiceLayerTerminalNoFit; connected: boolean }> = [];
   const transcriptStyle = doc.createElement("style");
   transcriptStyle.textContent = '[data-testid="floating-voice-conversation-transcript"] { overflow-y: auto; position: static; }' +
     '[data-testid="floating-voice-conversation-details"] { overflow: visible; position: static; }' +
@@ -1566,7 +1572,10 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
   restore.push(() => transcriptStyle.remove());
   const cardBox = (card: HTMLElement) => {
     const width = Number.parseFloat(card.style.width);
-    if (card.style.visibility === "hidden" && widths.at(-1) !== width) widths.push(width);
+    if (card.style.visibility === "hidden" && widths.at(-1) !== width) {
+      widths.push(width);
+      probeCards.push(card);
+    }
     return new DOMRect(Number.parseFloat(card.style.left) || 0, Number.parseFloat(card.style.top) || 0, width,
       Number.parseFloat(card.style.height) || 212);
   };
@@ -1582,7 +1591,7 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     if (element === heading) return new DOMRect(316, 80, 218, 20);
     if (element === guidance) return new DOMRect(316, 112, 218, 40);
     if (element === add) return new DOMRect(350, 170, 160, 44);
-    if (element === barrier) return new DOMRect(264, 60, 35, 252);
+    if (element === barrier) return new DOMRect(blockAll ? 16 : 264, 60, blockAll ? 283 : 35, 252);
     const card = element.closest<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
     if (card) {
       const box = cardBox(card);
@@ -1646,7 +1655,14 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
   override(window, "ResizeObserver", { value: class { observe() {} disconnect() {} } });
   const owner = {}, layoutRevision = {}, expandedIntent = {}, token = {};
   let current: object | null = token;
-  const readCheckedEmptyContinuation = () => current;
+  const readCheckedEmptyContinuation = () => {
+    const card = doc.querySelector<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
+    if (card?.style.visibility === "hidden" && card.style.width === "260px") {
+      if (refuseCompactRead) return null;
+      if (replaceCompactAvatar && avatar.isConnected) avatar.replaceWith(replaceCompactAvatar);
+    }
+    return current;
+  };
   const onCollapse = mock(() => {});
   const speedChanged = mock(() => {}), voiceChanged = mock(() => {}), micPressed = mock(() => {});
   const draftChanged = mock(() => {}), composed = mock(() => {});
@@ -1675,6 +1691,9 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
         React.createElement("option", { value: "a" }, "A"), React.createElement("option", { value: "b" }, "B"))),
     required: ["status", "move", "close", "composer", "menu-toggle", "listening-start"] as const,
     onPresentation: mock(() => {}),
+    onTerminalMeasuredNoFit: (receipt: FloatingVoiceLayerTerminalNoFit) => {
+      terminalEvents.push({ receipt, connected: receipt.anchor.isConnected && receipt.avatar.isConnected && receipt.card.isConnected });
+    },
     checkedFallback: () => React.createElement("div", { "data-testid": "synthetic-empty-fallback" }, "Current fallback")
   };
   let unmount: (() => void) | undefined;
@@ -1780,6 +1799,67 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     await body.findByTestId("synthetic-empty-fallback");
     expect(widths.length).toBe(alreadyMeasured);
     expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull();
+    expect(terminalEvents).toHaveLength(0);
+    // After a real standard refusal, an unknown compact collection cannot carry
+    // its preceding transition into a terminal occurrence.
+    blockAll = true;
+    refuseCompactRead = true;
+    const gapToken = {}, gapIntent = {};
+    current = gapToken;
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, checkedEmptyContinuation: gapToken,
+      expandedIntent: gapIntent }));
+    await testing.waitFor(() => expect(widths.length).toBeGreaterThan(alreadyMeasured));
+    await body.findByTestId("synthetic-empty-fallback");
+    expect(widths.slice(alreadyMeasured)).toEqual([280]);
+    expect(terminalEvents).toHaveLength(0);
+    refuseCompactRead = false;
+    // Replace the actual avatar during a separate compact collection while its
+    // logical owner stays unchanged. The detached physical input cannot qualify.
+    const beforeReplacement = widths.length, replacementToken = {}, replacementIntent = {};
+    const replacement = doc.createElement("button");
+    replacement.dataset.testid = "floating-voice-avatar-open";
+    replaceCompactAvatar = replacement;
+    current = replacementToken;
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, checkedEmptyContinuation: replacementToken,
+      expandedIntent: replacementIntent }));
+    await testing.waitFor(() => expect(replacement.isConnected).toBe(true));
+    await body.findByTestId("synthetic-empty-fallback");
+    expect(widths.slice(beforeReplacement)).toEqual([280, 260]);
+    expect(avatar.isConnected).toBe(false);
+    expect(terminalEvents).toHaveLength(0);
+    replaceCompactAvatar = null;
+    replacement.replaceWith(avatar);
+    // A fresh checked visit with the actual protected barrier covering the remaining
+    // blank column exhausts all three modeled probes, without relaxing any predicate.
+    const beforeTerminal = widths.length;
+    const token3 = {}, intent3 = {};
+    current = token3;
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, checkedEmptyContinuation: token3,
+      expandedIntent: intent3 }));
+    await testing.waitFor(() => expect(terminalEvents).toHaveLength(1));
+    await body.findByTestId("synthetic-empty-fallback");
+    expect(widths.slice(beforeTerminal)).toEqual([280, 260, 240]);
+    const terminal = terminalEvents[0];
+    if (!terminal) throw new Error("Missing actual synthetic terminal occurrence");
+    expect(terminal.connected).toBe(true);
+    expect(terminal.receipt.owner).toBe(owner);
+    expect(terminal.receipt.layoutRevision).toBe(layoutRevision);
+    expect(terminal.receipt.expandedIntent).toBe(intent3);
+    expect(terminal.receipt.continuation).toBe(token3);
+    expect(terminal.receipt.anchor).toBe(anchor);
+    expect(terminal.receipt.avatar).toBe(avatar);
+    expect(terminal.receipt.reason).toBe("protected-space");
+    expect(terminal.receipt.stage).toBe("overlap-refused");
+    expect(terminal.receipt.probe).toBe("narrow");
+    expect(terminal.receipt.count).toBe(3);
+    expect(probeCards.slice(beforeTerminal)).toHaveLength(3);
+    expect(probeCards.slice(beforeTerminal).every(node => node === terminal.receipt.card)).toBe(true);
+    expect(terminal.receipt.card.isConnected).toBe(false);
+    avatar.remove();
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, avatar: null,
+      checkedEmptyContinuation: token3, expandedIntent: intent3 }));
+    await body.findByTestId("synthetic-empty-fallback");
+    expect(terminalEvents).toHaveLength(1);
   } finally {
     unmount?.(); root.remove();
     for (const reset of restore.reverse()) reset();
