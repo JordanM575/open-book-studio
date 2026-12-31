@@ -5,7 +5,7 @@ import { checkedAmbientExposedTarget } from "./ambient-idle-more";
  * This helper only measures DOM. It never opens a window, moves focus, sends, listens, stops,
  * creates a new owner or permits hiding the existing safety surface before actual paint. */
 export type AmbientConversationTargetRole = "status" | "alert" | "close" | "move" | "composer" | "send" |
-  "listening-stop" | "turn-stop" | "reading-stop" | "retry-listening-stop" | "retry-turn-stop" |
+  "listening-start" | "listening-stop" | "turn-stop" | "reading-stop" | "retry-listening-stop" | "retry-turn-stop" |
   "pending-listening-stop" | "pending-turn-stop" | "details" | "collapse-blocked" | "menu-toggle" | "reading-toggle";
 
 export interface AmbientConversationLayerInput {
@@ -18,6 +18,8 @@ export interface AmbientConversationLayerInput {
   readonly collapseAllowed: boolean;
   /** Live read-only current editor owner. Only explicit false qualifies inactive-prose overlap. */
   readonly readEditorComposing?: () => boolean | null;
+  readonly checkedEmptyContinuation?: object;
+  readonly readCheckedEmptyContinuation?: () => object | null;
   readonly preferredCorner?: VoicePlacementCorner;
   readonly anchor: HTMLElement;
   readonly avatar: HTMLButtonElement;
@@ -48,18 +50,34 @@ export interface AmbientConversationGeometryDiagnostic {
   readonly obstacles: readonly { readonly kind: AmbientConversationDiagnosticKind; readonly count: number; readonly largest: DiagnosticRect }[];
 }
 
+interface CheckedEmptySurface {
+  readonly identity: object;
+  readonly read: () => object | null;
+  readonly outer: HTMLElement;
+  readonly emptyCard: HTMLElement;
+  readonly add: HTMLButtonElement;
+  readonly heading: HTMLElement;
+  readonly guidance: HTMLElement;
+  readonly transcript: HTMLElement;
+  readonly details: HTMLElement | null;
+  readonly options: readonly { name: string; element: HTMLElement }[];
+  readonly available: VoicePlacementRect;
+  readonly protectedRects: readonly VoicePlacementRect[];
+}
+
 export type AmbientConversationLayerPlacement =
   | Readonly<{ kind: "placed"; owner: object; layoutRevision: object; expandedIntent: object; anchor: HTMLElement; avatar: HTMLButtonElement;
       card: HTMLElement; collapseAllowed: boolean; readEditorComposing: AmbientConversationLayerInput["readEditorComposing"];
       rect: Readonly<VoicePlacementRect>; safeRect: Readonly<VoicePlacementRect>;
       avatarRect: Readonly<VoicePlacementRect>; targets: AmbientConversationLayerInput["targets"];
+      checkedEmpty?: CheckedEmptySurface;
       overlapsInactiveProse: boolean; signature: string; slotSignature: string }>
   | Readonly<{ kind: "no-fit"; reason: "unqualified" | "invalid-geometry" | "blocking-modal" |
       "protected-space" | "insufficient-space"; stage?: AmbientConversationGeometryStage; diagnostic?: AmbientConversationGeometryDiagnostic; fallback: "checked-dedicated-presentation" }>;
 
 const ROLES = ["status", "alert", "close", "move", "composer", "send", "listening-stop", "turn-stop", "reading-stop",
-  "retry-listening-stop", "retry-turn-stop", "pending-listening-stop", "pending-turn-stop", "details", "collapse-blocked", "menu-toggle", "reading-toggle"] as const;
-const INTERACTIVE = new Set<AmbientConversationTargetRole>(["close", "move", "composer", "send", "listening-stop",
+  "retry-listening-stop", "retry-turn-stop", "pending-listening-stop", "pending-turn-stop", "details", "collapse-blocked", "menu-toggle", "reading-toggle", "listening-start"] as const;
+const INTERACTIVE = new Set<AmbientConversationTargetRole>(["close", "move", "composer", "send", "listening-start", "listening-stop",
   "turn-stop", "reading-stop", "retry-listening-stop", "retry-turn-stop", "menu-toggle", "reading-toggle"]);
 const CONTROLS = 'button,a[href],input,select,textarea,[role="button"],[role="menuitem"],[role="tab"],[tabindex]';
 const CLIPPING = new Set(["auto", "scroll", "hidden", "clip", "overlay"]);
@@ -157,6 +175,159 @@ function exposed(element: HTMLElement, safe: VoicePlacementRect, interactive: bo
   return !interactive || hits(element, rect);
 }
 
+const EMPTY_OPTIONS = new Set(["where", "where_am_i", "read_aloud", "keep_going", "next_chapter", "undo", "reading-speed", "reading-voice"]);
+
+function transcriptClient(transcript: HTMLElement, view: Window): VoicePlacementRect | null {
+  const rect = sizeBox(transcript), style = view.getComputedStyle(transcript);
+  if (!rect || !["auto", "scroll"].includes(style.overflowY || style.overflow) ||
+      !["static", "relative"].includes(style.position) || (style.transform && style.transform !== "none") ||
+      (style.scale && style.scale !== "none") || (style.rotate && style.rotate !== "none") ||
+      (style.translate && style.translate !== "none") || (style.clipPath && style.clipPath !== "none") ||
+      (style.maskImage && style.maskImage !== "none") || !positive(transcript.clientWidth) || !positive(transcript.clientHeight)) return null;
+  const client = { x: rect.x + transcript.clientLeft, y: rect.y + transcript.clientTop,
+    width: transcript.clientWidth, height: transcript.clientHeight };
+  return [client.x, client.y].every(Number.isFinite) && contains(rect, client) ? client : null;
+}
+
+/** A real current scrollport must be able to bring the whole native target into view.
+ * A positive intrinsic size or an offscreen DOMRect alone is not reachability. */
+function optionReachableInTranscript(element: HTMLElement, transcript: HTMLElement, client: VoicePlacementRect,
+  rect: VoicePlacementRect, view: Window): boolean {
+  const scrollTop = transcript.scrollTop, scrollHeight = transcript.scrollHeight;
+  const maxScroll = scrollHeight - client.height;
+  if (!Number.isSafeInteger(scrollHeight) || !Number.isFinite(scrollTop) ||
+      scrollHeight < client.height || scrollTop < 0 || scrollTop > maxScroll || rect.height > client.height) return false;
+  // Only the actual transcript may supply vertical scroll displacement. A nested
+  // clipped/scrolled, positioned, transformed or otherwise unknown owner is not equivalent.
+  let node: HTMLElement | null = element;
+  while (node && node !== transcript) {
+    const style = view.getComputedStyle(node);
+    if (!["static", "relative"].includes(style.position) || (style.transform && style.transform !== "none") ||
+        (style.scale && style.scale !== "none") || (style.rotate && style.rotate !== "none") ||
+        (style.translate && style.translate !== "none") || (style.clipPath && style.clipPath !== "none") ||
+        (style.maskImage && style.maskImage !== "none")) return false;
+    if (node !== element && ((style.overflowX || style.overflow) !== "visible" ||
+        (style.overflowY || style.overflow) !== "visible" || node.scrollTop !== 0)) return false;
+    node = node.parentElement;
+  }
+  if (node !== transcript) return false;
+  const logicalStart = rect.y - client.y + scrollTop;
+  const logicalEnd = logicalStart + rect.height;
+  if (!Number.isFinite(logicalStart) || !Number.isFinite(logicalEnd) ||
+      logicalStart < 0 || logicalEnd > scrollHeight) return false;
+  // Intersect the scroll positions that expose the full target with the actual legal
+  // scroll range. Partly visible/offscreen targets are not actionable until a real scroll.
+  return Math.max(0, logicalEnd - client.height) <= Math.min(maxScroll, logicalStart);
+}
+
+function checkedEmptyOptions(input: AmbientConversationLayerInput, transcript: HTMLElement,
+  view: Window): { details: HTMLElement | null; options: ReadonlyArray<{ name: string; element: HTMLElement }> } | null {
+  const wrappers = transcript.querySelectorAll<HTMLElement>('[data-testid="floating-voice-conversation-details"]');
+  if (wrappers.length > 1) return null;
+  const details = wrappers[0] ?? null, client = transcriptClient(transcript, view);
+  if (!client || (details && details.parentElement !== transcript)) return null;
+  const options: Array<{ name: string; element: HTMLElement }> = [], names = new Set<string>();
+  const seen = input.card.querySelectorAll<HTMLElement>(CONTROLS + ",[contenteditable=true]");
+  if (seen.length > 128) return null;
+  for (const element of seen) {
+    if (element === details || (details?.hidden && details.contains(element)) || element.matches(":disabled")) continue;
+    if (element.hasAttribute("data-voice-layer-target")) continue;
+    const name = element.getAttribute("data-voice-layer-option");
+    if (!details || details.hidden || !details.contains(element) || !name || !EMPTY_OPTIONS.has(name) ||
+        names.has(name) || element.tabIndex < 0 || element.closest('[hidden],[aria-disabled="true"]')) return null;
+    if (name === "reading-speed" ? element.tagName !== "INPUT" || element.getAttribute("type") !== "range" :
+        name === "reading-voice" ? element.tagName !== "SELECT" : element.tagName !== "BUTTON") return null;
+    const rect = sizeBox(element);
+    if (!rect || rect.width < 44 || rect.height < 44 || rect.x < client.x || rect.x + rect.width > client.x + client.width ||
+        !optionReachableInTranscript(element, transcript, client, rect, view)) return null;
+    // A clipped/offscreen descendant can be reached by scrolling the exact transcript;
+    // it never acquires action permission until its whole native target is exposed.
+    if (input.card.style.visibility !== "hidden" && contains(client, rect) && !exposed(element, client, true)) return null;
+    names.add(name);
+    options.push(Object.freeze({ name, element }));
+  }
+  return { details, options: Object.freeze(options) };
+}
+
+/** The explicitly admitted empty owner has an actual scrollport, but no manuscript.
+ * Measure only its real usable client clip and protect every actual text/control box. */
+function checkedEmptySurface(input: AmbientConversationLayerInput, workspace: HTMLElement, safe: VoicePlacementRect,
+  measuredCard: VoicePlacementRect, view: Window): CheckedEmptySurface | null {
+  const identity = input.checkedEmptyContinuation, read = input.readCheckedEmptyContinuation;
+  if (!identity || !read || read() !== identity ||
+      workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')) return null;
+  const outers = workspace.querySelectorAll<HTMLElement>("main.workspace-main > section.thin-scroll");
+  const cards = workspace.querySelectorAll<HTMLElement>(".workspace-empty-book");
+  const outer = outers.length === 1 ? outers[0] : null, emptyCard = cards.length === 1 ? cards[0] : null;
+  if (!outer || !emptyCard || emptyCard.parentElement !== outer || emptyCard.children.length !== 3) return null;
+  const [heading, guidance, add] = [...emptyCard.children];
+  const doc = workspace.ownerDocument, win = doc.defaultView;
+  if (!win || win !== view || !(heading instanceof win.HTMLElement) || heading.tagName !== "H2" ||
+      !(guidance instanceof win.HTMLElement) || guidance.tagName !== "P" ||
+      !(add instanceof win.HTMLButtonElement) || add.type !== "button" ||
+      add.getAttribute("data-testid") !== "workspace-empty-add-chapter" ||
+      input.card.ownerDocument !== doc) return null;
+  let available: VoicePlacementRect | null = safe;
+  for (let node: HTMLElement | null = outer; node; node = node.parentElement) {
+    const style = view.getComputedStyle(node);
+    const x = style.overflowX || style.overflow, y = style.overflowY || style.overflow;
+    if ((x !== "visible" && !CLIPPING.has(x)) || (y !== "visible" && !CLIPPING.has(y)) ||
+        (style.transform && style.transform !== "none") || (style.scale && style.scale !== "none") ||
+        (style.rotate && style.rotate !== "none") || (style.translate && style.translate !== "none") ||
+        (style.clipPath && style.clipPath !== "none") || (style.maskImage && style.maskImage !== "none") ||
+        style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse" ||
+        (style.opacity && Number(style.opacity) === 0)) return null;
+    if (node !== outer && !CLIPPING.has(x) && !CLIPPING.has(y)) continue;
+    const bounds = sizeBox(node);
+    if (!bounds || !positive(node.clientWidth) || !positive(node.clientHeight)) return null;
+    const client = { x: bounds.x + node.clientLeft, y: bounds.y + node.clientTop,
+      width: node.clientWidth, height: node.clientHeight };
+    if (![client.x, client.y, client.width, client.height].every(Number.isFinite) || !contains(bounds, client)) return null;
+    if (!available) return null;
+    const clipped = { x: node === outer || CLIPPING.has(x) ? client.x : available.x,
+      y: node === outer || CLIPPING.has(y) ? client.y : available.y,
+      width: node === outer || CLIPPING.has(x) ? client.width : available.width,
+      height: node === outer || CLIPPING.has(y) ? client.height : available.height };
+    available = intersect(available, clipped);
+  }
+  if (!available || !positive(available.width) || !positive(available.height)) return null;
+  const addDom = checkedAmbientExposedTarget(add), addRect = addDom ? box(addDom) : null;
+  if (!addRect || !contains(available, addRect)) return null;
+  const protectedRects = [addRect];
+  for (const label of [heading, guidance]) {
+    const r = paintedBox(label, view);
+    if (!r || !exposed(label, available, false) || label.childNodes.length !== 1 ||
+        label.firstChild?.nodeType !== 3 || !label.textContent?.trim()) return null;
+    protectedRects.push(r);
+    const range = doc.createRange();
+    range.selectNodeContents(label.firstChild);
+    const fragments = range.getClientRects();
+    if (fragments.length < 1 || fragments.length > 32) return null;
+    for (const fragment of fragments) {
+      const text = box(fragment);
+      if (!text || !positive(text.width) || !positive(text.height) || !contains(r, text) || !contains(available, text)) return null;
+      protectedRects.push(text);
+    }
+  }
+  const transcripts = input.card.querySelectorAll<HTMLElement>('[data-testid="floating-voice-conversation-transcript"]');
+  const transcript = transcripts.length === 1 ? transcripts[0] : null;
+  const transcriptRect = transcript && sizeBox(transcript);
+  const populated = !!transcript?.querySelector('[data-testid="floating-voice-human-message"],[data-testid="floating-voice-assistant-message"]');
+  if (!transcript || transcript.parentElement !== input.card || !transcriptRect || !contains(measuredCard, transcriptRect) ||
+      transcriptRect.height < (populated ? 64 : 48) || read() !== identity) return null;
+  const disclosure = checkedEmptyOptions(input, transcript, view);
+  if (!disclosure) return null;
+  return { identity, read, outer, emptyCard, add, heading, guidance, transcript, ...disclosure, available, protectedRects };
+}
+
+function sameCheckedEmptySurface(a: CheckedEmptySurface | undefined, b: CheckedEmptySurface | undefined): boolean {
+  if (!a || !b) return a === b;
+  return a.identity === b.identity && a.read === b.read && a.outer === b.outer && a.emptyCard === b.emptyCard &&
+    a.add === b.add && a.heading === b.heading && a.guidance === b.guidance && a.transcript === b.transcript &&
+    a.details === b.details && a.options.length === b.options.length &&
+    a.options.every((option, index) => option.name === b.options[index]?.name && option.element === b.options[index]?.element);
+}
+
 /** Finite rectangle-edge search for the actual measured card; never invent avatar/Stop size.
  * The avatar is a separate protected obstacle. Prefer a card adjacent to it, with no overlap. */
 function placeCard(safe: VoicePlacementRect, avatar: VoicePlacementRect, card: VoicePlacementRect,
@@ -194,6 +365,9 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
         (input.allowInactiveProseOverlap !== undefined && typeof input.allowInactiveProseOverlap !== "boolean") ||
         typeof input.collapseAllowed !== "boolean" ||
         (input.readEditorComposing !== undefined && typeof input.readEditorComposing !== "function") ||
+        (input.checkedEmptyContinuation !== undefined && !opaque(input.checkedEmptyContinuation)) ||
+        (input.readCheckedEmptyContinuation !== undefined && typeof input.readCheckedEmptyContinuation !== "function") ||
+        ((input.checkedEmptyContinuation === undefined) !== (input.readCheckedEmptyContinuation === undefined)) ||
         (input.preferredCorner !== undefined && !["top-left", "top-right", "bottom-left", "bottom-right"].includes(input.preferredCorner))) return noFit("unqualified", "input");
     const { anchor, avatar, card } = input;
     const doc = anchor.ownerDocument, view = doc.defaultView;
@@ -229,9 +403,16 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     const outer = editor?.closest<HTMLElement>("main.workspace-main > section.thin-scroll");
     const inner = editor?.closest<HTMLElement>(".cm-scroller");
     const outerRect = outer && paintedBox(outer, view), innerRect = inner && paintedBox(inner, view);
-    if (!editor || !outerRect || !innerRect || !inner || !outer?.contains(inner)) return noFit("unqualified", "editor-surfaces");
-    const scrollClip = intersect(outerRect, innerRect);
-    if (!scrollClip) return noFit("unqualified", "editor-surfaces");
+    const emptySurface = input.checkedEmptyContinuation ? checkedEmptySurface(input, workspace, safe, measuredCard, view) : null;
+    if (input.checkedEmptyContinuation && !emptySurface) return noFit("unqualified", "editor-surfaces");
+    const scrollClip = outerRect && innerRect ? intersect(outerRect, innerRect) : null;
+    if (!emptySurface && (!editor || !inner || !outer?.contains(inner) || !scrollClip)) return noFit("unqualified", "editor-surfaces");
+    const searchSafe = emptySurface?.available ?? safe;
+    const shortEmpty = !!emptySurface && viewport.width >= 480 && viewport.width <= 699 && viewport.height <= 480 && viewport.width > viewport.height;
+    if (shortEmpty && (measuredCard.width < 240 || measuredCard.width > 280 || measuredCard.height > 220))
+      return noFit("invalid-geometry", "card-size", diagnosticGeometry(measuredCard, searchSafe));
+    if (measuredCard.width > searchSafe.width || measuredCard.height > searchSafe.height)
+      return noFit("insufficient-space", "card-size", diagnosticGeometry(measuredCard, searchSafe));
 
     const targets: Array<AmbientConversationLayerInput["targets"][number]> = [];
     const targetRects: Array<{ role: AmbientConversationTargetRole; rect: VoicePlacementRect }> = [];
@@ -268,6 +449,20 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
       targetRects.push({ role, rect: { x: r.x - measuredCard.x, y: r.y - measuredCard.y, width: r.width, height: r.height } });
     }
 
+    if (emptySurface) {
+      const tagged = input.card.querySelectorAll<HTMLElement>("[data-voice-layer-target]");
+      if (tagged.length !== targets.length || [...tagged].some(element =>
+        !targets.some(target => target.element === element && target.role === element.getAttribute("data-voice-layer-target"))))
+        return noFit("invalid-geometry", "target-identity");
+      const transcriptRect = sizeBox(emptySurface.transcript);
+      if (!transcriptRect || targets.some(({ element }, index) => {
+        const target = sizeBox(element);
+        return !target || overlaps(target, transcriptRect) || targets.slice(0, index).some((other) => {
+          const prior = sizeBox(other.element);
+          return !prior || overlaps(target, prior);
+        });
+      })) return noFit("invalid-geometry", "target-shape");
+    }
     // Move is always real. Protected activity has truthful blocked-collapse copy, never a fake Close.
     if (!roles.has("move") || (input.collapseAllowed
       ? !roles.has("close") || roles.has("collapse-blocked")
@@ -296,6 +491,7 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
       } else if (visible) protectedRects.push(visible);
       if (protectedRects.length > MAX_PROTECTED) { exceptionStage = "protected-bound"; throw new Error("bounded geometry"); }
     };
+    if (emptySurface) for (const rect of emptySurface.protectedRects) add(rect, "surface");
     const ignored = (node: Element) => card.contains(node) || anchor.contains(node) || avatar.contains(node);
     // Protect whole navigation/other conversation/safety surfaces, not merely their labels.
     for (const element of doc.querySelectorAll('[data-testid="workspace-header"],[data-testid="chapter-rail"],[data-testid="chat-panel"],nav[aria-label="Workspace actions"],[data-testid="agent-approval"],[role="alert"],[role="status"]')) {
@@ -306,7 +502,7 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     // A foreign wrapper, uncertain selection or live composition keeps the full obstacle.
     const selection = doc.getSelection(), focus = doc.activeElement;
     let inactiveOwnedScroll = false;
-    if (input.allowInactiveProseOverlap === true && input.collapseAllowed && inner.tagName === "DIV" &&
+    if (!emptySurface && editor && inner && outer && input.allowInactiveProseOverlap === true && input.collapseAllowed && inner.tagName === "DIV" &&
         inner.getAttribute("tabindex") === "-1" && editor.parentElement === inner &&
         outer.querySelectorAll(".cm-scroller").length === 1 && !inner.hasAttribute("role") &&
         !inner.hasAttribute("contenteditable") && focus && !inner.contains(focus) && selection && Number.isSafeInteger(selection.rangeCount) &&
@@ -323,18 +519,25 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     for (const element of workspace.querySelectorAll(CONTROLS + ",img,svg[role=img],canvas,video")) {
       if (!ignored(element) && element !== editor && !(element === inner && inactiveOwnedScroll)) add(paintedBox(element, view), "control");
     }
+    // A foreign document-level control is still a real obstacle to an empty overlay,
+    // even when none of the five final card hit samples would touch its corner.
+    if (emptySurface) for (const element of doc.querySelectorAll(CONTROLS + ",img,svg[role=img],canvas,video")) {
+      if (!workspace.contains(element) && !ignored(element)) add(paintedBox(element, view), "control");
+    }
     // Actual visible prose fragments, clipped by both the owned editor scroll surfaces.
     // Include all fragments (even whitespace) within the bound; refusal never drops a line.
-    const walker = doc.createTreeWalker(editor, 4);
-    let node = walker.nextNode(), visited = 0;
-    while (node) {
-      if (++visited > MAX_TEXT_NODES) return noFit("invalid-geometry", "text-bound");
-      if (node.parentElement && node.textContent && paintedBox(node.parentElement, view)) {
-        const range = doc.createRange();
-        range.selectNodeContents(node);
-        for (const fragment of range.getClientRects()) add(box(fragment), "prose", scrollClip);
+    if (editor && scrollClip) {
+      const walker = doc.createTreeWalker(editor, 4);
+      let node = walker.nextNode(), visited = 0;
+      while (node) {
+        if (++visited > MAX_TEXT_NODES) return noFit("invalid-geometry", "text-bound");
+        if (node.parentElement && node.textContent && paintedBox(node.parentElement, view)) {
+          const range = doc.createRange();
+          range.selectNodeContents(node);
+          for (const fragment of range.getClientRects()) add(box(fragment), "prose", scrollClip);
+        }
+        node = walker.nextNode();
       }
-      node = walker.nextNode();
     }
     // A caret or selected prose reserves clearance even with zero width. A focused editor or
     // other active control is protected in its entirety while the author uses it.
@@ -356,16 +559,16 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     const withProse = [...new Map([...unique, ...proseRects].map((r) => [JSON.stringify(r), r])).values()];
     const strictSearched = !proseOverflow && withProse.length <= MAX_PROTECTED;
     let placed = strictSearched
-      ? placeCard(safe, measuredAvatar, measuredCard, withProse, clearance, input.preferredCorner) : null;
+      ? placeCard(searchSafe, measuredAvatar, measuredCard, withProse, clearance, input.preferredCorner) : null;
     let overlapsInactiveProse = false;
     // Only an explicitly opened, movable/dismissible card may cover inactive background prose
     // when no text-free placement fits. Active editor focus/caret/selection and every other
     // protected region stay reserved. This must never be reused for a collapsed avatar.
-    const editorFocused = !!focus && (focus === editor || editor.contains(focus));
+    const editorFocused = !!focus && !!editor && (focus === editor || editor.contains(focus));
     // The actual owner must positively report no active composition; missing/unknown refuses.
     // This applies at every viewport after attempting strict text-free placement first.
     let overlapSearched = false;
-    if (!placed && strictSearched && input.allowInactiveProseOverlap === true && input.collapseAllowed && !editorFocused &&
+    if (!emptySurface && !placed && strictSearched && input.allowInactiveProseOverlap === true && input.collapseAllowed && !editorFocused &&
         input.readEditorComposing?.() === false) {
       overlapSearched = true;
       placed = placeCard(safe, measuredAvatar, measuredCard, unique, clearance, input.preferredCorner);
@@ -373,17 +576,19 @@ export function measureAmbientConversationLayer(input: AmbientConversationLayerI
     }
     if (!placed) return noFit("protected-space", !strictSearched ? "strict-search-bound" :
       overlapSearched ? "protected-space" : "overlap-refused", diagnosticGeometry(measuredCard, safe, null, groups));
-    const signature = JSON.stringify({ safe, avatar: measuredAvatar, card: { width: measuredCard.width, height: measuredCard.height },
+    if (emptySurface && emptySurface.read() !== emptySurface.identity) return noFit("unqualified", "owner-dom");
+    const signature = JSON.stringify({ safe: searchSafe, avatar: measuredAvatar, card: { width: measuredCard.width, height: measuredCard.height },
       clearance, corner: input.preferredCorner ?? null, protected: overlapsInactiveProse ? unique : withProse,
       overlapsInactiveProse, targets: targetRects });
     // A fresh measurement may change only unrelated protected rectangles while leaving
     // the exact physical card slot intact. This is comparison evidence, never paint proof.
-    const slotSignature = JSON.stringify({ safe, avatar: measuredAvatar, card: { width: measuredCard.width, height: measuredCard.height },
+    const slotSignature = JSON.stringify({ safe: searchSafe, avatar: measuredAvatar, card: { width: measuredCard.width, height: measuredCard.height },
       clearance, corner: input.preferredCorner ?? null, overlapsInactiveProse, targets: targetRects });
     const receipt = Object.freeze({ kind: "placed" as const, owner: input.owner, layoutRevision: input.layoutRevision,
       expandedIntent: input.expandedIntent, anchor, avatar, card, collapseAllowed: input.collapseAllowed,
       readEditorComposing: input.readEditorComposing,
-      rect: frozen(placed), safeRect: frozen(safe), avatarRect: frozen(measuredAvatar),
+      rect: frozen(placed), safeRect: frozen(searchSafe), avatarRect: frozen(measuredAvatar),
+      ...(emptySurface ? { checkedEmpty: Object.freeze(emptySurface) } : {}),
       targets: Object.freeze(targets), overlapsInactiveProse, signature, slotSignature });
     mintedPlacements.add(receipt);
     return receipt;
@@ -397,7 +602,8 @@ export function sameMeasuredAmbientConversationSlot(a: AmbientConversationLayerP
   if (!mintedPlacements.has(a) || !mintedPlacements.has(b) || a.kind !== "placed" || b.kind !== "placed") return false;
   return a.owner === b.owner && a.layoutRevision === b.layoutRevision && a.expandedIntent === b.expandedIntent &&
     a.anchor === b.anchor && a.avatar === b.avatar && a.card === b.card && a.collapseAllowed === b.collapseAllowed &&
-    a.readEditorComposing === b.readEditorComposing && a.overlapsInactiveProse === b.overlapsInactiveProse &&
+    a.readEditorComposing === b.readEditorComposing && sameCheckedEmptySurface(a.checkedEmpty, b.checkedEmpty) &&
+    a.overlapsInactiveProse === b.overlapsInactiveProse &&
     a.rect.x === b.rect.x && a.rect.y === b.rect.y && a.rect.width === b.rect.width && a.rect.height === b.rect.height &&
     a.slotSignature === b.slotSignature && a.targets.length === b.targets.length &&
     a.targets.every((target, index) => target.role === b.targets[index]?.role && target.element === b.targets[index]?.element);
@@ -420,7 +626,8 @@ export function verifyAmbientConversationLayerPaint(input: AmbientConversationLa
     if (!(current.owner === placement.owner && current.layoutRevision === placement.layoutRevision &&
         current.expandedIntent === placement.expandedIntent && current.anchor === placement.anchor &&
         current.avatar === placement.avatar && current.card === placement.card &&
-        current.collapseAllowed === placement.collapseAllowed && current.readEditorComposing === placement.readEditorComposing))
+        current.collapseAllowed === placement.collapseAllowed && current.readEditorComposing === placement.readEditorComposing &&
+        sameCheckedEmptySurface(current.checkedEmpty, placement.checkedEmpty)))
       return reject("paint-owner");
     if (current.targets.length !== placement.targets.length ||
         !current.targets.every((t, index) => t.role === placement.targets[index]?.role && t.element === placement.targets[index]?.element))
@@ -432,6 +639,25 @@ export function verifyAmbientConversationLayerPaint(input: AmbientConversationLa
     for (const target of placement.targets) {
       if (!exposed(target.element, placement.rect, INTERACTIVE.has(target.role))) return reject(`paint-target-exposure-${target.role}`);
     }
+    if (placement.checkedEmpty) {
+      const transcript = placement.checkedEmpty.transcript, rect = sizeBox(transcript);
+      if (!rect || !exposed(transcript, placement.rect, false) || !hits(transcript, rect)) return reject("paint-card-exposure");
+    }
     return true;
   } catch { return reject("paint-exception"); }
+}
+
+/** Current action permission for a checked-empty measured native control, never a new turn permit. */
+export function verifyCheckedEmptyInteraction(input: AmbientConversationLayerInput, placement: AmbientConversationLayerPlacement,
+  element: HTMLElement): boolean {
+  try {
+    if (placement.kind !== "placed" || !placement.checkedEmpty || !verifyAmbientConversationLayerPaint(input, placement)) return false;
+    const fixed = placement.targets.find(target => target.element === element && INTERACTIVE.has(target.role));
+    if (fixed) return exposed(element, placement.rect, true);
+    const { details, options, transcript } = placement.checkedEmpty;
+    const view = element.ownerDocument.defaultView;
+    const client = view && transcriptClient(transcript, view);
+    return !!client && !!details && !details.hidden && details.contains(element) &&
+      options.some(option => option.element === element) && exposed(element, client, true);
+  } catch { return false; }
 }

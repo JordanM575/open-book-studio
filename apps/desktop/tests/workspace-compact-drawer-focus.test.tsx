@@ -2533,10 +2533,15 @@ test("checked empty short Workspace mounts the header avatar only after idle and
   const book = bookSchema.parse({ id: BOOK, title: "The Salt Road", createdAt: NOW, updatedAt: NOW });
   const release = Promise.withResolvers<void>();
   const listeners = new Set<(event: AgentEvent) => void>();
+  const libraryListeners = new Set<Parameters<typeof window.studio.library.onChange>[0]>();
   const start = mock(async () => { throw new Error("Unexpected synthetic Agent start"); });
   const speak = mock(async () => { throw new Error("Unexpected synthetic speech"); });
   const transcribe = mock(async () => { throw new Error("Unexpected synthetic transcription"); });
   Object.assign(window.studio, { platform: "web" });
+  Object.assign(window.studio.library, { onChange: (listener: Parameters<typeof window.studio.library.onChange>[0]) => {
+    libraryListeners.add(listener);
+    return () => { libraryListeners.delete(listener); };
+  } });
   Object.assign(window.studio.books, { open: mock(async () => ({ ok: true, data: { book, chapters: [], chapterReadIssues: [] } })) });
   Object.assign(window.studio.agent, {
     start,
@@ -2558,10 +2563,13 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     Object.defineProperty(target, key, { ...descriptor, configurable: true });
     restore.push(() => { if (prior) Object.defineProperty(target, key, prior); else Reflect.deleteProperty(target, key); });
   };
-  let cover = false, clipAdd = false;
+  let cover = false, clipAdd = false, caretFallback = false;
   const box = (node: HTMLElement): DOMRect => {
     if (!node.isConnected || node.hidden) return new DOMRect(0, 0, 0, 0);
     const id = node.getAttribute("data-testid");
+    if (caretFallback && id === "ambient-floating-conversation-fallback") return new DOMRect(12, 180, 544, 132);
+    if (caretFallback && id === "ambient-input" && node.closest('[data-testid="ambient-floating-conversation-fallback"]'))
+      return new DOMRect(72, 250, 420, 44);
     if (node === document.body || node === document.documentElement || node.id === "root" || id === "workspace-view")
       return new DOMRect(0, 0, 568, 320);
     if (id === "workspace-header") return new DOMRect(0, 0, 568, 56);
@@ -2665,12 +2673,124 @@ test("checked empty short Workspace mounts the header avatar only after idle and
       for (const listener of [...listeners]) listener({ type: "stopped", turnId: "synthetic-foreign-turn" });
     });
     await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    const staleAvatar = view.getByTestId("floating-voice-avatar-open");
+    expect(document.elementFromPoint(476, 28) === staleAvatar).toBe(true);
+    // Invalidate the saved parent before the old native occurrence can open.
+    await testing.act(async () => {
+      for (const listener of libraryListeners) listener({ paths: ["synthetic.md"], at: NOW });
+      staleAvatar.click();
+    });
+    await testing.waitFor(() => expect(panel.hidden).toBe(false));
+    expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
+    expect(staleAvatar.isConnected).toBe(false);
+    const notice = await view.findByTestId("external-change");
+    testing.fireEvent.click(testing.within(notice).getByRole("button", { name: "Refresh" }));
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
     const currentAvatar = view.getByTestId("floating-voice-avatar-open");
+    expect(currentAvatar === staleAvatar).toBe(false);
     expect(document.elementFromPoint(476, 28) === currentAvatar).toBe(true);
+    currentAvatar.focus();
+    expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
     testing.fireEvent.click(currentAvatar);
     const expanded = await view.findByTestId("ambient-floating-conversation-fallback");
     expect(testing.within(expanded).getByTestId("ambient-floating-conversation-collapse")).toBeTruthy();
     expect(view.queryByTestId("floating-voice-conversation-card")).toBeNull();
+    // Even while the empty expanded layer has no fit, the exact same current avatar
+    // may remain independently exposed; the idle predicate is not reused as active authority.
+    expect(view.getByTestId("floating-voice-avatar-open") === currentAvatar).toBe(true);
+    expect(document.elementFromPoint(476, 28) === currentAvatar).toBe(true);
+    // The real existing status refresh observes B even if A is restored before a paint.
+    // The expanded slot may not revive from A's nominally matching parent/bridge values.
+    const originalBridge = window.studio;
+    try {
+      await testing.act(async () => {
+        Object.defineProperty(window, "studio", { configurable: true, writable: true, value: { ...originalBridge } });
+        for (const listener of [...listeners]) listener({ type: "stopped", turnId: "synthetic-bridge-change" });
+        Object.defineProperty(window, "studio", { configurable: true, writable: true, value: originalBridge });
+      });
+    } finally {
+      Object.defineProperty(window, "studio", { configurable: true, writable: true, value: originalBridge });
+    }
+    await testing.waitFor(() => expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull());
+    await testing.act(async () => {
+      for (const listener of libraryListeners) listener({ paths: ["synthetic.md"], at: NOW });
+    });
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(currentAvatar.isConnected).toBe(false);
+    expect(view.getByTestId("ambient-floating-conversation-fallback") === expanded).toBe(true);
+    const laterNotice = await view.findByTestId("external-change");
+    testing.fireEvent.click(testing.within(laterNotice).getByRole("button", { name: "Dismiss" }));
+    expect(view.getByTestId("ambient-floating-conversation-fallback") === expanded).toBe(true);
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    // The current actual empty owner no longer has a qualified floating slot.
+    // Its visible fallback must retain the same local draft and exact caret.
+    caretFallback = true;
+    let field = testing.within(expanded).getByTestId("ambient-input") as HTMLInputElement;
+    testing.fireEvent.change(field, { target: { value: "Keep this exact draft" } });
+    field.focus();
+    field.setSelectionRange(5, 9);
+    testing.fireEvent.click(testing.within(expanded).getByTestId("ambient-floating-conversation-collapse"));
+    await testing.waitFor(() => expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull());
+    let local = view.getByTestId("ambient-toggle");
+    local.focus();
+    testing.fireEvent.click(local);
+    let fallback = await view.findByTestId("ambient-floating-conversation-fallback");
+    field = testing.within(fallback).getByTestId("ambient-input") as HTMLInputElement;
+    expect(field.value).toBe("Keep this exact draft");
+    await testing.waitFor(() => expect(document.activeElement === field).toBe(true));
+    expect(field.selectionStart).toBe(5);
+    expect(field.selectionEnd).toBe(9);
+    field.setSelectionRange(2, 7);
+    testing.fireEvent.click(testing.within(fallback).getByTestId("ambient-floating-conversation-collapse"));
+    await testing.waitFor(() => expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull());
+    const back = view.getByRole("button", { name: "Back to library" });
+    back.focus();
+    expect(document.activeElement === back).toBe(true);
+    local = view.getByTestId("ambient-toggle");
+    // No opener focus ownership: the same draft may render, but must not steal focus.
+    testing.fireEvent.click(local);
+    fallback = await view.findByTestId("ambient-floating-conversation-fallback");
+    field = testing.within(fallback).getByTestId("ambient-input") as HTMLInputElement;
+    expect(field.value).toBe("Keep this exact draft");
+    await testing.act(async () => { await Promise.resolve(); });
+    expect(document.activeElement === back).toBe(true);
+    field.focus();
+    field.setSelectionRange(3, 7);
+    testing.fireEvent.click(testing.within(fallback).getByTestId("ambient-floating-conversation-collapse"));
+    await testing.waitFor(() => expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull());
+    local = view.getByTestId("ambient-toggle");
+    local.focus();
+    const invalidated: HTMLInputElement[] = [];
+    let selectionWrites = 0;
+    const invalidateDuringFocus = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement) || target.dataset.testid !== "ambient-input" ||
+          !target.closest('[data-testid="ambient-floating-conversation-fallback"]') || invalidated.length) return;
+      invalidated.push(target);
+      target.readOnly = true;
+      const original = target.setSelectionRange.bind(target);
+      Object.defineProperty(target, "setSelectionRange", { configurable: true, value: (...args: Parameters<typeof original>) => {
+        selectionWrites++;
+        original(...args);
+      } });
+    };
+    document.addEventListener("focusin", invalidateDuringFocus);
+    try {
+      testing.fireEvent.click(local);
+      fallback = await view.findByTestId("ambient-floating-conversation-fallback");
+      field = testing.within(fallback).getByTestId("ambient-input") as HTMLInputElement;
+      await testing.waitFor(() => expect(invalidated.length).toBe(1));
+      expect(invalidated[0] === field).toBe(true);
+      expect(field.readOnly).toBe(true);
+      expect(field.value).toBe("Keep this exact draft");
+      expect(selectionWrites).toBe(0);
+    } finally {
+      document.removeEventListener("focusin", invalidateDuringFocus);
+      for (const target of invalidated) {
+        target.readOnly = false;
+        Reflect.deleteProperty(target, "setSelectionRange");
+      }
+    }
     expect(start).not.toHaveBeenCalled();
     expect(speak).not.toHaveBeenCalled();
     expect(transcribe).not.toHaveBeenCalled();
