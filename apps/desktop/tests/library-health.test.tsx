@@ -1,6 +1,7 @@
 /// <reference types="bun" />
 import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import React from "react";
+import { bookSchema } from "@ai-book-studio/core/schema";
 import { mountDom, unmountDom } from "./support/dom";
 
 let testing!: typeof import("@testing-library/react/pure");
@@ -476,6 +477,59 @@ describe("Library archive controls", () => {
     expect(document.activeElement).toBe(newBook);
     await testing.act(async () => freshExport.click());
     expect(exportArchive).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Library New Book handoff", () => {
+  test("keeps the created book's original dialog visit through the held Library refresh", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    const created = bookSchema.parse({ id: "book_pending01", title: "Synthetic acknowledged book", createdAt: "2026-12-09T16:00:00.000Z", updatedAt: "2026-12-09T16:00:00.000Z" });
+    const createReply = Promise.withResolvers<{ ok: true; data: typeof created }>();
+    const result = { ok: true as const, data: { books: [{ id: created.id, title: created.title, description: created.description, stage: created.stage, updatedAt: created.updatedAt, chapterCount: 0, wordCount: 0 }], bookReadIssues: [] } };
+    const refreshReply = Promise.withResolvers<typeof result>();
+    const create = mock(() => createReply.promise);
+    let visits = 0;
+    const list = mock(() => ++visits === 1 ? Promise.resolve({ ok: true as const, data: { books: [], bookReadIssues: [] } }) : refreshReply.promise);
+    window.studio.books.create = create;
+    window.studio.books.listWithIssues = list;
+    const view = renderLibrary(mocks);
+    const empty = await view.findByTestId("library-empty");
+    const launcher = testing.within(empty).getByRole("button", { name: "New book" });
+    testing.fireEvent.click(launcher);
+    const dialog = view.getByRole("dialog", { name: "New book" });
+    const content = testing.within(dialog);
+    const title = content.getByRole("textbox", { name: "Title" }) as HTMLInputElement;
+    testing.fireEvent.change(title, { target: { value: created.title } });
+    testing.fireEvent.click(content.getByRole("button", { name: "Create book" }));
+    const cancel = content.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+    const close = content.getByRole("button", { name: "Close" }) as HTMLButtonElement;
+    try {
+      expect(create).toHaveBeenCalledTimes(1);
+      await testing.act(async () => createReply.resolve({ ok: true, data: created }));
+      await testing.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      expect(view.getByRole("dialog", { name: "New book" }) === dialog).toBe(true);
+      expect(dialog.isConnected).toBe(true);
+      expect(title.value).toBe(created.title);
+      expect(title.disabled).toBe(true);
+      expect(cancel.disabled).toBe(true);
+      expect(close.disabled).toBe(true);
+      testing.fireEvent.click(cancel);
+      testing.fireEvent.click(close);
+      testing.fireEvent.keyDown(dialog, { key: "Escape" });
+      expect(view.getByRole("dialog", { name: "New book" }) === dialog).toBe(true);
+      expect(mocks.onOpenBook).not.toHaveBeenCalled();
+      expect(create).toHaveBeenCalledTimes(1);
+      await testing.act(async () => refreshReply.resolve(result));
+      await testing.waitFor(() => {
+        expect(view.queryByRole("dialog", { name: "New book" })).toBeNull();
+        expect(mocks.onOpenBook).toHaveBeenCalledWith(created.id);
+      });
+      expect(mocks.onOpenBook).toHaveBeenCalledTimes(1);
+      expect(mocks.onNotice).not.toHaveBeenCalled();
+    } finally {
+      createReply.resolve({ ok: true, data: created });
+      refreshReply.resolve(result);
+    }
   });
 });
 

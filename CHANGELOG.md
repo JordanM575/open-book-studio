@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Keep New Book creation pending through Library handoff
+- Keep the New Book dialog and its create guard active through the awaited Library refresh, guarding dismissal and duplicate submission and disabling the title and description while pending. Close immediately before opening the created book; retain existing create-failure reporting and retry. Mounted fixtures cover the held local callback and the held parent refresh.
 ### Bounded chapter listing pages (JMC-278)
 - Keep the full writing-agent table of contents as the default. Explicit pages return up to 50 chapter rows and require a current, same-book listing fingerprint to continue; changed, unreadable or oversized listings refuse rather than silently truncate. Paging bounds the returned projection, not the underlying library read.
 ### Saved suggestion retry ownership fixtures
