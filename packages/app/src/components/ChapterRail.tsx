@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { MoreHorizontal, Plus, X } from "lucide-react";
 import type { Chapter } from "@ai-book-studio/core/schema";
 import { cn, formatCount } from "../lib/utils";
@@ -26,6 +26,9 @@ function actionTitleKey(title: string): string {
   return title.normalize("NFC").replace(/\s+/g, " ").toLowerCase();
 }
 
+const CHAPTER_DRAG_TYPE = "application/x-open-book-chapter-rail";
+let chapterDragSequence = 0;
+
 export function ChapterRail({
   chapters,
   selectedId,
@@ -40,6 +43,49 @@ export function ChapterRail({
 }: Props) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const pointerOrigin = useRef<{ chapter: Chapter; row: HTMLLIElement } | null>(null);
+  const activeDrag = useRef<{ chapter: Chapter; row: HTMLLIElement; token: string } | null>(null);
+  const clearDrag = () => {
+    pointerOrigin.current = null;
+    activeDrag.current = null;
+    setDraggingId(null);
+    setDropIndex(null);
+  };
+  // A different chapter list or busy visit retires the exact local gesture,
+  // even if the same chapter ID later returns.
+  useLayoutEffect(() => {
+    pointerOrigin.current = null;
+    activeDrag.current = null;
+    setDraggingId(null);
+    setDropIndex(null);
+    const cancelPointer = () => { pointerOrigin.current = null; };
+    const cancelAll = () => {
+      pointerOrigin.current = null;
+      activeDrag.current = null;
+      setDraggingId(null);
+      setDropIndex(null);
+    };
+    document.addEventListener("pointerdown", cancelAll, true);
+    document.addEventListener("pointerup", cancelPointer, true);
+    document.addEventListener("pointercancel", cancelPointer, true);
+    document.addEventListener("dragend", cancelAll, true);
+    window.addEventListener("blur", cancelAll);
+    return () => {
+      document.removeEventListener("pointerdown", cancelAll, true);
+      document.removeEventListener("pointerup", cancelPointer, true);
+      document.removeEventListener("pointercancel", cancelPointer, true);
+      document.removeEventListener("dragend", cancelAll, true);
+      window.removeEventListener("blur", cancelAll);
+      pointerOrigin.current = null;
+      activeDrag.current = null;
+    };
+  }, [chapters, busy]);
+  const currentDrag = (target: HTMLLIElement) => {
+    const active = activeDrag.current;
+    return !busy && chapters.length > 1 && active && active.row.isConnected &&
+      target.isConnected && active.row.parentElement === target.parentElement &&
+      chapters.includes(active.chapter) ? active : null;
+  };
   const titleCounts = new Map<string, number>();
   for (const chapter of chapters) {
     const key = actionTitleKey(actionTitle(chapter));
@@ -89,31 +135,46 @@ export function ChapterRail({
                   key={chapter.id}
                   draggable={!busy && chapters.length > 1}
                   data-testid="chapter-item"
+                  onPointerDown={(event) => {
+                    clearDrag();
+                    const target = event.target;
+                    if (!busy && chapters.length > 1 && event.isPrimary && event.button === 0 &&
+                        target instanceof Element && target.closest('[data-testid="chapter-row"]')?.parentElement === event.currentTarget)
+                      pointerOrigin.current = { chapter, row: event.currentTarget };
+                  }}
+                  onPointerUp={() => { pointerOrigin.current = null; }}
+                  onPointerCancel={() => { pointerOrigin.current = null; }}
                   onDragStart={(event) => {
-                    setDraggingId(chapter.id);
+                    const origin = pointerOrigin.current;
+                    clearDrag();
+                    if (busy || chapters.length < 2 || origin?.chapter !== chapter ||
+                        origin.row !== event.currentTarget || event.target !== event.currentTarget) {
+                      event.preventDefault();
+                      return;
+                    }
+                    const token = String(++chapterDragSequence);
                     event.dataTransfer.effectAllowed = "move";
-                    event.dataTransfer.setData("text/plain", chapter.id);
+                    event.dataTransfer.setData(CHAPTER_DRAG_TYPE, token);
+                    activeDrag.current = { chapter, row: event.currentTarget, token };
+                    setDraggingId(chapter.id);
                   }}
                   onDragOver={(event) => {
-                    if (draggingId === chapter.id) return;
+                    const active = currentDrag(event.currentTarget);
+                    if (!active || active.chapter === chapter || !event.dataTransfer.types.includes(CHAPTER_DRAG_TYPE)) return;
                     event.preventDefault();
                     event.dataTransfer.dropEffect = "move";
                     setDropIndex(index);
                   }}
                   onDragLeave={() => setDropIndex((current) => (current === index ? null : current))}
                   onDrop={(event) => {
+                    const active = currentDrag(event.currentTarget);
+                    clearDrag();
+                    if (!active || active.chapter === chapter ||
+                        event.dataTransfer.getData(CHAPTER_DRAG_TYPE) !== active.token) return;
                     event.preventDefault();
-                    const id = event.dataTransfer.getData("text/plain") || draggingId;
-                    setDraggingId(null);
-                    setDropIndex(null);
-                    if (!id || id === chapter.id) return;
-                    const source = chapters.find((item) => item.id === id);
-                    if (source) void onMoveTo(source, index);
+                    void onMoveTo(active.chapter, index);
                   }}
-                  onDragEnd={() => {
-                    setDraggingId(null);
-                    setDropIndex(null);
-                  }}
+                  onDragEnd={clearDrag}
                   className={cn(
                     "chapter-rail-item group relative",
                     draggingId === chapter.id && "opacity-50",
