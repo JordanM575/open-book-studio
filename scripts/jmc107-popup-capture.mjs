@@ -799,6 +799,7 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
           else counts.hiddenNeither++;
         }
         if(counts.hiddenOriginal+counts.hiddenRestored+counts.hiddenNeither!==failureWitness.changedPixels)throw Error("diagnostic family");
+        if(trace?.pairedControl===true)trace.pairedHidden=counts;
         console.error("[popup-model-hidden-stage] "+Object.entries(counts).map(([k,n])=>k+"="+n).join(" "));
       }catch{try{console.error("[popup-model-hidden-stage] unavailable");}catch{/* reporting cannot replace the original refusal */}}
       try{
@@ -881,7 +882,7 @@ function reportPopupFocus(fault,name,step,filled,revisited){
   console.error("[popup-focus-refusal] "+control+" "+code+" step="+(Number.isInteger(step)&&step>=0&&step<24?step:"unknown")+" filled="+(filled===true?1:0)+" revisit="+(revisited===true?1:0)+" ancestor="+ancestor+" point="+point+" hit="+hit+" body="+fit+(metrics?" targetH/clientH/excess/available="+metrics.join(","):""));
 }
 // Only the separately selected control invokes this no-style observation.
-async function unsuppressedAa(page,dialog,close,field,retainedTitle,owners,mode,original,evidence,closeProof,trace){
+async function unsuppressedAa(page,dialog,close,field,retainedTitle,owners,mode,original,evidence,closeProof,trace,paired=false){
   refuse(cell==="480x280-light-reduced-transparency"&&mode==="reduced-transparency","source-admission");
   refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open")),"unstable-frame");
   await stableFrame(page);
@@ -911,9 +912,43 @@ async function unsuppressedAa(page,dialog,close,field,retainedTitle,owners,mode,
   refuse(decodedEqual===(counts.rgb+counts.alpha+counts.both===0)&&(!rawEqual||decodedEqual),"capture-custody");
   const category=rawEqual?"exact-byte-equal":decodedEqual?"decoded-equal-byte-different":
     known&&counts.model===counts.rgb&&counts.rgb>0&&counts.alpha===0&&counts.both===0&&counts.outside===0?"model-only-rgb-different":known?"other-pixels-different":"unlocalized-pixels-different";
-  throw new PopupAaObservation({category,modelWitness:known?"stable":"unknown",counts});
+  const witness={category,modelWitness:known?"stable":"unknown",counts};
+  if(paired)return witness;
+  throw new PopupAaObservation(witness);
 }
-async function runPopup(page,mode,aa=false){
+// Paired diagnostic only. Copy the private observation state, not DOM; both
+// arms retain the same actual native chains, and the original trace remains
+// at after-original until the existing title-only suppression procedure.
+async function pairedAa(page,dialog,close,field,retainedTitle,owners,mode,original,evidence,closeProof,trace){
+  const separate=await owners.evaluateHandle(o=>{
+    const b=o.bodyPixelTrace,m=o.modelEdgeTrace;
+    if(!b?.stable||b.next!==2||!Array.isArray(b.refs)||m?.invalid||m?.next!==2||!Array.isArray(m.refs)||
+      !Array.isArray(m.rows)||!Array.isArray(o.title)||!Array.isArray(o.field)||m.refs.length<1||
+      !b.refs.includes(m.refs[0])||![...b.refs,...m.refs,...o.title,...o.field].every(n=>n.isConnected))return null;
+    return {title:o.title,field:o.field,bodyPixelTrace:{...b,refs:[...b.refs]},
+      modelEdgeTrace:{...m,refs:[...m.refs],rows:[...m.rows]}};
+  });
+  let witness;
+  try{
+    refuse(await separate.evaluate(o=>o!==null),"unstable-frame");
+    witness=await unsuppressedAa(page,dialog,close,field,retainedTitle,separate,mode,original,evidence,closeProof,{},true);
+  }finally{await separate.dispose();}
+  if(witness.category!=="exact-byte-equal")throw new PopupAaObservation({...witness,paired:{outcome:"aa-unstable",changedPixels:0,hidden:null}});
+  if(witness.modelWitness!=="stable")throw new PopupAaObservation({...witness,paired:{outcome:"aa-witness-unavailable",changedPixels:0,hidden:null}});
+  // A=A2 exactly. One actual existing suppression/restoration path follows,
+  // without modifying its proof, retrying, or permitting diagnostic output.
+  trace.pairedControl=true;
+  try{
+    await captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,"open",original,evidence,trace);
+    refuse(same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
+  }catch(error){
+    if(!(error instanceof PopupPixelRefusal))throw error;
+    throw new PopupAaObservation({...witness,paired:{outcome:"model-restoration-refused",
+      changedPixels:error.witness.changedPixels,hidden:trace.pairedHidden??null}});
+  }
+  throw new PopupAaObservation({...witness,paired:{outcome:"strict-pair-equal",changedPixels:0,hidden:null}});
+}
+async function runPopup(page,mode,aa=false,paired=false){
   await page.waitForFunction(()=>window.compactChatFixture?.snapshot().listenerCount>0);
   const initial=await readPort(page);refuse(initial.phase==="idle"&&initial.listenerCount<16&&initial.calls.list===0&&initial.calls.read===0&&initial.calls.start===0&&initial.calls.stop===0,"fixture-port");
   await checkedClick(page,'button[data-testid="mobile-agent"]');
@@ -945,7 +980,8 @@ async function runPopup(page,mode,aa=false){
     const openShot=await shot("open",{...opened,close:closeProof});
     refuse(same(opened,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open",false,trace,"after-original"))&&same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
     if(aa){
-      await unsuppressedAa(page,dialog,close,field,retainedTitle,owners,mode,openShot.png,opened,closeProof,trace);
+      if(paired)await pairedAa(page,dialog,close,field,retainedTitle,owners,mode,openShot.png,opened,closeProof,trace);
+      else await unsuppressedAa(page,dialog,close,field,retainedTitle,owners,mode,openShot.png,opened,closeProof,trace);
       throw new CaptureRefusal("unsuppressed-aa");
     }
     const openContrast=await captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,"open",openShot.png,opened,trace);
@@ -1020,7 +1056,7 @@ async function capturePins(){
   }
   return entries;
 }
-async function contextCase(browser,port,size,theme,commit,mode,aa=false){
+async function contextCase(browser,port,size,theme,commit,mode,aa=false,paired=false){
   const origin="http://127.0.0.1:"+port;
   const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
   let unsafe=false,pageError=false,page,result;
@@ -1087,7 +1123,7 @@ async function contextCase(browser,port,size,theme,commit,mode,aa=false){
     let value,failurePair=null;
     try{
       const initial=await editor.evaluate(n=>({selectionStart:n.selectionStart,selectionEnd:n.selectionEnd,value:n.value}));
-      safe();try{value=await runPopup(page,mode,aa);}catch(error){if(!(aa?error instanceof PopupAaObservation:error instanceof PopupPixelRefusal)||!error.port)throw error;failurePair=error;}
+      safe();try{value=await runPopup(page,mode,aa,paired);}catch(error){if(!(aa?error instanceof PopupAaObservation:error instanceof PopupPixelRefusal)||!error.port)throw error;failurePair=error;}
       const unchanged=await editor.evaluate((n,initial)=>n.isConnected&&document.querySelectorAll('[data-testid="manuscript-text"]').length===1&&
         document.querySelector('[data-testid="manuscript-text"]')===n&&n.value===initial.value&&
         n.selectionStart===initial.selectionStart&&n.selectionEnd===initial.selectionEnd,initial);
@@ -1114,7 +1150,8 @@ async function contextCase(browser,port,size,theme,commit,mode,aa=false){
   safe();if(result instanceof PopupPixelRefusal||(aa&&result instanceof PopupAaObservation))throw result;return result;
 }
 async function main(){
-  const aa=same(process.argv.slice(2),["--diagnose-unsuppressed-aa"]);
+  const paired=same(process.argv.slice(2),["--diagnose-paired-aa"]);
+  const aa=paired||same(process.argv.slice(2),["--diagnose-unsuppressed-aa"]);
   refuse(aa||same(process.argv.slice(2),["--capture-only"]),"source-admission");
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}"),clean=()=>git("status","--porcelain","--untracked-files=no")==="";
   refuse(/^[a-f0-9]{40}$/.test(commit)&&/^[a-f0-9]{40}$/.test(tree)&&clean()&&process.env.GITHUB_SHA===commit&&
@@ -1129,7 +1166,7 @@ async function main(){
     if(aa){
       const size={width:480,height:280},theme="light",mode="reduced-transparency";
       cell=key(size,theme,mode);stage="popup";
-      await contextCase(browser,server.address().port,size,theme,commit,mode,true);
+      await contextCase(browser,server.address().port,size,theme,commit,mode,true,paired);
       throw new CaptureRefusal("unsuppressed-aa");
     }else for(const theme of THEMES)for(const size of MATRIX)for(const mode of MODES){
       cell=key(size,theme,mode);
@@ -1166,7 +1203,22 @@ async function main(){
       ["stable","unknown"].includes(modelWitness)&&labels.every(k=>Number.isSafeInteger(counts[k])&&counts[k]>=0&&counts[k]<=480*280)&&
       total<=480*280&&total===counts.model+counts.outside+counts.unknown&&
       (modelWitness==="stable"?counts.unknown===0:counts.model===0&&counts.outside===0),"capture-custody");
-    console.log("[popup-unsuppressed-aa] "+category+" model-witness="+modelWitness+" "+labels.map(k=>k+"="+counts[k]).join(" ")+" qualified=false cold=NOT_RUN remaining-controls=NOT_RUN");
+    if(paired){
+      const observation=aaObservation.witness.paired,hiddenLabels=["hiddenOriginal","hiddenRestored","hiddenNeither","hiddenOnly"];
+      refuse(observation&&["aa-unstable","aa-witness-unavailable","model-restoration-refused","strict-pair-equal"].includes(observation.outcome)&&
+        Number.isSafeInteger(observation.changedPixels)&&observation.changedPixels>=0&&observation.changedPixels<=480*280,"capture-custody");
+      const {outcome,changedPixels,hidden}=observation;
+      refuse((outcome==="aa-unstable") === (category!=="exact-byte-equal")&&
+        (outcome==="aa-witness-unavailable") === (category==="exact-byte-equal"&&modelWitness!=="stable")&&
+        (outcome==="model-restoration-refused"?changedPixels>0:changedPixels===0&&hidden===null),"capture-custody");
+      refuse(hidden===null||(outcome==="model-restoration-refused"&&Object.keys(hidden).length===hiddenLabels.length&&
+        hiddenLabels.every(k=>Number.isSafeInteger(hidden[k])&&hidden[k]>=0&&hidden[k]<=480*280)&&
+        hidden.hiddenOriginal+hidden.hiddenRestored+hidden.hiddenNeither===changedPixels),"capture-custody");
+      console.log("[popup-paired-aa] "+category+" model-witness="+modelWitness+" "+labels.map(k=>k+"="+counts[k]).join(" ")+
+        " paired="+outcome+" restoration-changed="+(outcome.startsWith("aa-")?"NOT_RUN":changedPixels)+
+        " hidden="+(outcome.startsWith("aa-")?"NOT_RUN":outcome==="strict-pair-equal"?"not-applicable":hidden===null?"unavailable":hiddenLabels.map(k=>k+":"+hidden[k]).join(","))+
+        " qualified=false cold=NOT_RUN remaining-controls=NOT_RUN");
+    }else console.log("[popup-unsuppressed-aa] "+category+" model-witness="+modelWitness+" "+labels.map(k=>k+"="+counts[k]).join(" ")+" qualified=false cold=NOT_RUN remaining-controls=NOT_RUN");
     throw new CaptureRefusal("unsuppressed-aa"); // No path to original publication.
   }
   if(failurePair){
