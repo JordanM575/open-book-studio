@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronUp, Mic, MicOff, Pause, Play, Square, Volume2 } from "lucide-react";
 import { createPortal } from "react-dom";
-import { FloatingVoiceAvatarIndicator } from "./FloatingVoiceAvatarIndicator";
+import { FloatingVoiceAvatarIndicator, type VoiceAvatarMeasurement } from "./FloatingVoiceAvatarIndicator";
 import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type FloatingVoiceLayerProbeReceipt, type FloatingVoiceLayerRefusal, type FloatingVoiceMessage } from "./FloatingVoiceConversationLayer";
 import type { AmbientConversationGeometryDiagnostic, AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
 import { useAmbientIdleAvatar } from "../hooks/use-ambient-idle-avatar";
@@ -145,7 +145,7 @@ export function AmbientPanel({
     readonly scopeEpoch: object; readonly intent: object; readonly open: boolean };
   const [floatingSession, setFloatingSession] = useState<FloatingSession | null>(null);
   const floatingSessionRef = useRef<FloatingSession | null>(null);
-  type EmptySlotOpening = { readonly parentVisit: object; readonly slotIdentity: object };
+  type EmptySlotOpening = { readonly parentVisit: object; readonly slotIdentity: object; readonly measurement: VoiceAvatarMeasurement };
   type EmptyExpandedVisit = EmptySlotOpening & {
     readonly session: FloatingSession;
     readonly scope: { bookId: string; chapterId: string | null };
@@ -738,10 +738,6 @@ export function AmbientPanel({
     }
     return visit;
   }, [readCheckedEmptyParentVisit]);
-  const readEmptyLayerContinuation = useCallback((): object | null => {
-    const visit = emptyExpandedVisit.current;
-    return visit ? readExpandedEmptyVisit(visit.parentVisit) : null;
-  }, [readExpandedEmptyVisit]);
   const readCurrentCheckedEmptyOwner = useCallback((parentVisit: object) => {
     if (floatingSessionRef.current?.open) return readExpandedEmptyVisit(parentVisit)?.slotIdentity ?? null;
     return readCheckedEmptyParentVisit?.() === parentVisit ? currentCheckedEmptyOwner.current?.() ?? null : null;
@@ -876,6 +872,20 @@ export function AmbientPanel({
     readCheckedEmptyOwner: chapterId === null && readCheckedEmptyParentVisit ? readCurrentCheckedEmptyOwner : undefined,
     localToggle: actionsToggle, readCheckedLandscapeMenu: !(chapterId === null && readCheckedEmptyParentVisit) &&
       legacyCompact && safeFloatingCollapse && !floatingOpenCurrent ? readCheckedLandscapeMenu : undefined });
+  // Opening provenance and actual slot paint are separate current checks. The
+  // avatar geometry reader itself asks for the provenance-only slot identity,
+  // so do not make readExpandedEmptyVisit recurse into geometry.
+  const readEmptyLayerContinuation = useCallback((): EmptyExpandedVisit | null => {
+    const visit = emptyExpandedVisit.current;
+    const current = visit ? readExpandedEmptyVisit(visit.parentVisit) : null;
+    if (!current) return null;
+    if (avatar.readRetainedEmptyButton(current.session.owner, current.measurement,
+      current.slotIdentity, current.source, current.portal) !== current.source) {
+      current.retired = true;
+      return null;
+    }
+    return current;
+  }, [readExpandedEmptyVisit, avatar.readRetainedEmptyButton]);
   const openFloatingDetails = useCallback((source?: HTMLButtonElement, emptyOpening?: EmptySlotOpening) => {
     const previous = floatingSessionRef.current;
     if (priorDraft()) return;
@@ -895,6 +905,8 @@ export function AmbientPanel({
         source.ownerDocument !== anchor.ownerDocument ||
         readCheckedEmptyParentVisit?.() !== emptyOpening.parentVisit ||
         currentCheckedEmptyOwner.current?.() !== emptyOpening.slotIdentity ||
+        emptyOpening.measurement.owner !== avatar.owner ||
+        avatar.readRetainedEmptyButton(avatar.owner, emptyOpening.measurement, emptyOpening.slotIdentity, source, portal) !== source ||
         (same && previous.owner !== avatar.owner))) return;
     if (!same) {
       retainedCaret.current = null;
@@ -914,7 +926,7 @@ export function AmbientPanel({
     if (registerLandscapeModalSafety) landscapeIdleBridge.current = null;
     landscapeSafetyNotify.current?.();
   }, [bookId, chapterId, avatar.owner, commitFloatingSession, floatingSettled, input, priorDraft, registerLandscapeModalSafety,
-    readCheckedEmptyParentVisit, retireEmptyExpandedVisit]);
+    readCheckedEmptyParentVisit, retireEmptyExpandedVisit, avatar.readRetainedEmptyButton]);
   const more = useAmbientIdleMore({ eligible: compact && avatar.fallbackRequired, owner: avatar.owner,
     bookId, chapterId, anchor: ambientAnchor, localToggle: actionsToggle, access: moreAccess, openDetails: openFloatingDetails });
   const moreHidden = more.hideLauncher;
@@ -948,8 +960,9 @@ export function AmbientPanel({
         (!interactionRead || (emptyInteractionRead.current === interactionRead && interactionRead(field)));
     };
     const focus = doc.activeElement;
+    const opener = receipt.checkedEmpty ? readEmptyLayerContinuation()?.source ?? null : floatingAvatarButton;
     if (!stillCurrent() || (focus !== receipt.card &&
-        (focus !== floatingAvatarButton || floatingAvatarButton !== receipt.avatar || !floatingAvatarButton?.isConnected))) return;
+        (focus !== opener || opener !== receipt.avatar || !opener?.isConnected))) return;
     field.focus({ preventScroll: true });
     if (doc.activeElement !== field || !stillCurrent()) return;
     try {
@@ -957,7 +970,7 @@ export function AmbientPanel({
       if (doc.activeElement === field && stillCurrent() && field.selectionStart === retained.start &&
           field.selectionEnd === retained.end) retainedCaret.current = null;
     } catch { /* Retain the exact caret for a later explicit valid reopen. */ }
-  }, [floatingOpenCurrent, floatingLayerReceipt, input, floatingAvatarButton]);
+  }, [floatingOpenCurrent, floatingLayerReceipt, input, floatingAvatarButton, readEmptyLayerContinuation]);
   useLayoutEffect(() => {
     const request = closingFocus.current;
     const session = floatingSessionRef.current;
@@ -996,6 +1009,13 @@ export function AmbientPanel({
     ? "pending-listening-stop" : dictating || transcribing ? "listening-stop" : null;
   const floatingSendEnabled = !running && !startUnconfirmed && dictation.state === "idle" && !!input.trim();
   const checkedEmptyExpanded = floatingOpenCurrent && chapterId === null && emptyExpandedVisit.current?.session === floatingSession;
+  const emptyLayerVisit = checkedEmptyExpanded ? emptyExpandedVisit.current : null;
+  // The admitted native source is already part of this exact explicit visit.
+  // The Layer's collect/paint reads must still validate current continuation and
+  // real geometry; this candidate is not a permit to use a stale cached button.
+  const layerAvatar = emptyLayerVisit
+    ? !emptyLayerVisit.retired && emptyLayerVisit.source.isConnected ? emptyLayerVisit.source : null
+    : floatingAvatarButton;
   const emptyListeningEnabled = checkedEmptyExpanded && dictation.state === "idle" && !running && !startUnconfirmed && !retainedPriorDraft;
   // The checked empty card requires a current measured native invoker for every mutation.
   // Existing visible same-owner local/fallback surfaces and active Stop retain their existing guards.
@@ -1464,7 +1484,7 @@ export function AmbientPanel({
                 const source = avatar.readExposedButton(owner, floating.measurement);
                 const parentVisit = emptyParentVisit;
                 if (!source || !parentVisit || floating.geometry.checkedEmpty.anchor !== ambientAnchor.current) return;
-                openFloatingDetails(source, { parentVisit, slotIdentity: floating.geometry.checkedEmpty.receipt });
+                openFloatingDetails(source, { parentVisit, slotIdentity: floating.geometry.checkedEmpty.receipt, measurement: floating.measurement });
               } else if (compact) openFloatingDetails(avatar.readExposedButton(owner, floating.measurement) ?? undefined);
               else if (floatingOpenCurrent && floatingLayerReceipt?.owner === owner) {
                 const cards = ambientAnchor.current?.ownerDocument.querySelectorAll<HTMLElement>('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]');
@@ -1481,9 +1501,8 @@ export function AmbientPanel({
         <FloatingVoiceConversationLayer mode="legacy-reading-actions" owner={floatingSession.owner}
           layoutRevision={floatingSession.intent} expandedIntent={floatingSession.intent} allowInactiveProseOverlap={true}
           readEditorComposing={readEditorComposing}
-          anchor={ambientAnchor.current} avatar={floatingAvatarButton} open={true} protectedOwner={floatingProtected}
-          checkedEmptyContinuation={floatingSession.chapterId === null && emptyExpandedVisit.current?.session === floatingSession
-            ? emptyExpandedVisit.current : undefined}
+          anchor={ambientAnchor.current} avatar={layerAvatar} open={true} protectedOwner={floatingProtected}
+          checkedEmptyContinuation={emptyLayerVisit ?? undefined}
           readCheckedEmptyContinuation={readEmptyLayerContinuation} retainedEmptyDraft={input.length > 0}
           registerEmptyInteractionRead={registerEmptyInteractionRead}
           collapseAllowed={safeFloatingCollapse} onCollapse={collapseFloating} messages={floatingMessages}
