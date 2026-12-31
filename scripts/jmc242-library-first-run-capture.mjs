@@ -9,7 +9,7 @@ const phases = ["welcome","empty-library","empty-form","filled-form","created","
 const title = "Synthetic first book", description = "A fictional ferry crossing.";
 const otherTitle = "Synthetic second book", otherDescription = "A second fictional crossing.";
 const paths = ["scripts/visual-check.mjs","scripts/jmc242-library-first-run-capture.mjs","scripts/jmc242-library-first-run-verify.mjs",".github/workflows/jmc242-library-first-run-capture.yml","apps/web/src/WebWelcome.tsx","apps/web/src/PreAppTheme.tsx","apps/web/src/runtime/browser-libraries.ts","apps/web/src/storage/capabilities.ts","packages/app/src/views/LibraryView.tsx","packages/app/src/components/NewBookDialog.tsx","packages/app/src/components/BookActionsDialog.tsx","packages/ui/src/components/dialog.tsx","packages/ui/src/components/button.tsx","packages/ui/src/components/brand.tsx","packages/ui/src/styles/base.css","bun.lock"];
-const targetReasons=new Set(["target-count","target-handle","target-owner","target-box","ancestor-style","ancestor-overflow","ancestor-clip","target-hit"]);
+const targetReasons=new Set(["target-count","target-handle","target-owner","target-box-no-view","target-box-width","target-box-height","target-box-left","target-box-top","target-box-right","target-box-bottom","ancestor-style","ancestor-overflow","ancestor-clip","target-hit"]);
 class LibraryRefusal extends Error {}
 const need = (value) => { if (!value) throw new LibraryRefusal("check"); };
 
@@ -21,7 +21,13 @@ async function target(locator, disabled = false, card = false) {
     if (!(node instanceof HTMLButtonElement) || !node.isConnected || node.disabled !== disabled || node.closest('[inert],[aria-hidden="true"]')) return "target-owner";
     const r = node.getBoundingClientRect(), v = node.ownerDocument.defaultView;
     const b = {x:r.x,y:r.y,width:r.width,height:r.height};
-    if (!v || r.width < 44 || r.height < 44 || r.left < 0 || r.top < 0 || r.right > v.innerWidth || r.bottom > v.innerHeight) return "target-box";
+    if(!v)return "target-box-no-view";
+    if(r.width<44)return "target-box-width";
+    if(r.height<44)return "target-box-height";
+    if(r.left<0)return "target-box-left";
+    if(r.top<0)return "target-box-top";
+    if(r.right>v.innerWidth)return "target-box-right";
+    if(r.bottom>v.innerHeight)return "target-box-bottom";
     for (let a = node; a; a = a.parentElement) {
       const css = v.getComputedStyle(a);
       if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) !== (a === node && disabled ? 0.4 : 1) ||
