@@ -470,6 +470,137 @@ describe("model picker handoff", () => {
     expect(sendMock).not.toHaveBeenCalled();
   });
 
+  test("a saved non-handoff choice stays disabled before and after unverified or unusable model replies", async () => {
+    const cases = [
+      { connection: OPENROUTER_A, models: [], refusal: "A usable model has not been verified for this connection. Choose or check a model." },
+      { connection: OPENROUTER_A, models: [model("acme/other")], refusal: "The chosen model is no longer offered on this connection. Choose another before you write." },
+      { connection: OPENROUTER_A, models: [model(ACME.id, { supportsTools: false })], refusal: "This model cannot use tools, which the writing agent needs." },
+      { connection: OPENROUTER_A, models: [model(ACME.id, { supportsTools: null })], refusal: "This provider does not say whether the model supports tools." },
+      { connection: OPENROUTER_A, models: [model(ACME.id, { contextLength: null })], refusal: "This provider does not report the model's context size." },
+      { connection: { ...OPENROUTER_A, planUsable: false }, models: [ACME], refusal: "The saved plan cannot be used right now. Choose another connection." }
+    ];
+    for (const item of cases) {
+      const reply = Promise.withResolvers<Catalogue>();
+      const { calls, booksUpdateMock, booksEditMock, sendMock } = installStudio({
+        connections: [item.connection],
+        modelsFor: () => reply.promise
+      });
+      const { view, onPick, onClose } = renderPicker({ initial: { connectionId: item.connection.id, modelId: ACME.id } });
+      try {
+        await testing.waitFor(() => expect(calls).toContain(`providers.models:${item.connection.id}`));
+        expect(turnConfirm(view).disabled).toBe(true);
+        await testing.act(async () => { reply.resolve({ models: item.models, fetchedAt: FRESH_AT }); });
+        await testing.waitFor(() => expect(view.getAllByText(item.refusal).length).toBeGreaterThan(0));
+        expect(turnConfirm(view).disabled).toBe(true);
+        expect(onPick).not.toHaveBeenCalled();
+        expect(onClose).not.toHaveBeenCalled();
+        expect(booksUpdateMock).not.toHaveBeenCalled();
+        expect(booksEditMock).not.toHaveBeenCalled();
+        expect(sendMock).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+      }
+    }
+  });
+
+  test("a failed same-mounted ordinary connection refresh cannot reuse the prior usable rows", async () => {
+    const other = model("acme/fresh-choice");
+    const { calls, listConnections, booksUpdateMock, booksEditMock, sendMock } = installStudio({
+      connections: [OPENROUTER_A],
+      modelsFor: okModels([ACME, other])
+    });
+    const onPick = mock(() => {}), onClose = mock(() => {});
+    const picker = (modelId: string) => React.createElement(ModelPickerDialog, {
+      open: true, book: BOOK, onPick, onClose, initial: { connectionId: OPENROUTER_A.id, modelId }
+    });
+    const view = testing.render(picker(ACME.id));
+    await testing.waitFor(() => expect(turnConfirm(view).disabled).toBe(false));
+    const dialog = view.getByRole("dialog", { name: "Model for this turn" });
+    const oldConnection = view.getByRole("button", { name: /OpenRouter key/ });
+    const oldModel = view.getByRole("button", { name: /^acme\/large / });
+    const readBefore = calls.filter(call => call.startsWith("providers.models")).length;
+    expect(readBefore).toBe(1);
+
+    const failed = Promise.withResolvers<never>();
+    const refusal = mock(() => failed.promise);
+    window.studio.connections.list = refusal;
+    view.rerender(picker(other.id));
+    await testing.waitFor(() => expect(refusal).toHaveBeenCalledTimes(1));
+    expect(view.getByRole("dialog", { name: "Model for this turn" }) === dialog).toBe(true);
+    expect(turnConfirm(view).disabled).toBe(true);
+    expect(oldConnection.isConnected).toBe(false);
+    expect(oldModel.isConnected).toBe(false);
+    await testing.act(async () => { failed.reject(new Error("Synthetic current connection list failed.")); });
+    await testing.waitFor(() => expect(view.getByRole("alert").textContent).toContain("Synthetic current connection list failed."));
+    expect(view.getByRole("dialog", { name: "Model for this turn" }) === dialog).toBe(true);
+    expect(turnConfirm(view).disabled).toBe(true);
+    expect(view.queryByRole("button", { name: /OpenRouter key/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /^acme\/large / })).toBeNull();
+    expect(view.queryByRole("button", { name: /^acme\/fresh-choice / })).toBeNull();
+    expect(calls.filter(call => call.startsWith("providers.models"))).toHaveLength(readBefore);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(booksUpdateMock).not.toHaveBeenCalled();
+    expect(booksEditMock).not.toHaveBeenCalled();
+    expect(sendMock).not.toHaveBeenCalled();
+
+    window.studio.connections.list = listConnections;
+    view.rerender(picker(ACME.id));
+    await testing.waitFor(() => expect(turnConfirm(view).disabled).toBe(false));
+    expect(view.getByRole("dialog", { name: "Model for this turn" }) === dialog).toBe(true);
+    expect(view.getByRole("button", { name: /^acme\/large / }) === oldModel).toBe(false);
+    expect(calls.filter(call => call.startsWith("providers.models"))).toHaveLength(readBefore + 1);
+    expect(onPick).not.toHaveBeenCalled();
+    await testing.act(async () => { testing.fireEvent.click(turnConfirm(view)); });
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith({ connectionId: OPENROUTER_A.id, modelId: ACME.id });
+    expect(booksUpdateMock).not.toHaveBeenCalled();
+    expect(booksEditMock).not.toHaveBeenCalled();
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  test("an ordinary saved choice can confirm only after the current usable catalogue reply", async () => {
+    const reply = Promise.withResolvers<Catalogue>();
+    const { calls, booksUpdateMock, booksEditMock, sendMock } = installStudio({
+      connections: [OPENROUTER_A],
+      modelsFor: () => reply.promise
+    });
+    const { view, onPick } = renderPicker({ initial: { connectionId: OPENROUTER_A.id, modelId: ACME.id } });
+    await testing.waitFor(() => expect(calls).toContain(`providers.models:${OPENROUTER_A.id}`));
+    expect(turnConfirm(view).disabled).toBe(true);
+    expect(onPick).not.toHaveBeenCalled();
+    await testing.act(async () => { reply.resolve({ models: [ACME], fetchedAt: FRESH_AT }); });
+    await testing.waitFor(() => expect(turnConfirm(view).disabled).toBe(false));
+    expect(onPick).not.toHaveBeenCalled();
+    expect(booksUpdateMock).not.toHaveBeenCalled();
+    expect(booksEditMock).not.toHaveBeenCalled();
+    expect(sendMock).not.toHaveBeenCalled();
+    await testing.act(async () => { testing.fireEvent.click(turnConfirm(view)); });
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onPick).toHaveBeenCalledWith({ connectionId: OPENROUTER_A.id, modelId: ACME.id });
+    expect(booksUpdateMock).not.toHaveBeenCalled();
+    expect(booksEditMock).not.toHaveBeenCalled();
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  test("book default confirmation refuses a currently unusable saved model without a book edit", async () => {
+    const { booksUpdateMock, booksEditMock, sendMock } = installStudio({
+      connections: [OPENROUTER_A],
+      modelsFor: okModels([model(ACME.id, { supportsTools: false })])
+    });
+    const onSaved = mock(() => {}), onClose = mock(() => {});
+    const book = bookSchema.parse({ ...BOOK, defaultProvider: "openrouter", defaultConnectionId: OPENROUTER_A.id, defaultModelId: ACME.id });
+    const view = testing.render(React.createElement(ModelPickerDialog, { open: true, book, onSaved, onClose }));
+    const row = await view.findByRole("button", { name: /^acme\/large / }) as HTMLButtonElement;
+    expect(row.disabled).toBe(true);
+    expect((view.getByRole("button", { name: "Use this model" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(booksUpdateMock).not.toHaveBeenCalled();
+    expect(booksEditMock).not.toHaveBeenCalled();
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
   test("book mode without a handoff keeps the existing save path and adds no handoff state", async () => {
     const edit = mock(async (_bookId: string, _changes: Record<string, unknown>) => ({
       ok: true as const,

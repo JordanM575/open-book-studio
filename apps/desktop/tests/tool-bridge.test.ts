@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +33,100 @@ describe("tool catalog", () => {
       expect(tool.description.length).toBeGreaterThan(10);
       expect(tool.inputSchema).toHaveProperty("type", "object");
       expect(["read", "write", "destructive"]).toContain(tool.tier);
+    }
+  });
+
+  test("does not publish a tool catalog for a library replaced while its saved book read is pending", async () => {
+    const first = await fixture();
+    const second = await fixture();
+    const beforeFirst = await first.library.readBook(first.book.id);
+    const secondBook = (await second.library.readBook(second.book.id)).book;
+    await second.library.updateBook(second.book.id, {
+      settings: { ...secondBook.settings, agent: { ...secondBook.settings.agent, disabledTools: ["table_of_contents"] } }
+    });
+    const beforeSecond = await second.library.readBook(second.book.id);
+    let current: Library | null = first.library;
+    let pluginReads = 0;
+    const bridge = new ToolBridge(() => current, () => {
+      pluginReads += 1;
+      throw new Error("Discuss must not load a plugin");
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const originalRead = first.library.readBook.bind(first.library);
+    const heldRead = spyOn(first.library, "readBook").mockImplementationOnce(async (bookId) => {
+      const saved = await originalRead(bookId);
+      entered.resolve();
+      await release.promise;
+      return saved;
+    });
+    const pending = bridge.catalogFor(first.book.id, "discuss");
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error("Catalog finished before the held read."); })]);
+      expect(heldRead).toHaveBeenCalledTimes(1);
+      current = second.library;
+      release.resolve();
+      expect(await pending).toEqual([]);
+      const fresh = await bridge.catalogFor(second.book.id, "discuss");
+      expect(fresh.map(({ name }) => name).toSorted()).toEqual(chapterToolCatalog()
+        .filter(({ tier, name }) => tier === "read" && name !== "table_of_contents")
+        .map(({ name }) => name).toSorted());
+      expect(fresh.length).toBeGreaterThan(0);
+      expect(pluginReads).toBe(0);
+      const reopenedFirst = await Library.open(first.library.root);
+      const reopenedSecond = await Library.open(second.library.root);
+      expect(await reopenedFirst.readBook(first.book.id)).toEqual(beforeFirst);
+      expect(await reopenedSecond.readBook(second.book.id)).toEqual(beforeSecond);
+    } finally {
+      release.resolve();
+      try { await pending.catch(() => {}); } finally { heldRead.mockRestore(); }
+    }
+  });
+
+  test("does not publish an Edit catalog for a library replaced during catalog discovery", async () => {
+    const first = await fixture();
+    const second = await fixture();
+    const beforeFirst = await first.library.readBook(first.book.id);
+    const secondBook = (await second.library.readBook(second.book.id)).book;
+    await second.library.updateBook(second.book.id, {
+      settings: { ...secondBook.settings, agent: { ...secondBook.settings.agent, disabledTools: ["append_to_chapter"] } }
+    });
+    const beforeSecond = await second.library.readBook(second.book.id);
+    let current: Library | null = first.library;
+    let folderReads = 0;
+    const bridge = new ToolBridge(() => current, () => {
+      folderReads += 1;
+      return null;
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const originalCatalog = bridge.catalog.bind(bridge);
+    const heldCatalog = spyOn(bridge, "catalog").mockImplementationOnce(async () => {
+      const saved = await originalCatalog();
+      expect(saved).toEqual(chapterToolCatalog());
+      entered.resolve();
+      await release.promise;
+      return saved;
+    });
+    const pending = bridge.catalogFor(first.book.id, "edit");
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error("Catalog finished before held discovery."); })]);
+      expect(heldCatalog).toHaveBeenCalledTimes(1);
+      expect(folderReads).toBe(1);
+      current = second.library;
+      release.resolve();
+      expect(await pending).toEqual([]);
+      const fresh = await bridge.catalogFor(second.book.id, "edit");
+      expect(fresh).toEqual(chapterToolCatalog().filter(({ name }) => name !== "append_to_chapter"));
+      expect(fresh.length).toBeGreaterThan(0);
+      expect(folderReads).toBe(2);
+      const reopenedFirst = await Library.open(first.library.root);
+      const reopenedSecond = await Library.open(second.library.root);
+      expect(await reopenedFirst.readBook(first.book.id)).toEqual(beforeFirst);
+      expect(await reopenedSecond.readBook(second.book.id)).toEqual(beforeSecond);
+    } finally {
+      release.resolve();
+      try { await pending.catch(() => {}); } finally { heldCatalog.mockRestore(); }
     }
   });
 

@@ -425,6 +425,7 @@ export function ChatPanel({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const renameFocusRequest = useRef<string | null>(null);
+  const renameSaveFocusRequest = useRef<{ id: string; visit: HistoryListTicket; row: HTMLLIElement; dialog: HTMLElement; prior: HTMLElement } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ThreadSummary | null>(null);
   const turnRef = useRef<string | null>(null);
   const stoppingRef = useRef<string | null>(null);
@@ -456,12 +457,16 @@ export function ChatPanel({
     if (!historyOpen) return;
     return () => {
       renameFocusRequest.current = null;
+      renameSaveFocusRequest.current = null;
     };
   }, [historyOpen]);
 
   useLayoutEffect(() => {
     // The matching button's ref attaches first. An absent row expires in this commit.
-    if (renamingId === null) renameFocusRequest.current = null;
+    if (renamingId === null) {
+      renameFocusRequest.current = null;
+      renameSaveFocusRequest.current = null;
+    }
   }, [renamingId]);
 
   useLayoutEffect(() => {
@@ -827,8 +832,11 @@ export function ChatPanel({
     setRenameValue(thread.title);
   };
 
-  const saveRename = async (event: FormEvent): Promise<void> => {
+  const saveRename = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
+    const form = event.currentTarget;
+    const row = form.closest("li");
+    const dialog = form.closest<HTMLElement>('[data-slot="dialog-content"]');
     const title = renameValue.trim();
     const id = renamingId;
     if (!id || !title || !retireHistoryRead(id)) return;
@@ -839,6 +847,14 @@ export function ChatPanel({
       if (!visit) return;
       const updated = await must(window.studio.agent.threads.rename(visit.bookId, id, title));
       if (historyVisit.current !== visit || historyMutation.current !== attempt) return;
+      // A checked Save removes its own native form. Return to the exact
+      // row only while that still-current form owns actual focus at the ACK.
+      const prior = form.ownerDocument.activeElement;
+      if (row instanceof HTMLLIElement && dialog?.isConnected && form.isConnected &&
+        form.closest("li") === row && form.closest('[data-slot="dialog-content"]') === dialog &&
+        dialog.getAttribute("data-state") === "open" && isConversationFocusTarget(prior) && form.contains(prior)) {
+        renameSaveFocusRequest.current = { id, visit, row, dialog, prior };
+      }
       setThreads((current) =>
         current.map((thread) =>
           thread.id === id ? { ...thread, title: updated.title, updatedAt: updated.updatedAt } : thread
@@ -2657,9 +2673,21 @@ export function ChatPanel({
                           aria-label={`Rename ${thread.title}`}
                           data-testid="agent-rename-thread"
                           ref={(button) => {
-                            if (!button || !historyOpen || renameFocusRequest.current !== thread.id) return;
-                            renameFocusRequest.current = null;
-                            button.focus();
+                            if (!button || !historyOpen) return;
+                            if (renameFocusRequest.current === thread.id) {
+                              renameFocusRequest.current = null;
+                              button.focus();
+                              return;
+                            }
+                            const saved = renameSaveFocusRequest.current;
+                            if (!saved || saved.id !== thread.id) return;
+                            renameSaveFocusRequest.current = null;
+                            const active = button.ownerDocument.activeElement;
+                            if (historyVisit.current === saved.visit && button.closest("li") === saved.row &&
+                              button.closest('[data-slot="dialog-content"]') === saved.dialog &&
+                              saved.dialog.getAttribute("data-state") === "open" &&
+                              !saved.prior.isConnected && (active === button.ownerDocument.body || active === saved.prior) &&
+                              !button.disabled && isConversationFocusTarget(button)) button.focus({ preventScroll: true });
                           }}
                         >
                           <Pencil size={14} />

@@ -73,8 +73,12 @@ export class ToolBridge {
     const library = this.getLibrary();
     if (!library) return [];
     const { book } = await library.readBook(bookId);
+    // A discovery response belongs to the same still-open library, not merely
+    // a book id read before an asynchronous owner switch.
+    if (this.getLibrary() !== library) return [];
     const disabled = new Set(book.settings?.agent?.disabledTools ?? []);
     const all = mode === "edit" ? await this.catalog() : chapterToolCatalog();
+    if (this.getLibrary() !== library) return [];
     return all.filter((tool) => !disabled.has(tool.name) && modeAllowsTool(mode, tool.name));
   }
 
