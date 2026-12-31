@@ -7,8 +7,12 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Model the native select's retained geometry (JMC-250)
+- Correct the synthetic dedicated conversation fixture's native select geometry to stay bound to its retained public DOM node before and after transcript scrolling. Keep existing option reachability, hit, protected-state and ownership assertions and production geometry admission unchanged.
 ### Dedicated compact conversation geometry receipt (JMC-250)
 - Add an isolated dedicated-pane DOM geometry and current interaction receipt with modeled mounted owner, native target and near-edge hit, transcript, enabled option reachability, protected-state and stale-receipt regressions. No presenter or action is connected, no trusted activation or dispatch is granted; modal inertness and focus custody require a separate presenter proof, and existing floating placement and verification stay unchanged.
+### Explain saved reviewer citation refusals (JMC-166, JMC-192)
+- Show captured evidence counts and finite stored citation refusal reasons without exposing rejected text or changing citation navigation or manuscript authority. An empty report is not a clean review verdict; staged campaign linkage and semantic quality remain unqualified.
 ### Compact conversation occurrence registry (JMC-250)
 - Keep one local mounted registry for historical terminal refusal custody and future explicit alternate-view claims, with exact owner, viewport and physical fallback occurrence, single commit, and permanent retirement of consumed occurrences. Add a native trusted-action boundary and synthetic refusal/ownership tests; no alternate control or pane is exposed and no placement or dispatch authority is granted.
 ### Position-balanced scripted continuity receipt checks (JMC-166, JMC-192)

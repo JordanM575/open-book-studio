@@ -79,6 +79,13 @@ function mounted() {
   override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
     const r = rect(this); return r.width > 0 && r.height > 0 ? [r] : [];
   } });
+  // The modeled select is a native Happy DOM Proxy whose inherited methods bind
+  // to its backing target, not the retained public node used by rect().
+  // Keep the exact same geometry model on this one physical fixture element.
+  override(voice, "getBoundingClientRect", { value: () => rect(voice) });
+  override(voice, "getClientRects", { value: () => {
+    const r = rect(voice); return r.width > 0 && r.height > 0 ? [r] : [];
+  } });
   override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) { return rect(this).width; } });
   override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return rect(this).height; } });
   override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
@@ -133,11 +140,15 @@ describe("dedicated compact conversation mounted geometry and interaction receip
       expect(verifyCompactDedicatedPaneInteraction(input, { ...initial }, f.composer)).toBe(false);
       f.details.hidden = false; f.menu.setAttribute("aria-expanded", "true");
       expect(verifyCompactDedicatedPaneInteraction(input, initial)).toBe(false);
+      const voiceRect = f.voice.getBoundingClientRect();
+      expect([voiceRect.x, voiceRect.y, voiceRect.width, voiceRect.height, f.voice.getClientRects().length]).toEqual([36, 210, 180, 44, 1]);
       const options = measured(input);
       expect(verifyCompactDedicatedPaneInteraction(input, options, f.speed)).toBe(true);
       expect(verifyCompactDedicatedPaneInteraction(input, options, f.voice)).toBe(false);
       f.transcript.scrollTop = 60;
       expect(verifyCompactDedicatedPaneInteraction(input, options, f.voice)).toBe(false);
+      const scrolledRect = f.voice.getBoundingClientRect();
+      expect([scrolledRect.x, scrolledRect.y, scrolledRect.width, scrolledRect.height, f.voice.getClientRects().length]).toEqual([36, 150, 180, 44, 1]);
       const scrolled = measured(input);
       expect(verifyCompactDedicatedPaneInteraction(input, scrolled, f.voice)).toBe(true);
       expect(verifyCompactDedicatedPaneInteraction(input, scrolled, f.speed)).toBe(false);

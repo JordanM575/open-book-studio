@@ -315,6 +315,71 @@ describe("saved reviews mounted over the real browser adapter and Library", () =
     }
   });
 
+  test("saved evidence reasons and empty findings remain visible without granting citation authority or writing", async () => {
+    const { api, scope, book, library, port } = await fixture();
+    const { run, chapter, citation } = await savedChapterReviewRun(library, book.id);
+    const attribution = { readerId: run.envelope.profile?.id, readerVersion: run.envelope.profile?.version, runId: run.runId };
+    const mixed = await buildReaderRun({ envelope: run.envelope, runId: run.runId, startedAt: run.startedAt, completedAt: run.completedAt,
+      output: JSON.stringify({ ...attribution, findings: [
+        { ...attribution, findingId: "complete", category: "clarity", claim: "observation",
+          interpretation: "Synthetic complete evidence.", evidence: [citation] },
+        { ...attribution, findingId: "incomplete", category: "clarity", claim: "observation",
+          interpretation: "Synthetic mixed evidence.", evidence: [citation,
+            { unknown: "REJECTED_RAW_CITATION_SENTINEL" },
+            { ...citation, sourceId: "unselected-source" },
+            { ...citation, identity: { ...citation.identity, version: citation.identity.version + 1 } },
+            { ...citation, start: 0, end: 1, quote: "A" },
+            { ...citation, quote: "REJECTED_RAW_CITATION_SENTINEL" }] },
+        { ...attribution, findingId: "insufficient", category: "continuity", claim: "contradiction",
+          interpretation: "Synthetic contradiction needs another passage.", evidence: [citation] }
+      ] }) });
+    expect(mixed.findings.map(finding => finding.evidenceState)).toEqual(["complete", "incomplete-evidence", "insufficient-evidence"]);
+    expect(required(mixed.findings[1]).invalidEvidence.map(item => item.reason)).toEqual(["shape", "source", "revision", "range", "quote"]);
+    const saved = value(await api.save(scope, mixed));
+    const emptyBase = await readerRun(book.id, "run_00000002");
+    const empty = await buildReaderRun({ envelope: emptyBase.envelope, runId: emptyBase.runId, startedAt: emptyBase.startedAt, completedAt: emptyBase.completedAt,
+      output: JSON.stringify({ runId: emptyBase.runId, readerId: emptyBase.envelope.profile?.id, readerVersion: emptyBase.envelope.profile?.version, findings: [] }) });
+    const emptySaved = value(await api.save(scope, empty));
+    const originalReport = value(await api.read(scope, mixed.runId, saved.report.hash));
+    const originalEmpty = value(await api.read(scope, empty.runId, emptySaved.report.hash));
+    const path = toLibraryFilePath(["books", book.id, "chapters", chapter.path]);
+    const before = required(await port.readFile(path)).sha256;
+    let writes = 0, navigation = 0;
+    const observed: ReviewRecordApi = { ...api,
+      save: async (...args) => { writes++; return api.save(...args); },
+      saveDisposition: async (input) => { writes++; return api.saveDisposition(input); },
+      moveGroup: async (...args) => { writes++; return api.moveGroup(...args); }
+    };
+    testing.render(<SavedReviewsPanel bookId={book.id} libraryKey="synthetic-evidence-summary" api={observed}
+      onNavigate={async () => { navigation++; return "stale"; }} />);
+    await openReview(mixed.runId);
+    const article = page().getByRole("article", { name: `Saved review ${mixed.runId}` });
+    const within = testing.within(article);
+    expect(within.getByText("Captured evidence: 1 complete · 1 incomplete · 1 insufficient findings · 3 retained citations · 5 withheld citations")).toBeTruthy();
+    expect(within.getByText(/not a measure of manuscript quality or exhaustive review coverage/)).toBeTruthy();
+    const mixedCard = testing.within(within.getByRole("region", { name: "Saved finding incomplete" }));
+    const disclosure = mixedCard.getByText("Why quotations were withheld").closest("details");
+    expect(disclosure).toBeTruthy();
+    expect(disclosure?.hasAttribute("open")).toBe(false);
+    for (const reason of ["Citation format could not be verified", "Citation source did not match the captured selection",
+      "Citation revision did not match the captured source", "Citation span was outside the captured range or invalid",
+      "Quotation did not match the captured text"]) expect(mixedCard.getByText(reason + " · 1")).toBeTruthy();
+    expect(article.textContent).not.toContain("REJECTED_RAW_CITATION_SENTINEL");
+    expect(originalReport.rawJson).not.toContain("REJECTED_RAW_CITATION_SENTINEL");
+    expect(within.getAllByRole("button", { name: /^Show exact passage for / })).toHaveLength(3);
+    expect(within.getByRole("region", { name: "Saved finding insufficient" }).textContent).toContain("Subjective question");
+    expect(navigation).toBe(0);
+    testing.fireEvent.click(page().getByRole("button", { name: `Inspect review ${empty.runId}` }));
+    await testing.waitFor(() => expect(page().getByRole("article", { name: `Saved review ${empty.runId}` })).toBeTruthy());
+    expect(page().getByText("No findings saved. This does not establish that the manuscript has no issues.")).toBeTruthy();
+    expect(page().queryByRole("button", { name: /^Show exact passage for / })).toBeNull();
+    expect(writes).toBe(0);
+    expect(navigation).toBe(0);
+    expect(value(await api.read(scope, mixed.runId, saved.report.hash)).rawJson).toBe(originalReport.rawJson);
+    expect(value(await api.read(scope, empty.runId, emptySaved.report.hash)).rawJson).toBe(originalEmpty.rawJson);
+    expect((await port.readFile(path))?.sha256).toBe(before);
+  });
+
   test("saved review offers one exact-passage control, coverage and a session refusal", async () => {
     const { api, scope, book, library } = await fixture();
     const { run } = await savedChapterReviewRun(library, book.id);
