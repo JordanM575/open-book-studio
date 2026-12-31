@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Explain saved reviewer citation refusals (JMC-166, JMC-192)
+- Show captured evidence counts and finite stored citation refusal reasons without exposing rejected text or changing citation navigation or manuscript authority. An empty report is not a clean review verdict; staged campaign linkage and semantic quality remain unqualified.
 ### Position-balanced scripted continuity receipt checks (JMC-166, JMC-192)
 - Extend the existing synthetic campaign request fixture with explicit continuity scope, checked primary-stage reference inventories, coverage gaps, decisive request inclusion, and scripted report citation outcomes. Distinguish missing or stale rereads, unknown receipts, omitted references, and absent findings. A verified report is not a literary truth verdict; provider usage remains unknown. No provider calls or campaign execution.
 ### Terminal refusal fixture strict card witness (JMC-250)

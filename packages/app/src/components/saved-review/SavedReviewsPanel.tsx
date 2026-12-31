@@ -80,6 +80,34 @@ function coverageCopy(coverage: ReviewReport["coverage"]): string {
   return `Coverage: ${books} · ${sources} · ${items} · ${bytes}`;
 }
 
+type WithheldReason = ReviewReport["findings"][number]["invalidEvidence"][number]["reason"];
+const withheldReasonCopy: Record<WithheldReason, string> = {
+  shape: "Citation format could not be verified",
+  source: "Citation source did not match the captured selection",
+  revision: "Citation revision did not match the captured source",
+  range: "Citation span was outside the captured range or invalid",
+  quote: "Quotation did not match the captured text"
+};
+
+function captureEvidenceSummary(findings: ReviewReport["findings"]): string {
+  let complete = 0, incomplete = 0, insufficient = 0, retained = 0, withheld = 0;
+  for (const finding of findings) {
+    if (finding.evidenceState === "complete") complete++;
+    else if (finding.evidenceState === "incomplete-evidence") incomplete++;
+    else insufficient++;
+    retained += finding.evidence.length;
+    withheld += finding.invalidEvidence.length;
+  }
+  return `Captured evidence: ${complete} complete · ${incomplete} incomplete · ${insufficient} insufficient findings · ${retained} retained citations · ${withheld} withheld citations`;
+}
+
+function withheldReasons(evidence: ReviewReport["findings"][number]["invalidEvidence"]) {
+  const counts = new Map<WithheldReason, number>();
+  for (const { reason } of evidence) counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  return (Object.keys(withheldReasonCopy) as WithheldReason[]).flatMap(reason =>
+    counts.has(reason) ? [{ reason, text: withheldReasonCopy[reason], count: counts.get(reason) ?? 0 }] : []);
+}
+
 /** A new library/book visit owns a fresh lifetime; collapsed content and local drafts stay mounted. */
 export function SavedReviewsPanel(props: Props) {
   return <SavedReviewsSession key={JSON.stringify([props.libraryKey, props.bookId])} {...props} />;
@@ -481,6 +509,9 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
         <ProfileAttribution profile={report.profile} />
         <p>{coverageCopy(report.coverage)}</p>
         <p>Subjective feedback · Historical quotations verified-at-capture · Not currently verified.</p>
+        <p>{captureEvidenceSummary(report.findings)}</p>
+        <p className="text-muted-foreground">These are saved citation checks, not a measure of manuscript quality or exhaustive review coverage.</p>
+        {report.findings.length === 0 ? <p>No findings saved. This does not establish that the manuscript has no issues.</p> : null}
         <Button disabled={busy || !inspection} onClick={() => void copyMarkdown()}>Copy Markdown</Button>
         <details><summary className={reviewActionClass}>Inspect captured source revisions</summary>
           <ul>{report.sources.map((source) => <li key={source.sourceId} className={reviewTextClass}>
@@ -523,6 +554,12 @@ function SavedReviewsSession({ bookId, api, onNavigate, editor, onPreviewSuggest
             <h4 className="font-semibold">{finding.category.replaceAll("-", " ")} · Subjective {finding.claim === "contradiction" && finding.evidenceState !== "complete" ? "question" : finding.claim}</h4>
             <p className={reviewTextClass}>{finding.interpretation}</p>
             <p>{finding.evidenceState.replaceAll("-", " ")} · {finding.invalidEvidence.length} unverified quotations withheld</p>
+            {finding.invalidEvidence.length > 0 ? <details>
+              <summary className={reviewActionClass}>Why quotations were withheld</summary>
+              <ul className="space-y-1">{withheldReasons(finding.invalidEvidence).map(({ reason, text, count }) =>
+                <li key={reason} className={reviewTextClass}>{text} · {count}</li>)}</ul>
+              <p className={reviewTextClass}>Only the saved refusal reasons are shown; rejected quotation text is not retained here.</p>
+            </details> : null}
             {finding.evidence.map((evidence, index) => {
               const refusalKey = JSON.stringify([inspection.report.hash, finding.findingId, index]);
               const navigationState = evidenceNavigationState(report, evidence.citation, navigationRefusals.get(refusalKey), Boolean(onNavigate), editor);
