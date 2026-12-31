@@ -2,6 +2,7 @@
 /**
  * Shows the phone and tablet studio builds together, ready for a second macOS desktop.
  *
+ *   node scripts/native-web-custody.mjs build  # separately admitted fresh web build
  *   node scripts/simulator-pair.mjs
  *
  * Both are real simulator windows: the iPhone 17 Pro and the iPad mini run side by side and stay
@@ -64,6 +65,10 @@ async function waitForWindows() {
 }
 
 async function main() {
+  const custody = spawnSync("node", [resolve(root, "scripts/native-web-custody.mjs"), "verify-dist"], {
+    encoding: "utf8"
+  });
+  if (custody.status !== 0) fail("Native web asset custody is not current. Run an admitted fresh native-web-custody build before pairing.");
   const available = spawnSync("/usr/bin/xcrun", ["simctl", "list", "devices", "available"], {
     encoding: "utf8",
     env: { ...process.env, DEVELOPER_DIR: developerDir }
