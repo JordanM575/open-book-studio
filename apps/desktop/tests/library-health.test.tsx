@@ -150,6 +150,119 @@ describe("Library book management", () => {
 
 });
 
+describe("Library keyboard card reveal", () => {
+  test("reveals only a whole fitting current keyboard card in its own scrollport", async () => {
+    const mocks = stubStudio(async () => ({ ok: true, data: READY }));
+    const book = {
+      id: "book_focus0001", title: "Older book", description: "A synthetic book.",
+      chapterCount: 1, wordCount: 12, stage: "drafting" as const, updatedAt: "2026-12-09T16:00:00.000Z"
+    };
+    window.studio.books.listWithIssues = mock(async () => ({
+      ok: true as const, data: { books: [{ ...book, id: "book_focus0002", title: "Newer book" }, book], bookReadIssues: [] }
+    }));
+    const rendered = testing.render(React.createElement(LibraryVisits, libraryProps(mocks)));
+    const view = testing.within(document.body);
+    const card = (await view.findByRole("heading", { name: book.title })).closest("button");
+    const owner = view.getByTestId("library-view"), main = owner.querySelector("main.thin-scroll");
+    const settings = view.getByRole("button", { name: "Settings" });
+    if (!(card instanceof HTMLButtonElement) || !(main instanceof HTMLElement)) throw new Error("missing native card");
+    const descriptors = new Map(["requestAnimationFrame", "cancelAnimationFrame"].map(key => [key, Object.getOwnPropertyDescriptor(window, key)] as const));
+    const globals = [document.documentElement, document.body].map(node => [node, node.getAttribute("style")] as const);
+    const callbacks = new Map<number, FrameRequestCallback>(), cancelled = new Set<number>();
+    let sequence = 0, top = 20, extent = 300, targetTop = 160, height = 60, keyboard = true, writes = 0, outerWrites = 0;
+    const nativeMatches = card.matches.bind(card);
+    settings.focus();
+    try {
+      Object.defineProperty(window, "requestAnimationFrame", { configurable: true, value: (callback: FrameRequestCallback) => { callbacks.set(++sequence, callback); return sequence; } });
+      Object.defineProperty(window, "cancelAnimationFrame", { configurable: true, value: (handle: number) => { cancelled.add(handle); } });
+      Object.defineProperty(card, "matches", { configurable: true, value: (selector: string) => selector === ":focus-visible" ? keyboard : nativeMatches(selector) });
+      for (let node: HTMLElement | null = card; node; node = node.parentElement) Object.assign(node.style, { visibility: "visible", opacity: "1", display: "block", overflowX: "visible", overflowY: "visible" });
+      Object.assign(main.style, { overflowX: "hidden", overflowY: "auto", scrollBehavior: "auto" });
+      Object.defineProperties(main, {
+        clientLeft: { configurable: true, value: 0 }, clientTop: { configurable: true, value: 0 },
+        clientWidth: { configurable: true, value: 200 }, clientHeight: { configurable: true, value: 100 },
+        scrollHeight: { configurable: true, get: () => extent }, scrollLeft: { configurable: true, value: 0 },
+        scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = value; writes++; } },
+        getBoundingClientRect: { configurable: true, value: () => new DOMRect(10, 100, 200, 100) }
+      });
+      Object.defineProperty(owner, "scrollTop", { configurable: true, get: () => 7, set: () => { outerWrites++; } });
+      Object.defineProperty(card, "getBoundingClientRect", { configurable: true, value: () => new DOMRect(20, targetTop - (top - 20), 120, height) });
+
+      // This is a mounted geometry model, not native layout or a trusted keyboard receipt.
+      const first = sequence + 1;
+      card.focus();
+      expect(document.activeElement).toBe(card);
+      expect(sequence).toBe(first);
+      callbacks.get(first)?.(0);
+      expect(top).toBe(40);
+      expect(writes).toBe(1);
+      expect(card.getBoundingClientRect().bottom).toBe(200);
+      expect(document.activeElement).toBe(card);
+
+      // Already exposed, oversized, insufficient capacity, and fractional
+      // exact fit with neither safe projected integer edge must not scroll.
+      for (const geometry of [{ y: 120, h: 60, extent: 300 }, { y: 160, h: 120, extent: 300 }, { y: 160, h: 60, extent: 125 }, { y: 100.4, h: 100, extent: 300 }]) {
+        settings.focus();
+        top = 20; targetTop = geometry.y; height = geometry.h; extent = geometry.extent;
+        card.focus();
+        callbacks.get(sequence)?.(0);
+        expect(top).toBe(20);
+        expect(writes).toBe(1);
+        expect(document.activeElement).toBe(card);
+      }
+
+      // A newer focus or input owns the scroll. Late canceled callbacks do nothing.
+      settings.focus(); top = 20; targetTop = 160; height = 60; extent = 300;
+      card.focus(); const stale = sequence;
+      settings.focus();
+      expect(cancelled.has(stale)).toBe(true);
+      callbacks.get(stale)?.(0);
+      expect(document.activeElement).toBe(settings);
+      card.focus(); const wheel = sequence;
+      testing.fireEvent.wheel(main);
+      expect(cancelled.has(wheel)).toBe(true);
+      callbacks.get(wheel)?.(0);
+      expect(writes).toBe(1);
+
+      settings.focus(); keyboard = false;
+      const beforePointer = sequence;
+      card.focus();
+      expect(sequence).toBe(beforePointer);
+      expect(writes).toBe(1);
+
+      settings.focus(); keyboard = true;
+      targetTop = 140.4;
+      card.focus();
+      callbacks.get(sequence)?.(0);
+      expect(top).toBe(21);
+      expect(writes).toBe(2);
+      expect(card.getBoundingClientRect().top >= 100).toBe(true);
+      expect(card.getBoundingClientRect().bottom <= 200).toBe(true);
+      expect(document.activeElement).toBe(card);
+      expect(owner.scrollTop).toBe(7);
+      expect(outerWrites).toBe(0);
+      expect(mocks.onOpenBook).not.toHaveBeenCalled();
+
+      settings.focus(); card.focus(); const unmounted = sequence;
+      rendered.unmount();
+      expect(cancelled.has(unmounted)).toBe(true);
+      callbacks.get(unmounted)?.(0);
+      expect(writes).toBe(2);
+    } finally {
+      try { rendered.unmount(); } finally {
+        for (const [node, style] of globals) {
+          if (style === null) node.removeAttribute("style");
+          else node.setAttribute("style", style);
+        }
+        for (const [key, descriptor] of descriptors) {
+          if (descriptor) Object.defineProperty(window, key, descriptor);
+          else Reflect.deleteProperty(window, key);
+        }
+      }
+    }
+  });
+});
+
 describe("Library archive controls", () => {
   for (const action of ["export", "import"] as const) {
     test(`keeps focus on ${action} through the busy render and disables it when focus leaves`, async () => {

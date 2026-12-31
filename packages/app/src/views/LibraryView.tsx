@@ -52,6 +52,50 @@ function bookIssueCopy(reason: BookReadIssueReason, isBrowserStorage: boolean): 
   }
 }
 
+/** Reveal a fitting, genuinely keyboard-focused book card in its own Library scrollport.
+ * Native focus alone may leave only its leading edge visible. Never move focus or
+ * scroll an outer/foreign owner, and do not repair a target that cannot fit.
+ */
+function revealLibraryCardFocus(main: HTMLElement, card: HTMLButtonElement, owner: HTMLElement): void {
+  const view = main.ownerDocument.defaultView;
+  if (!view || !main.isConnected || !card.isConnected || !owner.isConnected ||
+    !owner.matches('[data-testid="library-view"]') || main.parentElement !== owner ||
+    !main.matches("main.thin-scroll") || card.closest("main") !== main ||
+    card.closest('[data-testid="library-view"]') !== owner || !card.matches('button[data-testid="book-card"]') ||
+    main.ownerDocument.activeElement !== card || !card.matches(":focus-visible") || card.tabIndex < 0 ||
+    card.matches(":disabled,[aria-disabled=true]") || card.closest('[hidden],[inert],[aria-hidden="true"]')) return;
+  const style = view.getComputedStyle(main);
+  if ((style.overflowY !== "auto" && style.overflowY !== "scroll") || style.scrollBehavior !== "auto" || main.scrollLeft !== 0) return;
+  const m = main.getBoundingClientRect(), r = card.getBoundingClientRect();
+  const left = m.left + main.clientLeft, top = m.top + main.clientTop;
+  const right = left + main.clientWidth, bottom = top + main.clientHeight;
+  const now = main.scrollTop, maximum = main.scrollHeight - main.clientHeight;
+  if (![r.left, r.right, r.top, r.bottom, r.width, r.height, left, top, right, bottom, now, maximum].every(Number.isFinite) ||
+    r.width < 44 || r.height < 44 || r.width > main.clientWidth || r.height > main.clientHeight ||
+    r.left < left || r.right > right || left < 0 || top < 0 || right > view.innerWidth || bottom > view.innerHeight ||
+    now < 0 || now > maximum) return;
+  let outside = false;
+  for (let node: HTMLElement | null = card; node; node = node.parentElement) {
+    const css = view.getComputedStyle(node);
+    if (css.visibility !== "visible" || css.display === "none" || Number(css.opacity) !== 1 ||
+      [css.clipPath, css.maskImage, css.rotate, css.scale, css.transform, css.translate].some(value => value && value !== "none") ||
+      !["visible", "hidden", "clip", "auto", "scroll"].includes(css.overflowX) ||
+      !["visible", "hidden", "clip", "auto", "scroll"].includes(css.overflowY)) return;
+    if (node !== card && node !== main) {
+      const a = node.getBoundingClientRect(), x = a.left + node.clientLeft, y = a.top + node.clientTop;
+      const checked = outside ? { left, top, right, bottom } : r;
+      if (![x, y, node.clientWidth, node.clientHeight].every(Number.isFinite) ||
+        (css.overflowX !== "visible" && (checked.left < x || checked.right > x + node.clientWidth)) ||
+        (css.overflowY !== "visible" && (checked.top < y || checked.bottom > y + node.clientHeight))) return;
+    }
+    if (node === main) outside = true;
+  }
+  const delta = r.bottom > bottom ? Math.ceil(r.bottom - bottom) : r.top < top ? Math.floor(r.top - top) : 0;
+  const next = now + delta;
+  if (delta === 0 || next < 0 || next > maximum || r.top - delta < top || r.bottom - delta > bottom) return;
+  main.scrollTop = next;
+}
+
 export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibrary, onLibraryImported, onNotice }: Props) {
   const [books, setBooks] = useState<BookSummary[] | null>(null);
   const [issues, setIssues] = useState<BookReadIssue[]>([]);
@@ -80,6 +124,35 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
   const exportArchiveButton = useRef<HTMLButtonElement | null>(null);
   const importArchiveButton = useRef<HTMLButtonElement | null>(null);
   const firstBookCard = useRef<HTMLButtonElement | null>(null);
+  const pendingCardReveal = useRef<{ view: Window; handle: number; root: string } | null>(null);
+  const cancelCardReveal = () => {
+    const pending = pendingCardReveal.current;
+    pendingCardReveal.current = null;
+    if (pending) pending.view.cancelAnimationFrame(pending.handle);
+  };
+  useLayoutEffect(() => {
+    // Each committed Library root owns only its own focus visit, including A→B→A.
+    const root = library.root;
+    return () => {
+      const pending = pendingCardReveal.current;
+      if (!pending || pending.root !== root) return;
+      pendingCardReveal.current = null;
+      if (pending) pending.view.cancelAnimationFrame(pending.handle);
+    };
+  }, [library.root]);
+  const queueCardReveal = (event: FocusEvent<HTMLElement>) => {
+    cancelCardReveal();
+    const main = event.currentTarget, card = event.target, owner = main.parentElement, view = main.ownerDocument.defaultView;
+    if (!view || !owner || !(card instanceof HTMLButtonElement) ||
+      !card.matches('button[data-testid="book-card"]') || !main.contains(card) || !card.matches(":focus-visible")) return;
+    const receipt = { view, handle: 0, root: library.root };
+    pendingCardReveal.current = receipt;
+    receipt.handle = view.requestAnimationFrame(() => {
+      if (pendingCardReveal.current !== receipt) return;
+      pendingCardReveal.current = null;
+      revealLibraryCardFocus(main, card, owner);
+    });
+  };
   // True while the archive initiator still owns focus. A later author focus choice
   // is kept; focus is only restored to the result or initiator when it was not moved.
   const archiveInitiatorFocused = useRef(false);
@@ -383,7 +456,14 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
   };
 
   return (
-    <div className="window-wash flex h-full flex-col" data-testid="library-view">
+    <div
+      className="window-wash flex h-full flex-col"
+      data-testid="library-view"
+      onBlurCapture={cancelCardReveal}
+      onPointerDownCapture={cancelCardReveal}
+      onWheelCapture={cancelCardReveal}
+      onKeyDownCapture={cancelCardReveal}
+    >
       <header className={`titlebar-drag flex h-14 shrink-0 items-center justify-between pr-2 pl-3 min-[700px]:h-16 min-[700px]:pr-4 ${isMac ? "min-[700px]:pl-[92px]" : "min-[700px]:pl-5"}`}>
         <Wordmark subtitle="Library" />
         <div className="titlebar-no-drag flex items-center gap-1.5">
@@ -475,7 +555,7 @@ export function LibraryView({ library, archive, theme, onOpenBook, onChooseLibra
         </div>
       ) : null}
 
-      <main className="thin-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-12 min-[700px]:px-6 min-[700px]:pb-14">
+      <main className="thin-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-12 min-[700px]:px-6 min-[700px]:pb-14" onFocusCapture={queueCardReveal}>
         <div className="mx-auto w-full max-w-[1080px]">
           <p
             ref={archiveStatus}
