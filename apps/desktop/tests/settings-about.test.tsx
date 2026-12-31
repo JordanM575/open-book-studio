@@ -151,6 +151,52 @@ describe("Settings destination focus", () => {
         expect(pendingFocus.size).toBe(0);
         expect(targets.every(([, label]) =>
           testing.within(reopened).getByRole("region", { name: label }) !== document.activeElement)).toBe(true);
+
+        // A newer navigator choice in this same physical visit owns focus,
+        // even if a canceled contextual callback was already queued.
+        const inside = testing.within(reopened);
+        const select = inside.getByRole("combobox", { name: "Jump to Settings section" });
+        const go = inside.getByRole("button", { name: "Go to selected Settings section" });
+        const appearance = inside.getByRole("region", { name: "Appearance" });
+        const providers = inside.getByRole("region", { name: "Provider connections" });
+        const about = inside.getByRole("region", { name: "About" });
+        const appearanceScroll = spyOn(appearance, "scrollIntoView");
+        const providerScroll = spyOn(providers, "scrollIntoView");
+        const aboutScroll = spyOn(about, "scrollIntoView");
+        try {
+          mounted.rerender(React.createElement(SettingsDialog, { open: true, section: "appearance", ...props }));
+          expect(pendingFocus.size).toBe(1);
+          const stale = [...pendingFocus.values()][0];
+          if (!stale) throw new Error("Missing exact contextual timer");
+          select.focus();
+          testing.fireEvent.change(select, { target: { value: "about" } });
+          expect(pendingFocus.size).toBe(0);
+          testing.fireEvent.click(go);
+          expect(document.activeElement).toBe(about);
+          expect(aboutScroll).toHaveBeenCalledTimes(1);
+          testing.act(() => stale());
+          expect(appearanceScroll).not.toHaveBeenCalled();
+          expect(document.activeElement).toBe(about);
+
+          mounted.rerender(React.createElement(SettingsDialog, { open: true, section: "providers", ...props }));
+          expect(pendingFocus.size).toBe(1);
+          const staleKey = [...pendingFocus.values()][0];
+          if (!staleKey) throw new Error("Missing exact contextual keyboard timer");
+          go.focus();
+          testing.fireEvent.keyDown(go, { key: "Tab" });
+          expect(pendingFocus.size).toBe(0);
+          testing.act(() => staleKey());
+          expect(providerScroll).not.toHaveBeenCalled();
+          expect(document.activeElement).toBe(go);
+          expect(studio.connections.startOpenRouter).not.toHaveBeenCalled();
+          expect(studio.connections.test).not.toHaveBeenCalled();
+          expect(setTheme).not.toHaveBeenCalled();
+          expect(onNotice).not.toHaveBeenCalled();
+        } finally {
+          appearanceScroll.mockRestore();
+          providerScroll.mockRestore();
+          aboutScroll.mockRestore();
+        }
       } finally {
         pendingFocus.clear();
         clearFocus.mockRestore();
