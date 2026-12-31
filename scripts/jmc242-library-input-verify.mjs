@@ -77,6 +77,13 @@ function fixture(records,allIds){
   }
   return true;
 }
+function panPoint(before){
+  const start=Math.floor(before.port.y+before.port.height-24),maximum=start-Math.ceil(before.port.y+24);
+  const low=before.card.y+before.card.height-before.port.y-before.port.height,high=before.card.y-before.port.y;
+  if(![maximum,low,high].every(Number.isFinite)||maximum<48||low<=0||high<low||high<48)return null;
+  const distance=Math.min(maximum,Math.max(48,Math.floor(low+(high-low)/2)));
+  return distance<=high?{x:Math.ceil(before.port.x+4),start,end:start-distance}:null;
+}
 function modeProof(p,size,mode,allIds){
   if(!keys(p,["baseline","before","after","touch","tap","tabs","keys","cue","final","route","cold","unchanged","maxTouchPoints"])||
     !Number.isSafeInteger(p.maxTouchPoints)||(mode==="touch"?p.maxTouchPoints<=0:p.maxTouchPoints!==0)||
@@ -96,8 +103,7 @@ function modeProof(p,size,mode,allIds){
       if(!keys(pan,["before","after","events","point","trusted","stable"])||!same(pan.before,current)||
         current.card.y+current.card.height<=current.port.y+current.port.height||!movement(current,pan.after,size)||
         pan.trusted!==true||pan.stable!==true||!keys(pan.point,["x","start","end"])||
-        pan.point.x!==Math.ceil(current.port.x+4)||pan.point.start!==Math.floor(current.port.y+current.port.height-24)||
-        pan.point.end!==Math.ceil(current.port.y+24)||pan.point.start-pan.point.end<48||
+        !same(pan.point,panPoint(current))||pan.point.start-pan.point.end<48||
         !Array.isArray(pan.events)||pan.events.length<3||pan.events.length>MOVES+2||pan.events[0]?.type!=="touchstart"||
         pan.events[0].y!==pan.point.start||!["touchend","touchcancel"].includes(pan.events.at(-1)?.type)||
         !pan.events.slice(1,-1).every(x=>x.type==="touchmove")||
