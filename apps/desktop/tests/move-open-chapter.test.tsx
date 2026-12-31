@@ -304,7 +304,9 @@ async function drag(fromIndex: number, toIndex: number): Promise<void> {
   const target = items[toIndex];
   if (!(source instanceof HTMLLIElement) || !(target instanceof HTMLLIElement) ||
       !source.isConnected || !target.isConnected || source.parentElement !== target.parentElement ||
-      !source.draggable) throw new Error("the rail lost a draggable local chapter");
+      source.getAttribute("draggable") !== "true") throw new Error("the rail lost a draggable local chapter");
+  // Happy DOM 21.0.4 exposes the React-rendered enumerated attribute, not
+  // HTMLElement.draggable. Require the exact explicit true value here.
   const row = testing.within(source).getByTestId("chapter-row");
   if (!(row instanceof HTMLButtonElement) || row.parentElement !== source) throw new Error("the rail lost its native source row");
   const store = new Map<string, string>();

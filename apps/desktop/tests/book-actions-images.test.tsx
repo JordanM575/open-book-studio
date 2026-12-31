@@ -85,6 +85,83 @@ async function exportAndSettle(body: ReturnType<typeof renderDialog>["body"]): P
   return body.getByTestId("export-images-note");
 }
 
+describe("Delete intent in the book's actions", () => {
+  test("moves the focused intent to Keep it and returns focus to the new intent without deleting", async () => {
+    stubStudio(answer({ status: "empty" }), "web");
+    const { body } = renderDialog();
+    const intent = body.getByTestId("delete-book");
+    await testing.waitFor(() => expect(document.activeElement).toBe(body.getByTestId("book-title")));
+    intent.focus();
+    expect(document.activeElement).toBe(intent);
+    testing.fireEvent.click(intent);
+    const keep = body.getByRole("button", { name: "Keep it" });
+    const confirm = body.getByTestId("confirm-delete-book");
+    expect(intent.isConnected).toBe(false);
+    expect(keep).toBe(body.getByTestId("keep-book"));
+    expect(document.activeElement).toBe(keep);
+    expect(document.activeElement).not.toBe(confirm);
+    testing.fireEvent.click(keep);
+    const restored = body.getByTestId("delete-book");
+    expect(keep.isConnected).toBe(false);
+    expect(restored).not.toBe(intent);
+    expect(document.activeElement).toBe(restored);
+    expect(body.queryByTestId("confirm-delete-book")).toBeNull();
+    expect(window.studio.books.delete).not.toHaveBeenCalled();
+  });
+
+  test("does not steal a newer title focus after either focused action but before its commit", async () => {
+    stubStudio(answer({ status: "empty" }), "web");
+    const { body } = renderDialog();
+    const title = body.getByTestId("book-title");
+    await testing.waitFor(() => expect(document.activeElement).toBe(title));
+    const intent = body.getByTestId("delete-book");
+    intent.focus();
+    expect(document.activeElement).toBe(intent);
+    testing.act(() => {
+      // Dispatch the real native click within the same React batch. Its
+      // state change must be pending when the newer focus is chosen.
+      intent.click();
+      expect(intent.isConnected).toBe(true);
+      expect(body.queryByTestId("keep-book")).toBeNull();
+      expect(document.activeElement).toBe(intent);
+      title.focus();
+      expect(document.activeElement).toBe(title);
+    });
+    const keep = body.getByTestId("keep-book");
+    expect(intent.isConnected).toBe(false);
+    expect(document.activeElement).toBe(title);
+    keep.focus();
+    expect(document.activeElement).toBe(keep);
+    testing.act(() => {
+      keep.click();
+      expect(keep.isConnected).toBe(true);
+      expect(body.queryByTestId("delete-book")).toBeNull();
+      expect(document.activeElement).toBe(keep);
+      title.focus();
+      expect(document.activeElement).toBe(title);
+    });
+    expect(keep.isConnected).toBe(false);
+    expect(body.getByTestId("delete-book")).toBeDefined();
+    expect(body.queryByTestId("confirm-delete-book")).toBeNull();
+    expect(document.activeElement).toBe(title);
+    expect(window.studio.books.delete).not.toHaveBeenCalled();
+  });
+
+  test("does not steal an existing different focus for an unfocused activation", async () => {
+    stubStudio(answer({ status: "empty" }), "web");
+    const { body } = renderDialog();
+    const title = body.getByTestId("book-title");
+    await testing.waitFor(() => expect(document.activeElement).toBe(title));
+    testing.fireEvent.click(body.getByTestId("delete-book"));
+    expect(body.getByTestId("keep-book")).toBeDefined();
+    expect(document.activeElement).toBe(title);
+    testing.fireEvent.click(body.getByTestId("keep-book"));
+    expect(body.getByTestId("delete-book")).toBeDefined();
+    expect(document.activeElement).toBe(title);
+    expect(window.studio.books.delete).not.toHaveBeenCalled();
+  });
+});
+
 describe("Export images in the book's actions", () => {
   test("names the folder and the count after the images are saved", async () => {
     const calls = stubStudio(
