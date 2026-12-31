@@ -320,6 +320,107 @@ describe("mounted selected-source reader journey", () => {
 });
 
 describe("explicit source check and editor navigation seam", () => {
+  test("the first five author-visible findings preserve mixed evidence, order and read-only source navigation", async () => {
+    const f = await fixture();
+    const interpretations = [
+      "Consider slowing the arrival beat.",
+      "Clarify the selected scene's emphasis.",
+      "Check whether this scene contradicts an earlier event.",
+      "Check the unsupported description.",
+      "Consider tightening the prose.",
+      "A later finding remains visible."
+    ];
+    const evidenceStates = [
+      "complete", "incomplete evidence", "insufficient evidence", "insufficient evidence", "complete", "complete"
+    ];
+    f.transport.output = (envelope) => {
+      const whole = evidenceFor(envelope);
+      const part = (quote: string) => {
+        const offset = whole.quote.indexOf(quote);
+        if (offset < 0) throw new Error("Missing synthetic word");
+        return { ...whole, start: whole.start + offset, end: whole.start + offset + quote.length, quote };
+      };
+      const forged = { ...whole, quote: "INVENTED_FIVE_CARD_QUOTE" };
+      const findings = [
+        { category: "clarity", claim: "observation", evidence: [part("Synthetic")] },
+        { category: "clarity", claim: "observation", evidence: [part("journey"), forged] },
+        { category: "continuity", claim: "contradiction", evidence: [part("prose")] },
+        { category: "clarity", claim: "observation", evidence: [forged] },
+        { category: "clarity", claim: "observation", evidence: [part("selected")] },
+        { category: "clarity", claim: "observation", evidence: [part("chapter")] }
+      ].map((finding, index) => ({
+        ...finding, findingId: `finding-${index + 1}`, interpretation: interpretations[index],
+        readerId: envelope.profile?.id, readerVersion: envelope.profile?.version, runId: envelope.requestId
+      }));
+      return JSON.stringify({ runId: envelope.requestId, readerId: envelope.profile?.id,
+        readerVersion: envelope.profile?.version, findings });
+    };
+    const onNavigate = mock(async (_input: Parameters<NonNullable<ReaderReviewHostProps["onNavigate"]>>[0]) => "selected" as const);
+    const before = await fingerprint(f);
+    await openAndSelect(f, { onNavigate });
+    await disclose();
+    await start();
+    const article = body().getByRole("article");
+    const readCards = () => testing.within(article).getAllByRole("region", { name: /^(clarity|continuity) finding$/ });
+    const quotes = ["Synthetic", "journey", "prose", undefined, "selected", "chapter"];
+    const withheld = [0, 1, 0, 1, 0, 0];
+    const inspectCards = () => {
+      const cards = readCards();
+      expect(cards).toHaveLength(6);
+      for (const [index, card] of cards.entries()) {
+        const interpretation = interpretations[index];
+        if (interpretation === undefined) throw new Error("Missing expected finding");
+        expect(card.textContent).toContain(interpretation);
+        expect(card.textContent).toContain(`Evidence: ${evidenceStates[index]} · ${withheld[index]} unverified quotations withheld`);
+        expect(card.querySelector("blockquote")?.textContent).toBe(quotes[index]);
+        expect(testing.within(card).queryAllByRole("button", { name: /^Show exact passage for / })).toHaveLength(quotes[index] === undefined ? 0 : 1);
+      }
+      expect(cards[2]?.textContent).toContain("continuity · Subjective question");
+      expect(article.textContent).not.toContain("INVENTED_FIVE_CARD_QUOTE");
+      expect(testing.within(article).queryByRole("button", { name: /^(Apply|Reject|Accept|Ignore)/ })).toBeNull();
+    };
+    const readButtons = () => testing.within(article).getAllByRole("button", { name: /^Show exact passage for / });
+    const disabled = () => readButtons().map((button) => (button as HTMLButtonElement).disabled);
+    inspectCards();
+    expect(disabled()).toEqual([true, true, true, true, true]);
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(f.calls.loadBook).toBe(1);
+    expectTreeUnchanged(before, await fingerprint(f));
+    click("Check current sources");
+    await testing.waitFor(() => expect(status()).toBe(sourceCheckCopy.currentHistorical));
+    expect(disabled()).toEqual([false, false, false, false, false]);
+    const target = testing.within(article).getByRole("button", { name: /^Show exact passage for finding-5,/ });
+    testing.fireEvent.click(target);
+    await testing.waitFor(() => expect(status()).toBe(citationNavigationCopy.selected));
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    const navigation = onNavigate.mock.calls[0]?.[0];
+    const captured = f.transport.calls[0]?.envelope;
+    if (!captured) throw new Error("Missing synthetic captured request");
+    const selected = evidenceFor(captured);
+    const offset = selected.quote.indexOf("selected");
+    expect(navigation?.run.runId).toBe(captured.requestId);
+    expect(navigation?.citation).toEqual({ ...selected, start: selected.start + offset, end: selected.start + offset + 8, quote: "selected" });
+    inspectCards();
+    expectTreeUnchanged(before, await fingerprint(f));
+
+    // Only this explicit synthetic author save changes the Library tree.
+    await f.library.saveChapter(f.book.id, f.chapter.id, "Changed synthetic journey prose.", {
+      baseVersion: f.chapter.version, baseHash: f.chapter.hash
+    });
+    const afterAuthorSave = await fingerprint(f);
+    expect(afterAuthorSave).not.toEqual(before);
+    click("Check current sources");
+    await testing.waitFor(() => expect(status()).toBe(sourceCheckCopy.staleOrUnavailable));
+    expect(disabled()).toEqual([true, true, true, true, true]);
+    inspectCards();
+    expect(article.textContent).toContain(staleSourceStatusCopy(1, 1));
+    for (const button of readButtons()) testing.fireEvent.click(button);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+    expect(f.transport.calls).toHaveLength(1);
+    expect(f.calls.start).toBe(1);
+    expectTreeUnchanged(afterAuthorSave, await fingerprint(f));
+  });
+
   test("no automatic check; one explicit read enables the exact current passage with one transport call and unchanged bytes", async () => {
     const f = await fixture();
     f.transport.output = outputWithEvidence;
