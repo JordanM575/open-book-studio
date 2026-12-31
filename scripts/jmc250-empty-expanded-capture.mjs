@@ -1,0 +1,566 @@
+#!/usr/bin/env node
+/** Checked-empty Workspace expanded conversation actual Chromium proof; no provider or mic. */
+import {createServer} from "node:http";
+import {createHash} from "node:crypto";
+import {execFileSync} from "node:child_process";
+import {constants} from "node:fs";
+import {lstat,mkdir,open,readdir,realpath,writeFile} from "node:fs/promises";
+import {extname,join,relative,resolve,sep} from "node:path";
+import {fileURLToPath} from "node:url";
+import {chromium} from "playwright";
+import {PNG} from "pngjs";
+import {isDeepStrictEqual as same} from "node:util";
+const root=resolve(fileURLToPath(new URL("..",import.meta.url))),dist=join(root,"apps/web/dist"),out=join(root,"jmc250-empty-expanded-output");
+const title="Synthetic empty book",partitions={short:{width:568,height:320},wide:{width:844,height:390}},themes=["light","dark"];
+const partition=process.env.CAPTURE_PARTITION??"",fallbackOnly=partition.startsWith("fallback-"),size=partitions[fallbackOnly?partition.slice(9):partition];
+const fallbackSize={width:480,height:280};
+const sha256=b=>createHash("sha256").update(b).digest("hex"),git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
+class Refusal extends Error {}
+const refuse=(ok,reason)=>{if(!ok)throw new Refusal(reason);};
+const TYPES={".html":"text/html; charset=utf-8",".js":"text/javascript; charset=utf-8",".css":"text/css; charset=utf-8"};
+let cell="none",stage="admission";
+async function readCaptureFile(file, info, maximum) {
+  if (typeof constants.O_NOFOLLOW !== "number" || typeof constants.O_NONBLOCK !== "number" ||
+      !info.isFile() || info.size < 0n || info.size > BigInt(maximum)) {
+    throw new Error("unexpected capture file");
+  }
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const same = (s) => s.isFile() && s.dev === info.dev && s.ino === info.ino &&
+      s.size === info.size && s.mtimeNs === info.mtimeNs && s.ctimeNs === info.ctimeNs;
+    if (!same(await handle.stat({ bigint: true }))) throw new Error("capture file changed");
+    const bytes = Buffer.alloc(Number(info.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error("capture file changed");
+      offset += bytesRead;
+    }
+    if (!same(await handle.stat({ bigint: true }))) throw new Error("capture file changed");
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+// Snapshot a bounded, regular-file-only build. Serve this exact byte image from memory.
+async function captureBuild() {
+  const base = await realpath(dist);
+  if (base !== dist || !(await lstat(base)).isDirectory()) throw new Error("unexpected web build path");
+  const assets = new Map();
+  let total = 0;
+  let visited = 0;
+  async function walk(dir) {
+    for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      if (++visited > 1024) throw new Error("web artifact entry limit");
+      const file = join(dir, entry.name);
+      const info = await lstat(file, { bigint: true });
+      if (info.isSymbolicLink() || !file.startsWith(base + sep) || await realpath(file) !== file) {
+        throw new Error("unexpected web artifact path");
+      }
+      if (info.isDirectory()) { await walk(file); continue; }
+      if (!info.isFile() || assets.size >= 512 || info.size > BigInt(32 * 1024 * 1024) || info.size > BigInt(64 * 1024 * 1024 - total)) {
+        throw new Error("web artifact byte limit");
+      }
+      const bytes = await readCaptureFile(file, info, Math.min(32 * 1024 * 1024, 64 * 1024 * 1024 - total));
+      total += bytes.length;
+      assets.set(relative(base, file).split(sep).join("/"), bytes);
+    }
+  }
+  await walk(base);
+  if (!assets.has("index.html")) throw new Error("missing web build");
+  const files = [...assets].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([path, bytes]) => ({ path, bytes: bytes.length, sha256: sha256(bytes) }));
+  return { assets, files, digest: sha256(JSON.stringify(files)) };
+}
+
+function serveCapture(assets) {
+  return createServer((request, response) => {
+    let path;
+    try { path = decodeURIComponent(new URL(request.url ?? "/", "http://127.0.0.1").pathname); }
+    catch { response.writeHead(400).end(); return; }
+    const key = path === "/" ? "index.html" : path.slice(1);
+    if (!["GET", "HEAD"].includes(request.method) || !assets.has(key)) {
+      response.writeHead(404).end();
+      return;
+    }
+    const bytes = assets.get(key);
+    response.writeHead(200, {
+      "content-type": TYPES[extname(key)] ?? "application/octet-stream",
+      "content-length": bytes.length
+    });
+    response.end(request.method === "HEAD" ? undefined : bytes);
+  });
+}
+function verifyPng(png, size, total) {
+  refuse(png.length >= 57 && png.length <= 8 * 1024 * 1024 && png.length <= 256 * 1024 * 1024 - total &&
+    png.subarray(0,8).toString("hex") === "89504e470d0a1a0a" &&
+    png.readUInt32BE(16) === size.width && png.readUInt32BE(20) === size.height, "invalid-png");
+  // No text/metadata/foreign bytes; all real pixel bytes remain unmasked.
+  let offset = 8, chunks = 0, dataChunks = 0, ended = false;
+  while (offset + 12 <= png.length) {
+    const length = png.readUInt32BE(offset), type = png.toString("ascii",offset+4,offset+8);
+    refuse(++chunks <= 1024 && length <= png.length - offset - 12 &&
+      ["IHDR","IDAT","IEND"].includes(type) && (chunks === 1 ? type === "IHDR" && length === 13 : type !== "IHDR"),
+      "unexpected-png-chunk");
+    offset += 12 + length;
+    if (type === "IDAT") dataChunks++;
+    if (type === "IEND") { refuse(length === 0, "invalid-png-end"); ended = true; break; }
+  }
+  refuse(ended && dataChunks > 0 && offset === png.length, "incomplete-png-chunks");
+  const decoded = PNG.sync.read(png,{ checkCRC: true });
+  refuse(decoded.width === size.width && decoded.height === size.height &&
+    decoded.data.length === size.width * size.height * 4, "invalid-png-decode");
+  return sha256(decoded.data);
+}
+
+
+async function pins(){
+  const p=JSON.parse(process.env.CAPTURE_PINS??"null");
+  refuse(Array.isArray(p)&&p.length===PIN_COUNT&&new Set(p.map(x=>x[0])).size===PIN_COUNT,"source");
+  for(const entry of p){
+    refuse(Array.isArray(entry)&&entry.length===3&&/^(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]+$/.test(entry[0])&&!entry[0].split("/").some(x=>x==="."||x==="..")&&/^[a-f0-9]{40}$/.test(entry[1])&&Number.isSafeInteger(entry[2])&&entry[2]>0&&entry[2]<=512*1024,"source");
+    const file=join(root,entry[0]);refuse(await realpath(file)===file,"source");
+    const bytes=await readCaptureFile(file,await lstat(file,{bigint:true}),entry[2]);
+    refuse(bytes.length===entry[2]&&git("rev-parse","HEAD:"+entry[0])===entry[1]&&createHash("sha1").update("blob "+bytes.length+"\0").update(bytes).digest("hex")===entry[1],"source");
+  }
+  return p;
+}
+const PIN_COUNT=33;
+const clean=()=>git("status","--porcelain","--untracked-files=no")==="";
+async function source(page,commit,bookId,count){
+  const value=await page.evaluate(async({commit,bookId,count,title})=>{
+    const studio=window.studio;
+    if(studio?.platform!=="web"||window.compactChatFixture||window.floatingOverlayFixture)return null;
+    const info=await studio.app.info(),list=await studio.books.listWithIssues(),opened=await studio.books.open(bookId),conflicts=await studio.conflicts.list(bookId);
+    const connections=await studio.connections.list(),voice=await studio.voice.settings(),threads=await studio.agent.threads.list(bookId);
+    if(!info.ok||info.data.commit!==commit||info.data.platform!=="web"||info.data.target!=="web"||
+      !list.ok||list.data.bookReadIssues.length||list.data.books.length!==1||list.data.books[0]?.id!==bookId||list.data.books[0]?.title!==title||list.data.books[0]?.chapterCount!==count||
+      !opened.ok||opened.data.chapterReadIssues.length||opened.data.book.id!==bookId||opened.data.book.title!==title||opened.data.chapters.length!==count||
+      !conflicts.ok||conflicts.data.length||!connections.ok||connections.data.length||
+      voice.ok||voice.error.code!=="unsupported"||voice.error.message!=="Voice provider preferences are available in the desktop app only."||
+      threads.ok||threads.error.code!=="invalid"||threads.error.message!=="The writing agent is not available in the browser build yet. Use the desktop app."||
+      window.jmc250EmptyGuards?.()!==0)return null;
+    const chap=opened.data.chapters[0];
+    if(count===1&&(!chap||typeof chap.id!=="string"||typeof chap.content!=="string"||!Number.isSafeInteger(chap.version)||chap.version<1||!/^[0-9a-f]{64}$/.test(chap.hash)))return null;
+    let ambient=null;
+    if(count===0){
+      const a=await studio.agent.ambient(bookId,null);
+      if(!a.ok||a.data.book?.id!==bookId||a.data.chapter!==null||a.data.working!==false||
+        a.data.progress?.chapters!==0||a.data.progress?.words!==0||a.data.progress?.lastOrder!==0||
+        typeof a.data.say!=="string"||!a.data.say.trim()||a.data.say.length>4096)return null;
+      ambient={chapterNull:true,chapters:0,words:0,lastOrder:0,working:false};
+    }
+    return {projection:JSON.stringify(opened.data),ambient,chapter:chap?{hash:chap.hash,version:chap.version}:null};
+  },{commit,bookId,count,title});
+  refuse(value&&value.projection.length<=64*1024,"source-read");
+  return {digest:sha256(value.projection),ambient:value.ambient,chapter:value.chapter};
+}
+async function stable(page){await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));}
+async function unique(page,selector){
+  const loc=page.locator(selector);refuse(await loc.count()===1,"physical-owner");const h=await loc.elementHandle();refuse(h,"physical-owner");return h;
+}
+const SELECTORS={root:"#root",workspace:'[data-testid="workspace-view"]',header:'[data-testid="workspace-header"]',rail:'[data-testid="workspace-voice-rail"]',
+  blank:'[data-testid="workspace-dictation-target"]',slot:'[data-testid="workspace-ambient-avatar-slot"]',anchor:'[data-testid="ambient-panel"]',
+  portal:'[data-testid="ambient-idle-avatar-portal"]',aside:'[data-testid="floating-voice-avatar"]',avatar:'button[data-testid="floating-voice-avatar-open"]',
+  main:'[data-testid="workspace-view"] > main.workspace-main',section:'[data-testid="workspace-view"] > main.workspace-main > section.thin-scroll',
+  card:'.workspace-empty-book',add:'button[data-testid="workspace-empty-add-chapter"]'};
+async function measure(page,handles,size,theme,draft=false){
+  const proof=await page.evaluate(({h,selectors,size,theme,title,draft})=>{
+    const one=(r,s)=>{const a=r.querySelectorAll(s);return a.length===1?a[0]:null;};
+    for(const [k,s]of Object.entries(selectors))if(!(h[k] instanceof HTMLElement)||!h[k].isConnected||one(document,s)!==h[k])return null;
+    const {root,workspace,header,rail,blank,slot,anchor,portal,aside,avatar,main,section,card,add}=h;
+    if(!root.contains(workspace)||header.parentElement!==workspace||main.parentElement!==workspace||section.parentElement!==main||
+      card.parentElement!==section||!card.contains(add)||rail.closest("header")!==header||blank.parentElement!==rail||slot.parentElement!==rail||
+      blank.childNodes.length!==0||anchor.parentElement!==workspace||portal.parentElement!==document.body||aside.parentElement!==portal||avatar.parentElement!==aside||
+      workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')||document.querySelector('[data-testid="ambient-floating-conversation-fallback"],[data-testid="floating-voice-conversation-card"]')||
+      aside.dataset.voiceMode!=="legacy-reading-actions"||aside.dataset.voicePresentation!=="idle"||avatar.getAttribute("aria-expanded")!=="false"||
+      avatar.getAttribute("aria-label")!==(draft?"Open conversation, draft retained":"Open Reading & quick actions")||avatar.getAttribute("title")!==(draft?"Open conversation, draft retained":"Open Reading & quick actions")||
+      add.textContent.trim()!=="Add chapter"||anchor.dataset.ambientPresentation!=="floating-avatar")return null;
+    const r=n=>{const q=n.getBoundingClientRect();return {x:q.x,y:q.y,width:q.width,height:q.height};};
+    const good=b=>b&&Object.values(b).every(Number.isFinite)&&b.width>0&&b.height>0;
+    const inside=(b,c)=>good(b)&&good(c)&&b.x>=c.x&&b.y>=c.y&&b.x+b.width<=c.x+c.width&&b.y+b.height<=c.y+c.height;
+    const overlap=(a,b)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
+    const px=v=>/^\d+(?:\.\d+)?px$/.test(v)?Number.parseFloat(v):null;
+    const vv=visualViewport,rs=getComputedStyle(root);
+    const insets=[rs.paddingLeft,rs.paddingTop,rs.paddingRight,rs.paddingBottom].map(px);
+    if(innerWidth!==size.width||innerHeight!==size.height||!vv||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||vv.width!==size.width||vv.height!==size.height||
+      document.documentElement.dataset.theme!==theme||insets.some(v=>v===null))return null;
+    const [left,top,right,bottom]=insets,safe={x:left,y:top,width:size.width-left-right,height:size.height-top-bottom};
+    const visible=n=>{const s=getComputedStyle(n),b=r(n);return good(b)&&s.display!=="none"&&s.visibility==="visible"&&Number(s.opacity)>0;};
+    const clip=(n,b,self=false)=>{
+      if(!inside(b,safe))return false;
+      for(let a=n;a;a=a.parentElement){
+        const s=getComputedStyle(a),ar=a.getBoundingClientRect(),x=ar.left+a.clientLeft,y=ar.top+a.clientTop;
+        if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)!==1||[s.transform,s.translate,s.rotate,s.scale,s.clipPath,s.maskImage].some(v=>v&&v!=="none"))return false;
+        if(!["visible","auto","scroll","hidden","clip","overlay"].includes(s.overflowX)||!["visible","auto","scroll","hidden","clip","overlay"].includes(s.overflowY))return false;
+        if((self||a!==n)&&s.overflowX!=="visible"&&(b.x<x||b.x+b.width>x+a.clientWidth))return false;
+        if((self||a!==n)&&s.overflowY!=="visible"&&(b.y<y||b.y+b.height>y+a.clientHeight))return false;
+      }
+      return true;
+    };
+    const native=(n,b,exact=false)=>{
+      if(!(n instanceof HTMLButtonElement)||n.type!=="button"||n.disabled||n.tabIndex<0||
+        n.closest('[hidden],[inert],[aria-hidden="true"]')||getComputedStyle(n).pointerEvents!=="auto"||!clip(n,b)||
+        b.width<44||b.height<44||(exact&&(b.width!==44||b.height!==44)))return false;
+      return [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]
+        .every(([x,y])=>n.contains(document.elementFromPoint(b.x+b.width*x,b.y+b.height*y)));
+    };
+    const rects={workspace:r(workspace),header:r(header),rail:r(rail),blank:r(blank),slot:r(slot),avatar:r(avatar),aside:r(aside),main:r(main),section:r(section),card:r(card),add:r(add)};
+    const b=rects,eq=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
+    if(!inside(b.workspace,safe)||!inside(b.header,b.workspace)||!inside(b.main,b.workspace)||!inside(b.section,b.main)||
+      !inside(b.rail,b.header)||!inside(b.blank,b.rail)||!inside(b.slot,b.rail)||!inside(b.avatar,b.slot)||!eq(b.avatar,b.aside)||
+      !clip(blank,b.blank)||!clip(slot,b.slot)||b.blank.width!==44||b.blank.height!==44||b.slot.width!==52||b.slot.height!==52||
+      b.avatar.x-(b.blank.x+b.blank.width)<8||b.avatar.x-(b.blank.x+b.blank.width)>9||
+      Math.abs(b.avatar.y+b.avatar.height/2-b.blank.y-b.blank.height/2)>.5||
+      getComputedStyle(aside).position!=="fixed"||!native(avatar,b.avatar,true)||!native(add,b.add)||
+      !inside(b.add,b.section)||overlap(b.avatar,b.add))return null;
+    const ar=r(anchor),pr=r(portal);
+    const zero=(n,z)=>z.width===0&&z.height===0&&n.clientWidth===0&&n.clientHeight===0&&n.offsetWidth===0&&n.offsetHeight===0&&n.getClientRects().length===0;
+    if(!anchor.hidden||getComputedStyle(anchor).display!=="none"||!zero(anchor,ar)||getComputedStyle(portal).display!=="contents"||!zero(portal,pr))return null;
+    const navs=[...workspace.querySelectorAll('nav[aria-label="Workspace actions"]')].filter(visible);
+    if(navs.length>1)return null;
+    const nav=navs[0]??null,nb=nav?r(nav):null,ms=getComputedStyle(main),pb=px(ms.paddingBottom),nm=nav?px(getComputedStyle(nav).marginBottom):0;
+    if(pb===null||nm===null||b.section.y+b.section.height!==b.main.y+b.main.height-pb||
+      (nb?(!inside(nb,b.workspace)||b.main.y+b.main.height!==nb.y||nb.y+nb.height+nm!==b.workspace.y+b.workspace.height):b.main.y+b.main.height!==b.workspace.y+b.workspace.height))return null;
+    const client={x:b.section.x+section.clientLeft,y:b.section.y+section.clientTop,width:section.clientWidth,height:section.clientHeight};
+    if(!good(client)||!inside(b.add,client)||section.scrollTop!==0||section.scrollLeft!==0||section.scrollHeight<section.clientHeight)return null;
+    const back=one(header,'button[aria-label="Back to library"]'),save=one(header,'[data-testid="save-status"]'),heading=one(header,"h1"),summary=one(header,'[data-testid="workspace-chapter-summary"]');
+    const ct=one(card,"h2"),cp=one(card,"p");
+    if(!back||!save||!heading||!summary||!ct||!cp||heading.textContent!==title||summary.textContent.trim()!=="0 chapters · 0 words"||
+      ct.textContent.trim()!=="An empty book"||cp.textContent.trim()!=="Add the first chapter and start writing. Each chapter is its own file in your library."||
+      save.textContent.trim()!=="Saved"||!/^Saved /.test(save.getAttribute("aria-label")??"")||!native(back,r(back))||!clip(save,r(save)))return null;
+    // Full actual explanatory text and CTA ink exposure; intentionally truncated
+    // book title has only a visible first-glyph gate, not a full-title claim.
+    const runs=(n,first=false)=>{
+      const textNodes=[...n.childNodes].filter(x=>x.nodeType===Node.TEXT_NODE&&x.nodeValue.trim());
+      if(textNodes.length!==1)return null;
+      const range=document.createRange();if(first){const node=textNodes[0],i=node.nodeValue.search(/\S/);range.setStart(node,i);range.setEnd(node,i+1);}else range.selectNodeContents(textNodes[0]);
+      const boxes=[...range.getClientRects()].map(q=>({x:q.x,y:q.y,width:q.width,height:q.height}));
+      if(!boxes.length||boxes.length>16||!boxes.every(b=>clip(n,b,true)&&!overlap(b,rects.avatar)&&n.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))))return null;
+      return boxes;
+    };
+    const titleInk=runs(heading,true),cardHeading=runs(ct),cardHelp=runs(cp);
+    if(!titleInk||!cardHeading||!cardHelp)return null;
+    const addLabel=[...add.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.nodeValue.trim()==="Add chapter");
+    if(!addLabel)return null;const rr=document.createRange();rr.selectNodeContents(addLabel);
+    const addInk=[...rr.getClientRects()].map(q=>({x:q.x,y:q.y,width:q.width,height:q.height}));
+    if(!addInk.length||addInk.length>4||!addInk.every(q=>inside(q,b.add)&&clip(add,q,true)&&add.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2))))return null;
+    // Every actual painted foreign control/notice that intersects the avatar
+    // is an obstruction, even between hit samples. No blanket header exemption.
+    const protectedNodes=[...document.querySelectorAll('button,input,textarea,select,a,[role="button"],[role="alert"],[role="status"],[role="dialog"],[role="alertdialog"],[contenteditable=true]')].filter(n=>visible(n)&&!aside.contains(n));
+    if(protectedNodes.length>160||protectedNodes.some(n=>overlap(r(n),b.avatar))||
+      [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].some(visible)||overlap(r(save),b.avatar))return null;
+    return {safe,rects:b,nav:nb,navMargin:nm,mainPaddingBottom:pb,client,scrollTop:section.scrollTop,scrollHeight:section.scrollHeight,
+      headerBack:r(back),save:r(save),titleInk,cardHeading,cardHelp,addInk,anchorZero:true,portalZero:true,blankEmpty:true,fullNativeTargets:true,protectedClear:true};
+  },{h:handles,selectors:SELECTORS,size,theme,title,draft});
+  refuse(proof,"idle-geometry");return proof;
+}
+
+const DRAFT="Keep this exact draft",CARD='[data-testid="floating-voice-conversation-card"]',LAYER='[data-testid="floating-voice-conversation-portal"]';
+async function expandReady(page){
+  await page.waitForFunction(({card})=>document.querySelector(card)?.getAttribute("data-paint-qualified")==="true"||
+    !!document.querySelector('[data-testid="ambient-floating-conversation-fallback"]'),{card:CARD});
+  refuse(await page.locator('[data-testid="ambient-floating-conversation-fallback"]').count()===0,"honest-no-fit");
+  return unique(page,CARD);
+}
+async function expanded(page,h,layer,baseline,theme,phase){
+  const result=await page.evaluate(({h,layer,baseline,theme,phase,DRAFT,CARD,LAYER})=>{
+    const rect=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
+    const good=b=>b&&Object.values(b).every(Number.isFinite)&&b.width>0&&b.height>0;
+    const inside=(a,b)=>good(a)&&good(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+    const overlap=(a,b)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
+    const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+    const one=(n,s)=>{const v=n.querySelectorAll(s);return v.length===1?v[0]:null;};
+    const visible=n=>{const s=getComputedStyle(n);return good(rect(n))&&s.display!=="none"&&s.visibility==="visible"&&Number(s.opacity)>0&&!n.closest('[hidden],[inert],[aria-hidden="true"]');};
+    const clip=(n,b,skipY=null)=>{
+      if((skipY?(!good(b)||b.x<baseline.safe.x||b.x+b.width>baseline.safe.x+baseline.safe.width):!inside(b,baseline.safe)))return false;
+      for(let a=n;a;a=a.parentElement){
+        const s=getComputedStyle(a),r=rect(a),x=r.x+a.clientLeft,y=r.y+a.clientTop;
+        if(s.display==="none"||s.visibility!=="visible"||Number(s.opacity)!==1||[s.transform,s.translate,s.rotate,s.scale,s.clipPath,s.maskImage].some(v=>v&&v!=="none"))return false;
+        if(!["visible","auto","scroll","hidden","clip","overlay"].includes(s.overflowX)||!["visible","auto","scroll","hidden","clip","overlay"].includes(s.overflowY))return false;
+        if(a!==n&&s.overflowX!=="visible"&&(b.x<x||b.x+b.width>x+a.clientWidth))return false;
+        if(a!==n&&s.overflowY!=="visible"&&!skipY&&(b.y<y||b.y+b.height>y+a.clientHeight))return false;
+        if(skipY&&a!==n&&skipY.contains(a)&&a!==skipY&&s.overflowY!=="visible")return false;
+      }
+      return true;
+    };
+    const hit=(n,b)=>[[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]]
+      .every(([x,y])=>n.contains(document.elementFromPoint(b.x+b.width*x,b.y+b.height*y)));
+    const kind=n=>n instanceof HTMLButtonElement&&n.type==="button"?"button":n instanceof HTMLInputElement&&["text","range"].includes(n.type)?n.type:n instanceof HTMLSelectElement&&n.type==="select-one"?"select":null;
+    const native=n=>kind(n)!==null;
+    const target=(n,b)=>native(n)&&!n.disabled&&n.tabIndex>=0&&visible(n)&&getComputedStyle(n).pointerEvents==="auto"&&b.width>=44&&b.height>=44&&clip(n,b)&&hit(n,b);
+    const zero=n=>{const b=rect(n);return b.width===0&&b.height===0&&n.clientWidth===0&&n.clientHeight===0&&n.offsetWidth===0&&n.offsetHeight===0&&n.getClientRects().length===0;};
+    const {workspace,header,rail,blank,slot,anchor,portal,aside,avatar,main,section,card,add}=h;
+    const vv=window.visualViewport;
+    if(document.documentElement.dataset.theme!==theme||!vv||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||
+      vv.width!==window.innerWidth||vv.height!==window.innerHeight||Object.values(h).some(n=>!n.isConnected)||
+      !layer.isConnected||one(document,CARD)!==layer||layer.parentElement!==one(document,LAYER)||layer.parentElement.parentElement!==document.body||
+      !zero(layer.parentElement)||getComputedStyle(layer.parentElement).display!=="contents"||!zero(anchor)||!anchor.hidden||
+      !zero(portal)||blank.childNodes.length||workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')||
+      document.querySelector('[data-testid="ambient-floating-conversation-fallback"]')||layer.getAttribute("data-paint-qualified")!=="true"||
+      layer.getAttribute("data-inactive-prose-overlap")!=="false"||layer.dataset.voiceMode!=="legacy-reading-actions"||
+      getComputedStyle(layer).position!=="fixed"||avatar.getAttribute("aria-expanded")!=="true")return null;
+    const layout={workspace:rect(workspace),header:rect(header),rail:rect(rail),blank:rect(blank),slot:rect(slot),avatar:rect(avatar),
+      aside:rect(aside),main:rect(main),section:rect(section),card:rect(card),add:rect(add)};
+    if(!eq(layout,baseline.rects)||section.scrollTop!==baseline.scrollTop||section.scrollHeight!==baseline.scrollHeight||
+      !target(add,layout.add)||!target(avatar,layout.avatar))return null;
+    const panel=rect(layer),transcript=one(layer,'[data-testid="floating-voice-conversation-transcript"]'),footer=one(layer,'[data-testid="floating-voice-conversation-footer"]');
+    const details=one(layer,'[data-testid="floating-voice-conversation-details"]'),input=one(layer,'[data-testid="ambient-input"]');
+    if(!transcript||!footer||!details||!(input instanceof HTMLInputElement)||!inside(panel,baseline.safe)||!clip(layer,panel))return null;
+    const tr=rect(transcript),ft=rect(footer),client={x:tr.x+transcript.clientLeft,y:tr.y+transcript.clientTop,width:transcript.clientWidth,height:transcript.clientHeight};
+    if(!inside(tr,panel)||!inside(ft,panel)||overlap(tr,ft)||!inside(client,tr)||client.height<48||!["auto","scroll"].includes(getComputedStyle(transcript).overflowY)||
+      transcript.scrollLeft!==0||!Number.isFinite(transcript.scrollTop)||transcript.scrollTop<0||transcript.scrollHeight<client.height||transcript.scrollTop>transcript.scrollHeight-client.height)return null;
+    const protectedRects=[layout.header,layout.add,...baseline.cardHeading,...baseline.cardHelp,...baseline.addInk,...(baseline.nav?[baseline.nav]:[])];
+    const foreign=[...document.querySelectorAll('button,input,textarea,select,a,[role="button"],[role="alert"],[role="status"],[role="dialog"],[role="alertdialog"],[contenteditable=true]')]
+      .filter(n=>visible(n)&&!layer.contains(n));
+    if(foreign.length>160||foreign.some(n=>overlap(rect(n),panel))||protectedRects.some(b=>overlap(b,panel)))return null;
+    const required=["status","move","close","composer","menu-toggle","listening-start",...(phase==="draft"||phase==="reopened"?["send"]:[])].sort();
+    const tagged=[...layer.querySelectorAll("[data-voice-layer-target]")].filter(visible);
+    if(tagged.length!==required.length||!eq(tagged.map(n=>n.getAttribute("data-voice-layer-target")).sort(),required))return null;
+    const roles=[];
+    for(const n of tagged){
+      const name=n.getAttribute("data-voice-layer-target"),b=rect(n);
+      if(!inside(b,panel)||(name==="status"?(!clip(n,b)||!hit(n,b)):!target(n,b)||kind(n)!==(name==="composer"?"text":"button")))return null;
+      roles.push({name,box:b,kind:name==="status"?"status":kind(n),native:name!=="status",hit:true,clip:true});
+    }
+    const wantOptions=phase==="options";
+    if(details.hidden===wantOptions||one(layer,'[data-testid="floating-voice-conversation-options"]')?.getAttribute("aria-expanded")!==String(wantOptions))return null;
+    const options=[];
+    for(const n of [...details.querySelectorAll("button,input,textarea,select,a,[role=button]")]){
+      if(!visible(n))continue;
+      const name=n.getAttribute("data-voice-layer-option"),b=rect(n),disabled=n.disabled===true;
+      if(!wantOptions||!["where","where_am_i","read_aloud","next_chapter","undo","keep_going","reading-speed","reading-voice"].includes(name)||!native(n)||!good(b)||b.width<44||b.height<44||
+        b.x<client.x||b.x+b.width>client.x+client.width||!clip(n,b,transcript))return null;
+      const top=b.y-client.y+transcript.scrollTop,bottom=top+b.height;
+      if(top<0||bottom>transcript.scrollHeight||Math.max(0,bottom-client.height)>Math.min(top,transcript.scrollHeight-client.height))return null;
+      const onScreen=inside(b,client);
+      if(onScreen&&!disabled&&!target(n,b))return null;
+      if(kind(n)!==(name==="reading-speed"?"range":name==="reading-voice"?"select":"button"))return null;
+      options.push({name,box:b,kind:kind(n),disabled,onScreen,hit:onScreen&&!disabled,top,bottom});
+    }
+    if(options.length>32||new Set(options.map(o=>o.name)).size!==options.length||wantOptions!==options.some(o=>o.name==="reading-speed"))return null;
+    if(input.value!==(phase==="draft"||phase==="reopened"?DRAFT:"")||input.disabled||input.readOnly)return null;
+    const send=one(layer,'[data-testid="ambient-send"]'),sendEnabled=phase==="draft"||phase==="reopened";
+    if(!(send instanceof HTMLButtonElement)||send.disabled===sendEnabled||send.textContent.trim()!=="Send"||!inside(rect(send),panel)||rect(send).width<44||rect(send).height<44||!clip(send,rect(send)))return null;
+    const selection={start:input.selectionStart,end:input.selectionEnd,focused:document.activeElement===input};
+    if((phase==="draft"||phase==="reopened")&&(!selection.focused||selection.start!==5||selection.end!==9))return null;
+    return {layout,panel,transcript:tr,client,footer:ft,roles,options,scrollTop:transcript.scrollTop,scrollHeight:transcript.scrollHeight,selection,
+      zeroFlow:true,sameOwner:true,protectedClear:true,paintQualified:true,foreignRects:foreign.map(rect),draft:input.value.length,send:{box:rect(send),disabled:send.disabled}};
+  },{h,layer,baseline,theme,phase,DRAFT,CARD,LAYER});
+  refuse(result,"expanded-geometry");return result;
+}
+async function trustedClick(page,handle){
+  const watch=await handle.evaluateHandle(n=>{
+    const doc=n.ownerDocument,s={down:0,click:0,valid:true},box=n.getBoundingClientRect();
+    const css=getComputedStyle(n);
+    const before=n instanceof HTMLButtonElement&&!n.disabled&&n.tabIndex>=0&&!n.closest('[hidden],[inert],[aria-hidden=true]')&&
+      css.visibility==="visible"&&css.pointerEvents==="auto"&&box.width>=44&&box.height>=44&&
+      box.left>=0&&box.top>=0&&box.right<=innerWidth&&box.bottom<=innerHeight&&
+      [[.25,.25],[.75,.25],[.5,.5],[.25,.75],[.75,.75]].every(([x,y])=>n.contains(doc.elementFromPoint(box.x+box.width*x,box.y+box.height*y)));
+    s.valid=before;
+    const check=e=>{const r=n.getBoundingClientRect();return before&&e.isTrusted&&e.button===0&&n.isConnected&&
+      r.x===box.x&&r.y===box.y&&r.width===box.width&&r.height===box.height&&n.contains(e.target)&&n.contains(doc.elementFromPoint(e.clientX,e.clientY));};
+    const down=e=>{s.down++;if(!check(e)||e.pointerType!=="mouse")s.valid=false;};
+    const click=e=>{s.click++;if(!check(e))s.valid=false;};
+    n.addEventListener("pointerdown",down,true);n.addEventListener("click",click,true);
+    return {s,dispose(){n.removeEventListener("pointerdown",down,true);n.removeEventListener("click",click,true);}};
+  });
+  try{refuse((await watch.evaluate(w=>w.s)).valid,"event");await handle.click({timeout:5000});const value=await watch.evaluate(w=>w.s);refuse(same(value,{down:1,click:1,valid:true}),"event");return value;}
+  finally{await watch.evaluate(w=>w.dispose());await watch.dispose();}
+}
+async function one(browser,origin,size,theme,commit){
+  const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
+  let unsafe=false,pageError=false,result;const safe=()=>refuse(!unsafe&&!pageError,"unsafe");
+  try{
+    await context.addInitScript(()=>{
+      let count=0;const devices=navigator.mediaDevices;
+      if(devices)for(const name of ["getUserMedia","getDisplayMedia"])if(typeof devices[name]==="function")Object.defineProperty(devices,name,{configurable:false,writable:false,value:()=>{count++;return Promise.reject(new DOMException("Synthetic media refused","NotAllowedError"));}});
+      if(window.speechSynthesis&&typeof window.speechSynthesis.speak==="function")Object.defineProperty(window.speechSynthesis,"speak",{configurable:false,writable:false,value:()=>{count++;throw Error("Synthetic speech refused");}});
+      Object.defineProperty(window,"jmc250EmptyGuards",{configurable:false,value:()=>count});
+    });
+    await context.route("**/*",async route=>{const req=route.request();if(new URL(req.url()).origin===origin&&["GET","HEAD"].includes(req.method()))await route.continue();else{unsafe=true;await route.abort();}});
+    await context.routeWebSocket("**/*",socket=>{unsafe=true;socket.close();});
+    const page=await context.newPage();context.on("page",p=>{if(p!==page){unsafe=true;void p.close().catch(()=>{});}});
+    page.on("download",d=>{unsafe=true;void d.cancel().catch(()=>{});});page.on("dialog",d=>{unsafe=true;void d.dismiss().catch(()=>{});});page.on("pageerror",()=>{pageError=true;});
+    page.setDefaultTimeout(8000);
+    stage="fixture";await page.goto(origin+"/",{waitUntil:"domcontentloaded"});
+    await page.getByTestId("web-welcome").waitFor();await page.getByTestId("use-browser-storage").click();await page.getByTestId("library-view").waitFor();
+    const bookId=await page.evaluate(async title=>{
+      const studio=window.studio;if(studio?.platform!=="web")return null;
+      const list=await studio.books.listWithIssues();if(!list.ok||list.data.bookReadIssues.length||list.data.books.length)return null;
+      const book=await studio.books.create({title});return book.ok&&book.data.title===title?book.data.id:null;
+    },title);
+    refuse(typeof bookId==="string"&&/^book_[A-Za-z0-9-]{6,}$/.test(bookId),"fixture");
+    const created=await source(page,commit,bookId,0);await page.reload();await page.getByTestId("library-view").waitFor();
+    const before=await source(page,commit,bookId,0);refuse(same(created,before),"cold-empty");safe();
+    stage="open";const card=page.getByTestId("book-card").filter({has:page.getByRole("heading",{name:title,exact:true})});
+    await card.waitFor({state:"visible"});refuse(await card.count()===1&&await page.getByTestId("book-card").count()===1,"fixture");
+    await card.click(); // Library opening is setup, not this capture's qualified action.
+    await page.getByTestId("workspace-view").waitFor();await page.locator(SELECTORS.card).waitFor();
+    stage="idle";await page.locator(SELECTORS.avatar).waitFor({state:"visible"});
+    await page.waitForFunction(()=>document.querySelector('[data-testid="ambient-panel"]')?.hidden===true);
+
+    const handles={};const held=[];try{
+      const keep=async selector=>{const h=await unique(page,selector);held.push(h);return h;};
+      for(const [key,selector]of Object.entries(SELECTORS))handles[key]=await keep(selector);
+      await stable(page);const idle=await measure(page,handles,size,theme),frames=[],events=[];
+      const snapshot=async(phase,read)=>{
+        safe();await stable(page);const proof=await read();
+        const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});await stable(page);
+        refuse(same(proof,await read()),"unstable-frame");safe();frames.push({phase,png,proof,size:fallbackOnly&&phase.startsWith("fallback-")?fallbackSize:size});
+      };
+      await snapshot("idle",()=>measure(page,handles,size,theme));
+      stage="expand";events.push(await trustedClick(page,handles.avatar));
+      let layer=await expandReady(page);held.push(layer);
+      const read=phase=>expanded(page,handles,layer,idle,theme,phase);
+      await snapshot("opened",()=>read("opened"));
+      stage="options";const options=await keep('[data-testid="floating-voice-conversation-options"]');
+      events.push(await trustedClick(page,options));
+      await page.waitForFunction(()=>document.querySelector('[data-testid="floating-voice-conversation-options"]')?.getAttribute("aria-expanded")==="true");
+      await stable(page);let opt=await read("options");
+      const speed=await keep('[data-testid="ambient-reading-speed"]'),tr=await keep('[data-testid="floating-voice-conversation-transcript"]');
+      const beforeSpeed=await speed.evaluate(n=>({value:n.value,min:n.min,max:n.max,step:n.step}));
+      refuse(beforeSpeed.min==="0.25"&&beforeSpeed.max==="4"&&beforeSpeed.step==="0.25"&&Number.isFinite(Number(beforeSpeed.value))&&
+        Number(beforeSpeed.value)>=.25&&Number(beforeSpeed.value)<=4,"range");
+      const range=opt.options.find(o=>o.name==="reading-speed");refuse(range&&!range.disabled,"range");
+      if(!range.onScreen){
+        const dest=Math.max(0,Math.min(range.top,opt.scrollHeight-opt.client.height)),delta=dest-opt.scrollTop;
+        refuse(Number.isFinite(delta)&&delta!==0,"scroll");
+        await page.mouse.move(opt.client.x+opt.client.width/2,opt.client.y+opt.client.height/2);
+        await page.mouse.wheel(0,delta);
+        await page.waitForFunction(({tr,old})=>tr.isConnected&&tr.scrollTop!==old,{tr,old:opt.scrollTop});
+        await stable(page);opt=await read("options");
+      }
+      refuse(opt.options.some(o=>o.name==="reading-speed"&&o.onScreen&&o.hit),"range");
+      const direction=Number(beforeSpeed.value)<4?"ArrowRight":"ArrowLeft",expectedValue=Number(beforeSpeed.value)+(direction==="ArrowRight"?.25:-.25);
+      const rangeWatch=await speed.evaluateHandle(n=>{
+        const state={keys:0,inputs:0,changes:0,valid:true};
+        const key=e=>{if(!["ArrowRight","ArrowLeft"].includes(e.key)||!e.isTrusted||e.target!==n)state.valid=false;state.keys++;};
+        const input=e=>{if(!e.isTrusted||e.target!==n)state.valid=false;state.inputs++;};
+        const change=e=>{if(!e.isTrusted||e.target!==n)state.valid=false;state.changes++;};
+        n.addEventListener("keydown",key,true);n.addEventListener("input",input,true);n.addEventListener("change",change,true);
+        return {state,dispose(){n.removeEventListener("keydown",key,true);n.removeEventListener("input",input,true);n.removeEventListener("change",change,true);}};
+      });
+      let rangeEvents;
+      try{
+        await speed.press(direction);await page.waitForFunction(({speed,v})=>speed.isConnected&&Number(speed.value)===v,{speed,v:expectedValue});
+        await speed.press(direction==="ArrowRight"?"ArrowLeft":"ArrowRight");
+        await page.waitForFunction(({speed,v})=>speed.isConnected&&speed.value===v,{speed,v:beforeSpeed.value});
+        rangeEvents=await rangeWatch.evaluate(w=>w.state);
+        refuse(same(rangeEvents,{keys:2,inputs:2,changes:2,valid:true}),"range");
+      }finally{await rangeWatch.evaluate(w=>w.dispose());await rangeWatch.dispose();}
+      await snapshot("options",()=>read("options"));
+      const rangeReceipt={before:Number(beforeSpeed.value),changed:expectedValue,after:Number(await speed.evaluate(n=>n.value)),native:true,restored:true,events:rangeEvents};
+      events.push(await trustedClick(page,options));
+      await page.waitForFunction(()=>document.querySelector('[data-testid="floating-voice-conversation-options"]')?.getAttribute("aria-expanded")==="false");
+      stage="draft";const field=await keep('[data-testid="ambient-input"]');
+      await field.click();refuse(await field.evaluate(n=>n.isConnected&&n===n.ownerDocument.activeElement),"physical-owner");await field.type(DRAFT);
+      await field.press("Home");for(let i=0;i<5;i++)await field.press("ArrowRight");for(let i=0;i<4;i++)await field.press("Shift+ArrowRight");
+      await snapshot("draft",()=>read("draft"));
+      const close=await keep('[data-testid="floating-voice-conversation-close"]');
+      events.push(await trustedClick(page,close));await page.locator(CARD).waitFor({state:"detached"});
+      refuse(await layer.evaluate(n=>!n.isConnected),"physical-owner");
+      await page.getByRole("button",{name:"Open conversation, draft retained",exact:true}).waitFor();
+      for(const key of ["portal","aside","avatar"]) {
+        const next=await keep(SELECTORS[key]);handles[key]=next;
+      }
+      await stable(page);
+      const collapsed=await measure(page,handles,size,theme,true);refuse(same(collapsed,idle),"unstable-frame");
+      events.push(await trustedClick(page,handles.avatar));layer=await expandReady(page);held.push(layer);
+      await page.waitForFunction(()=>{const n=document.querySelector('[data-testid="ambient-input"]');return n instanceof HTMLInputElement&&n===document.activeElement&&n.selectionStart===5&&n.selectionEnd===9;});
+      await snapshot("reopened",()=>read("reopened"));
+      let fallbackReceipt=null;
+      if(fallbackOnly){
+        stage="fallback";await page.setViewportSize(fallbackSize);
+        const fallbackSelector='[data-testid="ambient-floating-conversation-fallback"]';
+        await page.locator(fallbackSelector).waitFor({state:"visible"});
+        refuse(await page.locator(CARD+'[data-paint-qualified="true"]').count()===0,"fallback");
+        const first=await keep(fallbackSelector);
+        const input=await keep(fallbackSelector+' [data-testid="ambient-input"]');
+        refuse(await input.evaluate(n=>n.value)===DRAFT,"fallback");
+        await input.click();await input.press("Home");for(let i=0;i<5;i++)await input.press("ArrowRight");for(let i=0;i<4;i++)await input.press("Shift+ArrowRight");
+        const fallbackRead=async(owner=first,field=input)=>{const proof=await page.evaluate(({first,input,fallbackSelector,DRAFT})=>{
+          const r=n=>{const b=n.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height};};
+          const box=r(input),outer=r(first),vv=visualViewport;
+          const contained=(a,b)=>a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+          if(!first.isConnected||document.querySelectorAll(fallbackSelector).length!==1||document.querySelector(fallbackSelector)!==first||
+            !input.isConnected||!first.contains(input)||input.value!==DRAFT||input.disabled||input.readOnly||input!==document.activeElement||
+            input.selectionStart!==5||input.selectionEnd!==9||input.closest('[hidden],[inert],[aria-hidden=true]')||!vv||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||
+            ![outer,box].every(b=>Object.values(b).every(Number.isFinite)&&b.width>0&&b.height>0)||box.width<44||box.height<44||
+            !contained(box,outer)||!contained(box,{x:0,y:0,width:vv.width,height:vv.height})||
+            ![[.25,.25],[.75,.25],[.5,.5],[.25,.75],[.75,.75]].every(([x,y])=>input.contains(document.elementFromPoint(box.x+x*box.width,box.y+y*box.height))))return null;
+          for(let node=input;node;node=node.parentElement){
+            const css=getComputedStyle(node),b=r(node),x=b.x+node.clientLeft,y=b.y+node.clientTop;
+            if(css.display==="none"||css.visibility!=="visible"||Number(css.opacity)!==1||
+              [css.transform,css.translate,css.rotate,css.scale,css.clipPath,css.maskImage].some(v=>v&&v!=="none")||
+              !["visible","auto","scroll","hidden","clip","overlay"].includes(css.overflowX)||!["visible","auto","scroll","hidden","clip","overlay"].includes(css.overflowY)||
+              (node!==input&&css.overflowX!=="visible"&&(box.x<x||box.x+box.width>x+node.clientWidth))||
+              (node!==input&&css.overflowY!=="visible"&&(box.y<y||box.y+box.height>y+node.clientHeight)))return null;
+          }
+          return {box,outer,selection:{start:5,end:9,focused:true},draft:DRAFT.length,localFallback:true,clip:true,hit:true};
+        },{first:owner,input:field,fallbackSelector,DRAFT});refuse(proof,"fallback");return proof;};
+        await snapshot("fallback-before",fallbackRead);
+        const collapse=await keep(fallbackSelector+' [data-testid="ambient-floating-conversation-collapse"]');events.push(await trustedClick(page,collapse));
+        await page.locator(fallbackSelector).waitFor({state:"detached"});
+        const local=await keep('[data-testid="ambient-toggle"]');
+        events.push(await trustedClick(page,local));await page.locator(fallbackSelector).waitFor({state:"visible"});
+        const restoredOwner=await keep(fallbackSelector),restored=await keep(fallbackSelector+' [data-testid="ambient-input"]');
+        await page.waitForFunction(({n,DRAFT})=>n.isConnected&&n===document.activeElement&&n.value===DRAFT&&n.selectionStart===5&&n.selectionEnd===9,{n:restored,DRAFT});
+        // Independent exact current local fallback owner; the previously removed node cannot be reused.
+        refuse(await first.evaluate(n=>!n.isConnected)&&await restored.evaluate(n=>n.value===DRAFT),"fallback");
+        await snapshot("fallback-restored",()=>fallbackRead(restoredOwner,restored));
+        fallbackReceipt={restored:true,retired:true,selection:{start:5,end:9,focused:true},draft:DRAFT.length};
+      }
+      stage="cold";const after=await source(page,commit,bookId,0);refuse(same(before,after),"source-read");
+      await page.reload();await page.getByTestId("library-view").waitFor();
+      const cold=await source(page,commit,bookId,0);refuse(same(before,cold),"cold-empty");safe();
+      result={frames,events,range:rangeReceipt,fallback:fallbackReceipt,emptyBefore:before.digest,emptyAfter:after.digest,emptyCold:cold.digest,
+        ambient:before.ambient,sourceSafe:true};
+    }finally{for(const h of held)await h.dispose();}
+  }finally{await context.close();}
+  safe();return result;
+}
+
+const NOT_RUN=["Native/macOS/iOS","Touch or long-press","Active Stop or retained work acknowledgement","Live provider or microphone","Actual Send / writing turn","Whole-screen contrast","All other sizes"];
+async function main(){
+  refuse(same(process.argv.slice(2),["--capture-only"])&&process.env.GITHUB_REF==="refs/heads/main"&&size&&
+    ["short","wide","fallback-short","fallback-wide"].includes(partition),"source");
+  const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
+  refuse(/^[a-f0-9]{40}$/.test(commit)&&/^[a-f0-9]{40}$/.test(tree)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&clean(),"source");
+  const sourcePins=await pins(),build=await captureBuild(),lock=join(root,"bun.lock"),lockSha256=sha256(await readCaptureFile(lock,await lstat(lock,{bigint:true}),512*1024));
+  const server=serveCapture(build.assets);await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  let browser,browserVersion;const all=[];let bytes=0;
+  try{
+    browser=await chromium.launch({args:["--disable-background-networking"]});browserVersion=browser.version();
+    for(const theme of themes){
+      cell=theme+"-"+size.width+"x"+size.height;const value=await one(browser,"http://127.0.0.1:"+server.address().port,size,theme,commit);
+      for(const frame of value.frames){frame.rgbaSha256=verifyPng(frame.png,frame.size,bytes);bytes+=frame.png.length;refuse(bytes<=128*1024*1024,"custody");}
+      all.push({cell,theme,size,...value});
+    }
+  }finally{try{await browser?.close();}finally{await new Promise(r=>server.close(r));}}
+  stage="custody";cell="none";
+  const phases=["idle","opened","options","draft","reopened",...(fallbackOnly?["fallback-before","fallback-restored"]:[])];
+  refuse(all.length===2&&all.every(x=>same(x.frames.map(f=>f.phase),phases))&&same(await pins(),sourcePins)&&(await captureBuild()).digest===build.digest&&
+    git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean(),"custody");
+  for(const [i]of phases.entries())refuse(all[0].frames[i].rgbaSha256!==all[1].frames[i].rgbaSha256,"custody");
+  await mkdir(out,{mode:0o700});refuse(await realpath(out)===out,"custody");
+  const captures=[],cells=[];
+  for(const {frames,...record}of all){
+    const proofs=[];
+    for(const {png,rgbaSha256,phase,proof,size}of frames){
+      const name=record.cell+"-"+phase+".png",path=join(out,name),digest=sha256(png);
+      await writeFile(path,png,{flag:"wx",mode:0o600});refuse((await readCaptureFile(path,await lstat(path,{bigint:true}),png.length)).equals(png),"custody");
+      captures.push({name,cell:record.cell,phase,size,bytes:png.length,sha256:digest,rgbaSha256});proofs.push({phase,proof,size});
+    }
+    cells.push({...record,proofs});
+  }
+  const receipt={version:"checked-empty-expanded-avatar-v1",partition,commit,tree,pins:sourcePins,lockSha256,build:{digest:build.digest,files:build.files},
+    browserVersion,cells,captures,qualified:true,notRun:[...NOT_RUN,...(fallbackOnly?[]:["Responsive fallback caret"])]};
+  const manifest=Buffer.from(JSON.stringify(receipt,null,2)+"\n");await writeFile(join(out,"receipt.json"),manifest,{flag:"wx",mode:0o600});
+  refuse((await readCaptureFile(join(out,"receipt.json"),await lstat(join(out,"receipt.json"),{bigint:true}),manifest.length)).equals(manifest)&&
+    same((await readdir(out)).sort(),[...captures.map(c=>c.name),"receipt.json"].sort()),"custody");
+  console.log("[empty-expanded] qualified two actual synthetic landscape cells; local overlay, options/range and draft caret; native and live voice NOT_RUN");
+}
+main().catch(error=>{const reasons=new Set(["source","source-read","fixture","cold-empty","physical-owner","idle-geometry","unstable-frame","honest-no-fit","expanded-geometry","event","range","scroll","fallback","unsafe","custody","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode"]),stages=new Set(["admission","fixture","open","idle","expand","options","draft","fallback","cold","custody"]);const cells=new Set(["none",...(size?themes.map(t=>t+"-"+size.width+"x"+size.height):[])]);
+  console.error("[empty-expanded-abort] "+(cells.has(cell)?cell:"none")+" "+(stages.has(stage)?stage:"admission")+" "+(error instanceof Refusal&&reasons.has(error.message)?error.message:error?.name==="TimeoutError"?"timeout":"unknown"));process.exitCode=1;});
