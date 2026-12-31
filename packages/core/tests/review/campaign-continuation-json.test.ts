@@ -20,6 +20,35 @@ function streamed(value: unknown, limit = 2_500_000): { text: string; bytes: num
 }
 
 describe("bounded canonical JSON visitor", () => {
+  test("strict reader keeps complete raw runs and every JSON escape without changing decoded strings or keys", () => {
+    const plain = "plain é中🧪".repeat(8192);
+    const values = [
+      '""', JSON.stringify(plain),
+      String.raw`"lead\"\\\/\b\t\n\f\r\u0000\u00e9\uD83E\uDDEAend"`,
+      String.raw`"\uD83E\uDDEA${String.fromCodePoint(0x1f9ea)}\u0041"`,
+      JSON.stringify({ [plain.slice(0, 4097)]: plain, short: "quote\"\n\\", end: "" }),
+      String.raw`{"\u005f_proto__":{"x":"${String.fromCodePoint(0x1f9ea)}"},"a\u0062":"\u0001tail"}`
+    ];
+    for (const raw of values) {
+      const expected: unknown = JSON.parse(raw);
+      const decoded = decodeStrictJsonBytes(new TextEncoder().encode(raw));
+      expect(decoded).toEqual(expected);
+      expect(encodeCanonicalJson(decoded)).toEqual(encodeCanonicalJson(expected));
+    }
+  });
+
+  test("strict reader still refuses raw controls, broken escapes and surrogate pairs, and decoded duplicate keys", () => {
+    const read = (raw: string): unknown => decodeStrictJsonBytes(new TextEncoder().encode(raw));
+    for (const raw of ['"before\u0000after"', '"before\nafter"', '"unterminated',
+      String.raw`"bad\x"`, String.raw`"bad\u00zz"`, String.raw`"bad\u123`, '"bad\\']) {
+      expect(() => read(raw)).toThrow("not valid UTF-8 JSON");
+    }
+    for (const raw of [String.raw`"before\ud800after"`, String.raw`"\udc00"`, String.raw`"\ud800\u0041"`]) {
+      expect(() => read(raw)).toThrow("not valid Unicode");
+    }
+    expect(() => read(String.raw`{"same":1,"\u0073ame":2}`)).toThrow("names the same field twice");
+  });
+
   test("matches both existing canonical spellings and SHA-256 with Unicode, escaping and own __proto__", () => {
     const own = Object.defineProperty({ b: "\u0000\b\t\n\f\r\"\\", a: "🧪é" }, "__proto__", { value: { z: 1 }, enumerable: true });
     const values: unknown[] = [null, true, false, 0, -1.5, 1e-7, [], {}, own,

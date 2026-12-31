@@ -220,14 +220,18 @@ class Reader {
     requireValue(this.source.charCodeAt(this.index) === 0x22, "invalid-json");
     this.index++;
     let result = "";
+    // Keep plain UTF-16 runs intact instead of allocating and appending one unit at a time.
+    let runStart = this.index;
     for (;;) {
       requireValue(this.index < this.source.length, "invalid-json");
       const code = this.source.charCodeAt(this.index++);
       if (code === 0x22) {
+        result += this.source.slice(runStart, this.index - 1);
         wellFormed(result);
         return result;
       }
       if (code === 0x5c) {
+        result += this.source.slice(runStart, this.index - 1);
         requireValue(this.index < this.source.length, "invalid-json");
         const escapeCode = this.source.charCodeAt(this.index++);
         if (escapeCode === 0x22) result += '"';
@@ -245,9 +249,9 @@ class Reader {
           result += String.fromCharCode(Number.parseInt(hex, 16));
           this.index += 4;
         } else refuse("invalid-json");
+        runStart = this.index;
       } else {
         requireValue(code >= 0x20, "invalid-json");
-        result += String.fromCharCode(code);
       }
     }
   }
