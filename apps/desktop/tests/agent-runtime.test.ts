@@ -11,7 +11,7 @@ import type { StoredCredential } from "@ai-book-studio/core/providers/types";
 import type { BookMeta } from "@ai-book-studio/core/schema";
 import type { ProviderService } from "../src/main/providers";
 import type { Studio } from "../src/main/studio";
-import { AgentRuntime, type AgentOutcome } from "../src/main/agent/runtime";
+import { AgentRuntime, AmbientStartAdmissionCapture, type AgentOutcome } from "../src/main/agent/runtime";
 import { createChapterTools } from "../src/main/agent/tools";
 import { Library } from "../src/main/library/store";
 import { UsageStore } from "../src/main/usage";
@@ -292,6 +292,170 @@ function transcript(prompt: ModelPrompt): string[] {
 }
 
 describe("agent runtime contract", () => {
+  test("captures an ordinary Ambient admission before events and keeps the exact originating Library instance", async () => {
+    const origin = library;
+    // Even the same folder reopened as another instance is not silently the same host owner.
+    const reopened = await Library.open(root);
+    let selected = origin;
+    const studioOwner = { library: origin, requireLibrary: () => selected } as unknown as Studio;
+    const capture = new AmbientStartAdmissionCapture(origin, book.id);
+    const observed: Array<{ turnId: string; exactOrigin: boolean; receiptTurn: string | null }> = [];
+    let resolveDone!: (event: Extract<AgentEvent, { type: "done" }>) => void;
+    let rejectDone!: (error: Error) => void;
+    const done = new Promise<Extract<AgentEvent, { type: "done" }>>((resolve, reject) => {
+      resolveDone = resolve;
+      rejectDone = reject;
+      deadline(reject, "The synthetic Ambient admission turn did not finish.");
+    });
+    const model = textModel("A synthetic answer.");
+    const runtime = new AgentRuntime(studioOwner, providersFor(), (event) => {
+      const receipt = capture.receipt();
+      observed.push({ turnId: event.turnId, exactOrigin: receipt?.library === origin, receiptTurn: receipt?.turnId ?? null });
+      if (event.type === "done") resolveDone(event);
+      if (event.type === "error" || event.type === "stopped") rejectDone(new Error("The synthetic turn did not finish normally."));
+    }, () => model);
+    expect(capture.receipt()).toBeNull();
+    const startedPromise = runtime.start({ bookId: book.id, prompt: "Synthetic Ambient ask.", mode: "edit" }, capture);
+    selected = reopened;
+    const started = await startedPromise;
+    const terminal = await done;
+    const receipt = capture.receipt();
+    expect(receipt === null).toBe(false);
+    expect(receipt?.library === origin).toBe(true);
+    expect(receipt?.library === reopened).toBe(false);
+    expect(receipt?.kind).toBe("process-local-admitted");
+    expect(receipt?.bookId).toBe(book.id);
+    expect(receipt?.turnId).toBe(started.turnId);
+    expect(receipt?.threadId).toBe(started.threadId);
+    expect(receipt?.mode).toBe("edit");
+    expect(Object.isFrozen(receipt)).toBe(true);
+    expect(terminal.turnId).toBe(started.turnId);
+    expect(observed.length > 0).toBe(true);
+    expect(observed.every((entry) => entry.exactOrigin && entry.turnId === started.turnId && entry.receiptTurn === started.turnId)).toBe(true);
+    const threads = await origin.threads.list(book.id);
+    expect(threads.map((entry) => entry.id)).toEqual([started.threadId]);
+    // The capture cannot own another invocation, including on the original instance.
+    selected = origin;
+    await expect(runtime.start({ bookId: book.id, prompt: "Refused repeat.", mode: "edit" }, capture)).rejects.toMatchObject({ code: "invalid-request" });
+    expect(capture.receipt() === receipt).toBe(true);
+    expect(model.doStreamCalls).toHaveLength(1);
+    expect((await origin.threads.list(book.id)).map((entry) => entry.id)).toEqual([started.threadId]);
+  });
+
+  test("refuses a mismatched Ambient capture before reading the book, provider or writing a thread", async () => {
+    const reopened = await Library.open(root);
+    const bookRead = spyOn(library, "readBook");
+    const providers = providersFor();
+    const credentialRead = spyOn(providers, "credential");
+    const runtime = new AgentRuntime(studioFor(), providers, () => {}, () => { throw new Error("Unexpected model construction"); });
+    const capture = new AmbientStartAdmissionCapture(reopened, book.id);
+    try {
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic wrong owner.", mode: "edit" }, capture)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(capture.receipt()).toBeNull();
+      expect(bookRead).not.toHaveBeenCalled();
+      expect(credentialRead).not.toHaveBeenCalled();
+      expect(await library.threads.list(book.id)).toEqual([]);
+      const nonAmbient = new AmbientStartAdmissionCapture(library, book.id);
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic wrong mode.", mode: "discuss" }, nonAmbient)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(nonAmbient.receipt()).toBeNull();
+      expect(bookRead).not.toHaveBeenCalled();
+      expect(credentialRead).not.toHaveBeenCalled();
+      const forged: AmbientStartAdmissionCapture = { receipt: () => null };
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic unregistered capture.", mode: "edit" }, forged)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(bookRead).not.toHaveBeenCalled();
+      expect(credentialRead).not.toHaveBeenCalled();
+      expect(await library.threads.list(book.id)).toEqual([]);
+      // Even validation that refuses before opening the Library consumes the capture.
+      const early = new AmbientStartAdmissionCapture(library, book.id);
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic invalid mode.", mode: "invalid" as "edit" }, early)).rejects.toThrow();
+      expect(early.receipt()).toBeNull();
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic early replay.", mode: "edit" }, early)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(early.receipt()).toBeNull();
+      expect(bookRead).not.toHaveBeenCalled();
+      expect(credentialRead).not.toHaveBeenCalled();
+      const badGuidance = new AmbientStartAdmissionCapture(library, book.id);
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic bad guidance.", mode: "edit", guidance: " " }, badGuidance)).rejects.toThrow();
+      expect(badGuidance.receipt()).toBeNull();
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic guidance replay.", mode: "edit" }, badGuidance)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(badGuidance.receipt()).toBeNull();
+      let selectedLibrary: Library | null = null;
+      const missingStudio = {
+        get library() { return selectedLibrary; },
+        requireLibrary: () => {
+          if (!selectedLibrary) throw new Error("Synthetic no library");
+          return selectedLibrary;
+        }
+      } as unknown as Studio;
+      const missingRuntime = new AgentRuntime(missingStudio, providers, () => {}, () => { throw new Error("Unexpected model construction"); });
+      const missing = new AmbientStartAdmissionCapture(library, book.id);
+      await expect(missingRuntime.start({ bookId: book.id, prompt: "Synthetic no library.", mode: "edit" }, missing)).rejects.toThrow("Synthetic no library");
+      expect(missing.receipt()).toBeNull();
+      selectedLibrary = library;
+      await expect(missingRuntime.start({ bookId: book.id, prompt: "Synthetic library replay.", mode: "edit" }, missing)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(missing.receipt()).toBeNull();
+      expect(bookRead).not.toHaveBeenCalled();
+      expect(credentialRead).not.toHaveBeenCalled();
+      // A generic runtime failure yields no admission receipt and does not make this capture reusable.
+      const failed = new AmbientStartAdmissionCapture(library, book.id);
+      credentialRead.mockImplementationOnce(async () => { throw new Error("Synthetic credential failure"); });
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic failed start.", mode: "edit" }, failed)).rejects.toThrow("Synthetic credential failure");
+      expect(failed.receipt()).toBeNull();
+      expect(bookRead).toHaveBeenCalledTimes(1);
+      expect(credentialRead).toHaveBeenCalledTimes(1);
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic replay.", mode: "edit" }, failed)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(failed.receipt()).toBeNull();
+      expect(bookRead).toHaveBeenCalledTimes(1);
+      expect(credentialRead).toHaveBeenCalledTimes(1);
+      expect(await library.threads.list(book.id)).toEqual([]);
+    } finally {
+      bookRead.mockRestore();
+      credentialRead.mockRestore();
+    }
+  });
+
+  test("consumes the Ambient capture on a real stopping gate before any replay", async () => {
+    await library.updateBook(book.id, { memories: [MEMORY] });
+    const model = approvalModel("Unused.", "remove_memory", { memoryId: MEMORY.id });
+    const pendingApproval = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const refused = Promise.withResolvers<unknown>();
+    deadline(pendingApproval.reject, "The synthetic approval did not arrive.");
+    deadline(stopped.reject, "The synthetic stopped event did not arrive.");
+    deadline(refused.reject, "The synthetic stopping gate did not refuse.");
+    void pendingApproval.promise.catch(() => {});
+    void stopped.promise.catch(() => {});
+    void refused.promise.catch(() => {});
+    const capture = new AmbientStartAdmissionCapture(library, book.id);
+    const runtime = new AgentRuntime(studioFor(), providersFor(), (event) => {
+      if (event.type === "approval") pendingApproval.resolve();
+      if (event.type === "stopping") {
+        // beginStop publishes synchronously while the real runtime still holds phase "stopping".
+        void runtime.start({ bookId: book.id, prompt: "Synthetic start while stopping.", mode: "edit" }, capture)
+          .then(refused.resolve, refused.resolve);
+      }
+      if (event.type === "stopped") stopped.resolve();
+      if (event.type === "error") {
+        pendingApproval.reject(new Error("Synthetic approval failed."));
+        stopped.reject(new Error("Synthetic Stop failed."));
+      }
+    }, () => model);
+    const started = await runtime.start({ bookId: book.id, prompt: "Synthetic approval.", mode: "edit" });
+    try {
+      await pendingApproval.promise;
+      await runtime.stop(started.turnId);
+      expect(await refused.promise).toMatchObject({ code: "invalid-request", message: expect.stringMatching(/still stopping/) });
+      expect(capture.receipt()).toBeNull();
+      await stopped.promise;
+      await expect(runtime.start({ bookId: book.id, prompt: "Synthetic stopping replay.", mode: "edit" }, capture)).rejects.toMatchObject({ code: "invalid-request" });
+      expect(capture.receipt()).toBeNull();
+      expect(model.doStreamCalls).toHaveLength(1);
+      expect((await library.threads.list(book.id)).map((entry) => entry.id)).toEqual([started.threadId]);
+    } finally {
+      await runtime.stop(started.turnId).catch(() => {});
+      await stopped.promise.catch(() => {});
+    }
+  });
+
   test("refuses a contributor model until the book opts in", async () => {
     const runtime = new AgentRuntime(
       studioFor(),
