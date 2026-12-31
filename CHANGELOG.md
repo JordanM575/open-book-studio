@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Dedicated compact conversation geometry receipt (JMC-250)
+- Add an isolated dedicated-pane DOM geometry and current interaction receipt with modeled mounted owner, native target and near-edge hit, transcript, enabled option reachability, protected-state and stale-receipt regressions. No presenter or action is connected, no trusted activation or dispatch is granted; modal inertness and focus custody require a separate presenter proof, and existing floating placement and verification stay unchanged.
 ### Compact conversation occurrence registry (JMC-250)
 - Keep one local mounted registry for historical terminal refusal custody and future explicit alternate-view claims, with exact owner, viewport and physical fallback occurrence, single commit, and permanent retirement of consumed occurrences. Add a native trusted-action boundary and synthetic refusal/ownership tests; no alternate control or pane is exposed and no placement or dispatch authority is granted.
 ### Position-balanced scripted continuity receipt checks (JMC-166, JMC-192)
