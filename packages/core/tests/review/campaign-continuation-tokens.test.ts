@@ -144,6 +144,49 @@ describe("conditional continuation token grammar", () => {
     expect(calls).toEqual(paths.slice(0, repeatedIndex + 1));
   });
 
+  test("exact immutable string holes retain escapes and Unicode while feedback remains detached", async () => {
+    const value = ("\u0000\b\t\n\f\r\"\\é中" + String.fromCodePoint(0x1f9ea, 0x2028, 0x2029)).repeat(90);
+    const feedback = [{ text: "Original synthetic feedback" }];
+    const expectedFeedback = JSON.parse(JSON.stringify(feedback));
+    const hole = (kind: "source-text" | "stage-prompt" | "prior-feedback", input: unknown): ContinuationToken => {
+      const bytes = new TextEncoder().encode(canonicalJsonText(input));
+      return { t: "H", kind, bytes: bytes.length, digest: createHash("sha256").update(bytes).digest("hex") };
+    };
+    const stream: ContinuationToken[] = [
+      { t: "O" }, { t: "K", value: "sources" }, { t: "A" }, { t: "O" },
+      { t: "K", value: "segments" }, { t: "A" }, { t: "O" }, { t: "K", value: "text" },
+      hole("source-text", value), { t: "}" }, { t: "]" }, { t: "}" }, { t: "]" },
+      { t: "K", value: "stages" }, { t: "A" }, { t: "O" }, { t: "K", value: "envelope" }, { t: "O" },
+      { t: "K", value: "priorFeedback" }, hole("prior-feedback", feedback),
+      { t: "K", value: "prompt" }, hole("stage-prompt", value), { t: "}" }, { t: "}" }, { t: "]" }, { t: "}" }
+    ];
+    const expected = { sources: [{ segments: [{ text: JSON.parse(JSON.stringify(value)) }] }],
+      stages: [{ envelope: { priorFeedback: expectedFeedback, prompt: JSON.parse(JSON.stringify(value)) } }] };
+    const expectedBytes = new TextEncoder().encode(canonicalJsonText(expected));
+    const calls: string[] = [];
+    const resolved = await resolveContinuationTokens(stream, "plan", (slot) => {
+      calls.push(slot.kind);
+      if (slot.kind === "prior-feedback") return feedback;
+      if (slot.kind === "stage-prompt") feedback[0]!.text = "Mutation after the feedback was checked";
+      return value;
+    });
+    expect(calls).toEqual(["source-text", "prior-feedback", "stage-prompt"]);
+    expect(resolved.status).toBe("structural-only");
+    expect(resolved.root).toEqual(expected);
+    expect(resolved.contentBytes).toBe(expectedBytes.length);
+    expect(resolved.contentDigest).toBe(createHash("sha256").update(expectedBytes).digest("hex"));
+    expect(resolved.holes).toBe(3);
+    expect(resolved.holeBytes).toBe(stream.reduce((sum, token) => sum + (token.t === "H" ? token.bytes : 0), 0));
+    expect(atPath(resolved.root, ["stages", 0, "envelope", "priorFeedback"])).not.toBe(feedback);
+
+    let refusedCalls = 0;
+    expect(await refusal(() => resolveContinuationTokens(stream, "plan", () => {
+      refusedCalls++;
+      return "\ud800" + value.slice(1);
+    }))).toBe("external-mismatch");
+    expect(refusedCalls).toBe(1);
+  });
+
   test("handles actual 70k and 250k word planner inputs with exact resolved digests", async () => {
     for (const words of [70_000, 250_000]) {
       const plan = await planned(withSynthesis(await campaignInput("word ".repeat(words))));
