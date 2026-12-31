@@ -114,3 +114,47 @@ export function readCharacterStudioMetadata(raw: unknown): PortableMetadataRead<
 export function readChapterStudioMetadata(raw: unknown): PortableMetadataRead<ChapterStudioMetadata> {
   return readVersioned(raw, storedChapterMetadataSchema);
 }
+
+/** Explicit author edits; omitted fields are unchanged, an empty list clears the selected field. */
+const bookId = z.string().regex(/^book_[A-Za-z0-9-]{6,}$/);
+const chapterId = z.string().regex(/^ch_[A-Za-z0-9-]{6,}$/);
+const rawHash = z.string().regex(/^[0-9a-f]{64}$/);
+const checkedVersion = z.number().int().nonnegative().refine(Number.isSafeInteger);
+
+export const bookTagsEditSchema = z.strictObject({
+  bookId,
+  expected: z.strictObject({ bookHash: rawHash }),
+  tags: studioTagsSchema
+});
+
+export const chapterPortableEditSchema = z.strictObject({
+  bookId,
+  chapterId,
+  expected: z.strictObject({ bookHash: rawHash, baseVersion: checkedVersion, baseHash: rawHash }),
+  tags: studioTagsSchema.optional(),
+  narration: z.array(narrationCueSchema).max(128).refine(uniqueCueIds).optional()
+}).refine((value) => value.tags !== undefined || value.narration !== undefined);
+
+export type BookTagsEdit = z.infer<typeof bookTagsEditSchema>;
+export type ChapterPortableEdit = z.infer<typeof chapterPortableEditSchema>;
+
+export interface BookPortableMetadataSnapshot {
+  bookId: string;
+  bookHash: string;
+  metadata: PortableMetadataRead<BookStudioMetadata>;
+}
+
+export interface ChapterPortableMetadataSnapshot {
+  bookId: string;
+  chapterId: string;
+  bookHash: string;
+  baseVersion: number;
+  baseHash: string;
+  metadata: PortableMetadataRead<ChapterStudioMetadata>;
+}
+
+/** No conflict copy is implied. The caller owns its unsaved form on stale or unresolved outcomes. */
+export type PortableMetadataWriteResult<T> =
+  | { status: "saved" | "unchanged"; snapshot: T }
+  | { status: "stale" | "unresolved" }
+  | { status: "refused"; reason: "invalid" | "unsupported" | "speaker-unavailable" };

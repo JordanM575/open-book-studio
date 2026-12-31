@@ -27,6 +27,7 @@ import {
   historyUndoSchema
 } from "@ai-book-studio/core/library/history";
 import { unsupportedReaderReviewApi } from "@ai-book-studio/core/review/reader-api";
+import { createPortableMetadataHost } from "@ai-book-studio/core/library/portable-metadata-api";
 
 /**
  * Staged publication needs the desktop atomic rename, and only the desktop app converts Word
@@ -251,6 +252,12 @@ export function createBrowserStudioApi(libraries: BrowserLibraries): StudioApi {
           failure("invalid", "Browser storage has no folder window. Open the archive or use the desktop app to inspect a conflict file.")
         )
     },
+
+    portableMetadata: createPortableMetadataHost({
+      current: () => libraries.service,
+      newToken: () => globalThis.crypto.randomUUID(),
+      chapterHeld: (bookId, chapterId) => !!drafts.get({ bookId, chapterId }) || drafts.chapterNeedsAttention(bookId, chapterId)
+    }),
 
     // Saved chapter history over the same checked LibraryService the desktop uses. The
     // renderer supplies no path: every record is addressed by a validated id + file name, and

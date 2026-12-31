@@ -19,7 +19,19 @@ import {
   type SearchHit,
   type SaveChapterResult
 } from "../schema";
-import { bookStudioMetadataSchema, type BookStudioMetadata } from "../portable-metadata";
+import {
+  bookStudioMetadataSchema,
+  bookTagsEditSchema,
+  chapterPortableEditSchema,
+  readBookStudioMetadata,
+  readChapterStudioMetadata,
+  type BookStudioMetadata,
+  type BookPortableMetadataSnapshot,
+  type BookTagsEdit,
+  type ChapterPortableEdit,
+  type ChapterPortableMetadataSnapshot,
+  type PortableMetadataWriteResult
+} from "../portable-metadata";
 import {
   FormatError,
   chapterFileName,
@@ -30,7 +42,8 @@ import {
   parseChapterFile,
   parseOrderFromFileName,
   serializeChapter,
-  serializeChapterEnvelope
+  serializeChapterEnvelope,
+  serializeChapterMetadataOnly
 } from "../markdown";
 import {
   matterHash,
@@ -896,6 +909,190 @@ export class LibraryService {
     const base = `front-and-back-matter.conflict-${reason}.${this.device.id}.${stamp}`;
     const savedName = await this.writeConflictCopy(bookId, base, ".json", `${JSON.stringify({ matter }, null, 2)}\n`);
     return { status: "conflict", reason, savedAs: conflictDisplayPath(bookId, savedName), book };
+  }
+
+  /* ------------------------------------------ portable author metadata */
+
+  /** Read the saved author metadata and exact book revision, without a provider or sidecar write. */
+  async readBookPortableMetadata(bookId: string): Promise<BookPortableMetadataSnapshot> {
+    return (await this.portableBookSource(bookId)).view;
+  }
+
+  /** Tags only. Narrator choice and unknown envelope fields are not part of this edit. */
+  saveBookTags(input: BookTagsEdit, beforePort?: () => boolean): Promise<PortableMetadataWriteResult<BookPortableMetadataSnapshot>> {
+    const checked = bookTagsEditSchema.safeParse(input);
+    if (!checked.success) throw new LibraryError("invalid", "The book tag edit is invalid.");
+    const edit = checked.data;
+    return this.serializeWrite(edit.bookId, async () => {
+      const { raw, view } = await this.portableBookSource(edit.bookId);
+      if (view.bookHash !== edit.expected.bookHash) return { status: "stale" };
+      if (view.metadata.status === "invalid" || view.metadata.status === "unsupported") {
+        return { status: "refused", reason: view.metadata.status };
+      }
+      const studioMetadata = { ...(raw.studioMetadata as Record<string, unknown> | undefined), version: 1, tags: edit.tags };
+      if (sameValue(raw.studioMetadata, studioMetadata)) return { status: "unchanged", snapshot: view };
+      const next = { ...raw, studioMetadata, updatedAt: this.env.runtime.now() };
+      const projection = bookSchema.safeParse(next);
+      if (!projection.success || projection.data.id !== edit.bookId) {
+        throw new LibraryError("format", "The book metadata cannot be saved safely.");
+      }
+      const text = `${JSON.stringify(next, null, 2)}\n`;
+      const result = await this.commitPortableMetadata(bookFilePath(edit.bookId), text, view.bookHash, beforePort);
+      if (result.status !== "saved") return result;
+      await this.rebuildCatalog();
+      return { status: "saved", snapshot: {
+        bookId: edit.bookId, bookHash: result.hash, metadata: readBookStudioMetadata(studioMetadata)
+      } };
+    });
+  }
+
+  async readChapterPortableMetadata(bookId: string, chapterId: string): Promise<ChapterPortableMetadataSnapshot> {
+    return (await this.portableChapterSource(bookId, chapterId)).view;
+  }
+
+  /**
+   * Only selected tags or ordered hidden cues are edited. Each retained cue keeps unknown
+   * envelope fields by stable id; the complete stored prose suffix is not reserialized.
+   */
+  saveChapterPortableMetadata(input: ChapterPortableEdit, beforePort?: () => boolean): Promise<PortableMetadataWriteResult<ChapterPortableMetadataSnapshot>> {
+    const checked = chapterPortableEditSchema.safeParse(input);
+    if (!checked.success) throw new LibraryError("invalid", "The chapter metadata edit is invalid.");
+    const edit = checked.data;
+    return this.serializeWrite(edit.bookId, async () => {
+      const { raw, source, path, view, characters } = await this.portableChapterSource(edit.bookId, edit.chapterId);
+      // The book revision is a preflight, not an atomic cross-file write or a cast authorization.
+      if (view.bookHash !== edit.expected.bookHash || view.baseVersion !== edit.expected.baseVersion ||
+          view.baseHash !== edit.expected.baseHash) return { status: "stale" };
+      if (view.metadata.status === "invalid" || view.metadata.status === "unsupported") {
+        return { status: "refused", reason: view.metadata.status };
+      }
+      const previous = raw.studioMetadata as Record<string, unknown> | undefined;
+      const studioMetadata: Record<string, unknown> = { ...previous, version: 1 };
+      if (edit.tags !== undefined) studioMetadata.tags = edit.tags;
+      if (edit.narration !== undefined) {
+        // The supported reader has validated every cue; use raw records so even unknown
+        // cue fields that are not in the projected type survive on retained ids.
+        const oldCues = (Array.isArray(previous?.narration) ? previous.narration : []) as Array<Record<string, unknown>>;
+        const byId = new Map(oldCues.map((cue) => [cue.id, cue]));
+        // Existing missing legacy references can survive unchanged, but a new or changed
+        // character assignment must address exactly one saved character of this same book.
+        for (const cue of edit.narration) {
+          if (cue.speaker.kind === "character" && !sameValue(byId.get(cue.id)?.speaker, cue.speaker)) {
+            const characterId = cue.speaker.characterId;
+            if (characters.filter((character) => character.id === characterId).length !== 1) {
+              return { status: "refused", reason: "speaker-unavailable" };
+            }
+          }
+        }
+        studioMetadata.narration = edit.narration.map((cue) => ({ ...byId.get(cue.id), ...cue }));
+      }
+      if (sameValue(previous, studioMetadata)) return { status: "unchanged", snapshot: view };
+      const version = view.baseVersion + 1;
+      if (!Number.isSafeInteger(version)) throw new LibraryError("invalid", "The chapter version cannot be incremented safely.");
+      const next = { ...raw, studioMetadata, version, updatedAt: this.env.runtime.now() };
+      const projection = chapterMetaSchema.safeParse(next);
+      if (!projection.success || projection.data.id !== edit.chapterId) {
+        throw new LibraryError("format", "The chapter metadata cannot be saved safely.");
+      }
+      const text = serializeChapterMetadataOnly(source, next);
+      // The quiet codec refuses non-lossless YAML values; preserve all raw fields, including
+      // unknown ones, and do not publish a serialized envelope with a different meaning.
+      if (!sameValue(readHistoryEnvelope(text).metadata, next)) {
+        throw new LibraryError("format", "The chapter metadata could not be round-tripped safely.");
+      }
+      const result = await this.commitPortableMetadata(path, text, view.baseHash, beforePort);
+      if (result.status !== "saved") return result;
+      await this.rebuildCatalog();
+      return { status: "saved", snapshot: {
+        ...view, baseVersion: version, baseHash: result.hash, metadata: readChapterStudioMetadata(studioMetadata)
+      } };
+    });
+  }
+
+  private async portableBookSource(bookId: string): Promise<{
+    raw: Record<string, unknown>; view: BookPortableMetadataSnapshot; characters: readonly { id: string }[]
+  }> {
+    if (!bookTagsEditSchema.shape.bookId.safeParse(bookId).success) throw new LibraryError("invalid", "The book identity is invalid.");
+    const { book, snapshot } = await this.readBookFile(bookId);
+    if (book.id !== bookId || await this.env.runtime.sha256(snapshot.bytes) !== snapshot.sha256) {
+      throw new LibraryError("format", "The saved book identity or revision could not be verified.");
+    }
+    const source = new TextDecoder("utf-8", { fatal: true }).decode(snapshot.bytes);
+    const raw = JSON.parse(source) as Record<string, unknown>;
+    // JSON is a subset of the quiet YAML 1.2 flow codec. In addition to JSON syntax, refuse
+    // duplicate mapping keys or already-rounded numbers rather than resaving a changed unknown
+    // value. Compare both parses; a book outside the common lossless domain remains untouched.
+    try {
+      if (!sameValue(readHistoryEnvelope(`---\n${source}\n---\n`).metadata, raw)) throw new Error("Different decoded records");
+    } catch {
+      throw new LibraryError("format", "The saved book metadata cannot be round-tripped safely.");
+    }
+    return { raw, characters: book.characters, view: { bookId, bookHash: snapshot.sha256, metadata: readBookStudioMetadata(raw.studioMetadata) } };
+  }
+
+  private async portableChapterSource(bookId: string, chapterId: string): Promise<{
+    raw: Record<string, unknown>; source: string; path: LibraryPath; view: ChapterPortableMetadataSnapshot;
+    characters: readonly { id: string }[]
+  }> {
+    // The chapter scope is selected by identity, not by a renderer-supplied file name.
+    if (!/^ch_[A-Za-z0-9-]{6,}$/.test(chapterId)) throw new LibraryError("invalid", "The chapter identity is invalid.");
+    const book = await this.portableBookSource(bookId);
+    let found: { raw: Record<string, unknown>; source: string; path: LibraryPath; version: number; hash: string } | null = null;
+    const seen = new Set<string>();
+    // A first readable file is not sufficient authority for a new metadata editor.
+    // Check every listed candidate (and the complete inventory where the port exposes it)
+    // so a duplicate or unreadable identity cannot silently select another chapter.
+    // This is a preflight only, not an atomic snapshot across chapter files.
+    for (const fileName of await this.chapterFileNames(bookId, true)) {
+      const path = chapterPath(bookId, fileName);
+      const snapshot = await this.env.storage.readFile(path);
+      if (!snapshot || await this.env.runtime.sha256(snapshot.bytes) !== snapshot.sha256) {
+        throw new LibraryError("format", "The saved chapter set could not be verified.");
+      }
+      const source = new TextDecoder("utf-8", { fatal: true }).decode(snapshot.bytes);
+      const metadata = readHistoryEnvelope(source).metadata;
+      if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+        throw new LibraryError("format", "Saved chapter metadata is not a record.");
+      }
+      const raw = metadata as Record<string, unknown>;
+      if (typeof raw.id !== "string" || !/^ch_[A-Za-z0-9-]{6,}$/.test(raw.id) || seen.has(raw.id)) {
+        throw new LibraryError("format", "The saved chapter set has an unknown or duplicate identity.");
+      }
+      seen.add(raw.id);
+      if (raw.id !== chapterId) continue;
+      // Never use a fallback version or identity for a checked front-matter write.
+      const parsed = chapterMetaSchema.safeParse(raw);
+      if (!parsed.success || parsed.data.id !== chapterId || raw.version !== parsed.data.version ||
+          !Number.isSafeInteger(parsed.data.version)) {
+        throw new LibraryError("format", "The saved chapter identity or version could not be verified.");
+      }
+      found = { raw, source, path, version: parsed.data.version, hash: snapshot.sha256 };
+    }
+    if (!found) throw new LibraryError("not-found", "The saved chapter is missing. Check the library folder before trying again.");
+    const { raw, source, path, version, hash } = found;
+    return { raw, source, path, characters: book.characters, view: {
+      bookId, chapterId, bookHash: book.view.bookHash, baseVersion: version,
+      baseHash: hash, metadata: readChapterStudioMetadata(raw.studioMetadata)
+    } };
+  }
+
+  /** Exactly one journal-aware checked publication. Uncertain means retain the draft, never retry automatically. */
+  private async commitPortableMetadata(path: LibraryPath, text: string, expectedHash: string, beforePort?: () => boolean): Promise<
+    { status: "saved"; hash: string } | { status: "stale" | "unresolved" }
+  > {
+    const bytes = textEncoder.encode(text);
+    const hash = await this.env.runtime.sha256(bytes);
+    const matches = (snapshot: LibraryFileSnapshot | null) => snapshot !== null && snapshot.sha256 === hash &&
+      snapshot.bytes.byteLength === bytes.byteLength && snapshot.bytes.every((byte, index) => byte === bytes[index]);
+    try {
+      const result = await this.commitBytes(path, bytes, { kind: "sha256", value: expectedHash }, beforePort);
+      if (result.status === "changed") return { status: result.publication === "uncertain" ? "unresolved" : "stale" };
+      if (!matches(result.snapshot) || !matches(await this.env.storage.readFile(path))) return { status: "unresolved" };
+      return { status: "saved", hash };
+    } catch {
+      // A lost acknowledgement or failed readback cannot tell us that publication did not happen.
+      return { status: "unresolved" };
+    }
   }
 
   /* ----------------------------------------------------------- chapter history */

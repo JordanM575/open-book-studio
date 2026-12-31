@@ -508,3 +508,50 @@ describe("chapter history IPC", () => {
     expect(keptReconcile.ok).toBe(true);
   });
 });
+
+describe("dedicated author metadata IPC", () => {
+  test("uses the current checked physical library and preserves prose across a cold reopen", async () => {
+    const f = await savedBook();
+    const api = exposed?.portableMetadata;
+    if (!api) throw new Error("Preload did not expose author metadata");
+    const get = <T>(result: Result<T>): T => {
+      if (!result.ok) throw new Error("Expected a checked author metadata receipt");
+      return result.data;
+    };
+    const file = chapterFile(f.root, f.book.id, f.chapter);
+    const original = await readFile(file, "utf8");
+    const scope = { bookId: f.book.id, chapterId: f.chapter.id };
+    const book = get(await api.readBook({ bookId: f.book.id }));
+    const tags = get(await api.saveBookTags({ libraryToken: book.libraryToken, edit: {
+      bookId: f.book.id, expected: { bookHash: book.snapshot.bookHash }, tags: ["Opening", "Opening"]
+    } }));
+    expect(tags.status).toBe("saved");
+    const read = get(await api.readChapter(scope));
+    const edit = { ...scope, expected: { bookHash: read.snapshot.bookHash, baseVersion: read.snapshot.baseVersion,
+      baseHash: read.snapshot.baseHash }, tags: ["Quiet scene"], narration: [
+      { id: "cue_synthetic01", speaker: { kind: "narrator" as const }, text: "Hidden synthetic cue" }
+    ] };
+    const request = { libraryToken: read.libraryToken, edit };
+    f.drafts.set({ ...scope, content: "Held synthetic text", baseVersion: f.chapter.version, baseHash: f.chapter.hash });
+    expect(await api.saveChapter(request)).toMatchObject({ ok: false, error: { code: "saved-source-required" } });
+    expect(await readFile(file, "utf8")).toBe(original);
+    f.drafts.clear(f.book.id, f.chapter.id);
+    const saved = get(await api.saveChapter(request));
+    if (saved.status !== "saved") throw new Error("Expected checked chapter metadata publication");
+    expect(saved.snapshot.baseVersion).toBe(f.chapter.version + 1);
+    expect(saved.snapshot.baseHash).toBe(await digest(file));
+    expect(get(await api.saveChapter(request))).toEqual({ status: "stale" });
+
+    const reopened = await Library.open(f.root);
+    register(reopened, new DraftBuffer(), join(f.profile, "recovery"));
+    expect(await api.saveChapter(request)).toMatchObject({ ok: false, error: { code: "invalid" } });
+    const cold = get(await api.readChapter(scope));
+    expect(cold.libraryToken).not.toBe(read.libraryToken);
+    expect(cold.snapshot).toEqual(saved.snapshot);
+    const chapter = await reopened.readChapter(f.book.id, f.chapter.id);
+    expect(chapter.content).toBe(f.chapter.content);
+    expect(chapter.wordCount).toBe(f.chapter.wordCount);
+    expect(chapter.content).not.toContain("Hidden synthetic cue");
+    expect((await reopened.listConflicts(f.book.id))).toEqual([]);
+  });
+});

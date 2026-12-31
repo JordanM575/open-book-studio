@@ -29,6 +29,7 @@ import { createHeldSignal } from "./held-signal";
 import { createPlanningApi, planningChannels } from "@ai-book-studio/core/library/planning-api";
 import { createReviewRecordApi, reviewRecordChannel } from "@ai-book-studio/core/library/review-record-api";
 import { createReaderReviewApi, readerReviewChannel } from "@ai-book-studio/core/review/reader-api";
+import { portableMetadataChannels } from "@ai-book-studio/core/library/portable-metadata-api";
 
 function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   return ipcRenderer.invoke(channel, ...args) as Promise<T>;
@@ -105,6 +106,12 @@ const api: StudioApi = {
   },
   continuation: {
     checkin: (input) => invoke(IPC.continuation.checkin, input)
+  },
+  portableMetadata: {
+    readBook: (scope) => invoke(portableMetadataChannels.readBook, scope),
+    readChapter: (scope) => invoke(portableMetadataChannels.readChapter, scope),
+    saveBookTags: (input) => invoke(portableMetadataChannels.saveBookTags, input),
+    saveChapter: (input) => invoke(portableMetadataChannels.saveChapter, input)
   },
   history: {
     capture: (input) => invoke(IPC.history.capture, input),

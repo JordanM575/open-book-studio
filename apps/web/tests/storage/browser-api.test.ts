@@ -552,3 +552,40 @@ describe("what the browser build cannot do yet says so plainly", () => {
     }
   });
 });
+
+describe("dedicated author metadata browser storage", () => {
+  test("checks author intent and the current library, then reopens the same metadata and unchanged prose", async () => {
+    const { studio, libraries } = await openStudio();
+    const book = value(await studio.books.create({ title: "Synthetic author metadata" }));
+    const chapter = await chapterWith(studio, book.id, "Opening", "Saved synthetic prose.");
+    const api = studio.portableMetadata;
+    if (!api) throw new Error("Expected browser author metadata route");
+    const scope = { bookId: book.id, chapterId: chapter.id };
+    const read = value(await api.readChapter(scope));
+    const request = { libraryToken: read.libraryToken, edit: { ...scope, expected: {
+      bookHash: read.snapshot.bookHash, baseVersion: read.snapshot.baseVersion, baseHash: read.snapshot.baseHash
+    }, narration: [{ id: "cue_synthetic01", speaker: { kind: "narrator" as const }, text: "Hidden synthetic cue" }] } };
+    value(await studio.drafts.set({ ...scope, content: "Held local words", baseVersion: chapter.version, baseHash: chapter.hash }));
+    expect(await api.saveChapter(request)).toMatchObject({ ok: false, error: { code: "saved-source-required" } });
+    expect(value(await studio.books.open(book.id)).chapters[0]?.content).toBe(chapter.content);
+    value(await studio.drafts.clear(book.id, chapter.id));
+    const saved = value(await api.saveChapter(request));
+    if (saved.status !== "saved") throw new Error("Expected checked author metadata publication");
+    expect(value(await api.saveChapter(request))).toEqual({ status: "stale" });
+
+    const coldLibraries = new BrowserLibraries();
+    await coldLibraries.restore();
+    const coldStudio = createBrowserStudioApi(coldLibraries);
+    const coldApi = coldStudio.portableMetadata;
+    if (!coldApi) throw new Error("Expected cold browser author metadata route");
+    expect(await coldApi.saveChapter(request)).toMatchObject({ ok: false, error: { code: "invalid" } });
+    const cold = value(await coldApi.readChapter(scope));
+    expect(cold.libraryToken).not.toBe(read.libraryToken);
+    expect(cold.snapshot).toEqual(saved.snapshot);
+    expect(value(await coldStudio.books.open(book.id)).chapters[0]).toMatchObject({
+      id: chapter.id, content: chapter.content, wordCount: chapter.wordCount, hash: saved.snapshot.baseHash
+    });
+    await libraries.openBrowserStorage();
+    expect(await api.saveChapter(request)).toMatchObject({ ok: false, error: { code: "invalid" } });
+  });
+});
