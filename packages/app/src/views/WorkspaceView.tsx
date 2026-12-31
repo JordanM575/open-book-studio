@@ -268,6 +268,7 @@ interface LandscapeSafetyRegistration {
   readonly identity: string;
   readonly chapterId: string | null;
   readonly read: (observation?: AmbientLandscapeIdleObservation) => boolean;
+  readonly readCheckedEmptyOwner: (() => object | null) | undefined;
 }
 
 type LandscapeCancelSignal = "explicit-close" | "escape" | "outside-pointer" | "outside-focus";
@@ -1551,9 +1552,10 @@ export function WorkspaceView({
     landscapeSafetyLast.current = next;
     setLandscapeSafetyEpoch(epoch => epoch + 1);
   }, [readLandscapeModalSafety]);
-  const registerLandscapeModalSafety = useCallback((read: (observation?: AmbientLandscapeIdleObservation) => boolean) => {
+  const registerLandscapeModalSafety = useCallback((read: (observation?: AmbientLandscapeIdleObservation) => boolean,
+    readCheckedEmptyOwner?: () => object | null) => {
     const { identity: scopeIdentity, chapterId } = landscapeSafetyScope.current;
-    const registration = { identity: scopeIdentity, chapterId, read };
+    const registration = { identity: scopeIdentity, chapterId, read, readCheckedEmptyOwner };
     landscapeSafetyReader.current = registration;
     notifyLandscapeSafety();
     return () => {
@@ -1953,6 +1955,62 @@ export function WorkspaceView({
     onNotice(new Error("Finish the current chapter change or copy the retained draft before switching."));
     return false;
   }, [structuralNavigationBlocked, onNotice]);
+  // A saved empty book still has an exact committed Workspace request owner. Publish no
+  // observation while detail is unknown, structurally busy, detached or has a manuscript.
+  // This receipt is not a geometry or launcher-suppression decision.
+  const emptyParent = useRef<{ visit: object; requestVisit: object; identity: string; detail: BookDetail; retired: boolean } | null>(null);
+  const emptyDiskEpoch = useRef<object>(Object.freeze({}));
+  const emptyDisk = useRef<{ epoch: object; requestVisit: object; bridge: typeof window.studio; identity: string; detail: BookDetail } | null>(null);
+  const [emptyParentVisit, setEmptyParentVisit] = useState<object | null>(null);
+  // Reject a newer rendered child/owner even before this parent's layout effect. These
+  // current facts can invalidate an earlier committed receipt; never mint from render.
+  const emptyParentLive = useRef({ identity, bookId, libraryRoot, selectedId, chatOpen, externalChange });
+  emptyParentLive.current = { identity, bookId, libraryRoot, selectedId, chatOpen, externalChange };
+  const readEmptyParentCandidate = useCallback(() => {
+    const live = emptyParentLive.current, structural = structuralLive.current;
+    const requestVisit = requestWorkspaceVisit.current, header = workspaceHeader.current;
+    const workspace = header?.closest<HTMLElement>('[data-testid="workspace-view"]');
+    const detail = structural.detail, disk = emptyDisk.current;
+    if (disk && (disk.epoch !== emptyDiskEpoch.current || disk.bridge !== window.studio ||
+        disk.requestVisit !== requestVisit || disk.identity !== live.identity)) emptyDisk.current = null;
+    if (!disk || emptyDisk.current !== disk || disk.detail !== detail || !requestVisit || !detail ||
+        !header?.isConnected || !workspace?.isConnected ||
+        header.parentElement !== workspace || workspace.querySelector('[data-testid="chat-panel"]') ||
+        live.identity !== renderedIdentity.current || live.identity !== detailIdentity.current ||
+        structural.identity !== live.identity || structural.bookId !== live.bookId ||
+        shownBookId.current !== live.bookId || shownLibraryRoot.current !== live.libraryRoot ||
+        detail.book.id !== live.bookId || detail.chapters.length !== 0 || detail.chapterReadIssues.length !== 0 ||
+        live.selectedId !== null || structural.selectedId !== null || editorRef.current || structural.busy ||
+        live.chatOpen || live.externalChange || structuralNavigationBlocked()) return null;
+    return { requestVisit, identity: live.identity, detail };
+  }, [structuralNavigationBlocked]);
+  const readCheckedEmptyParentVisit = useCallback((): object | null => {
+    const current = emptyParent.current;
+    if (!current || current.retired) return null;
+    const candidate = readEmptyParentCandidate();
+    if (!candidate || current.requestVisit !== candidate.requestVisit ||
+        current.identity !== candidate.identity || current.detail !== candidate.detail) {
+      current.retired = true;
+      return null;
+    }
+    return current.visit;
+  }, [readEmptyParentCandidate]);
+  useLayoutEffect(() => {
+    const candidate = readEmptyParentCandidate();
+    const previous = emptyParent.current;
+    if (candidate) {
+      if (previous && !previous.retired && previous.requestVisit === candidate.requestVisit &&
+          previous.identity === candidate.identity && previous.detail === candidate.detail) return;
+      if (previous) previous.retired = true;
+      const visit = Object.freeze({});
+      emptyParent.current = { ...candidate, visit, retired: false };
+      setEmptyParentVisit(visit);
+    } else if (previous) {
+      previous.retired = true;
+      emptyParent.current = null;
+      setEmptyParentVisit(null);
+    }
+  });
   const structuralOwnerCurrent = useCallback((attempt: StructuralChapterAttempt): boolean => {
     const live = structuralLive.current;
     return structuralAttempt.current === attempt && live.key === attempt.key && live.epoch === attempt.epoch && live.identity === attempt.identity &&
@@ -2375,9 +2433,19 @@ export function WorkspaceView({
       const generation = ++loadGeneration.current;
       const firstSelection = initial && detailIdentity.current !== identity;
       const current = () => generation === loadGeneration.current && guard();
+      const emptyEpoch = emptyDiskEpoch.current, requestVisit = requestWorkspaceVisit.current, bridge = window.studio;
+      emptyDisk.current = null;
+      if (emptyParent.current) emptyParent.current.retired = true;
       try {
-        const next = await mustCompatible(window.studio.books.open(bookId));
+        const next = await mustCompatible(bridge.books.open(bookId));
         if (!current()) return null;
+        // Only this actual successful disk read can replace the invalidated saved-empty fact.
+        // A dismissed external-change notice is not a read or a fresh source receipt.
+        if (requestVisit && requestVisit === requestWorkspaceVisit.current && emptyEpoch === emptyDiskEpoch.current &&
+            bridge === window.studio && renderedIdentity.current === identity && next.book.id === bookId &&
+            next.chapters.length === 0 && next.chapterReadIssues.length === 0) {
+          emptyDisk.current = { epoch: emptyEpoch, requestVisit, bridge, identity, detail: next };
+        }
         detailIdentity.current = identity;
         setDetail(next);
         const copies = await must(window.studio.conflicts.list(bookId));
@@ -2454,7 +2522,12 @@ export function WorkspaceView({
     // The main process reports only another writer's changes: it recognises the studio's own saves,
     // Story Bible, image and agent writes by their bytes, so every change that arrives is announced,
     // however soon it follows a local save.
-    return window.studio.library.onChange((change) => setExternalChange(change));
+    return window.studio.library.onChange((change) => {
+      emptyDiskEpoch.current = Object.freeze({});
+      emptyDisk.current = null;
+      if (emptyParent.current) emptyParent.current.retired = true;
+      setExternalChange(change);
+    });
   }, []);
 
   const readIssues = detail?.chapterReadIssues ?? [];
@@ -5482,12 +5555,13 @@ export function WorkspaceView({
               }
             />
           ) : (
-            <div className="glass mx-auto mt-10 max-w-[520px] rounded-[var(--corner-xl)] px-8 py-12 text-center">
+            <div className="workspace-empty-book glass mx-auto mt-10 max-w-[520px] rounded-[var(--corner-xl)] px-8 py-12 text-center">
               <h2 className="text-(length:--text-title-3-size) font-semibold">An empty book</h2>
               <p className="mx-auto mt-2 max-w-[34ch] text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
                 Add the first chapter and start writing. Each chapter is its own file in your library.
               </p>
-              <Button variant="primary" className="mt-5" onClick={() => void addChapter()}>
+              <Button type="button" variant="primary" className="workspace-empty-book-add mt-5 min-h-11" disabled={busy}
+                data-testid="workspace-empty-add-chapter" onClick={() => void addChapter()}>
                 <Plus size={15} />
                 Add chapter
               </Button>
@@ -5524,6 +5598,8 @@ export function WorkspaceView({
 
       <AmbientPanel
         registerLandscapeModalSafety={registerLandscapeModalSafety}
+        emptyParentVisit={emptyParentVisit}
+        readCheckedEmptyParentVisit={readCheckedEmptyParentVisit}
         onLandscapeModalSafetyChange={notifyLandscapeSafety}
         moreAccess={ambientMoreAccess}
         readCheckedLandscapeMenu={readCheckedLandscapeMenu}

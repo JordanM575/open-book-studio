@@ -679,6 +679,72 @@ describe("landscape navigation bridge custody", () => {
   });
 });
 
+describe("checked empty Ambient parent read custody", () => {
+  test("actual mounted read binds the parent before and after host reply, without hiding the local launcher", async () => {
+    const original = window.studio;
+    const agent = (window as unknown as { studio: ReturnType<typeof studio> }).studio.agent;
+    const empty: AmbientStatus = { ...status, chapter: null, progress: { chapters: 0, words: 0, lastOrder: 0 },
+      say: "Synthetic empty book." };
+    let gate = Promise.withResolvers<{ ok: true; data: AmbientStatus }>();
+    const ambient = mock(() => gate.promise);
+    agent.ambient = ambient;
+    let currentParent: object | null = null;
+    const readCheckedEmptyParentVisit = () => currentParent;
+    const reads: Array<() => boolean> = [];
+    const registerLandscapeModalSafety = (_read: () => boolean, readEmpty?: () => object | null) => {
+      if (readEmpty) reads.push(() => readEmpty() !== null);
+      return () => {};
+    };
+    const props = {
+      bookId: BOOK, chapterId: null, chapterTitle: "", chapterContent: "",
+      onNextChapter: () => {}, onNotice: mock(() => {}), registerLandscapeModalSafety,
+      readCheckedEmptyParentVisit,
+    };
+    const view = testing.render(React.createElement(AmbientPanel, { ...props, emptyParentVisit: null }));
+    const read = reads[0]!;
+    expect(read()).toBe(false);
+    const a = {};
+    currentParent = a;
+    await testing.act(async () => { gate.resolve({ ok: true, data: empty }); await gate.promise; });
+    expect(read()).toBe(false);
+    gate = Promise.withResolvers<{ ok: true; data: AmbientStatus }>();
+    view.rerender(React.createElement(AmbientPanel, { ...props, emptyParentVisit: a }));
+    await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(2));
+    expect(read()).toBe(false);
+    await testing.act(async () => { gate.resolve({ ok: true, data: empty }); await gate.promise; });
+    await testing.waitFor(() => expect(read()).toBe(true));
+    const panel = view.getByTestId("ambient-panel");
+    expect(panel.hidden).toBe(false);
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    // Even exact identity restoration cannot revive the same already retired read.
+    currentParent = {};
+    expect(read()).toBe(false);
+    currentParent = a;
+    expect(read()).toBe(false);
+    const b = {};
+    currentParent = b;
+    gate = Promise.withResolvers<{ ok: true; data: AmbientStatus }>();
+    view.rerender(React.createElement(AmbientPanel, { ...props, emptyParentVisit: b }));
+    await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(3));
+    expect(read()).toBe(false);
+    await testing.act(async () => { gate.resolve({ ok: true, data: empty }); await gate.promise; });
+    await testing.waitFor(() => expect(read()).toBe(true));
+    try {
+      Object.defineProperty(window, "studio", { configurable: true, writable: true, value: { ...original } });
+      expect(read()).toBe(false);
+      Object.defineProperty(window, "studio", { configurable: true, writable: true, value: original });
+      expect(read()).toBe(false);
+    } finally {
+      Object.defineProperty(window, "studio", { configurable: true, writable: true, value: original });
+      view.unmount();
+    }
+    expect(read()).toBe(false);
+    expect(started).toEqual([]);
+    expect(spoken).toEqual([]);
+    expect(FakeRecorder.instances).toEqual([]);
+  });
+});
+
 describe("confirmed initial Ambient launcher", () => {
   test("retains one owner and opens a 44px launcher only after a current never-used idle receipt", async () => {
     const gate = Promise.withResolvers<{ ok: boolean; data: AmbientStatus }>();
@@ -3701,6 +3767,20 @@ test("compact idle avatar uses actual pre-title metadata whitespace only after t
     expect(topLine?.region === avatarSlot).toBe(true);
     expect(topLine?.placement.rect).toEqual({ x: 704, y: 6, width: 44, height: 44 });
     expect(topLine?.sourceNodes.includes(mic)).toBe(true);
+    const falseEmptyCard = doc.createElement("div");
+    falseEmptyCard.className = "workspace-empty-book";
+    const falseEmptyAdd = doc.createElement("button");
+    falseEmptyAdd.type = "button";
+    falseEmptyAdd.dataset.testid = "workspace-empty-add-chapter";
+    falseEmptyCard.append(falseEmptyAdd);
+    outer.append(falseEmptyCard);
+    mic.remove();
+    const falseEmptyOwner = {};
+    // Even a positive synthetic empty receipt and fake Add cannot waive the actual existing manuscript.
+    expect(measureAmbientIdleAvatar(container, null, undefined, () => falseEmptyOwner)).toBeNull();
+    falseEmptyCard.remove();
+    dictationTarget.append(mic);
+    expect(measureAmbientIdleAvatar(container, null)?.region === avatarSlot).toBe(true);
     header.focus();
     expect(doc.activeElement === header).toBe(true);
     expect(measureAmbientIdleAvatar(container, null)).toBeNull();

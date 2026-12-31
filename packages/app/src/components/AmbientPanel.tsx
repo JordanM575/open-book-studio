@@ -6,6 +6,7 @@ import { FloatingVoiceConversationBubbles, FloatingVoiceConversationLayer, type 
 import type { AmbientConversationGeometryDiagnostic, AmbientConversationGeometryStage, AmbientConversationLayerPlacement, AmbientConversationTargetRole } from "../lib/ambient-conversation-placement";
 import { useAmbientIdleAvatar } from "../hooks/use-ambient-idle-avatar";
 import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
+import { captureCheckedEmptyAmbientReceipt, type CheckedEmptyAmbientReceipt } from "../lib/checked-empty-ambient-receipt";
 import type { AmbientIdleMoreAccess } from "../lib/ambient-idle-more";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
@@ -36,7 +37,11 @@ interface Props {
   /** The actual Workspace More owner may supply a checked idle-only fallback. */
   moreAccess?: AmbientIdleMoreAccess | undefined;
   /** Read-only current local owner admission for a new workspace navigation modal. */
-  registerLandscapeModalSafety?: ((read: (observation?: AmbientLandscapeIdleObservation) => boolean) => () => void) | undefined;
+  registerLandscapeModalSafety?: ((read: (observation?: AmbientLandscapeIdleObservation) => boolean,
+    readCheckedEmptyOwner?: () => object | null) => () => void) | undefined;
+  /** Exact committed parent saved-empty observation; neither fact grants presentation authority. */
+  emptyParentVisit?: object | null | undefined;
+  readCheckedEmptyParentVisit?: (() => object | null) | undefined;
   onLandscapeModalSafetyChange?: (() => void) | undefined;
   /** Exact currently checked nonmodal Workspace navigation surface, not a modal exemption. */
   readCheckedLandscapeMenu?: (() => HTMLElement | null) | undefined;
@@ -113,6 +118,8 @@ export function AmbientPanel({
   voiceStatusRevision,
   moreAccess,
   registerLandscapeModalSafety,
+  emptyParentVisit,
+  readCheckedEmptyParentVisit,
   onLandscapeModalSafetyChange,
   readCheckedLandscapeMenu,
   readEditorComposing,
@@ -185,6 +192,8 @@ export function AmbientPanel({
   const committedScope = useRef({ bookId, chapterId });
   const landscapeIdleBridge = useRef<{ scope: typeof committedScope.current; bridge: typeof window.studio; read: number } | null>(null);
   const landscapeBridgeOwner = useRef<{ bridge: typeof window.studio; retired: boolean } | null>(null);
+  const checkedEmptyParentRead = useRef<{ parent: object; scope: typeof committedScope.current; bridge: typeof window.studio; read: number } | null>(null);
+  const requestedEmptyParent = useRef<object | null>(null);
   const floatingScopeEpoch = useRef<object>(Object.freeze({}));
   // Bind each read to the exact committed chapter before the new view can act.
   useLayoutEffect(() => {
@@ -312,6 +321,9 @@ export function AmbientPanel({
     const landscapeOwner = landscapeBridgeOwner.current;
     if (landscapeOwner && landscapeOwner.bridge !== bridge) landscapeOwner.retired = true;
     const read = ++statusRead.current;
+    const emptyParent = chapterId === null ? readCheckedEmptyParentVisit?.() ?? null : null;
+    requestedEmptyParent.current = emptyParent;
+    checkedEmptyParentRead.current = null;
     landscapeIdleBridge.current = null;
     setIdleReceipt(null);
     landscapeSafetyNotify.current?.();
@@ -332,6 +344,10 @@ export function AmbientPanel({
         // the exact bridge that actually supplied this read, never the one present later.
         if (window.studio === bridge && (!landscapeOwner || !landscapeOwner.retired)) {
           landscapeIdleBridge.current = { scope, bridge, read };
+          if (emptyParent && readCheckedEmptyParentVisit?.() === emptyParent && checked.chapter === null &&
+              checked.progress.chapters === 0 && checked.progress.words === 0 && checked.progress.lastOrder === 0) {
+            checkedEmptyParentRead.current = { parent: emptyParent, scope, bridge, read };
+          }
         } else if (landscapeOwner && landscapeBridgeOwner.current === landscapeOwner) landscapeOwner.retired = true;
       }
       return { kind: "current" as const, read, value: checked };
@@ -341,12 +357,18 @@ export function AmbientPanel({
       onNotice(error);
       return { kind: "refused" as const, read };
     }
-  }, [bookId, chapterId, onNotice]);
+  }, [bookId, chapterId, onNotice, readCheckedEmptyParentVisit]);
 
   useEffect(() => {
     void refresh();
     return () => { statusRead.current++; };
   }, [refresh]);
+  // Initial status may have returned before books.open established a saved-empty parent.
+  // Only an actual newly committed parent observation may request this local read, once.
+  useEffect(() => {
+    if (chapterId === null && emptyParentVisit && readCheckedEmptyParentVisit?.() === emptyParentVisit &&
+        requestedEmptyParent.current !== emptyParentVisit) void refresh();
+  }, [chapterId, emptyParentVisit, readCheckedEmptyParentVisit, refresh]);
 
   // A saved change to the same open chapter moves its word count, so the line
   // follows it a moment later. Scope changes already have their own immediate
@@ -622,6 +644,10 @@ export function AmbientPanel({
   // is safe. No new conversation, voice operation, or host turn is admitted here.
   const landscapeSafetyProof = useRef<{ scope: typeof committedScope.current; anchor: HTMLElement; bridge: typeof window.studio; read: number } | null>(null);
   const currentLandscapeRead = useRef<(() => boolean) | null>(null);
+  const currentCheckedEmptyOwner = useRef<(() => object | null) | null>(null);
+  const readCurrentCheckedEmptyOwner = useCallback((parentVisit: object) =>
+    readCheckedEmptyParentVisit?.() === parentVisit ? currentCheckedEmptyOwner.current?.() ?? null : null,
+    [readCheckedEmptyParentVisit]);
   const landscapeLastPublished = useRef(false);
   useLayoutEffect(() => {
     const anchor = ambientAnchor.current;
@@ -694,8 +720,41 @@ export function AmbientPanel({
       if (replyRef.current) return refuse("reply");
       return true;
     };
+    let receipt: CheckedEmptyAmbientReceipt | null = null;
+    let receiptRead = 0;
+    // Independent lower-evidence observation: same registered owner, actual local read
+    // and parent visit at both read boundaries. Geometry separately requires the same
+    // receipt identity, real empty rail, Add target and painted avatar before suppression.
+    const readCheckedEmptyOwner = (): object | null => {
+      const parent = readCheckedEmptyParentVisit?.() ?? null;
+      const observed = checkedEmptyParentRead.current;
+      const checked = lastStatus.current;
+      if (!read() || !parent || !observed || observed.parent !== parent ||
+          observed.scope !== scope || observed.bridge !== bridge || observed.read !== statusRead.current ||
+          !checked || checked.bookId !== bookId || checked.chapterId !== null || chapterId !== null) {
+        receipt?.retire();
+        if (observed && observed.read === statusRead.current) receiptRead = observed.read;
+        return null;
+      }
+      const facts = {
+        parentVisit: parent, ambientVisit: scope, bridge, checkedBridge: observed.bridge,
+        checkedAmbientVisit: observed.scope, currentRead: statusRead.current, checkedRead: observed.read,
+        bookId, checkedBookId: checked.value.book.id, parentSavedEmpty: true, parentBusy: false,
+        chapterId, checkedChapterId: checked.value.chapter?.id ?? null,
+        checkedChapters: checked.value.progress.chapters, checkedWords: checked.value.progress.words,
+        checkedLastOrder: checked.value.progress.lastOrder, checkedWorking: checked.value.working,
+        localIdle: true,
+      };
+      if (receiptRead !== observed.read) {
+        receipt?.retire();
+        receiptRead = observed.read;
+        receipt = captureCheckedEmptyAmbientReceipt(facts);
+      }
+      return receipt?.read(facts) === "current-checked-empty" ? receipt : null;
+    };
+    currentCheckedEmptyOwner.current = readCheckedEmptyOwner;
     currentLandscapeRead.current = read;
-    const retire = registerLandscapeModalSafety(read);
+    const retire = registerLandscapeModalSafety(read, readCheckedEmptyOwner);
     const notifyFocus = () => {
       queueMicrotask(() => { if (live && currentLandscapeRead.current === read) landscapeSafetyNotify.current?.(); });
     };
@@ -703,16 +762,20 @@ export function AmbientPanel({
     anchor.ownerDocument.addEventListener("focusout", notifyFocus);
     return () => {
       live = false;
+      receipt?.retire();
+      if (currentCheckedEmptyOwner.current === readCheckedEmptyOwner) currentCheckedEmptyOwner.current = null;
       anchor.ownerDocument.removeEventListener("focusin", notifyFocus);
       anchor.ownerDocument.removeEventListener("focusout", notifyFocus);
       if (currentLandscapeRead.current === read) currentLandscapeRead.current = null;
       if (landscapeBridgeOwner.current === bridgeOwner) landscapeBridgeOwner.current = null;
       retire();
     };
-  }, [bookId, chapterId, registerLandscapeModalSafety]);
+  }, [bookId, chapterId, registerLandscapeModalSafety, readCheckedEmptyParentVisit]);
   // The independently reachable 44px launcher stays measured while its explicitly opened
   // bubble layer is active; it is not proof that listening/turn work is idle.
   const avatar = useAmbientIdleAvatar({ eligible: compact || floatingOpenCurrent, bookId, chapterId, anchor: ambientAnchor,
+    checkedEmptyParentVisit: chapterId === null ? emptyParentVisit : undefined,
+    readCheckedEmptyOwner: chapterId === null && readCheckedEmptyParentVisit ? readCurrentCheckedEmptyOwner : undefined,
     localToggle: actionsToggle, readCheckedLandscapeMenu: legacyCompact && safeFloatingCollapse && !floatingOpenCurrent
       ? readCheckedLandscapeMenu : undefined });
   const openFloatingDetails = useCallback((source?: HTMLButtonElement) => {
