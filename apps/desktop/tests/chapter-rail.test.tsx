@@ -273,6 +273,48 @@ describe("chapter rail", () => {
     for (const row of view.getAllByTestId("chapter-row")) expect(row).toHaveProperty("disabled", false);
   });
 
+  test("only a current local chapter pointer drag can request a move", () => {
+    const onMoveTo = mock((_chapter: Chapter, _index: number) => {});
+    const props = { chapters: CHAPTERS, selectedId: CHAPTERS[0]!.id, onMoveTo,
+      onSelect: mock(() => {}), onAdd: mock(() => {}), onActions: mock(() => {}) };
+    const mounted = testing.render(React.createElement(ChapterRail, props));
+    const view = testing.within(document.body);
+    const [first, second] = view.getAllByTestId("chapter-item");
+    const row = testing.within(first!).getByTestId("chapter-row");
+    const data = new Map<string, string>();
+    const transfer = { effectAllowed: "none", dropEffect: "none", get types() { return [...data.keys()]; },
+      setData: (key: string, value: string) => { data.set(key, value); },
+      getData: (key: string) => data.get(key) ?? "" };
+    const start = () => {
+      testing.fireEvent.pointerDown(row, { isPrimary: true, button: 0 });
+      testing.fireEvent.dragStart(first!, { dataTransfer: transfer });
+    };
+    const drop = () => testing.fireEvent.drop(second!, { dataTransfer: transfer });
+    transfer.setData("text/plain", CHAPTERS[0]!.id);
+    drop();
+    expect(onMoveTo).not.toHaveBeenCalled();
+    testing.fireEvent.dragStart(first!, { dataTransfer: transfer });
+    drop();
+    expect(onMoveTo).not.toHaveBeenCalled();
+    start();
+    testing.fireEvent.dragOver(second!, { dataTransfer: transfer });
+    drop();
+    const expectedChapter = CHAPTERS[0];
+    if (!expectedChapter) throw new Error("Expected first fixture chapter");
+    expect(onMoveTo.mock.calls).toEqual([[expectedChapter, 1]]);
+    drop();
+    expect(onMoveTo).toHaveBeenCalledTimes(1);
+    start();
+    testing.fireEvent.dragEnd(first!, { dataTransfer: transfer });
+    drop();
+    expect(onMoveTo).toHaveBeenCalledTimes(1);
+    start();
+    mounted.rerender(React.createElement(ChapterRail, { ...props, busy: true }));
+    mounted.rerender(React.createElement(ChapterRail, props));
+    drop();
+    expect(onMoveTo).toHaveBeenCalledTimes(1);
+  });
+
   test("rows are natively keyboard-focusable", () => {
     renderRail();
     const view = testing.within(document.body);

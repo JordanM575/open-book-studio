@@ -731,6 +731,76 @@ describe("StoryBibleDialog over a book another writer changes", () => {
     }
   });
 
+  test("a missing character voice is never remapped to another device's local voice without an explicit checked choice", async () => {
+    const { root, library, book, path } = await realStudio();
+    const originalVoice = { kind: "device", voiceURI: "fixture:device-a", localService: true } as const;
+    const replacementVoice = { kind: "device", voiceURI: "fixture:device-b", localService: true } as const;
+    const metadata = { version: 1, tags: ["Exact Tag"], future: { retained: true }, voice: originalVoice };
+    await writtenElsewhere(path, (raw) => {
+      raw.characters[0].studioMetadata = metadata;
+      raw.characters[0].futureTrait = { retained: true };
+      raw.characters.push({ ...JONAH, studioMetadata: { version: 1, voice: originalVoice } });
+    });
+    const opened = (await library.readBook(book.id)).book;
+    const original = await readFile(path);
+    const localA = { ...originalVoice, name: "Device A fixture", lang: "en-US" };
+    const localB = { ...replacementVoice, name: "Device B fixture", lang: "en-US" };
+    let voices: Array<{ voiceURI: string; localService: boolean; name: string; lang: string }> = [localA];
+    const synthesis = new EventTarget();
+    const speak = mock(() => {});
+    Object.assign(synthesis, { getVoices: () => voices, speak });
+    const originalSynthesis = Object.getOwnPropertyDescriptor(window, "speechSynthesis");
+    Object.defineProperty(window, "speechSynthesis", { configurable: true, value: synthesis });
+    try {
+      const page = testing.within(document.body);
+      const click = (name: string) => testing.fireEvent.click(page.getByRole("button", { name }));
+      const choose = () => page.getByRole("combobox", { name: "Computer voice" }) as HTMLSelectElement;
+      const saved = renderDialog(opened);
+      click("People"); click("Edit character Mara"); click("Voice");
+      expect(choose().value).toBe(originalVoice.voiceURI);
+      voices = [localB];
+      testing.act(() => { synthesis.dispatchEvent(new Event("voiceschanged")); });
+      expect(choose().value).toBe("");
+      expect(choose().disabled).toBe(false);
+      expect(Array.from(choose().options).map((option) => option.value)).toEqual(["", replacementVoice.voiceURI]);
+      expect(page.getByText("This saved voice is not uniquely listed as local on this device. It is kept unchanged.")).toBeTruthy();
+      expect(saved.onSaved).not.toHaveBeenCalled();
+      expect(await readFile(path)).toEqual(original);
+
+      // A separate profile also keeps the same unavailable portable reference.
+      click("Done editing"); click("Edit character Jonah"); click("Voice");
+      expect(choose().value).toBe("");
+      expect(page.getByText("This saved voice is not uniquely listed as local on this device. It is kept unchanged.")).toBeTruthy();
+      click("Done editing"); click("Edit character Mara"); click("Voice");
+      expect(choose().value).toBe("");
+      testing.fireEvent.change(choose(), { target: { value: replacementVoice.voiceURI } });
+      expect(choose().value).toBe(replacementVoice.voiceURI);
+      expect(page.getByText("This exact voice is listed as local on this device. Playback is not verified.")).toBeTruthy();
+      click("Done editing");
+      expect(saved.onSaved).not.toHaveBeenCalled();
+      expect(await readFile(path)).toEqual(original);
+      testing.fireEvent.click(page.getByTestId("save-story-bible"));
+      await testing.waitFor(() => expect(saved.onSaved).toHaveBeenCalledTimes(1), { timeout: 4000 });
+      expect(saved.onClose).toHaveBeenCalledTimes(1);
+      expect(saved.onNotice).not.toHaveBeenCalled();
+      testing.cleanup();
+      const reopened = (await (await Library.open(root)).readBook(book.id)).book;
+      const first = opened.characters[0];
+      if (!first || first.id !== MARA.id) throw new Error("Expected exact original character");
+      expect(reopened.characters).toEqual([
+        { ...first, studioMetadata: { ...metadata, voice: replacementVoice } },
+        ...opened.characters.slice(1)
+      ]);
+      expect(reopened.outline).toBe(opened.outline);
+      expect(reopened.memories).toEqual(opened.memories);
+      expect(speak).not.toHaveBeenCalled();
+    } finally {
+      testing.cleanup();
+      if (originalSynthesis) Object.defineProperty(window, "speechSynthesis", originalSynthesis);
+      else Reflect.deleteProperty(window, "speechSynthesis");
+    }
+  });
+
   test("refused cast save leaves exact disk bytes, then corrected names reopen with stable IDs and unknown fields", async () => {
     const { root, library, book, path } = await realStudio();
     await writtenElsewhere(path, (raw) => {
