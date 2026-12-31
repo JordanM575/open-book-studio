@@ -2635,13 +2635,50 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     const panel = view.getByTestId("ambient-panel");
     const main = view.getByTestId("workspace-view").querySelector("main");
     if (!(main instanceof HTMLElement)) throw new Error("Missing exact Workspace main");
+    const waitForCheckedAvatar = (stage: "initial-idle" | "cover-clear" | "foreign-stop" | "external-refresh" | "explicit-collapse") =>
+      testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"), {
+        onTimeout(error) {
+          try {
+            const avatars = view.queryAllByTestId("floating-voice-avatar-open");
+            const portals = document.querySelectorAll('[data-testid="ambient-idle-avatar-portal"]');
+            const fallbacks = view.queryAllByTestId("ambient-floating-conversation-fallback");
+            const adds = view.queryAllByTestId("workspace-empty-add-chapter");
+            const add = adds.length === 1 ? adds[0] : null;
+            const target = add?.getBoundingClientRect();
+            const focus = document.activeElement;
+            const toggles = view.queryAllByTestId("ambient-toggle");
+            const presentation = panel.getAttribute("data-ambient-presentation");
+            const finiteCount = (count: number) => count === 0 ? "0" : count === 1 ? "1" : "many";
+            const witness = {
+              stage,
+              presentation: presentation === "launcher" || presentation === "floating-avatar" ||
+                presentation === "floating-conversation-fallback" ? presentation : "other",
+              panel: !panel.isConnected ? "detached" : panel.hidden ? "hidden" : "shown",
+              avatar: finiteCount(avatars.length), portal: finiteCount(portals.length), fallback: finiteCount(fallbacks.length),
+              adds: finiteCount(adds.length),
+              addBox: target?.height === 44 ? target.y === 238 ? "normal" : target.y === 286 ? "clipped" : "other" : "unknown",
+              addHit: !!add && !!target && document.elementFromPoint(target.x + target.width / 2, target.y + target.height / 2) === add,
+              focus: focus === document.body ? "body" : focus === panel ? "panel" :
+                toggles.length === 1 && focus === toggles[0] ? "launcher-toggle" :
+                focus && panel.contains(focus) ? "panel-descendant" :
+                avatars.some(node => node === focus) ? "avatar" : add && focus === add ? "add" : "other",
+              external: finiteCount(view.queryAllByTestId("external-change").length),
+              viewport: window.visualViewport?.width === 568 ? "idle-width" : window.visualViewport?.width === 566 ? "expanded-width" : "other",
+              cover, clipAdd
+            };
+            return new Error(`[checked-empty-avatar-wait] ${JSON.stringify(witness)}`, { cause: error });
+          } catch {
+            return new Error(`[checked-empty-avatar-wait] stage=${stage} witness=unknown`, { cause: error });
+          }
+        }
+      });
     expect(panel.hidden).toBe(false);
     expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
     expect(main.getBoundingClientRect().height).toBe(204);
     expect(view.getByTestId("workspace-dictation-target").childNodes.length).toBe(0);
     expect(view.queryByRole("button", { name: "Start dictation" })).toBeNull();
     await testing.act(async () => { release.resolve(); });
-    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    await waitForCheckedAvatar("initial-idle");
     const avatar = view.getByTestId("floating-voice-avatar-open");
     expect(panel.hidden).toBe(true);
     const avatarBox = avatar.getBoundingClientRect();
@@ -2661,7 +2698,7 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     expect(main.getBoundingClientRect().height).toBe(204);
     cover = false;
     await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
-    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    await waitForCheckedAvatar("cover-clear");
     // Post-suppression actual Add clipping revokes the candidate rather than hiding access.
     clipAdd = true;
     await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
@@ -2677,7 +2714,7 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     await testing.act(async () => {
       for (const listener of [...listeners]) listener({ type: "stopped", turnId: "synthetic-foreign-turn" });
     });
-    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    await waitForCheckedAvatar("foreign-stop");
     const staleAvatar = view.getByTestId("floating-voice-avatar-open");
     expect(document.elementFromPoint(476, 28) === staleAvatar).toBe(true);
     // Invalidate the saved parent before the old native occurrence can open.
@@ -2690,7 +2727,7 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     expect(staleAvatar.isConnected).toBe(false);
     const notice = await view.findByTestId("external-change");
     testing.fireEvent.click(testing.within(notice).getByRole("button", { name: "Refresh" }));
-    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    await waitForCheckedAvatar("external-refresh");
     let currentAvatar = view.getByTestId("floating-voice-avatar-open");
     expect(currentAvatar === staleAvatar).toBe(false);
     expect(document.elementFromPoint(476, 28) === currentAvatar).toBe(true);
@@ -2781,7 +2818,7 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     expect(view.getByTestId("ambient-panel") === panel).toBe(true);
     expanded = currentFallbacks[0];
     testing.fireEvent.click(testing.within(expanded).getByTestId("ambient-floating-conversation-collapse"));
-    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    await waitForCheckedAvatar("explicit-collapse");
     const freshAvatar = view.getByTestId("floating-voice-avatar-open");
     expect(freshAvatar === currentAvatar).toBe(false);
     currentAvatar = freshAvatar;
