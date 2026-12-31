@@ -38,7 +38,7 @@ async function checkedDialogCloseObservation(page,dialog,close,phase) {
 const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
 const SCRIPT="scripts/jmc107-popup-capture.mjs";
 const SOURCE_PATHS=[SCRIPT,"scripts/fixtures/compact-chat-port.mjs","scripts/jmc542-dialog-close-proof.mjs","scripts/jmc107-popup-verify.mjs"];
-const dist=resolve(root,"apps","web","dist"),OUTPUT=resolve(root,"jmc107-popup-output");
+const dist=resolve(root,"apps","web","dist"),OUTPUT=resolve(root,"jmc107-popup-output"),FAILURE_OUTPUT=resolve(root,"jmc107-popup-failure");
 const TITLE=CHAT_FIXTURE.title,CHAPTER=CHAT_FIXTURE.chapter;
 const BODY="The ferry crossed.\nThe lantern burned.\n"+Array.from({length:22},(_,i)=>"Synthetic passage "+(i+3)+". The quiet harbor waited.").join("\n")+"\n";
 const BROWSER_REFUSAL="The writing agent is not available in the browser build yet. Use the desktop app.";
@@ -154,6 +154,9 @@ async function readSyntheticBook(page, fixture) {
 
 
 class CaptureRefusal extends Error {}
+class PopupPixelRefusal extends CaptureRefusal {
+  constructor(original,restored,witness){super("popup-substrate");this.original=original;this.restored=restored;this.witness=witness;}
+}
 const refuse = (condition, reason) => { if (!condition) throw new CaptureRefusal(reason); };
 
 async function scriptIdentity() {
@@ -220,10 +223,10 @@ function verifyPng(png, size, total) {
   return sha256(decoded.data);
 }
 
-async function publishManifest(name, manifest, names) {
+async function publishManifest(name, manifest, names, output=OUTPUT) {
   refuse(name === "receipt.json" || name === "diagnostic.json", "unexpected-manifest-name");
   const staging = await mkdtemp(join(root,".jmc107-manifest-"));
-  const temporary = join(staging,"manifest.tmp"), destination = join(OUTPUT,name);
+  const temporary = join(staging,"manifest.tmp"), destination = join(output,name);
   const bytes = Buffer.from(JSON.stringify(manifest,null,2) + "\n");
   let identity = null, linked = false;
   try {
@@ -232,14 +235,14 @@ async function publishManifest(name, manifest, names) {
     identity = await lstat(temporary,{ bigint:true });
     refuse(identity.isFile() && !identity.isSymbolicLink() && identity.size === BigInt(bytes.length) &&
       sha256(await readCaptureFile(temporary,identity,bytes.length)) === sha256(bytes), "manifest-temp-bytes");
-    refuse(isDeepStrictEqual((await readdir(OUTPUT)).sort(),names), "unexpected-output-before-publication");
+    refuse(isDeepStrictEqual((await readdir(output)).sort(),names), "unexpected-output-before-publication");
     await link(temporary,destination);
     linked = true;
     const published = await lstat(destination,{ bigint:true });
     refuse(published.isFile() && published.dev === identity.dev && published.ino === identity.ino &&
       published.size === BigInt(bytes.length) &&
       sha256(await readCaptureFile(destination,published,bytes.length)) === sha256(bytes) &&
-      isDeepStrictEqual((await readdir(OUTPUT)).sort(),[...names,name].sort()), "unexpected-output-after-publication");
+      isDeepStrictEqual((await readdir(output)).sort(),[...names,name].sort()), "unexpected-output-after-publication");
     await unlink(temporary);
     await rmdir(staging);
   } catch (error) {
@@ -638,6 +641,15 @@ function reportRestoredPixelDifference(before,after,evidence,phase,bodyDiagnosti
     " rgb="+rgbOnly+" alpha="+alphaOnly+" both="+both);
   if(counts.body>0)console.error("[popup-body-pixels] phase="+(phase==="open"||phase==="scrolled"?phase:"unknown")+" witness="+(subregions?"stable":"unknown")+" "+
     bodyKinds.map(kind=>kind+"="+bodyCounts[kind]).join(" "));
+  // Retain only the already-observed exact synthetic failure family, never
+  // all partial cases or an arbitrary image. The model region is physical
+  // four-boundary evidence, not a crop selected after seeing the pixels.
+  const model=subregions?.filter(r=>r.kind==="model");
+  if(phase==="open"&&cell==="480x280-light-reduced-transparency"&&model?.length===1&&
+    rgbOnly>0&&alphaOnly===0&&both===0&&counts.body===rgbOnly&&bodyCounts.model===rgbOnly){
+    return {modelBox:model[0].box,changedPixels:rgbOnly};
+  }
+  return null;
 }
 function requireSubstrateEvidence(expected,observed,phase,step){
   const accepted=same(expected,observed);
@@ -713,13 +725,14 @@ async function captureSubstrate(page,dialog,close,field,retainedTitle,owners,mod
   requireSubstrateEvidence(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,phase,false,trace,"after-restored"),phase,"restored-after-image");
   const sameImage=sha256(after)===sha256(original);
   if(!sameImage){
-    let imageStep="restored-image-decode";
+    let imageStep="restored-image-decode",failureWitness=null;
     try{
       const beforePixels=PNG.sync.read(original,{checkCRC:true}),afterPixels=PNG.sync.read(after,{checkCRC:true});
       imageStep=beforePixels.width===afterPixels.width&&beforePixels.height===afterPixels.height&&Buffer.from(beforePixels.data).equals(Buffer.from(afterPixels.data))?"restored-image-bytes":"restored-image-pixels";
-      if(imageStep==="restored-image-pixels")reportRestoredPixelDifference(beforePixels,afterPixels,evidence,phase,trace?.bodyDiagnostic);
+      if(imageStep==="restored-image-pixels")failureWitness=reportRestoredPixelDifference(beforePixels,afterPixels,evidence,phase,trace?.bodyDiagnostic);
     }catch{/* diagnostic only; still refuse the original byte mismatch */}
     reportSubstrateRefusal(phase,imageStep);
+    if(failureWitness)throw new PopupPixelRefusal(original,after,failureWitness);
   }
   refuse(sameImage,"popup-substrate");
   return {contrast:minimumContrast(original,diagnostic,evidence.text,phase),aux:[{phase,kind:"diagnostic-substrate",png:diagnostic,evidence:hiddenEvidence},{phase,kind:"restored-original",png:after,evidence}]};
@@ -796,13 +809,13 @@ async function runPopup(page,mode){
   await page.getByText(CHAT_FIXTURE.messages.at(-1).parts[0].text,{exact:true}).waitFor();
   const loaded=await readPort(page);refuse(loaded.phase==="idle"&&loaded.calls.start===0&&loaded.calls.stop===0&&loaded.calls.read===1&&loaded.calls.list===1&&loaded.listenerCount===initial.listenerCount+1,"fixture-port");
   const input=await single(page,'textarea[data-testid="chat-input"]'),options=await single(page,'button[data-testid="agent-turn-options"]');
-  const handles=[input,options],shots=[],aux=[];let dialog,close,field,retainedTitle,owners;
+  const handles=[input,options],shots=[],aux=[];let dialog,close,field,retainedTitle,owners,failureDraft;
   const shot=async(phase,evidence=null)=>{await stableFrame(page);const png=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});return {phase,png,evidence};};
   try{
     await page.getByTestId("agent-mode").selectOption("discuss");
     await input.click();await page.keyboard.insertText("Synthetic popup draft.");
     const draft=await input.evaluate(n=>({value:n.value,start:n.selectionStart,end:n.selectionEnd}));
-    refuse(draft.value==="Synthetic popup draft."&&draft.start===draft.end,"draft-keyboard");
+    refuse(draft.value==="Synthetic popup draft."&&draft.start===draft.end,"draft-keyboard");failureDraft=draft;
     shots.push(await shot("baseline"));
     await clickChecked(page,options,'button[data-testid="agent-turn-options"]');
     const locator=page.getByRole("dialog",{name:"Turn options",exact:true});await locator.waitFor({state:"visible"});refuse(await locator.count()===1,"dialog-owner");
@@ -870,6 +883,14 @@ async function runPopup(page,mode){
     const postClosePort=await readPort(page);
     refuse(same(postClosePort,{...loaded,listenerCount:initial.listenerCount}),"fixture-port");
     return {shots,aux,controls:[...visited].map(([name,proof])=>({name,...proof})),closeAtEnd,closeAction,ownerNegative:true,focusReturned:true,draftRetained:true,initialListeners:initial.listenerCount,postClosePort};
+  }catch(error){
+    if(error instanceof PopupPixelRefusal){
+      refuse(failureDraft&&await input.evaluate((n,d)=>n.isConnected&&document.querySelectorAll('textarea[data-testid="chat-input"]').length===1&&
+        document.querySelector('textarea[data-testid="chat-input"]')===n&&n.value===d.value&&n.selectionStart===d.start&&n.selectionEnd===d.end,failureDraft),"draft-return");
+      refuse(same(loaded,await readPort(page)),"fixture-port");
+      error.port=loaded;
+    }
+    throw error;
   }finally{for(const n of handles)await n?.dispose();}
 }
 
@@ -947,10 +968,10 @@ async function contextCase(browser,port,size,theme,commit,mode){
     await page.getByTestId("mobile-agent").waitFor({state:"visible"});
     await page.waitForFunction(theme=>document.documentElement.dataset.theme===theme,theme);
     const editor=await single(page,'[data-testid="manuscript-text"]');
-    let value;
+    let value,failurePair=null;
     try{
       const initial=await editor.evaluate(n=>({selectionStart:n.selectionStart,selectionEnd:n.selectionEnd,value:n.value}));
-      safe();value=await runPopup(page,mode);
+      safe();try{value=await runPopup(page,mode);}catch(error){if(!(error instanceof PopupPixelRefusal)||!error.port)throw error;failurePair=error;}
       const unchanged=await editor.evaluate((n,initial)=>n.isConnected&&document.querySelectorAll('[data-testid="manuscript-text"]').length===1&&
         document.querySelector('[data-testid="manuscript-text"]')===n&&n.value===initial.value&&
         n.selectionStart===initial.selectionStart&&n.selectionEnd===initial.selectionEnd,initial);
@@ -959,15 +980,22 @@ async function contextCase(browser,port,size,theme,commit,mode){
     const after=await readSyntheticBook(page,fixture);
     refuse(same(before,after)&&await voiceRefusal(page)&&await noConnections(page)&&
       await page.evaluate(()=>window.jmc251MicrophoneGuard?.()===0&&window.jmc264SpeechGuard?.()===0),"fixture-source");
-    const final=await readPort(page);refuse(same(final,value.postClosePort),"fixture-port");
+    const final=await readPort(page);refuse(same(final,failurePair?failurePair.port:value.postClosePort),"fixture-port");
+    if(failurePair){
+      refuse(await verifyBuild(page,commit)&&same(media,await mediaReceipt(page,theme,mode)),"fixture-source");
+      safe();failurePair.admitted=true;failurePair.media=media;throw failurePair;
+    }
     safe();await page.reload();await page.getByTestId("library-view").waitFor();
     const cold=await readSyntheticBook(page,fixture);
     refuse(same(before,cold)&&await verifyBuild(page,commit)&&await genuineRefusal(page,fixture.bookId)&&
       await voiceRefusal(page)&&await noConnections(page)&&await page.evaluate(()=>window.jmc251MicrophoneGuard?.()===0&&window.jmc264SpeechGuard?.()===0&&!window.compactChatFixture),"cold-source");
     refuse(same(media,await mediaReceipt(page,theme,mode)),"media-preference");
     safe();result={...value,media,sourceUnchanged:true,coldUnchanged:true,originalRefusal:true,chapterHash:before.chapterHash,version:before.version};
+  }catch(error){
+    if(!(error instanceof PopupPixelRefusal)||error.admitted!==true)throw error;
+    result=error;
   }finally{await context.close();}
-  safe();return result;
+  safe();if(result instanceof PopupPixelRefusal)throw result;return result;
 }
 async function main(){
   refuse(same(process.argv.slice(2),["--capture-only"]),"source-admission");
@@ -978,7 +1006,7 @@ async function main(){
     lockSha256=sha256(await readCaptureFile(lockPath,lockInfo,512*1024)),build=await captureBuild();
   await mkdir(OUTPUT,{mode:0o700});refuse(await realpath(OUTPUT)===OUTPUT,"output-admission");
   const server=serveCapture(build.assets);await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
-  const captures=[],diagnostics=[],cases=[];let browser,browserVersion,total=0;
+  const captures=[],diagnostics=[],cases=[];let browser,browserVersion,total=0,failurePair=null;
   try{
     stage="launch";browser=await chromium.launch({args:["--disable-background-networking"]});browserVersion=browser.version();
     for(const theme of THEMES)for(const size of MATRIX)for(const mode of MODES){
@@ -1002,7 +1030,32 @@ async function main(){
           diagnostics.push({name,cell,phase,kind,size,theme,mode,bytes:png.length,sha256:digest,pixelsSha256:pixel,evidence});
         }
     }
+  }catch(error){
+    if(!(error instanceof PopupPixelRefusal)||error.admitted!==true)throw error;
+    failurePair=error;
   }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
+  if(failurePair){
+    refuse(cell==="480x280-light-reduced-transparency"&&stage==="popup"&&
+      (await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
+      sha256(await readCaptureFile(lockPath,await lstat(lockPath,{bigint:true}),512*1024))===lockSha256&&same(await scriptIdentity(),scripts)&&same(await capturePins(),pins),"source-changed");
+    const size={width:480,height:280},pair=[],names=["original.png","restored.png"];
+    await mkdir(FAILURE_OUTPUT,{mode:0o700});refuse(await realpath(FAILURE_OUTPUT)===FAILURE_OUTPUT,"output-admission");
+    for(const [i,png] of [failurePair.original,failurePair.restored].entries()){
+      const name=names[i],pixelsSha256=verifyPng(png,size,0),digest=sha256(png),file=join(FAILURE_OUTPUT,name);
+      await writeFile(file,png,{flag:"wx",mode:0o600});
+      const info=await lstat(file,{bigint:true}),bytes=await readCaptureFile(file,info,png.length);
+      refuse(bytes.equals(png)&&verifyPng(bytes,size,0)===pixelsSha256,"capture-custody");
+      pair.push({name,bytes:png.length,sha256:digest,pixelsSha256});
+    }
+    refuse(pair[0].sha256!==pair[1].sha256&&pair[0].pixelsSha256!==pair[1].pixelsSha256,"capture-custody");
+    const failure={version:"popup-model-restoration-refusal-v1",commit,tree,pins,scripts,lockSha256,artifact:{digest:build.digest,files:build.files},browserVersion,
+      fixtureDigest:sha256(JSON.stringify([CHAT_FIXTURE,BODY])),qualified:false,cell,phase:"open",reason:"restored-image-pixels",size,
+      modelBox:failurePair.witness.modelBox,changedPixels:failurePair.witness.changedPixels,media:failurePair.media,port:failurePair.port,
+      syntheticSourceUnchanged:true,editorUnchanged:true,draftUnchanged:true,portUnchanged:true,browserSafe:true,cold:"NOT_RUN",
+      remainingControls:"NOT_RUN",pair};
+    await publishManifest("diagnostic.json",failure,names,FAILURE_OUTPUT);
+    throw failurePair; // Keep the original qualification step RED.
+  }
   stage="custody";cell="none";const names=[...captures,...diagnostics].map(c=>c.name).sort();
   refuse((await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
     sha256(await readCaptureFile(lockPath,await lstat(lockPath,{bigint:true}),512*1024))===lockSha256&&same(await scriptIdentity(),scripts)&&same(await capturePins(),pins),"source-changed");

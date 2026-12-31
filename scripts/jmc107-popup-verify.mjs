@@ -172,7 +172,8 @@ function evidence(e,c,bytes,substrate){
 }
 async function main(){
   contrastRegression();occurrenceRegression();
-  need(same(process.argv.slice(2),["--verify-only"])&&process.env.GITHUB_REF==="refs/heads/main");
+  const failureMode=same(process.argv.slice(2),["--verify-failure-only"]);
+  need((failureMode||same(process.argv.slice(2),["--verify-only"]))&&process.env.GITHUB_REF==="refs/heads/main");
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
   need(hex(commit,40)&&hex(tree,40)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
   const pins=JSON.parse(process.env.CAPTURE_PINS??"null");
@@ -185,9 +186,23 @@ async function main(){
     pinMap.set(path,{sha,size});
   }
   need(scripts.every(path=>pinMap.has(path)));
-  need(await realpath(out)===out&&(await lstat(out)).isDirectory());
-  const r=JSON.parse((await read(join(out,"receipt.json"),1024*1024)).toString("utf8"));
-  need(keys(r,["version","commit","tree","pins","scripts","lockSha256","artifact","browserVersion","fixtureDigest","cases","captures","diagnostics","qualified","notRun"])&&
+  const currentOut=failureMode?join(root,"jmc107-popup-failure"):out;
+  need(await realpath(currentOut)===currentOut&&(await lstat(currentOut)).isDirectory());
+  const r=JSON.parse((await read(join(currentOut,failureMode?"diagnostic.json":"receipt.json"),1024*1024)).toString("utf8"));
+  if(failureMode){
+    need(keys(r,["version","commit","tree","pins","scripts","lockSha256","artifact","browserVersion","fixtureDigest","qualified","cell","phase","reason","size","modelBox","changedPixels","media","port","syntheticSourceUnchanged","editorUnchanged","draftUnchanged","portUnchanged","browserSafe","cold","remainingControls","pair"])&&
+      r.version==="popup-model-restoration-refusal-v1"&&same(r.pins,pins)&&r.commit===commit&&r.tree===tree&&r.qualified===false&&
+      typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){2,3}$/.test(r.browserVersion)&&r.fixtureDigest===sha256(JSON.stringify([CHAT_FIXTURE,body]))&&
+      r.cell==="480x280-light-reduced-transparency"&&r.phase==="open"&&r.reason==="restored-image-pixels"&&same(r.size,{width:480,height:280})&&
+      exactInside(r.modelBox,{x:0,y:0,width:480,height:280})&&integer(r.changedPixels,1,480*280)&&
+      same(r.media,{dark:false,reduced:true,contrast:false,forced:false})&&integer(r.port?.listenerCount,2,16)&&
+      same(r.port,{phase:"idle",calls:{list:1,read:1,start:0,stop:0,refused:0},events:[],listenerCount:r.port.listenerCount,originalOtherPorts:true})&&
+      [r.syntheticSourceUnchanged,r.editorUnchanged,r.draftUnchanged,r.portUnchanged,r.browserSafe].every(flag=>flag===true)&&
+      r.cold==="NOT_RUN"&&r.remainingControls==="NOT_RUN");
+    // No completed qualified receipt may coexist with this failed route.
+    const qualified=await lstat(join(out,"receipt.json")).catch(error=>{if(error?.code==="ENOENT")return null;throw error;});
+    need(qualified===null);
+  }else need(keys(r,["version","commit","tree","pins","scripts","lockSha256","artifact","browserVersion","fixtureDigest","cases","captures","diagnostics","qualified","notRun"])&&
     r.version==="popup-material-browser-v4"&&same(r.pins,pins)&&r.commit===commit&&r.tree===tree&&r.qualified===true&&
     typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){2,3}$/.test(r.browserVersion)&&
     r.fixtureDigest===sha256(JSON.stringify([CHAT_FIXTURE,body]))&&
@@ -211,6 +226,28 @@ async function main(){
   await walk(dist);actual.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
   need(actual.some(f=>f.path==="index.html")&&same(actual,r.artifact.files)&&r.artifact.digest===sha256(JSON.stringify(actual)));
 
+  if(failureMode){
+    const names=["original.png","restored.png"],decoded=[];
+    need(Array.isArray(r.pair)&&r.pair.length===2);
+    for(let i=0;i<2;i++){
+      const p=r.pair[i],name=names[i];
+      need(keys(p,["name","bytes","sha256","pixelsSha256"])&&p.name===name&&integer(p.bytes,57,8*1024*1024)&&hex(p.sha256,64)&&hex(p.pixelsSha256,64));
+      const bytes=await read(join(currentOut,name),p.bytes);
+      need(bytes.length===p.bytes&&sha256(bytes)===p.sha256&&verifyPng(bytes,r.size,0)===p.pixelsSha256);
+      decoded.push(PNG.sync.read(bytes,{checkCRC:true}).data);
+    }
+    need(r.pair[0].sha256!==r.pair[1].sha256&&r.pair[0].pixelsSha256!==r.pair[1].pixelsSha256);
+    let changed=0;const [before,after]=decoded,b=r.modelBox;
+    for(let y=0;y<280;y++)for(let x=0;x<480;x++){
+      const i=4*(y*480+x),rgb=before[i]!==after[i]||before[i+1]!==after[i+1]||before[i+2]!==after[i+2];
+      need(before[i+3]===after[i+3]);
+      if(rgb){need(x+.5>=b.x&&x+.5<b.x+b.width&&y+.5>=b.y&&y+.5<b.y+b.height);changed++;}
+    }
+    need(changed===r.changedPixels&&same((await readdir(currentOut)).sort(),["diagnostic.json",...names].sort())&&
+      git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&git("status","--porcelain","--untracked-files=no")==="");
+    console.log("[popup-verifier] diagnostic-only original/restored pair; qualification RED; cold and remaining controls NOT_RUN");
+    return;
+  }
   need(Array.isArray(r.cases)&&r.cases.length===cells.length&&Array.isArray(r.captures)&&r.captures.length===cells.length*phases.length&&Array.isArray(r.diagnostics)&&r.diagnostics.length===cells.length*phases.length);
   const expectedControls=["model","preview","hands-free","guidance","background","done","close","clear-guidance"].sort();
   for(let i=0;i<cells.length;i++){
