@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Images, Trash2 } from "lucide-react";
 import type { ImageExportNote, ImageExportResult } from "@ai-book-studio/core/ipc";
 import type { BookMeta, BookSummary } from "@ai-book-studio/core/schema";
@@ -45,6 +45,15 @@ export function BookActionsDialog({ book, onOpenChange, onSaved, onDeleted, onNo
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const deleteSection = useRef<HTMLElement>(null);
+  const confirmationControl = useRef<HTMLButtonElement>(null);
+  const confirmationFocus = useRef<{
+    book: BookSummary;
+    section: HTMLElement;
+    dialog: HTMLElement;
+    source: HTMLButtonElement;
+    next: boolean;
+  } | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportNote, setExportNote] = useState<ExportNote | null>(null);
   // The book as the last save left it, which the next save is measured against. The library's copy of
@@ -72,6 +81,39 @@ export function BookActionsDialog({ book, onOpenChange, onSaved, onDeleted, onNo
     setExporting(false);
     setExportNote(null);
   }, [book]);
+
+  // Both branches replace their focused native button. Move focus to the
+  // safe cancellation choice only for that exact current focused action, and
+  // return it to Delete intent when Keep it is chosen. A later focus choice,
+  // another book/dialog/section, or an unfocused activation gets no transfer.
+  const changeConfirmation = (source: HTMLButtonElement, next: boolean) => {
+    confirmationFocus.current = null;
+    const section = deleteSection.current;
+    const dialog = section?.closest<HTMLElement>('[data-slot="dialog-content"][data-state="open"]');
+    if (book && section?.isConnected && dialog?.isConnected && source === confirmationControl.current &&
+      section.contains(source) && source.isConnected && !source.disabled &&
+      source.ownerDocument.activeElement === source) {
+      confirmationFocus.current = { book, section, dialog, source, next };
+    }
+    setConfirming(next);
+  };
+
+  useLayoutEffect(() => {
+    const pending = confirmationFocus.current;
+    confirmationFocus.current = null;
+    if (!pending || pending.book !== book || pending.next !== confirming ||
+      pending.section !== deleteSection.current || !pending.section.isConnected || !pending.dialog.isConnected ||
+      pending.section.closest('[data-slot="dialog-content"][data-state="open"]') !== pending.dialog) return;
+    const target = confirmationControl.current;
+    const doc = pending.dialog.ownerDocument;
+    if (!target?.isConnected || target.disabled || target === pending.source || pending.source.isConnected ||
+      target.ownerDocument !== doc || pending.source.ownerDocument !== doc ||
+      !pending.section.contains(target) || target.closest('[data-slot="dialog-content"][data-state="open"]') !== pending.dialog ||
+      target.closest('[hidden],[inert],[aria-hidden="true"]') ||
+      target.dataset.testid !== (confirming ? "keep-book" : "delete-book") ||
+      (doc.activeElement !== doc.body && doc.activeElement !== pending.source)) return;
+    target.focus();
+  }, [book, confirming]);
 
   const save = async (): Promise<void> => {
     if (!book || !title.trim() || busy) return;
@@ -235,7 +277,7 @@ export function BookActionsDialog({ book, onOpenChange, onSaved, onDeleted, onNo
             </section>
           ) : null}
 
-          <section className="rounded-[var(--corner-lg)] border border-border p-4">
+          <section ref={deleteSection} className="rounded-[var(--corner-lg)] border border-border p-4">
             <h3 className="text-(length:--text-callout-size) font-medium">Delete this book</h3>
             <p className="mt-1 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
               It moves to <span className="font-mono">.studio/trash/books</span> inside the library. Nothing is erased, and
@@ -246,7 +288,7 @@ export function BookActionsDialog({ book, onOpenChange, onSaved, onDeleted, onNo
                 <Button variant="danger" onClick={() => void remove()} disabled={busy || exporting} data-testid="confirm-delete-book">
                   {busy ? "Moving…" : "Delete book"}
                 </Button>
-                <Button variant="ghost" onClick={() => setConfirming(false)} disabled={busy}>
+                <Button ref={confirmationControl} variant="ghost" onClick={(event) => changeConfirmation(event.currentTarget, false)} disabled={busy} data-testid="keep-book">
                   Keep it
                 </Button>
               </div>
@@ -254,7 +296,8 @@ export function BookActionsDialog({ book, onOpenChange, onSaved, onDeleted, onNo
               <Button
                 variant="ghost"
                 className="mt-2 text-[var(--destructive-text)]"
-                onClick={() => setConfirming(true)}
+                ref={confirmationControl}
+                onClick={(event) => changeConfirmation(event.currentTarget, true)}
                 disabled={exporting}
                 data-testid="delete-book"
               >
