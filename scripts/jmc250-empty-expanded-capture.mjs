@@ -258,10 +258,90 @@ async function measure(page,handles,size,theme,draft=false){
 }
 
 const DRAFT="Keep this exact draft",CARD='[data-testid="floating-voice-conversation-card"]',LAYER='[data-testid="floating-voice-conversation-portal"]';
+// A genuine no-fit is still terminal. Read only the current product's bounded
+// refusal/probe attributes and its already-coarsened geometry; never promote fallback.
+async function reportExpandedNoFit(page){
+  try{
+    const witness=await page.evaluate(()=>{
+      const counts=n=>n===0?"0":n===1?"1":Number.isSafeInteger(n)&&n>=2?"2+":"unknown";
+      const found=document.querySelectorAll('[data-testid="ambient-floating-conversation-fallback"]');
+      const inventory={
+        fallback:counts(found.length),painted:counts(document.querySelectorAll('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]').length),
+        workspace:counts(document.querySelectorAll('[data-testid="workspace-view"]').length),
+        outer:counts(document.querySelectorAll('[data-testid="workspace-view"] > main.workspace-main > section.thin-scroll').length),
+        empty:counts(document.querySelectorAll('[data-testid="workspace-view"] .workspace-empty-book').length),
+        add:counts(document.querySelectorAll('[data-testid="workspace-view"] button[data-testid="workspace-empty-add-chapter"]').length),
+        editor:counts(document.querySelectorAll('[data-testid="workspace-view"] [data-testid="manuscript-text"],[data-testid="workspace-view"] .manuscript-page,[data-testid="workspace-view"] .cm-editor').length)
+      };
+      if(found.length!==1||!(found[0] instanceof HTMLElement)||!found[0].isConnected)
+        return {inventory,reason:"unknown",stage:"unknown",probe:"unknown",diagnostic:"unknown"};
+      const node=found[0],reasons=["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
+      const roles=["status","alert","close","move","composer","send","listening-start","listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop",
+        "pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
+      const stages=["input","owner-dom","viewport","safe-geometry","card-size","editor-surfaces","target-array","target-record","target-identity","target-shape",
+        ...roles.map(r=>"target-bounds-"+r),"collapse-controls","blocking-dialog","protected-bound","text-bound","selection-bound","strict-search-bound","overlap-refused",
+        "protected-space","measure-exception","paint-receipt","paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
+        "paint-card-hit",...roles.map(r=>"paint-target-exposure-"+r),"paint-exception"];
+      const reason=node.getAttribute("data-voice-layer-refusal"),stage=node.getAttribute("data-voice-layer-refusal-stage");
+      const probeName=node.getAttribute("data-voice-layer-probe"),probeCount=node.getAttribute("data-voice-layer-probe-count");
+      const probe=probeName===null&&probeCount===null?"none":
+        (probeName==="standard"&&probeCount==="1")||(probeName==="compact"&&probeCount==="2")||(probeName==="narrow"&&probeCount==="3")
+          ?probeName+":"+probeCount:"unknown";
+      const keys=(o,k)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
+      const coarse=n=>Number.isSafeInteger(n)&&n>=-16384&&n<=16384&&n%8===0;
+      const dim=n=>coarse(n)&&n>=0;
+      const dimensions=a=>Array.isArray(a)&&a.length===2&&a.every(n=>dim(n)&&n>=8);
+      const rect=a=>Array.isArray(a)&&a.length===4&&coarse(a[0])&&coarse(a[1])&&dim(a[2])&&dim(a[3]);
+      const kinds=["avatar","surface","control","prose","selection","focus"];
+      let diagnostic="none";
+      const raw=node.getAttribute("data-voice-layer-diagnostic");
+      if(raw!==null){
+        diagnostic="unknown";
+        if(raw.length<=4096)try{
+          const d=JSON.parse(raw);
+          if(keys(d,["card","safe","target","obstacles"])&&dimensions(d.card)&&dimensions(d.safe)&&(d.target===null||rect(d.target))&&
+            Array.isArray(d.obstacles)&&d.obstacles.length<=kinds.length&&new Set(d.obstacles.map(o=>o?.kind)).size===d.obstacles.length&&
+            d.obstacles.every(o=>keys(o,["kind","count","largest"])&&kinds.includes(o.kind)&&Number.isSafeInteger(o.count)&&o.count>=1&&o.count<=128&&rect(o.largest)))
+            diagnostic={card:d.card,safe:d.safe,target:d.target,obstacles:d.obstacles};
+        }catch{/* malformed data never enters the diagnostic output */}
+      }
+      return {inventory,reason:reasons.includes(reason)?reason:"unknown",stage:stage===null?"none":stages.includes(stage)?stage:"unknown",probe,diagnostic};
+    });
+    // Independently constrain the serialized output again. Inventory is the
+    // current post-refusal DOM only; the product diagnostic is pre-refusal coarse geometry.
+    const keys=(o,k)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
+    const roles=["status","alert","close","move","composer","send","listening-start","listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop",
+      "pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
+    const reasons=["unknown","unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
+    const stages=["none","unknown","input","owner-dom","viewport","safe-geometry","card-size","editor-surfaces","target-array","target-record","target-identity","target-shape",
+      ...roles.map(r=>"target-bounds-"+r),"collapse-controls","blocking-dialog","protected-bound","text-bound","selection-bound","strict-search-bound","overlap-refused",
+      "protected-space","measure-exception","paint-receipt","paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
+      "paint-card-hit",...roles.map(r=>"paint-target-exposure-"+r),"paint-exception"];
+    const coarse=n=>Number.isSafeInteger(n)&&n>=-16384&&n<=16384&&n%8===0;
+    const dim=n=>coarse(n)&&n>=0;
+    const dimensions=a=>Array.isArray(a)&&a.length===2&&a.every(n=>dim(n)&&n>=8);
+    const rect=a=>Array.isArray(a)&&a.length===4&&coarse(a[0])&&coarse(a[1])&&dim(a[2])&&dim(a[3]);
+    const kinds=["avatar","surface","control","prose","selection","focus"];
+    const d=witness?.diagnostic;
+    const safeDiagnostic=d==="none"||d==="unknown"||(keys(d,["card","safe","target","obstacles"])&&dimensions(d.card)&&dimensions(d.safe)&&
+      (d.target===null||rect(d.target))&&Array.isArray(d.obstacles)&&d.obstacles.length<=kinds.length&&
+      new Set(d.obstacles.map(o=>o?.kind)).size===d.obstacles.length&&
+      d.obstacles.every(o=>keys(o,["kind","count","largest"])&&kinds.includes(o.kind)&&Number.isSafeInteger(o.count)&&o.count>=1&&o.count<=128&&rect(o.largest)));
+    if(keys(witness,["inventory","reason","stage","probe","diagnostic"])&&
+      keys(witness.inventory,["fallback","painted","workspace","outer","empty","add","editor"])&&Object.values(witness.inventory).every(v=>["0","1","2+","unknown"].includes(v))&&
+      reasons.includes(witness.reason)&&stages.includes(witness.stage)&&["none","unknown","standard:1","compact:2","narrow:3"].includes(witness.probe)&&safeDiagnostic)
+      console.error("[empty-expanded-no-fit] "+JSON.stringify(witness));
+    else console.error("[empty-expanded-no-fit] unavailable");
+  }catch{
+    try{console.error("[empty-expanded-no-fit] unavailable");}catch{/* diagnostic only */}
+  }
+}
 async function expandReady(page){
   await page.waitForFunction(({card})=>document.querySelector(card)?.getAttribute("data-paint-qualified")==="true"||
     !!document.querySelector('[data-testid="ambient-floating-conversation-fallback"]'),{card:CARD});
-  refuse(await page.locator('[data-testid="ambient-floating-conversation-fallback"]').count()===0,"honest-no-fit");
+  const fallbackCount=await page.locator('[data-testid="ambient-floating-conversation-fallback"]').count();
+  if(fallbackCount!==0)await reportExpandedNoFit(page);
+  refuse(fallbackCount===0,"honest-no-fit");
   return unique(page,CARD);
 }
 async function expanded(page,h,layer,baseline,theme,phase){
