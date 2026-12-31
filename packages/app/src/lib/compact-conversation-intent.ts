@@ -49,7 +49,7 @@ function opaque(value: unknown): value is object {
   return typeof value === "object" && value !== null;
 }
 
-function ownerPositive(observation: CompactConversationOwnerObservation): boolean {
+export function isCompactConversationOwnerObservation(observation: CompactConversationOwnerObservation): boolean {
   return opaque(observation) && opaque(observation.parentVisit) && opaque(observation.ambientVisit) &&
     opaque(observation.bridge) && opaque(observation.bridgeOwner) &&
     opaque(observation.sessionOwner) && opaque(observation.sessionVisit) && opaque(observation.sessionIntent) &&
@@ -58,7 +58,7 @@ function ownerPositive(observation: CompactConversationOwnerObservation): boolea
 }
 
 function choicePositive(observation: CompactConversationChoiceObservation): boolean {
-  return ownerPositive(observation) && opaque(observation.refusalVisit) && observation.terminalNoFit === true &&
+  return isCompactConversationOwnerObservation(observation) && opaque(observation.refusalVisit) && observation.terminalNoFit === true &&
     (observation.refusal === "protected-space" || observation.refusal === "insufficient-space") &&
     opaque(observation.fallback) && opaque(observation.invoker) && observation.currentFallback === true &&
     observation.currentInvoker === true && observation.canChangePresentation === true &&
@@ -77,7 +77,7 @@ export function captureCompactConversationIntent(mode: CompactConversationMode,
     refusalVisit, refusal, fallback, invoker } = initial;
   let state: IntentState = "pending";
   const ownerCurrent = (current: CompactConversationOwnerObservation): IntentState => {
-    if (state === "retired" || !ownerPositive(current) || current.parentVisit !== parentVisit ||
+    if (state === "retired" || !isCompactConversationOwnerObservation(current) || current.parentVisit !== parentVisit ||
         current.ambientVisit !== ambientVisit || current.bridge !== bridge || current.bridgeOwner !== bridgeOwner ||
         current.sessionOwner !== sessionOwner || current.sessionVisit !== sessionVisit ||
         current.sessionIntent !== sessionIntent || current.bookId !== bookId) state = "retired";
