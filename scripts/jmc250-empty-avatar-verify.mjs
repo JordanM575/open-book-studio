@@ -120,8 +120,53 @@ function geometry(p,size){
   const runs=(v,max,parent,clip)=>Array.isArray(v)&&v.length>0&&v.length<=max&&v.every(q=>inside(q,parent)&&inside(q,clip)&&!overlap(q,b.avatar));
   return runs(p.titleInk,16,b.header,p.safe)&&runs(p.cardHeading,16,b.card,p.client)&&runs(p.cardHelp,16,b.card,p.client)&&runs(p.addInk,4,b.add,p.client);
 }
+// Independent finite event-time receipt; no pixel/geometry tolerance.
+function pressProof(p,baseline){
+  const sectionCurrent=e=>e&&box(e.sectionClient)&&same(e.sectionClient,baseline.client)&&e.scrollLeft===0;
+  if(!keys(p,["down","click"])||!keys(p.click,["kind","box","sectionClient","scrollLeft"])||p.click.kind!=="idle"||
+    !target(p.click.box)||!same(p.click.box,baseline.rects.add)||!sectionCurrent(p.click))return false;
+  const d=p.down,idle=baseline.rects.add;
+  if(!d||!target(d.box)||!sectionCurrent(d))return false;
+  if(d.kind==="idle")return keys(d,["kind","box","sectionClient","scrollLeft"])&&same(d.box,idle);
+  const current=d.current;
+  return d.kind==="native-y-one"&&keys(d,["kind","box","active","transform","translate","native","clip","hit","current","sectionClient","scrollLeft"])&&
+    d.active===true&&d.transform==="none"&&d.translate==="y-one"&&d.native===true&&d.clip===true&&d.hit===true&&
+    keys(current,["card","main","section","avatar","client","scrollLeft","scrollTop"])&&
+    ["card","main","section","avatar"].every(k=>box(current[k])&&same(current[k],baseline.rects[k]))&&
+    box(current.client)&&same(current.client,baseline.client)&&current.scrollLeft===0&&current.scrollTop===baseline.scrollTop&&
+    d.box.x===idle.x&&d.box.y===idle.y+1&&d.box.width===idle.width&&d.box.height===idle.height&&
+    inside(d.box,baseline.safe)&&inside(d.box,current.card)&&inside(d.box,current.section)&&
+    inside(d.box,current.client)&&!overlap(d.box,current.avatar);
+}
+function pressContractRegression(){
+  const add={x:24,y:24,width:44,height:44},frame={x:0,y:0,width:130,height:100},avatar={x:76,y:0,width:44,height:44};
+  const baseline={safe:frame,client:frame,scrollTop:0,rects:{add,card:frame,main:frame,section:frame,avatar}};
+  const current={card:frame,main:frame,section:frame,avatar,client:frame,scrollLeft:0,scrollTop:0};
+  const idle={kind:"idle",box:add,sectionClient:frame,scrollLeft:0};
+  const active={kind:"native-y-one",box:{...add,y:25},active:true,transform:"none",translate:"y-one",native:true,clip:true,hit:true,current,sectionClient:frame,scrollLeft:0};
+  refuse(pressProof({down:idle,click:idle},baseline)&&pressProof({down:active,click:idle},baseline));
+  for(const down of [
+    {...active,box:{...active.box,x:25}},{...active,box:{...active.box,y:24.5}},
+    {...active,box:{...active.box,y:26}},{...active,box:{...active.box,width:45}},
+    {...active,box:{...active.box,height:43}},{...active,active:false},{...active,transform:"other"},
+    {...active,translate:"other"},{...active,native:false},{...active,clip:false},{...active,hit:false},
+    {...active,kind:"idle"},{...idle,box:active.box},{...active,scrollLeft:1},{...active,sectionClient:{...frame,width:129}},
+    {...active,current:{...current,card:{...frame,y:1}}},{...active,current:{...current,main:{...frame,y:1}}},
+    {...active,current:{...current,section:{...frame,y:1}}},{...active,current:{...current,avatar:{...avatar,x:75}}},
+    {...active,current:{...current,client:{...frame,width:129}}},{...active,current:{...current,scrollLeft:1}},
+    {...active,current:{...current,scrollTop:1}}
+  ])refuse(!pressProof({down,click:idle},baseline));
+  refuse(!pressProof({down:active,click:active},baseline)&&
+    !pressProof({down:active,click:{...idle,box:active.box}},baseline)&&
+    !pressProof({down:active,click:{...idle,scrollLeft:1}},baseline)&&
+    !pressProof({down:active,click:{...idle,sectionClient:{...frame,width:129}}},baseline));
+  const tightClient={x:24,y:24,width:44,height:44};
+  refuse(!pressProof({down:{...active,current:{...current,client:tightClient},sectionClient:tightClient},
+    click:{...idle,sectionClient:tightClient}},{...baseline,client:tightClient}));
+}
 async function main(){
   refuse(same(process.argv.slice(2),["--verify-only"])&&process.env.GITHUB_REF==="refs/heads/main");
+  pressContractRegression();
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
   refuse(hex(commit,40)&&hex(tree,40)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
   const pins=JSON.parse(process.env.CAPTURE_PINS??"null");refuse(Array.isArray(pins)&&pins.length===PIN_COUNT&&new Set(pins.map(x=>x[0])).size===PIN_COUNT);
@@ -132,7 +177,7 @@ async function main(){
   refuse(await realpath(out)===out&&(await lstat(out)).isDirectory());
   const r=JSON.parse((await read(join(out,"receipt.json"),1024*1024)).toString("utf8"));
   refuse(keys(r,["version","commit","tree","pins","lockSha256","build","browserVersion","cells","captures","qualified","notRun"])&&
-    r.version==="checked-empty-collapsed-avatar-v1"&&r.qualified===true&&r.commit===commit&&r.tree===tree&&same(r.pins,pins)&&
+    r.version==="checked-empty-collapsed-avatar-v2"&&r.qualified===true&&r.commit===commit&&r.tree===tree&&same(r.pins,pins)&&
     r.lockSha256===sha256(await read(join(root,"bun.lock"),512*1024))&&typeof r.browserVersion==="string"&&/^\d+(?:\.\d+){2,3}$/.test(r.browserVersion)&&
     same(r.notRun,["Avatar activation and expanded overlay","Retained draft and active Stop","Touch and keyboard","Native/macOS/iOS","Live provider/voice","Whole-screen contrast or full header title","Controlled same-build A/B"]));
   const build=await captureBuild();refuse(same(r.build,{digest:build.digest,files:build.files}));
@@ -140,8 +185,8 @@ async function main(){
   const names=[],pixelKeys=[];let total=0;
   for(const [i,e]of expected.entries()){
     const c=r.cells[i],a=r.captures[i],name=e.cell+"-empty-idle.png";
-    refuse(keys(c,["cell","theme","size","proof","events","emptyBefore","emptyAfter","emptyCold","ambient","added","addedCold","chapter","emptyRetired","sourceSafe"])&&
-      c.cell===e.cell&&c.theme===e.theme&&same(c.size,e.size)&&geometry(c.proof,e.size)&&same(c.events,{down:1,click:1,valid:true})&&
+    refuse(keys(c,["cell","theme","size","proof","events","press","emptyBefore","emptyAfter","emptyCold","ambient","added","addedCold","chapter","emptyRetired","sourceSafe"])&&
+      c.cell===e.cell&&c.theme===e.theme&&same(c.size,e.size)&&geometry(c.proof,e.size)&&same(c.events,{down:1,click:1,valid:true})&&pressProof(c.press,c.proof)&&
       hex(c.emptyBefore,64)&&c.emptyBefore===c.emptyAfter&&c.emptyBefore===c.emptyCold&&hex(c.added,64)&&c.added!==c.emptyBefore&&c.added===c.addedCold&&
       same(c.ambient,{chapterNull:true,chapters:0,words:0,lastOrder:0,working:false})&&keys(c.chapter,["hash","version"])&&hex(c.chapter.hash,64)&&Number.isSafeInteger(c.chapter.version)&&c.chapter.version>=1&&
       c.emptyRetired===true&&c.sourceSafe===true);
