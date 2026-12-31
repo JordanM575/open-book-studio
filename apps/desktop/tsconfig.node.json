@@ -32,7 +32,8 @@
     "electron.vite.config.ts",
     "src/main/**/*.ts",
     "src/preload/**/*.ts",
-    "tests/**/*.ts"
+    "tests/**/*.ts",
+    "../../packages/core/tests/review/campaign-planner.test.ts"
   ],
   "exclude": [
     "tests/inline-editor.test.tsx",
