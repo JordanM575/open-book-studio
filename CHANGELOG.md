@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Explain saved reviewer citation refusals (JMC-166, JMC-192)
+- Show captured evidence counts and finite stored citation refusal reasons without exposing rejected text or changing citation navigation or manuscript authority. An empty report is not a clean review verdict; staged campaign linkage and semantic quality remain unqualified.
 ### Compact conversation occurrence registry (JMC-250)
 - Keep one local mounted registry for historical terminal refusal custody and future explicit alternate-view claims, with exact owner, viewport and physical fallback occurrence, single commit, and permanent retirement of consumed occurrences. Add a native trusted-action boundary and synthetic refusal/ownership tests; no alternate control or pane is exposed and no placement or dispatch authority is granted.
 ### Position-balanced scripted continuity receipt checks (JMC-166, JMC-192)
