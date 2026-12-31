@@ -40,6 +40,25 @@ async function buildFingerprint(){
   }
   await walk(base,"");files.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);need(files.some(x=>x.path==="index.html"));return sha(JSON.stringify(files));
 }
+function firstScrollGood(receipt,size,action){
+  if(!keys(receipt,["before","after","delta","wheelEvents","samePhysicalOwner","samePhysicalCard"])||!Number.isSafeInteger(receipt.delta)||receipt.samePhysicalOwner!==true||receipt.samePhysicalCard!==true)return false;
+  const {before,after,delta,wheelEvents}=receipt;
+  const valid=s=>{
+    if(!keys(s,["port","card","top","max"])||!keys(s.port,["x","y","width","height"])||!keys(s.card,["x","y","width","height"]))return false;
+    const {port,card,top,max}=s;
+    return [...Object.values(port),...Object.values(card),top,max].every(Number.isFinite)&&
+      port.x>=0&&port.y>=0&&port.width>0&&port.height>0&&port.x+port.width<=size.width&&port.y+port.height<=size.height&&
+      card.width>=44&&card.height>=44&&card.width<=port.width&&card.height<=port.height&&card.x>=port.x&&card.x+card.width<=port.x+port.width&&
+      top>=0&&max>=0&&top<=max;
+  };
+  if(!valid(before)||!valid(after))return false;
+  const below=before.card.y+before.card.height-before.port.y-before.port.height,above=before.port.y-before.card.y;
+  const expected=below>0?Math.ceil(below):above>0?-Math.ceil(above):0;
+  return delta===expected&&wheelEvents===(delta===0?0:1)&&before.top+delta>=0&&before.top+delta<=before.max&&
+    same(before.port,after.port)&&before.max===after.max&&after.top===before.top+delta&&
+    same(after.card,{...before.card,y:before.card.y-delta})&&after.card.y>=after.port.y&&after.card.y+after.card.height<=after.port.y+after.port.height&&
+    action?.id==="first-card"&&same(after.card,{x:action.x,y:action.y,width:action.width,height:action.height});
+}
 async function main(){
   need(await realpath(out)===out);
   const r=JSON.parse((await bounded(join(out,"receipt.json"),1024*1024)).toString("utf8"));
@@ -53,7 +72,7 @@ async function main(){
   const names=["receipt.json"],pixels=new Map();let total=0,index=0;
   for(let i=0;i<cells.length;i++){
     const expected=cells[i],c=r.cells[i];
-    need(keys(c,["cell","theme","size","actions","cold","actualCreate","cancelUnchanged","deleteCanceled","openerReturned"])&&c.cell===expected.cell&&c.theme===expected.theme&&same(c.size,expected.size)&&
+    need(keys(c,["cell","theme","size","actions","firstCardScroll","cold","actualCreate","cancelUnchanged","deleteCanceled","openerReturned"])&&c.cell===expected.cell&&c.theme===expected.theme&&same(c.size,expected.size)&&
       [c.cold,c.actualCreate,c.cancelUnchanged,c.deleteCanceled,c.openerReturned].every(v=>v===true)&&Array.isArray(c.actions)&&same(c.actions.map(a=>a.id),ids));
     for(const a of c.actions){
       need(keys(a,["id","x","y","width","height","disabled","hit","opacity","pointerEvents","clip","native","focus","visibleFocus","cue","outline"])&&
@@ -61,6 +80,7 @@ async function main(){
         a.disabled===(a.id==="disabled-create")&&a.hit===!a.disabled&&a.opacity===(a.disabled?0.4:1)&&a.pointerEvents===(a.disabled?"none":"auto")&&a.clip===true&&a.native===true&&[a.focus,a.visibleFocus,a.cue,a.outline].every(v=>typeof v==="boolean")&&
         (!["keep-focused","delete-restored-focus","manage-restored-focus"].includes(a.id)||a.focus===true)&&(!a.visibleFocus||a.cue||a.outline));
     }
+    need(firstScrollGood(c.firstCardScroll,c.size,c.actions.find(a=>a.id==="first-card")));
     for(const phase of phases){
       const a=r.captures[index++],name=c.cell+"-"+phase+".png";
       need(keys(a,["name","cell","phase","bytes","sha256","rgbaSha256"])&&a.name===name&&a.cell===c.cell&&a.phase===phase&&Number.isSafeInteger(a.bytes)&&a.bytes>0&&a.bytes<=8*1024*1024&&hex(a.sha256,64)&&hex(a.rgbaSha256,64));
