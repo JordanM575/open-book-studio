@@ -1241,6 +1241,93 @@ test("Workspace chapter quest: three precise edits in a 3k-word chapter and an a
     expect(mounted.notices).toEqual([]);
     expect(journey.model.doStreamCalls).toHaveLength(6);
     expect(journey.factoryCalls()).toBe(3);
+
+    // The actual three successful Edit attempts belong to one retained conversation.
+    const threadIds = (await journey.library.threads.list(journey.bookId)).map((thread) => thread.id);
+    expect(threadIds).toHaveLength(1);
+    const threadId = threadIds[0];
+    if (!threadId) throw new Error("Missing chapter quest conversation");
+    const prior = await journey.library.threads.readSnapshot(journey.bookId, threadId);
+    if (!prior) throw new Error("Missing checked chapter quest thread");
+    expect(prior.thread.messages.map((message) => [message.role, message.mode])).toEqual([
+      ["user", "edit"], ["assistant", "edit"], ["user", "edit"], ["assistant", "edit"], ["user", "edit"], ["assistant", "edit"]
+    ]);
+    const assistantTurns = prior.thread.messages.filter((message) => message.role === "assistant").map((message) => message.turnId);
+    expect(new Set(assistantTurns).size).toBe(3);
+    expect(assistantTurns).toEqual(journey.turns);
+    expect(prior.thread.checkpointTurns).toEqual(journey.turns);
+    expect(prior.thread.plans).toEqual([]);
+    expect(new Set(prior.thread.messages.map((message) => message.id)).size).toBe(6);
+
+    // Inventory only the exact disposable book's thread and checkpoint files, including raw
+    // entries the public list could skip. Do not mistake unchanged list counts for no writes.
+    const bookDirectory = join(journey.root, "books", journey.bookId);
+    const inventory = async (directory: string) => {
+      const handle = await opendir(directory);
+      const entries: Array<{ name: string; bytes: Buffer }> = [];
+      try {
+        for (let entry = await handle.read(); entry; entry = await handle.read()) {
+          if (!entry.isFile() || !entry.name.endsWith(".json") || entries.length >= 8) {
+            throw new Error("Unexpected chapter quest fixture file");
+          }
+          entries.push({ name: entry.name, bytes: await readFile(join(directory, entry.name)) });
+        }
+      } finally {
+        await handle.close();
+      }
+      return entries.sort((left, right) => left.name.localeCompare(right.name));
+    };
+    const rawThreadDirectory = join(bookDirectory, "threads");
+    const rawCheckpointDirectory = join(bookDirectory, ".studio", "checkpoints");
+    const threadFiles = await inventory(rawThreadDirectory);
+    const checkpointFiles = await inventory(rawCheckpointDirectory);
+    expect(threadFiles.map((entry) => entry.name)).toEqual([`${threadId}.json`]);
+    expect(createHash("sha256").update(threadFiles[0]!.bytes).digest("hex")).toBe(prior.baseHash);
+    expect(checkpointFiles).toHaveLength(3);
+    const bookBytes = await readFile(join(bookDirectory, "book.json"));
+
+    mounted.unmount();
+    mounted = undefined;
+    const reopened = await Library.open(journey.root);
+    const coldWiring = createRuntime(reopened, journey.model);
+    const coldBridge = createBridge(reopened, coldWiring);
+    expect((await reopened.threads.list(journey.bookId)).map((thread) => thread.id)).toEqual(threadIds);
+    const coldRead = await coldWiring.runtime.readThread(journey.bookId, threadId);
+    expect(coldRead.thread).toEqual(prior.thread);
+    expect(coldRead.planRuntime).toBeNull();
+    const coldMounted = mountWorkspace({ ...journey, library: reopened, agent: coldBridge.agent });
+    mounted = coldMounted;
+    const coldView = coldMounted.view;
+    await selectChapter(coldView, current);
+    testing.fireEvent.click(coldView.getByTestId("toggle-chat"));
+    await testing.waitFor(() => {
+      for (let index = 1; index <= 3; index += 1) {
+        expect(coldView.getAllByText(`Replaced passage ${index}.`, { exact: true })).toHaveLength(1);
+      }
+      expect(coldView.queryByTestId("chat-stop")).toBeNull();
+    }, { timeout: 5_000 });
+    await selectChapter(coldView, other);
+    await selectChapter(coldView, current);
+    expect(coldMounted.saves).toEqual([]);
+    expect(coldMounted.notices).toEqual([]);
+    mounted.unmount();
+    mounted = undefined;
+    expect(coldWiring.factoryCalls()).toBe(0);
+    expect(coldBridge.starts).toEqual([]);
+    expect(coldBridge.turns).toEqual([]);
+    expect(coldBridge.stops).toEqual([]);
+    expect(coldWiring.delivered).toEqual([]);
+    expect(journey.model.doStreamCalls).toHaveLength(6);
+    expect(await reopened.readChapter(journey.bookId, current.id)).toEqual(current);
+    expect(await reopened.readChapter(journey.bookId, other.id)).toEqual(other);
+    expect(await chapterBytes(journey, current)).toEqual(finalBytes);
+    expect(await chapterBytes(journey, other)).toEqual(otherBytes);
+    expect(await readFile(join(bookDirectory, "book.json"))).toEqual(bookBytes);
+    expect((await reopened.threads.list(journey.bookId)).map((thread) => thread.id)).toEqual(threadIds);
+    expect(await reopened.threads.readSnapshot(journey.bookId, threadId)).toEqual(prior);
+    expect(await inventory(rawThreadDirectory)).toEqual(threadFiles);
+    expect(await inventory(rawCheckpointDirectory)).toEqual(checkpointFiles);
+    expect(await reopened.listConflicts(journey.bookId)).toEqual([]);
     completed = true;
   } finally {
     mounted?.unmount();

@@ -281,6 +281,42 @@ describe("the speaking service", () => {
     expect(calls).toBe(0);
   });
 
+  test("a same-ID provider mismatch refuses speech until the exact saved connection record is restored", async () => {
+    const selected = preferences(connection.id, "gpt-4o-mini-tts", "nova");
+    const alternate: ConnectionSummary = { ...connection, id: "conn_alternate01", label: "Other synthetic connection" };
+    const conflicting: ConnectionSummary = { ...connection, provider: "openrouter", label: "Conflicting synthetic connection" };
+    const entries = [conflicting, alternate];
+    const fakeProviders = providers(entries, [
+      credential,
+      { ...credential, id: alternate.id, label: alternate.label, secret: "synthetic-alternate-key" }
+    ]);
+    const hostFx = hostFor(fakeProviders, selected);
+    const { seen, fetchImpl } = recorder(
+      () => new Response(new Uint8Array([9, 9, 9]), { status: 200, headers: { "content-type": "audio/mpeg" } })
+    );
+    const tts = new SpeechService(fakeProviders, fetchImpl);
+    const refused = await runSpeaking(hostFx.host, tts, "Keep this synthetic voice choice.");
+    expect(refused.status).toBe("refusal");
+    expect(refused.receipt?.dispatchedChunks).toBe(0);
+    expect(seen).toHaveLength(0);
+    expect(selected).toEqual(preferences(connection.id, "gpt-4o-mini-tts", "nova"));
+
+    // An exact restored record does not automatically retry the refused operation.
+    entries[0] = connection;
+    hostFx.routes.bump();
+    expect(seen).toHaveLength(0);
+    const restored = await runSpeaking(hostFx.host, tts, "A fresh explicit synthetic request.");
+    expect(restored.status).toBe("success");
+    if (restored.status !== "success") throw new Error("Expected the exact restored speaking route");
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe("https://api.openai.com/v1/audio/speech");
+    expect(seen[0]?.authorization).toBe("Bearer sk-test");
+    expect(seen[0]?.body).toMatchObject({ model: "gpt-4o-mini-tts", voice: "nova", input: "A fresh explicit synthetic request." });
+    expect(restored.receipt.dispatchedChunks).toBe(1);
+    expect(restored.receipt.charge).toEqual({ state: "unknown" });
+    expect(selected).toEqual(preferences(connection.id, "gpt-4o-mini-tts", "nova"));
+  });
+
   test("retired saved models and voices stop before sending any text", async () => {
     for (const selected of [
       preferences(connection.id, "retired/model", "retired-voice"),
