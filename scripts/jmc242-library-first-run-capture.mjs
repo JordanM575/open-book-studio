@@ -9,26 +9,28 @@ const phases = ["welcome","empty-library","empty-form","filled-form","created","
 const title = "Synthetic first book", description = "A fictional ferry crossing.";
 const otherTitle = "Synthetic second book", otherDescription = "A second fictional crossing.";
 const paths = ["scripts/visual-check.mjs","scripts/jmc242-library-first-run-capture.mjs","scripts/jmc242-library-first-run-verify.mjs",".github/workflows/jmc242-library-first-run-capture.yml","apps/web/src/WebWelcome.tsx","apps/web/src/PreAppTheme.tsx","apps/web/src/runtime/browser-libraries.ts","apps/web/src/storage/capabilities.ts","packages/app/src/views/LibraryView.tsx","packages/app/src/components/NewBookDialog.tsx","packages/app/src/components/BookActionsDialog.tsx","packages/ui/src/components/dialog.tsx","packages/ui/src/components/button.tsx","packages/ui/src/components/brand.tsx","packages/ui/src/styles/base.css","bun.lock"];
-const need = (value) => { if (!value) throw new Error("refused"); };
+const targetReasons=new Set(["target-count","target-handle","target-owner","target-box","ancestor-style","ancestor-overflow","ancestor-clip","target-hit"]);
+class LibraryRefusal extends Error {}
+const need = (value) => { if (!value) throw new LibraryRefusal("check"); };
 
 async function target(locator, disabled = false, card = false) {
-  need(await locator.count() === 1);
+  if(await locator.count()!==1)throw new LibraryRefusal("target-count");
   const handle = await locator.elementHandle();
-  need(handle);
+  if(!handle)throw new LibraryRefusal("target-handle");
   const proof = await handle.evaluate((node, {disabled,card}) => {
-    if (!(node instanceof HTMLButtonElement) || !node.isConnected || node.disabled !== disabled || node.closest('[inert],[aria-hidden="true"]')) return null;
+    if (!(node instanceof HTMLButtonElement) || !node.isConnected || node.disabled !== disabled || node.closest('[inert],[aria-hidden="true"]')) return "target-owner";
     const r = node.getBoundingClientRect(), v = node.ownerDocument.defaultView;
     const b = {x:r.x,y:r.y,width:r.width,height:r.height};
-    if (!v || r.width < 44 || r.height < 44 || r.left < 0 || r.top < 0 || r.right > v.innerWidth || r.bottom > v.innerHeight) return null;
+    if (!v || r.width < 44 || r.height < 44 || r.left < 0 || r.top < 0 || r.right > v.innerWidth || r.bottom > v.innerHeight) return "target-box";
     for (let a = node; a; a = a.parentElement) {
       const css = v.getComputedStyle(a);
       if (css.display === "none" || css.visibility !== "visible" || Number(css.opacity) !== (a === node && disabled ? 0.4 : 1) ||
-          css.transform !== "none" || css.translate !== "none" || css.rotate !== "none" || css.scale !== "none" || css.clipPath !== "none" || css.maskImage !== "none") return null;
+          css.transform !== "none" || css.translate !== "none" || css.rotate !== "none" || css.scale !== "none" || css.clipPath !== "none" || css.maskImage !== "none") return "ancestor-style";
       if (a === node) continue;
       const ar = a.getBoundingClientRect();
       for (const [axis, low, high, start, extent] of [[css.overflowX,r.left,r.right,ar.left+a.clientLeft,a.clientWidth],[css.overflowY,r.top,r.bottom,ar.top+a.clientTop,a.clientHeight]]) {
-        if (!["visible","hidden","clip","auto","scroll"].includes(axis)) return null;
-        if (axis !== "visible" && (low < start || high > start + extent)) return null;
+        if (!["visible","hidden","clip","auto","scroll"].includes(axis)) return "ancestor-overflow";
+        if (axis !== "visible" && (low < start || high > start + extent)) return "ancestor-clip";
       }
     }
     // Interior quarter points avoid rejecting legitimate rounded native corners.
@@ -37,17 +39,17 @@ async function target(locator, disabled = false, card = false) {
       [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75],[.25,.25],[.75,.25],[.25,.75],[.75,.75]];
     const css = v.getComputedStyle(node);
     const hits = points.map(([x,y]) => node.contains(node.ownerDocument.elementFromPoint(r.left+r.width*x,r.top+r.height*y)));
-    if (disabled ? (css.pointerEvents !== "none" || hits.some(Boolean)) : (css.pointerEvents !== "auto" || !hits.every(Boolean))) return null;
+    if (disabled ? (css.pointerEvents !== "none" || hits.some(Boolean)) : (css.pointerEvents !== "auto" || !hits.every(Boolean))) return "target-hit";
     return { ...b, disabled, hit: hits.every(Boolean), opacity:Number(css.opacity), pointerEvents:css.pointerEvents, clip:true, native:true, focus:node.ownerDocument.activeElement===node,
       visibleFocus:node.matches(":focus-visible"), cue:css.backgroundImage!=="none", outline:css.outlineStyle!=="none" && css.outlineWidth!=="0px" };
   }, {disabled,card});
-  if (!proof) { await handle.dispose(); throw new Error("refused"); }
+  if (typeof proof==="string"||!proof) { await handle.dispose(); throw new LibraryRefusal(targetReasons.has(proof)?proof:"check"); }
   return {handle,proof};
 }
-async function click(locator, card = false) {
+async function click(locator, card = false, beforeClick = () => {}) {
   const p = await target(locator,false,card);
   // Reuse the exact validated physical handle; not a new locator resolution.
-  await p.handle.click({timeout:5000});
+  beforeClick();await p.handle.click({timeout:5000});
   return p;
 }
 async function focused(page, handle) {
@@ -73,7 +75,7 @@ async function one(browser, origin, size, theme, sha256) {
   const context=await browser.newContext({viewport:size,colorScheme:theme,deviceScaleFactor:1,serviceWorkers:"block",acceptDownloads:false});
   let violation=false;
   const shots=[],actions=[];
-  let phase="welcome";
+  let phase="welcome",operation="admission";
   try {
     await context.route("**/*",async r=>{if(new URL(r.request().url()).origin===origin) await r.continue();else{violation=true;await r.abort();}});
     await context.routeWebSocket("**/*",s=>{violation=true;s.close();});
@@ -81,19 +83,20 @@ async function one(browser, origin, size, theme, sha256) {
     page.on("popup",()=>{violation=true;});
     page.on("download",()=>{violation=true;});
     const shot=async(name)=>{
-      phase=name;
+      phase=name;operation="shot-"+name+"-theme";
       need(await page.evaluate(t=>document.documentElement.dataset.theme===t,theme));
-      const png=await page.screenshot({animations:"disabled",caret:"hide"});
+      operation="shot-"+name+"-image";const png=await page.screenshot({animations:"disabled",caret:"hide"});
+      operation="shot-"+name+"-decode";
       need(png.length<=8*1024*1024);
       const decoded=PNG.sync.read(png,{checkCRC:true});
       need(decoded.width===size.width&&decoded.height===size.height);
       shots.push({name,png,pixels:sha256(decoded.data)});
     };
     const action=async(id, locator, card=false)=>{
-      const p=await click(locator,card); actions.push({id,...p.proof});return p.handle;
+      operation=id+"-target";const p=await click(locator,card,()=>{operation=id+"-click";}); actions.push({id,...p.proof});return p.handle;
     };
     const probe=async(id,locator,disabled=false,card=false)=>{
-      const p=await target(locator,disabled,card);actions.push({id,...p.proof});await p.handle.dispose();
+      operation=id+"-probe";const p=await target(locator,disabled,card);actions.push({id,...p.proof});await p.handle.dispose();
     };
     const dialog=label=>page.getByRole("dialog",{name:label,exact:true});
     const library=page.getByTestId("library-view");
@@ -106,67 +109,74 @@ async function one(browser, origin, size, theme, sha256) {
       need(await name.inputValue()==="" && await about.inputValue()==="" && await create.isDisabled());
       await name.fill(t);await about.fill(d);need(await create.isEnabled());
     };
-    await page.goto(origin+"/",{waitUntil:"domcontentloaded"});
-    await wait(page.getByTestId("web-welcome"));
-    await page.waitForFunction(t=>document.documentElement.dataset.theme===t,theme,{timeout:10000});
+    operation="welcome-goto";await page.goto(origin+"/",{waitUntil:"domcontentloaded"});
+    operation="welcome-visible";await wait(page.getByTestId("web-welcome"));
+    operation="welcome-theme";await page.waitForFunction(t=>document.documentElement.dataset.theme===t,theme,{timeout:10000});
     await shot("welcome");
     await action("browser-storage",page.getByTestId("use-browser-storage"));
-    await wait(library);need((await readBooks(page)).length===0);
+    operation="empty-library-visible";await wait(library);operation="empty-library-readback";need((await readBooks(page)).length===0);
     await shot("empty-library");
     const headerOpen=library.locator("header").getByRole("button",{name:"New book",exact:true});
     const emptyOpen=library.getByTestId("library-empty").getByRole("button",{name:"New book",exact:true});
     const header=await action("header-new",headerOpen);
-    await wait(form);await probe("disabled-create",create,true);
+    operation="empty-form-visible";await wait(form);await probe("disabled-create",create,true);
     await shot("empty-form");
-    await fill(title,description);await shot("filled-form");
+    operation="first-fill-cancel";await fill(title,description);await shot("filled-form");
     await action("cancel-create",form.getByRole("button",{name:"Cancel",exact:true}));
-    await form.waitFor({state:"detached",timeout:5000});await focused(page,header);
-    need((await readBooks(page)).length===0);
+    operation="cancel-form-close";await form.waitFor({state:"detached",timeout:5000});operation="cancel-focus-return";await focused(page,header);
+    operation="cancel-readback";need((await readBooks(page)).length===0);
     await action("empty-new",emptyOpen);
-    await wait(form);await fill(title,description);
+    operation="first-form-visible";await wait(form);operation="first-fill";await fill(title,description);
     await action("create-first",create);
-    await form.waitFor({state:"detached",timeout:10000});
-    await wait(page.getByTestId("workspace-view"));await wait(page.getByRole("heading",{name:title,exact:true}));
-    const first=(await readBooks(page))[0];
+    operation="first-form-close";await form.waitFor({state:"detached",timeout:10000});
+    operation="first-workspace";await wait(page.getByTestId("workspace-view"));operation="first-heading";await wait(page.getByRole("heading",{name:title,exact:true}));
+    operation="first-readback";const first=(await readBooks(page))[0];
     need(first&&first.title===title&&first.description===description&&first.chapters===0&&(await readBooks(page)).length===1);
     await shot("created");
-    await page.reload();await wait(library);need(same(await readBooks(page),[first]));
-    await action("create-second-open",headerOpen);await wait(form);await fill(otherTitle,otherDescription);
-    await action("create-second",create);await form.waitFor({state:"detached",timeout:10000});
-    await wait(page.getByRole("heading",{name:otherTitle,exact:true}));
-    const baseline=await readBooks(page);
+    operation="first-cold-reload";await page.reload();operation="first-cold-library";await wait(library);operation="first-cold-readback";need(same(await readBooks(page),[first]));
+    await action("create-second-open",headerOpen);operation="second-form";await wait(form);operation="second-fill";await fill(otherTitle,otherDescription);
+    await action("create-second",create);operation="second-form-close";await form.waitFor({state:"detached",timeout:10000});
+    operation="second-heading";await wait(page.getByRole("heading",{name:otherTitle,exact:true}));
+    operation="second-readback";const baseline=await readBooks(page);
     need(baseline.length===2&&baseline.some(x=>same(x,first))&&baseline.some(x=>x.id!==first.id&&x.title===otherTitle&&x.description===otherDescription&&x.chapters===0));
-    await page.reload();await wait(library);need(same(await readBooks(page),baseline));
+    operation="second-cold-reload";await page.reload();operation="second-cold-library";await wait(library);operation="second-cold-readback";need(same(await readBooks(page),baseline));
     const card=library.getByTestId("book-card").filter({has:page.getByRole("heading",{name:title,exact:true})});
     const manage=library.getByRole("button",{name:"Manage "+title,exact:true});
-    await wait(card);await probe("first-card",card,false,true);await probe("first-manage",manage);
+    operation="first-card-visible";await wait(card);await probe("first-card",card,false,true);await probe("first-manage",manage);
     const otherCard=library.getByTestId("book-card").filter({has:page.getByRole("heading",{name:otherTitle,exact:true})});
     const otherManage=library.getByRole("button",{name:"Manage "+otherTitle,exact:true});
-    await otherCard.scrollIntoViewIfNeeded();await probe("second-card",otherCard,false,true);await probe("second-manage",otherManage);
-    await card.scrollIntoViewIfNeeded();await probe("first-card-restored",card,false,true);await probe("first-manage-restored",manage);
+    operation="second-card-scroll";await otherCard.scrollIntoViewIfNeeded();await probe("second-card",otherCard,false,true);await probe("second-manage",otherManage);
+    operation="first-card-restore-scroll";await card.scrollIntoViewIfNeeded();await probe("first-card-restored",card,false,true);await probe("first-manage-restored",manage);
     await shot("populated");
     const opener=await action("manage",manage);
-    const m=dialog("Manage book");await wait(m);
-    need(await m.getByTestId("book-title").inputValue()===title&&await m.getByTestId("book-description").inputValue()===description);
+    operation="manage-visible";const m=dialog("Manage book");await wait(m);
+    operation="manage-fields";need(await m.getByTestId("book-title").inputValue()===title&&await m.getByTestId("book-description").inputValue()===description);
     await shot("manage");
     const del=m.getByTestId("delete-book");
-    await del.scrollIntoViewIfNeeded();await action("delete-intent",del);
+    operation="delete-scroll";await del.scrollIntoViewIfNeeded();await action("delete-intent",del);
     const keep=m.getByRole("button",{name:"Keep it",exact:true}),confirm=m.getByTestId("confirm-delete-book");
-    await wait(keep);await keep.scrollIntoViewIfNeeded();await probe("confirm-not-clicked",confirm);
-    const k=await target(keep);await focused(page,k.handle);await k.handle.dispose();await probe("keep-focused",keep);
+    operation="keep-visible";await wait(keep);operation="keep-scroll";await keep.scrollIntoViewIfNeeded();await probe("confirm-not-clicked",confirm);
+    operation="keep-target";const k=await target(keep);operation="keep-focus";await focused(page,k.handle);await k.handle.dispose();await probe("keep-focused",keep);
     await shot("confirmation");
-    await action("keep",keep);await wait(del);
-    const d=await target(del);await focused(page,d.handle);await d.handle.dispose();await probe("delete-restored-focus",del);
-    need(await confirm.count()===0&&same(await readBooks(page),baseline));
+    await action("keep",keep);operation="delete-restored-visible";await wait(del);
+    operation="delete-restored-target";const d=await target(del);operation="delete-restored-focus";await focused(page,d.handle);await d.handle.dispose();await probe("delete-restored-focus",del);
+    operation="keep-readback";need(await confirm.count()===0&&same(await readBooks(page),baseline));
     await shot("kept");
     const close=m.getByRole("button",{name:"Close",exact:true});
-    await action("close-manage",close);await m.waitFor({state:"detached",timeout:5000});
-    await focused(page,opener);await probe("manage-restored-focus",manage);need(same(await readBooks(page),baseline));
+    await action("close-manage",close);operation="manage-close";await m.waitFor({state:"detached",timeout:5000});
+    operation="manage-focus-return";await focused(page,opener);await probe("manage-restored-focus",manage);operation="manage-readback";need(same(await readBooks(page),baseline));
     await shot("closed");
-    await page.reload();await wait(library);need(same(await readBooks(page),baseline));
-    need(!violation&&same(shots.map(x=>x.name),phases));
+    operation="final-cold-reload";await page.reload();operation="final-cold-library";await wait(library);operation="final-cold-readback";need(same(await readBooks(page),baseline));
+    operation="final-custody";need(!violation&&same(shots.map(x=>x.name),phases));
     return {shots,actions,cold:true,actualCreate:true,cancelUnchanged:true,deleteCanceled:true,openerReturned:true};
-  } catch { console.error("[library-first-run] refused "+theme+" "+size.width+"x"+size.height+" "+phase); throw new Error("library-cell-refused"); }
+  } catch(error) {
+    const ids=["browser-storage","header-new","disabled-create","cancel-create","empty-new","create-first","create-second-open","create-second","first-card","first-manage","second-card","second-manage","first-card-restored","first-manage-restored","manage","delete-intent","confirm-not-clicked","keep-focused","keep","delete-restored-focus","close-manage","manage-restored-focus"];
+    const finite=new Set(["admission","welcome-goto","welcome-visible","welcome-theme","empty-library-visible","empty-library-readback","empty-form-visible","first-fill-cancel","cancel-form-close","cancel-focus-return","cancel-readback","first-form-visible","first-fill","first-form-close","first-workspace","first-heading","first-readback","manage-visible","manage-fields","delete-scroll","keep-visible","keep-scroll","keep-target","keep-focus","delete-restored-visible","delete-restored-target","delete-restored-focus","keep-readback","manage-close","manage-focus-return","manage-readback","final-cold-reload","final-cold-library","final-cold-readback","final-custody","first-cold-reload","first-cold-library","first-cold-readback","second-form","second-fill","second-form-close","second-heading","second-readback","second-cold-reload","second-cold-library","second-cold-readback","first-card-visible","second-card-scroll","first-card-restore-scroll",...phases.flatMap(p=>["theme","image","decode"].map(k=>"shot-"+p+"-"+k)),...ids.flatMap(id=>["target","click","probe"].map(k=>id+"-"+k))]);
+    const reason=error instanceof LibraryRefusal&&(targetReasons.has(error.message)||error.message==="check")?error.message:
+      error instanceof Error&&error.name==="TimeoutError"?"timeout":error instanceof TypeError?"type-error":error instanceof RangeError?"range-error":error instanceof Error?"error":"unknown";
+    console.error("[library-first-run] refused "+theme+" "+size.width+"x"+size.height+" "+phase+" operation="+(finite.has(operation)?operation:"unknown")+" reason="+reason);
+    throw new Error("library-cell-refused");
+  }
   finally { await context.close(); }
 }
 export async function captureLibraryFirstRun({root,chromium,captureBuild,serveCapture,readCaptureFile,git,sha256}) {
