@@ -9,7 +9,9 @@ import { isDeepStrictEqual as same } from "node:util";
 import { PNG } from "pngjs";
 const root=resolve(fileURLToPath(new URL("..",import.meta.url))),out=join(root,"jmc242-library-input-output");
 const git=(...a)=>execFileSync("git",a,{cwd:root,encoding:"utf8"}).trim(),sha=b=>createHash("sha256").update(b).digest("hex");
+let diagnostic="admission",diagnosticCell="none",diagnosticMode="none";
 const need=x=>{if(!x)throw new Error("refused");};
+const witness=(x,code)=>{if(!x)diagnostic=code;return x;};
 const hex=(x,n)=>typeof x==="string"&&x.length===n&&/^[0-9a-f]+$/.test(x);
 const keys=(x,k)=>x&&typeof x==="object"&&!Array.isArray(x)&&same(Object.keys(x).sort(),k.slice().sort());
 const paths=["scripts/jmc242-library-input-capture.mjs","scripts/jmc242-library-input-verify.mjs",".github/workflows/jmc242-library-input-capture.yml","scripts/visual-check.mjs","scripts/jmc242-library-first-run-capture.mjs","scripts/jmc242-library-first-run-verify.mjs",".github/workflows/jmc242-library-first-run-capture.yml","apps/web/src/main.tsx","apps/web/src/WebWelcome.tsx","apps/web/src/PreAppTheme.tsx","apps/web/src/runtime/browser-api.ts","apps/web/src/runtime/browser-libraries.ts","apps/web/src/storage/capabilities.ts","apps/web/src/storage/indexeddb.ts","apps/web/src/storage/opfs.ts","packages/app/src/App.tsx","packages/app/src/views/LibraryView.tsx","packages/app/src/views/WorkspaceView.tsx","packages/app/src/components/ManuscriptEditor.tsx","packages/app/src/components/inline-editor/InlineTextSurface.tsx","packages/app/src/components/inline-editor/editor.ts","packages/core/src/library/service.ts","packages/core/src/schema.ts","packages/core/src/markdown.ts","packages/ui/src/components/button.tsx","packages/ui/src/styles/base.css","bun.lock"];
@@ -87,9 +89,9 @@ function panPoint(before){
 function modeProof(p,size,mode,allIds){
   if(!keys(p,["baseline","before","after","touch","tap","tabs","keys","cue","final","route","cold","unchanged","maxTouchPoints"])||
     !Number.isSafeInteger(p.maxTouchPoints)||(mode==="touch"?p.maxTouchPoints<=0:p.maxTouchPoints!==0)||
-    !fixture(p.baseline,allIds)||!same(p.baseline,p.cold)||p.unchanged!==true||!sample(p.before,size)||p.before.top!==0||
-    p.before.max<=0||p.before.card.y+p.before.card.height<=p.before.port.y+p.before.port.height||
-    !movement(p.before,p.after,size)||!contains(p.after.port,p.after.card)||!target(p.final,size,p.after,mode==="keyboard")||
+    !witness(fixture(p.baseline,allIds),"fixture")||!witness(same(p.baseline,p.cold)&&p.unchanged===true,"cold")||!witness(sample(p.before,size)&&p.before.top===0,"initial-sample")||
+    !witness(p.before.max>0&&p.before.card.y+p.before.card.height>p.before.port.y+p.before.port.height,"initial-below")||
+    !witness(movement(p.before,p.after,size),"movement")||!witness(contains(p.after.port,p.after.card),"final-containment")||!witness(target(p.final,size,p.after,mode==="keyboard"),"final-target")||
     !keys(p.route,["bookId","chapterId","openCalls","chapterIds","settled","titleDigest","bodyDigest","exactWorkspace"])||p.route.bookId!==p.baseline[0].bookId||
     p.route.chapterId!==p.baseline[0].chapterId||!Array.isArray(p.route.openCalls)||p.route.openCalls.length<1||p.route.openCalls.length>4||
     p.route.settled!==p.route.openCalls.length||!p.route.openCalls.every(id=>id===p.baseline[0].bookId)||
@@ -97,18 +99,21 @@ function modeProof(p,size,mode,allIds){
     p.route.titleDigest!==sha(title(0))||p.route.bodyDigest!==p.baseline[0].bodyDigest||
     p.route.exactWorkspace!==true)return false;
   if(mode==="touch"){
+    diagnostic="touch-shape";
     if(!Array.isArray(p.touch)||p.touch.length<1||p.touch.length>MAX_PANS||p.tabs!==0||p.keys!==null||p.cue!==null)return false;
     let current=p.before;
     for(const pan of p.touch){
+      diagnostic="pan-proof";
       if(!keys(pan,["before","after","events","point","trusted","stable"])||!same(pan.before,current)||
         current.card.y+current.card.height<=current.port.y+current.port.height||!movement(current,pan.after,size)||
         pan.trusted!==true||pan.stable!==true||!keys(pan.point,["x","start","end"])||
-        !same(pan.point,panPoint(current))||pan.point.start-pan.point.end<48||
+        !witness(same(pan.point,panPoint(current))&&pan.point.start-pan.point.end>=48,"pan-plan")||
         !Array.isArray(pan.events)||pan.events.length<3||pan.events.length>MOVES+2||pan.events[0]?.type!=="touchstart"||
         pan.events[0].y!==pan.point.start||!["touchend","touchcancel"].includes(pan.events.at(-1)?.type)||
         !pan.events.slice(1,-1).every(x=>x.type==="touchmove")||
         !pan.events.every(e=>keys(e,["type","x","y"])&&e.x===pan.point.x&&Number.isSafeInteger(e.y)))return false;
       const planned=Array.from({length:MOVES+1},(_,i)=>Math.round(pan.point.start+(pan.point.end-pan.point.start)*i/MOVES));
+      diagnostic="pan-event-order";
       let last=0;
       for(const event of pan.events.slice(1,-1)){
         const index=planned.indexOf(event.y);
@@ -119,15 +124,17 @@ function modeProof(p,size,mode,allIds){
       if(last===0||index<last||(terminal.type==="touchend"&&index!==MOVES))return false;
       current=pan.after;
     }
+    diagnostic="tap-proof";
     return same(current,p.after)&&keys(p.tap,["point","events","trusted"])&&p.tap.trusted===true&&
       same(p.tap.point,{x:Math.floor(p.final.x+p.final.width/2),y:Math.floor(p.final.y+p.final.height/2)})&&same(p.tap.events,["pointerdown","pointerup","click"]);
   }
+  diagnostic="keyboard-sequence";
   return same(p.touch,[])&&p.tap===null&&Number.isSafeInteger(p.tabs)&&p.tabs>0&&p.tabs<=MAX_TABS&&
     same(p.keys,[...Array.from({length:p.tabs},()=>[["keydown","Tab"],["keyup","Tab"]]).flat(),["keydown","Enter"],["keyup","Enter"]])&&
-    keys(p.cue,["box","color","focusVisible","outline"])&&rect(p.cue.box)&&p.cue.box.width===24&&p.cue.box.height===3&&contains(p.after.card,p.cue.box)&&
-    p.cue.box.y-2>=p.after.card.y&&p.cue.box.x+12===p.final.x+p.final.width/2&&
-    p.cue.focusVisible===true&&p.cue.outline===false&&Array.isArray(p.cue.color)&&p.cue.color.length===3&&
-    p.cue.color.every(n=>Number.isInteger(n)&&n>=0&&n<=255);
+    witness(keys(p.cue,["box","color","focusVisible","outline"])&&rect(p.cue.box)&&p.cue.box.width===24&&p.cue.box.height===3&&contains(p.after.card,p.cue.box)&&
+    p.cue.box.y-2>=p.after.card.y,"cue-box")&&witness(p.cue.box.x+12===p.final.x+p.final.width/2,"cue-center")&&
+    witness(p.cue.focusVisible===true&&p.cue.outline===false&&Array.isArray(p.cue.color)&&p.cue.color.length===3&&
+    p.cue.color.every(n=>Number.isInteger(n)&&n>=0&&n<=255),"cue-style");
 }
 function cueImage(decoded,cue){
   const x=Math.floor(cue.box.x+12),y=Math.floor(cue.box.y+1.5),expected=[...cue.color,255];
@@ -141,35 +148,41 @@ async function main(){
     r.commit===git("rev-parse","HEAD")&&r.tree===git("rev-parse","HEAD^{tree}")&&(!process.env.GITHUB_SHA||r.commit===process.env.GITHUB_SHA)&&
     git("status","--porcelain","--untracked-files=no")===""&&r.lockSha256===sha(await readFile(join(root,"bun.lock")))&&
     hex(r.buildDigest,64)&&r.buildDigest===await buildFingerprint()&&typeof r.version==="string"&&/^[0-9.]{1,40}$/.test(r.version)&&r.scope===scope);
-  need(Array.isArray(r.pins)&&same(r.pins.map(p=>p.path),paths));
+  diagnostic="pins";need(Array.isArray(r.pins)&&same(r.pins.map(p=>p.path),paths));
   for(const p of r.pins)need(keys(p,["path","sha"])&&hex(p.sha,40)&&git("rev-parse","HEAD:"+p.path)===p.sha&&git("hash-object",p.path)===p.sha);
-  need(Array.isArray(r.cells)&&r.cells.length===cells.length&&Array.isArray(r.captures)&&r.captures.length===cells.length*phases.length);
+  diagnostic="inventory";need(Array.isArray(r.cells)&&r.cells.length===cells.length&&Array.isArray(r.captures)&&r.captures.length===cells.length*phases.length);
   const names=["receipt.json"],pixels=new Map(),allIds=new Set();let total=0,index=0;
   for(let i=0;i<cells.length;i++){
     const expected=cells[i],c=r.cells[i];
-    need(keys(c,["cell","theme","size","touch","keyboard"])&&c.cell===expected.cell&&c.theme===expected.theme&&same(c.size,expected.size)&&
-      modeProof(c.touch,c.size,"touch",allIds)&&modeProof(c.keyboard,c.size,"keyboard",allIds));
+    diagnosticCell=expected.cell;diagnosticMode="none";diagnostic="cell-shape";
+    need(keys(c,["cell","theme","size","touch","keyboard"])&&c.cell===expected.cell&&c.theme===expected.theme&&same(c.size,expected.size));
+    diagnosticMode="touch";diagnostic="mode-proof";need(modeProof(c.touch,c.size,"touch",allIds));
+    diagnosticMode="keyboard";diagnostic="mode-proof";need(modeProof(c.keyboard,c.size,"keyboard",allIds));
+    diagnosticMode="none";
     for(const phase of phases){
+      diagnosticMode=phase;diagnostic="capture-shape";
       const a=r.captures[index++],name=c.cell+"-"+phase+".png";
       need(keys(a,["name","cell","phase","bytes","sha256","rgbaSha256"])&&a.name===name&&a.cell===c.cell&&a.phase===phase&&
         Number.isSafeInteger(a.bytes)&&a.bytes>0&&a.bytes<=8*1024*1024&&hex(a.sha256,64)&&hex(a.rgbaSha256,64));
-      const bytes=await bounded(join(out,name),a.bytes);total+=bytes.length;
+      diagnostic="capture-bytes";const bytes=await bounded(join(out,name),a.bytes);total+=bytes.length;
       need(total<=256*1024*1024&&bytes.length===a.bytes&&sha(bytes)===a.sha256&&bytes.length>=33&&
         bytes.subarray(0,8).toString("hex")==="89504e470d0a1a0a"&&bytes.readUInt32BE(8)===13&&
         bytes.toString("ascii",12,16)==="IHDR"&&bytes.readUInt32BE(16)===c.size.width&&bytes.readUInt32BE(20)===c.size.height);
-      const decoded=PNG.sync.read(bytes,{checkCRC:true});
+      diagnostic="capture-rgba";const decoded=PNG.sync.read(bytes,{checkCRC:true});
       need(decoded.width===c.size.width&&decoded.height===c.size.height&&decoded.data.length===c.size.width*c.size.height*4&&sha(decoded.data)===a.rgbaSha256);
-      if(phase==="keyboard-focused")cueImage(decoded,c.keyboard.cue);
+      if(phase==="keyboard-focused"){diagnostic="cue-pixels";cueImage(decoded,c.keyboard.cue);}
       names.push(name);pixels.set(name,a.rgbaSha256);
     }
     for(const mode of ["touch","keyboard"]){
+      diagnosticMode=mode;diagnostic="distinct-route-pixels";
       const visible=mode==="touch"?"touch-exposed":"keyboard-focused";
       need(pixels.get(c.cell+"-"+mode+"-initial")!==pixels.get(c.cell+"-"+visible)&&
         pixels.get(c.cell+"-"+visible)!==pixels.get(c.cell+"-"+mode+"-opened"));
     }
   }
+  diagnosticCell="none";diagnosticMode="none";diagnostic="distinct-theme-pixels";
   for(const s of sizes)need(pixels.get("light-"+s.width+"x"+s.height+"-touch-initial.png")!==pixels.get("dark-"+s.width+"x"+s.height+"-touch-initial.png"));
-  need(same((await readdir(out)).sort(),names.sort()));
+  diagnostic="directory-inventory";need(same((await readdir(out)).sort(),names.sort()));
   console.log("qualified library input: 6 cells, 36 original synthetic PNGs");
 }
-main().catch(()=>{console.error("library input receipt refused");process.exitCode=1;});
+main().catch(()=>{console.error("library input receipt refused "+diagnosticCell+" "+diagnosticMode+" "+diagnostic);process.exitCode=1;});
