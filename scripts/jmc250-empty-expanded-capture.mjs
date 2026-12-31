@@ -353,21 +353,90 @@ async function expanded(page,h,layer,baseline,theme,phase){
 async function trustedClick(page,handle){
   const watch=await handle.evaluateHandle(n=>{
     const doc=n.ownerDocument,s={down:0,click:0,valid:true},box=n.getBoundingClientRect();
-    const css=getComputedStyle(n);
-    const before=n instanceof HTMLButtonElement&&!n.disabled&&n.tabIndex>=0&&!n.closest('[hidden],[inert],[aria-hidden=true]')&&
-      css.visibility==="visible"&&css.pointerEvents==="auto"&&box.width>=44&&box.height>=44&&
-      box.left>=0&&box.top>=0&&box.right<=innerWidth&&box.bottom<=innerHeight&&
-      [[.25,.25],[.75,.25],[.5,.5],[.25,.75],[.75,.75]].every(([x,y])=>n.contains(doc.elementFromPoint(box.x+box.width*x,box.y+box.height*y)));
+    const css=getComputedStyle(n),witness={before:null,down:null,click:null};
+    const beforeFailure=()=>{
+      if(!(n instanceof HTMLButtonElement))return "native";
+      if(n.disabled)return "disabled";
+      if(!(n.tabIndex>=0))return "tab-index";
+      if(n.closest('[hidden],[inert],[aria-hidden=true]'))return "hidden";
+      if(css.visibility!=="visible")return "visibility";
+      if(css.pointerEvents!=="auto")return "pointer-events";
+      if(!(box.width>=44&&box.height>=44))return "minimum-size";
+      if(!(box.left>=0&&box.top>=0&&box.right<=innerWidth&&box.bottom<=innerHeight))return "viewport";
+      if(![[.25,.25],[.75,.25],[.5,.5],[.25,.75],[.75,.75]].every(([x,y])=>n.contains(doc.elementFromPoint(box.x+box.width*x,box.y+box.height*y))))return "before-hit";
+      return null;
+    };
+    witness.before=beforeFailure();
+    const before=witness.before===null;
     s.valid=before;
-    const check=e=>{const r=n.getBoundingClientRect();return before&&e.isTrusted&&e.button===0&&n.isConnected&&
-      r.x===box.x&&r.y===box.y&&r.width===box.width&&r.height===box.height&&n.contains(e.target)&&n.contains(doc.elementFromPoint(e.clientX,e.clientY));};
-    const down=e=>{s.down++;if(!check(e)||e.pointerType!=="mouse")s.valid=false;};
-    const click=e=>{s.click++;if(!check(e))s.valid=false;};
+    const why=code=>({code,delta:[]});
+    const delta=d=>d===0?"same":d===1?"plus-one":d===-1?"minus-one":!Number.isFinite(d)?"nonfinite":d>0?"plus-other":"minus-other";
+    const check=e=>{
+      const r=n.getBoundingClientRect();
+      if(!before)return why("before");
+      if(!e.isTrusted)return why("trust");
+      if(e.button!==0)return why("button");
+      if(!n.isConnected)return why("detached");
+      if(r.x!==box.x||r.y!==box.y||r.width!==box.width||r.height!==box.height)
+        return {code:"event-box",delta:[delta(r.x-box.x),delta(r.y-box.y),delta(r.width-box.width),delta(r.height-box.height)]};
+      if(!n.contains(e.target))return why("target");
+      if(!n.contains(doc.elementFromPoint(e.clientX,e.clientY)))return why("event-hit");
+      return null;
+    };
+    const styleCategory=(value,individual)=>{
+      if(typeof value!=="string"||!value)return "unknown";
+      if(value==="none")return "none";
+      if(individual&&/^0px 1px(?: 0px)?$/.test(value))return "y-one";
+      if(!individual&&/^matrix\(1,\s*0,\s*0,\s*1,\s*0,\s*1\)$/.test(value))return "y-one";
+      return "other";
+    };
+    const record=(type,failure)=>{
+      s.valid=false;
+      if(witness[type]!==null)return;
+      let active="unknown",transform="unknown",translate="unknown";
+      // Read event-time styles only for the first failed existing predicate.
+      try{
+        active=n.matches(":active")?"yes":"no";
+        const style=doc.defaultView?.getComputedStyle(n);
+        if(style){transform=styleCategory(style.transform,false);translate=styleCategory(style.translate,true);}
+      }catch{/* diagnostic only */}
+      witness[type]={...failure,active,transform,translate};
+    };
+    const down=e=>{s.down++;const failure=check(e);if(failure)record("down",failure);else if(e.pointerType!=="mouse")record("down",why("pointer-type"));};
+    const click=e=>{s.click++;const failure=check(e);if(failure)record("click",failure);};
     n.addEventListener("pointerdown",down,true);n.addEventListener("click",click,true);
-    return {s,dispose(){n.removeEventListener("pointerdown",down,true);n.removeEventListener("click",click,true);}};
+    return {s,witness,dispose(){n.removeEventListener("pointerdown",down,true);n.removeEventListener("click",click,true);}};
   });
-  try{refuse((await watch.evaluate(w=>w.s)).valid,"event");await handle.click({timeout:5000});const value=await watch.evaluate(w=>w.s);refuse(same(value,{down:1,click:1,valid:true}),"event");return value;}
-  finally{await watch.evaluate(w=>w.dispose());await watch.dispose();}
+  const report=async value=>{
+    try{
+      const witness=await watch.evaluate(w=>w.witness);
+      const beforeCodes=["native","disabled","tab-index","hidden","visibility","pointer-events","minimum-size","viewport","before-hit"];
+      const codes=["before","trust","button","detached","event-box","target","event-hit","pointer-type"];
+      const deltas=["same","plus-one","minus-one","plus-other","minus-other","nonfinite"];
+      const styles=["none","y-one","other","unknown"];
+      const finite=w=>w===null||(w&&codes.includes(w.code)&&Array.isArray(w.delta)&&
+        (w.code==="event-box"?w.delta.length===4&&w.delta.every(d=>deltas.includes(d)):w.delta.length===0)&&
+        ["yes","no","unknown"].includes(w.active)&&styles.includes(w.transform)&&styles.includes(w.translate));
+      const count=v=>v===0?"0":v===1?"1":Number.isSafeInteger(v)&&v>=2?"2+":"unknown";
+      const compact=w=>w===null?"none":[w.code,w.delta.join(".")||"none",w.active,w.transform,w.translate].join(",");
+      if(witness&&(witness.before===null||beforeCodes.includes(witness.before))&&finite(witness.down)&&finite(witness.click))
+        console.error("[empty-expanded-event] before="+(witness.before??"none")+" down="+count(value.down)+" click="+count(value.click)+
+          " first-down="+compact(witness.down)+" first-click="+compact(witness.click));
+      else console.error("[empty-expanded-event] unavailable");
+    }catch{
+      // Diagnostic failure must not replace the original strict event refusal.
+      try{console.error("[empty-expanded-event] unavailable");}catch{/* diagnostic only */}
+    }
+  };
+  try{
+    const initial=await watch.evaluate(w=>w.s);
+    if(!initial.valid)await report(initial);
+    refuse(initial.valid,"event");
+    await handle.click({timeout:5000});
+    const value=await watch.evaluate(w=>w.s);
+    if(!same(value,{down:1,click:1,valid:true}))await report(value);
+    refuse(same(value,{down:1,click:1,valid:true}),"event");return value;
+  }finally{await watch.evaluate(w=>w.dispose());await watch.dispose();}
 }
 async function one(browser,origin,size,theme,commit){
   const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
