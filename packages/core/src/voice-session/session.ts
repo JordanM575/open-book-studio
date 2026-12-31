@@ -55,6 +55,8 @@ export interface VoiceSession {
   /** The exact outstanding TTS result was admitted; independent of aggregate display status. */
   readonly playbackReady: boolean;
   readonly answered: readonly QuestionBinding[];
+  /** Current advisory answer handoff only; the bounded answered ledger remains for de-duplication. */
+  readonly deliverableAnswer: QuestionBinding | null;
   readonly confirmed: readonly NamedAction[];
   readonly workflowStopped: boolean;
   readonly reason: string | null;
@@ -123,7 +125,7 @@ export function initialVoiceSession(): VoiceSession {
     speechEnabled: false, speechId: 0, autoSendDiscuss: false, commandMode: false, draft: "", confirmation: null,
     correctionPending: false, lastSentText: null, lastSegment: 0, lastChunk: 0,
     requests: { stt: null, tts: null, work: null }, failures: { stt: null, tts: null, work: null },
-    playbackReady: false, answered: [], confirmed: [], workflowStopped: false, reason: null });
+    playbackReady: false, answered: [], deliverableAnswer: null, confirmed: [], workflowStopped: false, reason: null });
 }
 
 function requestMatches(a: Request | null, b: Request): boolean {
@@ -174,7 +176,8 @@ export function mayDeliverAnswer(state: VoiceSession, token: SessionToken, quest
   return state.active && !state.permissionPending && !!state.token && sameToken(state.token, token) && !!state.binding &&
     hostReady(facts) && sameBinding(state.binding, facts.binding) && granted(state, facts) &&
     !state.dispatchInhibited && !state.workflowStopped && !facts.workflowRevoked && !!facts.question &&
-    sameQuestion(question, facts.question) && state.answered.some((q) => sameQuestion(q, question));
+    sameQuestion(question, facts.question) && !!state.deliverableAnswer &&
+    sameQuestion(state.deliverableAnswer, question) && state.answered.some((q) => sameQuestion(q, question));
 }
 
 /** Exact local vocabulary only. Story/direction text never enters this parser without command mode. */
@@ -258,6 +261,12 @@ export function reduceVoiceSession(previous: VoiceSession, event: VoiceEvent, fa
   if (state.confirmation && (!facts.action || !sameAction(state.confirmation.action, facts.action) ||
       (state.confirmation.action.kind === "workflow-grant" && (state.workflowStopped || facts.workflowRevoked)))) {
     update({ confirmation: null });
+  }
+  // Observed loss of the exact question retires its advisory handoff without erasing de-duplication.
+  // A later restoration of the same question or revoke flag cannot revive a previously issued intent.
+  if (state.active && state.deliverableAnswer && (facts.workflowRevoked || !facts.question ||
+      !sameQuestion(state.deliverableAnswer, facts.question))) {
+    update({ deliverableAnswer: null });
   }
   // Retire only this session and binding's workflow grant. An unresolved slot from a
   // prior session survives reactivation for receipt-only settlement, not cancellation by
@@ -485,7 +494,7 @@ export function reduceVoiceSession(previous: VoiceSession, event: VoiceEvent, fa
           !sameQuestion(facts.question, event.question) || !textValid(event.text) || !event.text.trim() ||
           state.answered.length >= ANSWER_LIMIT || state.answered.some((q) => sameQuestion(q, event.question))) break;
       effects.push({ type: "answer-intent", token: state.token, question: { ...event.question }, text: event.text });
-      update({ answered: [...state.answered, { ...event.question }] });
+      update({ answered: [...state.answered, { ...event.question }], deliverableAnswer: { ...event.question } });
       break;
     case "command": {
       if (event.input === "spoken" && !state.commandMode) break;

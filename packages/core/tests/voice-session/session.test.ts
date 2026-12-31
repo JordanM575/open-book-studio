@@ -508,6 +508,64 @@ test("check-in intents bind stable run/question/character/direction and reject d
   expect(h.send({ type: "answer", token, question: nextQuestion, text: "Late after stop." }).effects).toEqual([]);
 });
 
+test("observed workflow revoke or question replacement permanently retires the held answer handoff", () => {
+  const q = question();
+  const changes = [
+    { workflowRevoked: true }, { question: null },
+    ...[{ runId: "other-run" }, { questionId: "other-question" }, { characterId: "other-character" },
+      { directionRevision: 2 }, { questionRevision: 2 }, { authorityRevision: 2 },
+      { sourceDigest: "other-source" }].map((patch) => ({ question: { ...q, ...patch } })),
+  ];
+  for (const change of changes) {
+    const h = harness({ host: { ...facts(), question: q } });
+    const issued = h.send({ type: "answer", token, question: q, text: "Synthetic direction." });
+    expect(issued.effects).toEqual([{ type: "answer-intent", token, question: q, text: "Synthetic direction." }]);
+    expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(true);
+    expect(h.send({ type: "observe" }).effects).toEqual([]);
+    expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(true);
+
+    h.setHost({ ...h.host, ...change });
+    expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(false);
+    expect(h.send({ type: "observe" }).effects).toEqual([]);
+    expect(h.state.deliverableAnswer).toBeNull();
+    expect(h.state.answered).toEqual([q]);
+    h.setHost({ ...h.host, workflowRevoked: false, question: q });
+    expect(h.send({ type: "observe" }).effects).toEqual([]);
+    expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(false);
+    expect(h.send({ type: "answer", token, question: q, text: "Duplicate direction." }).effects).toEqual([]);
+    expect(h.state.answered).toEqual([q]);
+
+    const fresh = { ...q, questionRevision: 3 };
+    h.setHost({ ...h.host, question: fresh });
+    expect(h.send({ type: "answer", token, question: fresh, text: "Fresh direction." }).effects)
+      .toEqual([{ type: "answer-intent", token, question: fresh, text: "Fresh direction." }]);
+    expect(mayDeliverAnswer(h.state, token, fresh, h.host)).toBe(true);
+    expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(false);
+    expect(h.state.answered).toEqual([q, fresh]);
+  }
+});
+
+test("a fresh activation cannot deliver the previous activation's answer", () => {
+  const q = question();
+  const h = harness({ host: { ...facts(), question: q } });
+  h.send({ type: "answer", token, question: q, text: "First direction." });
+  expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(true);
+  h.send({ type: "end", token, reason: "scope-change" });
+  const next = { sessionId: "replacement-answer-session", generation: token.generation + 1 };
+  h.setHost({ ...facts(), grant: grant(next), question: q });
+  h.send({ type: "start", ...next, autoSendDiscuss: false });
+  h.send({ type: "permission", token: next, granted: true });
+  expect(h.state.answered).toEqual([]);
+  expect(h.state.deliverableAnswer).toBeNull();
+  expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(false);
+  expect(mayDeliverAnswer(h.state, next, q, h.host)).toBe(false);
+  expect(h.send({ type: "answer", token, question: q, text: "Late direction." }).effects).toEqual([]);
+  expect(h.send({ type: "answer", token: next, question: q, text: "New explicit direction." }).effects)
+    .toEqual([{ type: "answer-intent", token: next, question: q, text: "New explicit direction." }]);
+  expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(false);
+  expect(mayDeliverAnswer(h.state, next, q, h.host)).toBe(true);
+});
+
 test("question de-duplication memory is bounded; host remains the durable answer authority", () => {
   const h = harness();
   for (let i = 0; i < 65; i++) {
@@ -515,8 +573,10 @@ test("question de-duplication memory is bounded; host remains the durable answer
     h.setHost({ ...h.host, question: q });
     const result = h.send({ type: "answer", token, question: q, text: "Synthetic answer." });
     expect(result.effects.length).toBe(i < 64 ? 1 : 0);
+    expect(mayDeliverAnswer(h.state, token, q, h.host)).toBe(i < 64);
   }
   expect(h.state.answered.length).toBe(64);
+  expect(h.state.deliverableAnswer).toBeNull();
 });
 
 test("named undo, read chapter, next chapter, repeat question and discard are typed intents", () => {

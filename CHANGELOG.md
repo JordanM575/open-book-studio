@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Retire observed stale voice check-in handoffs (JMC-281)
+- Keep the bounded answer de-duplication ledger while retiring an issued answer's advisory delivery eligibility after an observed workflow revoke or missing or changed current question. Restoring the same question cannot revive that held eligibility; a distinct current question can be explicitly answered. This is a reducer and synthetic regression change, not durable answer settlement or host execution authority.
 ### Checked-empty short conversation transcript minimum (JMC-250)
 - Give the actual short checked-empty conversation transcript the existing 48 px empty or 64 px populated minimum, using the same eligible message predicate as the rendered bubbles. Keep the bounded card, actual target, clipping, paint and fallback checks unchanged. The declaration addresses the observed transcript-minimum refusal predicate without lowering it; mounted synthetic checks cover empty, blank and populated declarations, not successful browser qualification.
 ### Scoped tool-pack preview array validation (JMC-283)
