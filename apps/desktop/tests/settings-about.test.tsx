@@ -317,6 +317,10 @@ describe("About signing status", () => {
       { timeout: 2000 }
     );
     const about = view.getByTestId("about");
+    expect(about.textContent).toContain("Studio is local-first.");
+    expect(about.textContent).toContain("Storage depends on the library you open.");
+    expect(about.textContent).toContain("When you use AI features with a provider you select, requests may include manuscript context.");
+    expect(about.textContent).not.toContain("never uploads");
     expect(about.textContent).toContain("Signing");
     expect(about.textContent).toContain("Unsigned");
     expect(about.textContent).toContain("0.0.0-dev");
@@ -359,7 +363,25 @@ describe("About signing status", () => {
     );
     const about = view.getByTestId("about");
     expect(about.textContent).toContain("Unknown");
+    expect(about.textContent).toContain("App package signing not reported");
+    expect(about.textContent).not.toContain("Unsigned");
     expect(about.textContent).not.toContain("arm64");
+  });
+
+  test("web runtime metadata does not attest a native application's signing or version", async () => {
+    const web = buildMetadata("web", { platform: "web", arch: "unknown" });
+    mockStudio({ ok: true, data: { ...web, signing: { status: "signed", identity: "Synthetic build identity" } } });
+    renderSettings("browser://library_synthetic");
+    const view = testing.within(document.body);
+    await testing.waitFor(() => expect(view.getByTestId("about").textContent).toContain("App package signing not reported"));
+    const about = testing.within(view.getByTestId("about"));
+    expect(about.getByText("Web runtime", { exact: true })).toBeTruthy();
+    expect(about.getByText("Web build version", { exact: true })).toBeTruthy();
+    expect(about.getByText(web.version, { exact: true })).toBeTruthy();
+    expect(about.getByText("Library open; storage details unavailable", { exact: true })).toBeTruthy();
+    expect(about.queryByText("A folder on this computer", { exact: true })).toBeNull();
+    expect(about.queryByText("Unsigned", { exact: true })).toBeNull();
+    expect(about.queryByText(/Signed — Synthetic build identity/)).toBeNull();
   });
 
   test("shows the active browser tier and distinguishes browser capabilities from the desktop check interval", async () => {

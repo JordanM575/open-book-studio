@@ -1106,21 +1106,21 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
         <section ref={aboutRef} tabIndex={-1} aria-label="About" className="mt-6 outline-none" data-testid="about">
           <h3 className="text-(length:--text-callout-size) font-medium">About</h3>
           <p className="mt-1 text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground">
-            Private preview. The manuscript stays a folder of ordinary files; this build never uploads it.
+            Studio is local-first. Storage depends on the library you open. When you use AI features with a provider you select, requests may include manuscript context.
           </p>
           {build ? (
             <>
               <dl className="mt-3 space-y-1 text-(length:--text-caption-size)">
                 <div className="flex flex-wrap justify-between gap-2">
                   <dt className="text-muted-foreground">Build</dt>
-                  <dd>{build.target === "desktop" ? "Desktop" : "Web"}</dd>
+                  <dd>{build.target === "desktop" ? "Desktop" : "Web runtime"}</dd>
                 </div>
                 <div className="flex flex-wrap justify-between gap-2">
                   <dt className="text-muted-foreground">Signing</dt>
-                  <dd>{build.signing.status === "signed" ? `Signed — ${build.signing.identity ?? "unknown identity"}` : "Unsigned"}</dd>
+                  <dd>{build.target === "web" ? "App package signing not reported" : build.signing.status === "signed" ? `Signed — ${build.signing.identity ?? "unknown identity"}` : "Unsigned"}</dd>
                 </div>
                 <div className="flex flex-wrap justify-between gap-2">
-                  <dt className="text-muted-foreground">Version</dt>
+                  <dt className="text-muted-foreground">{build.target === "web" ? "Web build version" : "Version"}</dt>
                   <dd>{build.version}</dd>
                 </div>
                 <div className="flex flex-wrap justify-between gap-2">
@@ -1147,7 +1147,7 @@ export function SettingsDialog({ open, onOpenChange, onCloseAutoFocus, moreFocus
                         ? "Browser storage"
                         : liveStorage.label
                       : libraryRoot
-                        ? "A folder on this computer"
+                        ? build.target === "web" ? "Library open; storage details unavailable" : "A folder on this computer"
                         : "No library open"}
                   </dd>
                 </div>
