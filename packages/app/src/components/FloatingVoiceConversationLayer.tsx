@@ -19,6 +19,11 @@ export interface FloatingVoiceMessage {
   readonly receipt?: "unconfirmed-request" | "pending-request" | "acknowledged-request" | "streaming-answer" | "received-answer";
 }
 
+function visibleFloatingVoiceMessage(message: FloatingVoiceMessage): boolean {
+  return (message.role === "human" || message.role === "assistant") &&
+    typeof message.text === "string" && !!message.text.trim();
+}
+
 /** A view of the existing local session's actual words. No history reconstruction or message
  * dispatch. An empty answer remains absent; its separate owner status supplies pending/error. */
 export function FloatingVoiceConversationBubbles({ messages }: { messages: readonly FloatingVoiceMessage[] }) {
@@ -27,8 +32,7 @@ export function FloatingVoiceConversationBubbles({ messages }: { messages: reado
       className="flex min-w-0 flex-col gap-[var(--space-3)]"
       data-testid="floating-voice-conversation-messages">
       {messages.map((message) => {
-        if ((message.role !== "human" && message.role !== "assistant") ||
-            typeof message.text !== "string" || !message.text.trim()) return null;
+        if (!visibleFloatingVoiceMessage(message)) return null;
         const human = message.role === "human";
         return (
           <MessageRow key={message.id} align={human ? "end" : "start"}
@@ -130,6 +134,10 @@ export function FloatingVoiceConversationLayer({
   const viewport = anchor?.ownerDocument.defaultView?.visualViewport;
   const shortEmpty = mode === "legacy-reading-actions" && !!checkedEmptyContinuation && !!viewport && viewport.scale === 1 &&
     viewport.width >= 480 && viewport.width <= 699 && viewport.height <= 480 && viewport.width > viewport.height;
+  // The intrinsic empty log has no useful minimum of its own. Reserve only the
+  // existing checked-empty transcript requirement inside the bounded short card;
+  // actual measured target, clip and paint still determine whether it fits.
+  const shortEmptyTranscriptMinimum = shortEmpty ? (messages.some(visibleFloatingVoiceMessage) ? 64 : 48) : undefined;
   const probes = shortEmpty ? EMPTY_PROBES : PROBES;
   const probe = probes[probeIndex] ?? probes[0];
   const [refusal, setRefusal] = useState<FloatingVoiceLayerRefusal | null>(null);
@@ -468,6 +476,7 @@ export function FloatingVoiceConversationLayer({
             className="max-w-[9rem] wrap-anywhere text-(length:--text-caption-size) text-muted-foreground">Finish or resolve the current work before collapsing.</span>}
         </header>
         <div ref={transcriptRef} className={`thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain ${shortEmpty ? "p-[var(--space-1)]" : "p-[var(--space-3)]"}`}
+          style={shortEmptyTranscriptMinimum === undefined ? undefined : { minHeight: shortEmptyTranscriptMinimum }}
           data-testid="floating-voice-conversation-transcript">
           {details ? <div ref={detailsRef} id={detailsId} tabIndex={-1} hidden={!detailsOpen}
             data-testid="floating-voice-conversation-details">{details}</div> : null}

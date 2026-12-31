@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Checked-empty short conversation transcript minimum (JMC-250)
+- Give the actual short checked-empty conversation transcript the existing 48 px empty or 64 px populated minimum, using the same eligible message predicate as the rendered bubbles. Keep the bounded card, actual target, clipping, paint and fallback checks unchanged. The declaration addresses the observed transcript-minimum refusal predicate without lowering it; mounted synthetic checks cover empty, blank and populated declarations, not successful browser qualification.
 ### Scoped tool-pack preview array validation (JMC-283)
 - Accept nested tool-name lists only as bounded, dense plain arrays in the receiving realm, using own data descriptors without invoking getters or caller iteration. Malformed shapes retire the current preview to its existing read baseline. Synthetic cases retain ordinary frozen arrays and reject malformed prototypes and sparse or accessor-backed entries. Dispatch remains disallowed; this preview grants no host authority.
 ### Checked-empty heading typography and label-fragment diagnostics (JMC-250)
