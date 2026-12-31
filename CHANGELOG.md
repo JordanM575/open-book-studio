@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Scoped tool-pack preview array validation (JMC-283)
+- Accept nested tool-name lists only as bounded, dense plain arrays in the receiving realm, using own data descriptors without invoking getters or caller iteration. Malformed shapes retire the current preview to its existing read baseline. Synthetic cases retain ordinary frozen arrays and reject malformed prototypes and sparse or accessor-backed entries. Dispatch remains disallowed; this preview grants no host authority.
 ### Checked-empty heading typography and label-fragment diagnostics (JMC-250)
 - Apply the existing title-3 line-height token to the actual empty-book title. Distinguish heading and guidance Range failures by count, shape, label containment or available-clip containment in the existing finite editor-surface refusal. Keep every original strict geometry and action check; the token alignment is a narrow design correction, not proof of the earlier refusal's cause or of a successful floating conversation.
 ### Paired popup paint diagnostic (JMC-107, JMC-287)
