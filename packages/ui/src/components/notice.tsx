@@ -16,6 +16,8 @@ export interface NoticeProps {
   /** Keep the safest action first. Only the first two actions are shown. */
   actions?: readonly NoticeAction[];
   placement?: "overlay" | "inline";
+  /** Only the outside-dialog presentation may return focus to its own prior physical owner. */
+  restoreOutsideFocus?: boolean;
 }
 
 const severityPresentation = {
@@ -90,6 +92,7 @@ export function NoticeDialogSlot() {
 }
 
 const WIDE_WORKSPACE_NOTICE = "(min-width: 700px)";
+const OUTSIDE_NOTICE_OWNER = '[data-testid="chat-panel"],[data-testid="workspace-view"],[data-testid="library-view"]';
 
 /** Non-modal placement; never duplicate a notice inside a modal. */
 export function NoticeOutsideDialog({ placement = "overlay" }: { placement?: "overlay" | "inline" | "workspace" }) {
@@ -110,7 +113,7 @@ export function NoticeOutsideDialog({ placement = "overlay" }: { placement?: "ov
   // Compact workspace navigation must remain usable during a transient refusal.
   // Reuse the bounded in-flow notice instead of covering the bottom action bar.
   const resolved = placement === "workspace" ? (wideWorkspace ? "overlay" : "inline") : placement;
-  return <Notice message={presentation.message} onDismiss={presentation.onDismiss} placement={resolved} />;
+  return <Notice message={presentation.message} onDismiss={presentation.onDismiss} placement={resolved} restoreOutsideFocus />;
 }
 
 /** A brief notice; danger notices stay visible until the author acknowledges them. */
@@ -119,10 +122,52 @@ export function Notice({
   onDismiss,
   severity = "warning",
   actions = [],
-  placement = "overlay"
+  placement = "overlay",
+  restoreOutsideFocus = false
 }: NoticeProps) {
   const cardRef = useRef<HTMLDivElement>(null);
   const focusSyncRef = useRef<(() => void) | null>(null);
+  const outsideReturn = useRef<{ card: HTMLElement; owner: HTMLElement; target: HTMLElement } | null>(null);
+  useLayoutEffect(() => {
+    outsideReturn.current = null;
+    const card = cardRef.current;
+    if (!message || !restoreOutsideFocus || !card) return;
+    const owner = card.closest<HTMLElement>(OUTSIDE_NOTICE_OWNER);
+    if (!owner?.isConnected) return;
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.relatedTarget;
+      if (target instanceof HTMLElement && card.contains(target)) return;
+      outsideReturn.current = null;
+      if (!(target instanceof HTMLElement) || !target.isConnected || target.ownerDocument !== card.ownerDocument ||
+        target.closest(OUTSIDE_NOTICE_OWNER) !== owner || target.tabIndex < 0 || target.closest('[inert],[hidden],[aria-hidden="true"],[aria-disabled="true"],:disabled')) return;
+      if (cardRef.current === card && card.isConnected && card.closest(OUTSIDE_NOTICE_OWNER) === owner &&
+        card.contains(card.ownerDocument.activeElement)) outsideReturn.current = { card, owner, target };
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (!(event.relatedTarget instanceof Node) || !card.contains(event.relatedTarget)) outsideReturn.current = null;
+    };
+    card.addEventListener("focusin", onFocusIn);
+    card.addEventListener("focusout", onFocusOut);
+    return () => {
+      card.removeEventListener("focusin", onFocusIn);
+      card.removeEventListener("focusout", onFocusOut);
+      outsideReturn.current = null;
+    };
+  }, [message, restoreOutsideFocus]);
+  const dismissOutside = (pressed: HTMLButtonElement) => {
+    const receipt = outsideReturn.current;
+    outsideReturn.current = null;
+    if (restoreOutsideFocus && receipt && receipt.card === cardRef.current &&
+      receipt.card.isConnected && receipt.card.contains(pressed) && pressed.isConnected &&
+      receipt.card.ownerDocument.activeElement === pressed && receipt.owner.isConnected &&
+      receipt.card.closest(OUTSIDE_NOTICE_OWNER) === receipt.owner && receipt.target.isConnected &&
+      receipt.target.ownerDocument === receipt.card.ownerDocument &&
+      receipt.target.closest(OUTSIDE_NOTICE_OWNER) === receipt.owner && !receipt.card.contains(receipt.target) &&
+      receipt.target.tabIndex >= 0 && !receipt.target.closest('[inert],[hidden],[aria-hidden="true"],[aria-disabled="true"],:disabled')) {
+      receipt.target.focus({ preventScroll: true });
+    }
+    onDismiss();
+  };
   useLayoutEffect(() => {
     const card = cardRef.current;
     if (!message || severity === "danger" || !card) return;
@@ -228,7 +273,7 @@ export function Notice({
       </section>
       <button
         type="button"
-        onClick={onDismiss}
+        onClick={(event) => dismissOutside(event.currentTarget)}
         aria-label="Dismiss"
         className={placement === "inline"
           ? "inline-flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
