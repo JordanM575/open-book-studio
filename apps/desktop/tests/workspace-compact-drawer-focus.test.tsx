@@ -3463,8 +3463,14 @@ describe("compact Agent sheet layout contract", () => {
       })
     });
     Object.assign(window.studio.voice, { speak, transcribe });
-    const view = renderWorkspace({ onNotice: notice });
+    // Model a short viewport, but do not fabricate a qualified physical menu frame.
+    // This native-platform fixture must retain ordinary navigation and the local Agent route.
+    const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
     try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 568 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 320 });
+      const view = renderWorkspace({ onNotice: notice });
       const add = await view.findByTestId("workspace-empty-add-chapter");
       expect(view.getAllByRole("button", { name: "Add chapter" })).toContain(add);
       expect(add.tagName).toBe("BUTTON");
@@ -3474,8 +3480,29 @@ describe("compact Agent sheet layout contract", () => {
       expect(add).toHaveProperty("disabled", false);
       expect(view.queryByTestId("manuscript-editor")).toBeNull();
       expect(view.queryByRole("button", { name: "Start dictation" })).toBeNull();
-      expect(view.getByRole("button", { name: "Back to library" })).toBeTruthy();
-      expect(view.getByTestId("mobile-workspace-menu")).toBeTruthy();
+      const header = testing.within(view.getByTestId("workspace-header"));
+      expect(header.getByRole("button", { name: "Back to library" })).toBeTruthy();
+      expect(header.getByRole("heading", { level: 1, name: "The Salt Road" })).toBeTruthy();
+      const voiceRail = header.getByTestId("workspace-voice-rail");
+      const dictationTarget = testing.within(voiceRail).getByTestId("workspace-dictation-target");
+      expect(dictationTarget.childNodes.length).toBe(0);
+      expect(dictationTarget.nextElementSibling === testing.within(voiceRail).getByTestId("workspace-ambient-avatar-slot")).toBe(true);
+      expect(voiceRail.nextElementSibling === header.getByTestId("save-status")).toBe(true);
+      expect(header.queryByTestId("mobile-workspace-menu")).toBeNull();
+      expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+      const navigation = view.getByRole("navigation", { name: "Workspace actions" });
+      expect(navigation.classList.contains("workspace-mobile-actions")).toBe(true);
+      for (const label of ["Chapters", "Search", "Agent", "More"]) {
+        expect(testing.within(navigation).getByRole("button", { name: label })).toHaveProperty("disabled", false);
+      }
+      const localAgent = testing.within(navigation).getByRole("button", { name: "Agent" });
+      expect(localAgent === view.getByTestId("mobile-agent")).toBe(true);
+      testing.fireEvent.click(localAgent);
+      const chat = await view.findByTestId("chat-panel");
+      testing.fireEvent.click(testing.within(chat).getByRole("button", { name: "Close the writing agent" }));
+      await testing.waitFor(() => expect(view.queryByTestId("chat-panel")).toBeNull());
+      expect(view.getByTestId("workspace-empty-add-chapter") === add).toBe(true);
+      expect(mocks.create).not.toHaveBeenCalled();
       const ambient = view.getByTestId("ambient-panel");
       await testing.waitFor(() => expect(ambient.getAttribute("data-ambient-presentation")).toBe("launcher"));
       expect(ambient.hidden).toBe(false);
@@ -3505,6 +3532,11 @@ describe("compact Agent sheet layout contract", () => {
       expect(notice).not.toHaveBeenCalled();
     } finally {
       release.resolve();
+      testing.cleanup();
+      if (width) Object.defineProperty(window, "innerWidth", width);
+      else Reflect.deleteProperty(window, "innerWidth");
+      if (height) Object.defineProperty(window, "innerHeight", height);
+      else Reflect.deleteProperty(window, "innerHeight");
     }
   });
 
