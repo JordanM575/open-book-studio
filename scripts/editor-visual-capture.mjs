@@ -130,7 +130,11 @@ async function anchorEvidence(page, text) {
     const evidence = { visible: false, fragments: 0, scroll, focused: document.activeElement === editor,
       selection: getSelection()?.toString() ?? "", collapsed: getSelection()?.isCollapsed ?? false,
       caretPrefix: null };
-    if (!editor || !outer || !inner || !line) return evidence;
+    if (!editor || !outer || !inner || !line) return { ...evidence, diagnostic: {
+      reason: "missing editor, scrollport or realized line",
+      editor: Boolean(editor), outer: Boolean(outer), inner: Boolean(inner), line: Boolean(line),
+      realizedLines: editor?.querySelectorAll(".cm-line").length ?? 0
+    } };
     const clip = [outer, inner].reduce((bounds, port) => {
       const rect = port.getBoundingClientRect();
       return { left: Math.max(bounds.left, rect.left + port.clientLeft),
@@ -152,28 +156,46 @@ async function anchorEvidence(page, text) {
       const range = document.createRange();
       range.selectNodeContents(node);
       const positive = [...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
-      if (positive.length === 0) return evidence;
+      if (positive.length === 0) return { ...evidence, diagnostic: {
+        reason: "text node has no positive layout fragment", clip
+      } };
       fragments.push(...positive);
     }
     evidence.fragments = fragments.length;
+    let blocked = null;
     evidence.visible = fragments.length > 0 && fragments.every((rect) => {
       const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-      return rect.left >= clip.left && rect.top >= clip.top && rect.right <= clip.right && rect.bottom <= clip.bottom &&
-        !!hit && line.contains(hit);
+      const inside = rect.left >= clip.left && rect.top >= clip.top && rect.right <= clip.right && rect.bottom <= clip.bottom;
+      const reachable = !!hit && line.contains(hit);
+      if (!inside || !reachable) blocked = {
+        inside, reachable, fragment: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+        hitPresent: Boolean(hit)
+      };
+      return inside && reachable;
     });
-    return evidence;
+    return evidence.visible ? evidence : { ...evidence, diagnostic: {
+      reason: fragments.length === 0 ? "no positive layout fragments" : "fragment clipped or obstructed",
+      clip, blocked
+    } };
   }, text);
 }
 
-async function waitAnchor(page, text, timeout = 5000) {
+async function waitAnchor(page, text, stage, timeout = 5000) {
   const deadline = Date.now() + timeout;
+  let evidence;
   do {
-    const evidence = await anchorEvidence(page, text);
+    evidence = await anchorEvidence(page, text);
     if (evidence.visible) return evidence;
     // Bounded condition polling; no DOM scroll or hidden locator fallback.
     await page.waitForTimeout(16);
   } while (Date.now() < deadline);
-  throw new Error("editor anchor not visible");
+  const metadata = {
+    visible: evidence.visible, fragments: evidence.fragments, scroll: evidence.scroll,
+    focused: evidence.focused, collapsed: evidence.collapsed,
+    selectionLength: evidence.selection.length, caretPrefixLength: evidence.caretPrefix?.length ?? null,
+    diagnostic: evidence.diagnostic
+  };
+  throw new Error(`editor anchor not visible: ${JSON.stringify({ stage, viewport: page.viewportSize(), evidence: metadata })}`);
 }
 
 async function savedBody(page, fixture) {
@@ -274,7 +296,7 @@ async function walk(browser, port, size) {
       shots.push({ view, viewport, evidence, png: await page.screenshot({ animations: "disabled", caret: "initial" }) });
     };
 
-    const initial = await waitAnchor(page, FIRST);
+    const initial = await waitAnchor(page, FIRST, "initial");
     assert(initial.scroll.outer === 0 && initial.scroll.inner === 0 && initial.scroll.windowY === 0, "initial editor scrolled");
     const initialSaved = await savedBody(page, fixture);
     assert(initialSaved.content === BODY, "initial saved text differs");
@@ -284,29 +306,29 @@ async function walk(browser, port, size) {
     await firstLine.click();
     await page.keyboard.press("Control+Home");
     await page.keyboard.press("Shift+End");
-    const selection = await waitAnchor(page, FIRST);
+    const selection = await waitAnchor(page, FIRST, "focused-selection");
     assert(selection.focused && selection.selection === FIRST, "ordinary editor selection not exact");
     await shot("focused-selection", selection);
 
     await page.keyboard.press("End");
     await page.keyboard.insertText(MARKER);
-    await waitAnchor(page, FIRST + MARKER);
+    await waitAnchor(page, FIRST + MARKER, "typed");
     await page.keyboard.press("Control+z");
-    await waitAnchor(page, FIRST);
+    await waitAnchor(page, FIRST, "undo");
     await page.keyboard.press("Control+Shift+z");
-    const edited = await waitAnchor(page, FIRST + MARKER);
+    const edited = await waitAnchor(page, FIRST + MARKER, "redo");
     assert(edited.focused && edited.collapsed && edited.caretPrefix === FIRST + MARKER &&
       await sameEditor(), "editor identity or actual caret lost during typing");
     await shot("typed-undo-redo", edited);
 
     const resizedTo = size.width >= 700 ? { width: 393, height: 852 } : { width: 1440, height: 900 };
     await page.setViewportSize(resizedTo);
-    const resized = await waitAnchor(page, FIRST + MARKER);
+    const resized = await waitAnchor(page, FIRST + MARKER, "resized-draft");
     assert(resized.focused && resized.collapsed && resized.caretPrefix === FIRST + MARKER &&
       await sameEditor(), "resize remounted editor or lost caret/draft");
     await shot("resized-draft", resized);
     await page.setViewportSize(size);
-    await waitAnchor(page, FIRST + MARKER);
+    await waitAnchor(page, FIRST + MARKER, "returned-viewport");
     assert(await sameEditor(), "return resize remounted editor");
     await page.keyboard.press("Control+s");
     const deadline = Date.now() + 10000;
@@ -319,7 +341,7 @@ async function walk(browser, port, size) {
       await sameEditor(), "middle scroll or editor identity differs");
     await shot("middle-scroll", middle);
     await page.keyboard.press("Control+End");
-    const end = await waitAnchor(page, END);
+    const end = await waitAnchor(page, END, "end-scroll");
     assert(end.focused && (end.scroll.outer > 0 || end.scroll.inner > 0) && end.scroll.windowY === 0 &&
       await sameEditor(), "end caret/scroll or editor identity differs");
     const finalSaved = await savedBody(page, fixture);
