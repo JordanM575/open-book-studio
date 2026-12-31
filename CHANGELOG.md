@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Unsuppressed popup paint diagnostic (JMC-107, JMC-287)
+- Compare a synthetic popup's actual original open frame with one separate unsuppressed observation in an explicitly selected diagnostic-only run. Preserve current source, owner and strict byte/pixel comparison; publish no screenshots or causal product conclusion. The original restoration refusal, qualification and artifact rules remain unchanged.
 ### Chapter drag smoke ownership receipts (JMC-216)
 - Before the existing single synthetic chapter drag, wait for the preceding keyboard move's final save to be acknowledged by the current visible rail's exact updated word count and Saved status. Require one current visible rail and the same source and target order, retaining the native local token, existing gesture interval and saved-order checks. Report bounded refusal phases; this changes test custody only and does not establish the earlier failure's cause or weaken product drag admission.
 ### Checked-empty expansion occurrence diagnostics (JMC-250)

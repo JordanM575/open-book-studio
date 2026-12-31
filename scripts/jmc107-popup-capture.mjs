@@ -157,6 +157,10 @@ class CaptureRefusal extends Error {}
 class PopupPixelRefusal extends CaptureRefusal {
   constructor(original,restored,witness){super("popup-substrate");this.original=original;this.restored=restored;this.witness=witness;}
 }
+// Explicit diagnostic-only result, never a qualification or a failed-pair artifact.
+class PopupAaObservation extends CaptureRefusal {
+  constructor(witness){super("unsuppressed-aa");this.witness=witness;}
+}
 const refuse = (condition, reason) => { if (!condition) throw new CaptureRefusal(reason); };
 
 async function scriptIdentity() {
@@ -876,7 +880,40 @@ function reportPopupFocus(fault,name,step,filled,revisited){
   const fit=metrics?(body.targetHeight<=body.clientHeight?"fit":"no-fit"):"unknown";
   console.error("[popup-focus-refusal] "+control+" "+code+" step="+(Number.isInteger(step)&&step>=0&&step<24?step:"unknown")+" filled="+(filled===true?1:0)+" revisit="+(revisited===true?1:0)+" ancestor="+ancestor+" point="+point+" hit="+hit+" body="+fit+(metrics?" targetH/clientH/excess/available="+metrics.join(","):""));
 }
-async function runPopup(page,mode){
+// Only the separately selected control invokes this no-style observation.
+async function unsuppressedAa(page,dialog,close,field,retainedTitle,owners,mode,original,evidence,closeProof,trace){
+  refuse(cell==="480x280-light-reduced-transparency"&&mode==="reduced-transparency","source-admission");
+  refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open")),"unstable-frame");
+  await stableFrame(page);
+  // Reuse the original four-boundary body identity witness's slot names
+  // internally; no title suppression or restoration occurs in this control.
+  refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open",false,trace,"before-restored","before-hidden")),"unstable-frame");
+  const second=await page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  await stableFrame(page);
+  refuse(same(evidence,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open",false,trace,"after-restored","after-hidden")),"unstable-frame");
+  refuse(same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
+  const size={width:480,height:280};
+  verifyPng(original,size,0);verifyPng(second,size,0);
+  const a=PNG.sync.read(original,{checkCRC:true}),b=PNG.sync.read(second,{checkCRC:true});
+  refuse(a.width===size.width&&a.height===size.height&&b.width===a.width&&b.height===a.height&&a.data.length===4*a.width*a.height&&b.data.length===a.data.length,"invalid-png-decode");
+  const models=trace.bodyDiagnostic?.status==="stable"?trace.bodyDiagnostic.regions.filter(r=>r.kind==="model"):null;
+  const box=models?.length===1?models[0].box:null;
+  const known=box&&[box.x,box.y,box.width,box.height].every(Number.isFinite)&&box.width>0&&box.height>0;
+  const counts={rgb:0,alpha:0,both:0,model:0,outside:0,unknown:0};
+  for(let y=0;y<a.height;y++)for(let x=0;x<a.width;x++){
+    const p=4*(y*a.width+x),rgb=a.data[p]!==b.data[p]||a.data[p+1]!==b.data[p+1]||a.data[p+2]!==b.data[p+2],alpha=a.data[p+3]!==b.data[p+3];
+    if(!rgb&&!alpha)continue;
+    if(rgb&&alpha)counts.both++;else if(rgb)counts.rgb++;else counts.alpha++;
+    if(!known)counts.unknown++;
+    else if(x+.5>=box.x&&x+.5<box.x+box.width&&y+.5>=box.y&&y+.5<box.y+box.height)counts.model++;else counts.outside++;
+  }
+  const rawEqual=original.equals(second),decodedEqual=Buffer.from(a.data).equals(Buffer.from(b.data));
+  refuse(decodedEqual===(counts.rgb+counts.alpha+counts.both===0)&&(!rawEqual||decodedEqual),"capture-custody");
+  const category=rawEqual?"exact-byte-equal":decodedEqual?"decoded-equal-byte-different":
+    known&&counts.model===counts.rgb&&counts.rgb>0&&counts.alpha===0&&counts.both===0&&counts.outside===0?"model-only-rgb-different":known?"other-pixels-different":"unlocalized-pixels-different";
+  throw new PopupAaObservation({category,modelWitness:known?"stable":"unknown",counts});
+}
+async function runPopup(page,mode,aa=false){
   await page.waitForFunction(()=>window.compactChatFixture?.snapshot().listenerCount>0);
   const initial=await readPort(page);refuse(initial.phase==="idle"&&initial.listenerCount<16&&initial.calls.list===0&&initial.calls.read===0&&initial.calls.start===0&&initial.calls.stop===0,"fixture-port");
   await checkedClick(page,'button[data-testid="mobile-agent"]');
@@ -907,6 +944,10 @@ async function runPopup(page,mode){
     refuse(opened&&closeProof,"popup-open");
     const openShot=await shot("open",{...opened,close:closeProof});
     refuse(same(opened,await popupEvidence(page,dialog,close,field,retainedTitle,owners,mode,"open",false,trace,"after-original"))&&same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
+    if(aa){
+      await unsuppressedAa(page,dialog,close,field,retainedTitle,owners,mode,openShot.png,opened,closeProof,trace);
+      throw new CaptureRefusal("unsuppressed-aa");
+    }
     const openContrast=await captureSubstrate(page,dialog,close,field,retainedTitle,owners,mode,"open",openShot.png,opened,trace);
     refuse(same(closeProof,await checkedDialogCloseObservation(page,dialog,close,"after-image")),"unstable-frame");
     openShot.evidence.contrast=openContrast.contrast;aux.push(...openContrast.aux);shots.push(openShot);
@@ -959,7 +1000,7 @@ async function runPopup(page,mode){
     refuse(same(postClosePort,{...loaded,listenerCount:initial.listenerCount}),"fixture-port");
     return {shots,aux,controls:[...visited].map(([name,proof])=>({name,...proof})),closeAtEnd,closeAction,ownerNegative:true,focusReturned:true,draftRetained:true,initialListeners:initial.listenerCount,postClosePort};
   }catch(error){
-    if(error instanceof PopupPixelRefusal){
+    if(error instanceof PopupPixelRefusal||(aa&&error instanceof PopupAaObservation)){
       refuse(failureDraft&&await input.evaluate((n,d)=>n.isConnected&&document.querySelectorAll('textarea[data-testid="chat-input"]').length===1&&
         document.querySelector('textarea[data-testid="chat-input"]')===n&&n.value===d.value&&n.selectionStart===d.start&&n.selectionEnd===d.end,failureDraft),"draft-return");
       refuse(same(loaded,await readPort(page)),"fixture-port");
@@ -979,7 +1020,7 @@ async function capturePins(){
   }
   return entries;
 }
-async function contextCase(browser,port,size,theme,commit,mode){
+async function contextCase(browser,port,size,theme,commit,mode,aa=false){
   const origin="http://127.0.0.1:"+port;
   const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
   let unsafe=false,pageError=false,page,result;
@@ -1046,7 +1087,7 @@ async function contextCase(browser,port,size,theme,commit,mode){
     let value,failurePair=null;
     try{
       const initial=await editor.evaluate(n=>({selectionStart:n.selectionStart,selectionEnd:n.selectionEnd,value:n.value}));
-      safe();try{value=await runPopup(page,mode);}catch(error){if(!(error instanceof PopupPixelRefusal)||!error.port)throw error;failurePair=error;}
+      safe();try{value=await runPopup(page,mode,aa);}catch(error){if(!(aa?error instanceof PopupAaObservation:error instanceof PopupPixelRefusal)||!error.port)throw error;failurePair=error;}
       const unchanged=await editor.evaluate((n,initial)=>n.isConnected&&document.querySelectorAll('[data-testid="manuscript-text"]').length===1&&
         document.querySelector('[data-testid="manuscript-text"]')===n&&n.value===initial.value&&
         n.selectionStart===initial.selectionStart&&n.selectionEnd===initial.selectionEnd,initial);
@@ -1067,24 +1108,30 @@ async function contextCase(browser,port,size,theme,commit,mode){
     refuse(same(media,await mediaReceipt(page,theme,mode)),"media-preference");
     safe();result={...value,media,sourceUnchanged:true,coldUnchanged:true,originalRefusal:true,chapterHash:before.chapterHash,version:before.version};
   }catch(error){
-    if(!(error instanceof PopupPixelRefusal)||error.admitted!==true)throw error;
+    if(!(aa?error instanceof PopupAaObservation:error instanceof PopupPixelRefusal)||error.admitted!==true)throw error;
     result=error;
   }finally{await context.close();}
-  safe();if(result instanceof PopupPixelRefusal)throw result;return result;
+  safe();if(result instanceof PopupPixelRefusal||(aa&&result instanceof PopupAaObservation))throw result;return result;
 }
 async function main(){
-  refuse(same(process.argv.slice(2),["--capture-only"]),"source-admission");
+  const aa=same(process.argv.slice(2),["--diagnose-unsuppressed-aa"]);
+  refuse(aa||same(process.argv.slice(2),["--capture-only"]),"source-admission");
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}"),clean=()=>git("status","--porcelain","--untracked-files=no")==="";
   refuse(/^[a-f0-9]{40}$/.test(commit)&&/^[a-f0-9]{40}$/.test(tree)&&clean()&&process.env.GITHUB_SHA===commit&&
     process.env.EXPECTED_COMMIT===commit&&process.env.EXPECTED_TREE===tree&&process.env.GITHUB_REF==="refs/heads/main","source-admission");
   stage="build";const pins=await capturePins(),scripts=await scriptIdentity(),lockPath=join(root,"bun.lock"),lockInfo=await lstat(lockPath,{bigint:true}),
     lockSha256=sha256(await readCaptureFile(lockPath,lockInfo,512*1024)),build=await captureBuild();
-  await mkdir(OUTPUT,{mode:0o700});refuse(await realpath(OUTPUT)===OUTPUT,"output-admission");
+  if(!aa){await mkdir(OUTPUT,{mode:0o700});refuse(await realpath(OUTPUT)===OUTPUT,"output-admission");}
   const server=serveCapture(build.assets);await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
-  const captures=[],diagnostics=[],cases=[];let browser,browserVersion,total=0,failurePair=null;
+  const captures=[],diagnostics=[],cases=[];let browser,browserVersion,total=0,failurePair=null,aaObservation=null;
   try{
     stage="launch";browser=await chromium.launch({args:["--disable-background-networking"]});browserVersion=browser.version();
-    for(const theme of THEMES)for(const size of MATRIX)for(const mode of MODES){
+    if(aa){
+      const size={width:480,height:280},theme="light",mode="reduced-transparency";
+      cell=key(size,theme,mode);stage="popup";
+      await contextCase(browser,server.address().port,size,theme,commit,mode,true);
+      throw new CaptureRefusal("unsuppressed-aa");
+    }else for(const theme of THEMES)for(const size of MATRIX)for(const mode of MODES){
       cell=key(size,theme,mode);
       stage="popup";
       const {shots,aux,...result}=await contextCase(browser,server.address().port,size,theme,commit,mode);
@@ -1106,9 +1153,22 @@ async function main(){
         }
     }
   }catch(error){
-    if(!(error instanceof PopupPixelRefusal)||error.admitted!==true)throw error;
-    failurePair=error;
+    if(aa&&error instanceof PopupAaObservation&&error.admitted===true)aaObservation=error;
+    else{if(aa||!(error instanceof PopupPixelRefusal)||error.admitted!==true)throw error;failurePair=error;}
   }finally{try{await browser?.close();}finally{await new Promise(resolve=>server.close(resolve));}}
+  if(aa){
+    refuse(aaObservation&&cell==="480x280-light-reduced-transparency"&&stage==="popup"&&
+      (await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
+      sha256(await readCaptureFile(lockPath,await lstat(lockPath,{bigint:true}),512*1024))===lockSha256&&same(await scriptIdentity(),scripts)&&same(await capturePins(),pins),"source-changed");
+    const {category,modelWitness,counts}=aaObservation.witness;
+    const labels=["rgb","alpha","both","model","outside","unknown"],total=counts.rgb+counts.alpha+counts.both;
+    refuse(["exact-byte-equal","decoded-equal-byte-different","model-only-rgb-different","other-pixels-different","unlocalized-pixels-different"].includes(category)&&
+      ["stable","unknown"].includes(modelWitness)&&labels.every(k=>Number.isSafeInteger(counts[k])&&counts[k]>=0&&counts[k]<=480*280)&&
+      total<=480*280&&total===counts.model+counts.outside+counts.unknown&&
+      (modelWitness==="stable"?counts.unknown===0:counts.model===0&&counts.outside===0),"capture-custody");
+    console.log("[popup-unsuppressed-aa] "+category+" model-witness="+modelWitness+" "+labels.map(k=>k+"="+counts[k]).join(" ")+" qualified=false cold=NOT_RUN remaining-controls=NOT_RUN");
+    throw new CaptureRefusal("unsuppressed-aa"); // No path to original publication.
+  }
   if(failurePair){
     refuse(cell==="480x280-light-reduced-transparency"&&stage==="popup"&&
       (await captureBuild()).digest===build.digest&&git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean()&&
@@ -1150,7 +1210,7 @@ main().catch(error=>{
     "cold-source","editor-owner","unique-owner","action-target","action-click","chat-geometry","chat-palette-canvas","chat-palette-roles","chat-palette-controls","chat-palette-pointer","chat-palette-transition-settle","chat-composer-proportion","chat-palette-pixels","unstable-frame","plan-target","draft-keyboard",
     "draft-selection","dialog-owner","dialog-close-geometry","draft-return","terminal-composer","capture-custody","capture-distinct","invalid-png","unexpected-png-chunk",
     "invalid-png-end","incomplete-png-chunks","invalid-png-decode","tracked-script-path","tracked-source-path","tracked-source-bytes",
-    "popup-open","popup-contrast","popup-substrate","popup-owner-negative","popup-focus","popup-fill","popup-scroll","popup-controls","media-preference","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication"]);
+    "popup-open","popup-contrast","popup-substrate","popup-owner-negative","popup-focus","popup-fill","popup-scroll","popup-controls","media-preference","unsuppressed-aa","unexpected-manifest-name","manifest-temp-path","manifest-temp-bytes","unexpected-output-before-publication","unexpected-output-after-publication"]);
   const reason=error instanceof CaptureRefusal&&reasons.has(error.message)?error.message:"unknown";
   console.error("[popup-abort] "+(cells.has(cell)?cell:"none")+" "+(stages.has(stage)?stage:"admission")+" "+reason);
   process.exitCode=1;
