@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,6 +54,7 @@ function enforcedMaxima(schema: unknown): number[] {
  * without proving it there (or vice versa) fails the suite.
  */
 const EXECUTE_ENFORCED_MAXIMA: Record<string, number[]> = {
+  table_of_contents: [2_000, 240, 200, 1_200_000],
   read_chapter: [120, 16_384],
   find_in_chapter: [200],
   find_in_chapters: [200]
@@ -176,6 +177,111 @@ describe("tool limits contract", () => {
     });
     const reopened = await Library.open(root);
     expect(await reopened.readChapter(book.id, chapter.id)).toEqual(before);
+  });
+
+  test("chapter listing pages enforce every stated metadata, row and projection bound on the actual tool handler", async () => {
+    const [listCap, titleCap, idCap, projectionCap] = EXECUTE_ENFORCED_MAXIMA["table_of_contents"] ?? [];
+    if (listCap === undefined || titleCap === undefined || idCap === undefined || projectionCap === undefined) {
+      throw new Error("Listing execute caps must be listed with their tests.");
+    }
+    const descriptor = chapterToolCatalog().find((tool) => tool.name === "table_of_contents");
+    expect(descriptor?.tier).toBe("read");
+    expect(statedLimitNumbers(descriptor?.description ?? "")).toEqual([50, listCap, titleCap, idCap, projectionCap]);
+    expect(descriptor?.inputSchema).toMatchObject({
+      type: "object",
+      properties: { page: { type: "object", required: ["start", "limit"],
+        properties: { start: { type: "integer", minimum: 0, maximum: listCap },
+          limit: { type: "integer", minimum: 1, maximum: 50 } } } }
+    });
+    const root = await mkdtemp(join(tmpdir(), "studio-limits-listing-"));
+    cleanups.push(root);
+    const library = await Library.open(root);
+    const book = await library.createBook({ title: "Synthetic listing" });
+    await library.createChapter(book.id, { title: "Chapter", content: "two words.\n" });
+    const detail = await library.readBook(book.id);
+    const source = detail.chapters[0];
+    if (!source) throw new Error("Missing synthetic chapter");
+    const maxTitle = "x".repeat(titleCap - 2) + "🌊";
+    const maxId = (index: number) => `ch_${String(index).padStart(idCap - 3, "0")}`;
+    // A bounded synthetic readBook response tests the production handler limits
+    // without creating thousands of physical chapters. Duplicate order is valid
+    // and must retain the returned logical order rather than be resorted.
+    const rows = Array.from({ length: listCap }, (_, index) => ({
+      ...source, id: maxId(index), title: maxTitle, order: 1
+    }));
+    const firstRow = rows[0], secondRow = rows[1];
+    if (!firstRow || !secondRow) throw new Error("Need two synthetic listing rows");
+    const listing = { ...detail, book: { ...detail.book, title: maxTitle }, chapters: rows };
+    const read = spyOn(library, "readBook").mockResolvedValue(listing);
+    const tools = createChapterTools(library, book.id) as unknown as Record<
+      string,
+      { execute?: (input: unknown, options?: unknown) => Promise<unknown> }
+    >;
+    const run = async (page: unknown): Promise<Record<string, unknown>> => {
+      const execute = tools["table_of_contents"]?.execute;
+      if (!execute) throw new Error("table_of_contents has no handler");
+      return (await execute({ page }, {})) as Record<string, unknown>;
+    };
+    const unavailable = { ok: false, message: "The current chapter listing is unreadable or exceeds paging safety limits. No page was returned." };
+    const fields = ({ id, title, order, wordCount, version, hash }: Chapter) => ({ id, title, order, wordCount, version, fileHash: hash });
+    const projectionLength = (chapters: Chapter[]) => JSON.stringify([
+      "table-of-contents-page-v1", listing.book.id, listing.book.title, chapters.map(fields)
+    ]).length;
+    try {
+      const first = await run({ start: 0, limit: 50 });
+      expect(maxTitle.length).toBe(titleCap);
+      expect(maxId(0).length).toBe(idCap);
+      expect(first["ok"]).toBe(true);
+      expect(first["fullTableOfContents"]).toBe(false);
+      expect(first["chapterPage"]).toMatchObject({ total: listCap, nextStart: 50, endExclusive: 50, rows: rows.slice(0, 50).map(fields) });
+      expect(first["outline"]).toBeUndefined();
+      expect(await run({ start: 0, limit: 51 })).toEqual({ ok: false, message: "Choose a valid chapter page; continuing requires its listing fingerprint." });
+
+      for (const chapters of [
+        [...rows, { ...source, id: maxId(listCap) }],
+        [{ ...firstRow, title: maxTitle + "x" }],
+        [{ ...firstRow, id: maxId(0) + "x" }],
+        [firstRow, firstRow],
+        [{ ...firstRow, order: 2 }, secondRow]
+      ]) {
+        read.mockResolvedValue({ ...listing, chapters });
+        expect(await run({ start: 0, limit: 1 })).toEqual(unavailable);
+      }
+      read.mockResolvedValue({ ...listing, book: { ...listing.book, title: maxTitle + "x" } });
+      expect(await run({ start: 0, limit: 1 })).toEqual(unavailable);
+      read.mockResolvedValue({ ...listing, book: { ...listing.book, id: "book_foreign000001" } });
+      expect(await run({ start: 0, limit: 1 })).toEqual(unavailable);
+      read.mockResolvedValue({ ...listing, chapterReadIssues: [{ fileName: "synthetic.md", order: 1, reason: "invalid-format" }] });
+      expect(await run({ start: 0, limit: 1 })).toEqual(unavailable);
+
+      // Per-row limits alone do not bound escaping. Grow the exact serialized
+      // UTF-16 projection to the boundary with five-unit and one-unit escapes
+      // while preserving each title's length and the supplementary scalar.
+      let remaining = projectionCap - projectionLength(rows);
+      expect(remaining).toBeGreaterThan(0);
+      const exactProjection = rows.map((row) => {
+        const wide = Math.min(titleCap - 2, Math.floor(remaining / 5));
+        remaining -= wide * 5;
+        const narrow = remaining > 0 && remaining < 5 ? Math.min(titleCap - 2 - wide, remaining) : 0;
+        remaining -= narrow;
+        return { ...row, title: "\u0001".repeat(wide) + '"'.repeat(narrow) + row.title.slice(wide + narrow) };
+      });
+      expect(remaining).toBe(0);
+      expect(projectionLength(exactProjection)).toBe(projectionCap);
+      read.mockResolvedValue({ ...listing, chapters: exactProjection });
+      const exact = await run({ start: 0, limit: 1 });
+      expect(exact["ok"]).toBe(true);
+      expect(exact["chapterPage"]).toMatchObject({ total: listCap, rows: exactProjection.slice(0, 1).map(fields) });
+      const overflow = exactProjection.map((row, index) => index === exactProjection.length - 1
+        ? { ...row, title: '"' + row.title.slice(1) } : row);
+      expect(projectionLength(overflow)).toBe(projectionCap + 1);
+      read.mockResolvedValue({ ...listing, chapters: overflow });
+      expect(await run({ start: 0, limit: 1 })).toEqual(unavailable);
+    } finally {
+      read.mockRestore();
+    }
+    const reopened = await Library.open(root);
+    expect(await reopened.readBook(book.id)).toEqual(detail);
   });
 
   test("the system prompt states no numeric limits of its own", () => {
