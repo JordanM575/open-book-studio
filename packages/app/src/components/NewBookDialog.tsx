@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { bookStudioMetadataSchema, type BookStudioMetadata, type PortableVoiceReference } from "@ai-book-studio/core/portable-metadata";
 import { ttsModels } from "@ai-book-studio/core/providers/tts";
 import { NativeSelect, NativeSelectOption } from "@ai-book-studio/ui/components/native-select";
@@ -34,6 +34,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
+  const createInFlight = useRef(false);
   const [tagsText, setTagsText] = useState("");
   const [narratorKind, setNarratorKind] = useState<"none" | "device" | "provider">("none");
   const [deviceVoice, setDeviceVoice] = useState("");
@@ -61,7 +62,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
   const studioMetadata: BookStudioMetadata | undefined = details?.success ? details.data : undefined;
 
   useEffect(() => {
-    if (open) {
+    if (open && !createInFlight.current) {
       setTitle("");
       setDescription("");
       setBusy(false);
@@ -86,7 +87,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
-    if (!title.trim() || busy || detailsError) return;
+    if (!title.trim() || createInFlight.current || busy || detailsError) return;
     if (narratorKind === "device") {
       const latest = readLocalNarratorVoices(window.speechSynthesis);
       if (!latest.some((choice) => choice.uri === deviceVoice)) {
@@ -94,6 +95,9 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
         return;
       }
     }
+    // A dispatched local create is not cancellable. Claim it synchronously,
+    // before the next paint can disable the form, and retain this visit.
+    createInFlight.current = true;
     setBusy(true);
     try {
       const book = await must(window.studio.books.create({
@@ -102,19 +106,31 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
       await onCreated(book.id);
     } catch (error) {
       onNotice(error);
+    } finally {
+      createInFlight.current = false;
       setBusy(false);
     }
   };
 
+  const changeOpen = (next: boolean) => {
+    // Cancel, Close, Escape and outside dismissal share the same local gate.
+    if (!next && createInFlight.current) return;
+    onOpenChange(next);
+  };
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent
         title="New book"
+        closeDisabled={busy}
+        onEscapeKeyDown={(event) => { if (createInFlight.current) event.preventDefault(); }}
+        onInteractOutside={(event) => { if (createInFlight.current) event.preventDefault(); }}
         className="[&_[aria-label=Close]]:min-h-11 [&_[aria-label=Close]]:min-w-11"
         description="A title and one line are enough to begin. The rest can come as you write."
         footer={(
           <DialogFooter className="mt-0 flex-wrap [&_button]:min-h-11 [&_button]:min-w-11">
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            <span className="sr-only" role="status">{busy ? "Creating your book. Please wait." : ""}</span>
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => changeOpen(false)}>
               Cancel
             </Button>
             <Button type="submit" form={formId} variant="primary" disabled={!title.trim() || busy || !!detailsError}>
@@ -123,11 +139,12 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
           </DialogFooter>
         )}
       >
-        <form id={formId} onSubmit={(event) => void submit(event)} className="space-y-4">
+        <form id={formId} onSubmit={(event) => void submit(event)} aria-busy={busy} className="space-y-4">
           <label className="block space-y-1.5">
             <span className="text-(length:--text-subheadline-size) font-medium">Title</span>
             <input
               autoFocus
+              disabled={busy}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
               placeholder="The Lighthouse Keeper's Daughter"
@@ -141,6 +158,7 @@ export function NewBookDialog({ open, onOpenChange, onCreated, onNotice }: Props
               What is it about? <span className="font-normal text-muted-foreground">Optional</span>
             </span>
             <textarea
+              disabled={busy}
               value={description}
               onChange={(event) => setDescription(event.target.value)}
               placeholder="A keeper's daughter inherits a lighthouse, and the letters her mother never sent."

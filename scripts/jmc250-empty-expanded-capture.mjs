@@ -260,12 +260,18 @@ async function measure(page,handles,size,theme,draft=false){
 const DRAFT="Keep this exact draft",CARD='[data-testid="floating-voice-conversation-card"]',LAYER='[data-testid="floating-voice-conversation-portal"]';
 // A genuine no-fit is still terminal. Read only the current product's bounded
 // refusal/probe attributes and its already-coarsened geometry; never promote fallback.
-async function reportExpandedNoFit(page){
+async function reportExpandedNoFit(page,handles){
   try{
-    const witness=await page.evaluate(()=>{
+    const witness=await page.evaluate(({heldAvatar,heldPortal})=>{
       const counts=n=>n===0?"0":n===1?"1":Number.isSafeInteger(n)&&n>=2?"2+":"unknown";
       const found=document.querySelectorAll('[data-testid="ambient-floating-conversation-fallback"]');
+      const avatars=document.querySelectorAll('button[data-testid="floating-voice-avatar-open"]');
+      const portals=document.querySelectorAll('[data-testid="ambient-idle-avatar-portal"]');
+      const retained=(node,current)=>!(node instanceof HTMLElement)?"unknown":!node.isConnected?"detached":
+        current.length===1&&current[0]===node?"same":"other";
+      const held={avatar:retained(heldAvatar,avatars),portal:retained(heldPortal,portals)};
       const inventory={
+        avatar:counts(avatars.length),portal:counts(portals.length),
         fallback:counts(found.length),painted:counts(document.querySelectorAll('[data-testid="floating-voice-conversation-card"][data-paint-qualified="true"]').length),
         workspace:counts(document.querySelectorAll('[data-testid="workspace-view"]').length),
         outer:counts(document.querySelectorAll('[data-testid="workspace-view"] > main.workspace-main > section.thin-scroll').length),
@@ -274,7 +280,7 @@ async function reportExpandedNoFit(page){
         editor:counts(document.querySelectorAll('[data-testid="workspace-view"] [data-testid="manuscript-text"],[data-testid="workspace-view"] .manuscript-page,[data-testid="workspace-view"] .cm-editor').length)
       };
       if(found.length!==1||!(found[0] instanceof HTMLElement)||!found[0].isConnected)
-        return {inventory,reason:"unknown",stage:"unknown",probe:"unknown",diagnostic:"unknown"};
+        return {inventory,held,retirement:"unknown",reason:"unknown",stage:"unknown",emptySurface:"unknown",probe:"unknown",diagnostic:"unknown"};
       const node=found[0],reasons=["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
       const roles=["status","alert","close","move","composer","send","listening-start","listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop",
         "pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
@@ -283,6 +289,12 @@ async function reportExpandedNoFit(page){
         "protected-space","measure-exception","paint-receipt","paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
         "paint-card-hit",...roles.map(r=>"paint-target-exposure-"+r),"paint-exception"];
       const reason=node.getAttribute("data-voice-layer-refusal"),stage=node.getAttribute("data-voice-layer-refusal-stage");
+      const emptySurfaceCodes=["continuation-start","manuscript-present","empty-shell","empty-child","ancestor-style","ancestor-client","outer-available","add-exposure","label-exposure","label-fragments-heading-count","label-fragments-heading-shape","label-fragments-heading-outside-label","label-fragments-heading-outside-clip","label-fragments-guidance-count","label-fragments-guidance-shape","label-fragments-guidance-outside-label","label-fragments-guidance-outside-clip","transcript-shape","transcript-minimum","continuation-end","options-wrapper","options-client","options-controls","option-identity","option-kind","option-bounds","option-reach","option-paint"];
+      const emptySurfaceRaw=node.getAttribute("data-voice-layer-empty-surface-refusal");
+      const emptySurface=emptySurfaceRaw===null?"none":emptySurfaceCodes.includes(emptySurfaceRaw)?emptySurfaceRaw:"unknown";
+      const ownerRefusal=node.getAttribute("data-voice-layer-empty-owner-refusal");
+      const retirementCodes=["parent-visit","bridge","bridge-owner","ambient-scope","session","anchor","source-detached","portal","source-portal","source-document","retained-owner","retained-measurement","retained-anchor","retained-portal","retained-source","retained-document","retained-receipt","retained-measure","retained-geometry-identity","retained-slot","retained-paint","retained-exception","retained-unknown","source-detached-at-render"];
+      const retirement=ownerRefusal===null?"none":retirementCodes.includes(ownerRefusal)?ownerRefusal:"unknown";
       const probeName=node.getAttribute("data-voice-layer-probe"),probeCount=node.getAttribute("data-voice-layer-probe-count");
       const probe=probeName===null&&probeCount===null?"none":
         (probeName==="standard"&&probeCount==="1")||(probeName==="compact"&&probeCount==="2")||(probeName==="narrow"&&probeCount==="3")
@@ -305,8 +317,8 @@ async function reportExpandedNoFit(page){
             diagnostic={card:d.card,safe:d.safe,target:d.target,obstacles:d.obstacles};
         }catch{/* malformed data never enters the diagnostic output */}
       }
-      return {inventory,reason:reasons.includes(reason)?reason:"unknown",stage:stage===null?"none":stages.includes(stage)?stage:"unknown",probe,diagnostic};
-    });
+      return {inventory,held,retirement,reason:reasons.includes(reason)?reason:"unknown",stage:stage===null?"none":stages.includes(stage)?stage:"unknown",emptySurface,probe,diagnostic};
+    },{heldAvatar:handles.avatar,heldPortal:handles.portal});
     // Independently constrain the serialized output again. Inventory is the
     // current post-refusal DOM only; the product diagnostic is pre-refusal coarse geometry.
     const keys=(o,k)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
@@ -327,20 +339,108 @@ async function reportExpandedNoFit(page){
       (d.target===null||rect(d.target))&&Array.isArray(d.obstacles)&&d.obstacles.length<=kinds.length&&
       new Set(d.obstacles.map(o=>o?.kind)).size===d.obstacles.length&&
       d.obstacles.every(o=>keys(o,["kind","count","largest"])&&kinds.includes(o.kind)&&Number.isSafeInteger(o.count)&&o.count>=1&&o.count<=128&&rect(o.largest)));
-    if(keys(witness,["inventory","reason","stage","probe","diagnostic"])&&
-      keys(witness.inventory,["fallback","painted","workspace","outer","empty","add","editor"])&&Object.values(witness.inventory).every(v=>["0","1","2+","unknown"].includes(v))&&
-      reasons.includes(witness.reason)&&stages.includes(witness.stage)&&["none","unknown","standard:1","compact:2","narrow:3"].includes(witness.probe)&&safeDiagnostic)
+    const retirementCodes=["none","unknown","parent-visit","bridge","bridge-owner","ambient-scope","session","anchor","source-detached","portal","source-portal","source-document","retained-owner","retained-measurement","retained-anchor","retained-portal","retained-source","retained-document","retained-receipt","retained-measure","retained-geometry-identity","retained-slot","retained-paint","retained-exception","retained-unknown","source-detached-at-render"];
+    const emptySurfaceCodes=["continuation-start","manuscript-present","empty-shell","empty-child","ancestor-style","ancestor-client","outer-available","add-exposure","label-exposure","label-fragments-heading-count","label-fragments-heading-shape","label-fragments-heading-outside-label","label-fragments-heading-outside-clip","label-fragments-guidance-count","label-fragments-guidance-shape","label-fragments-guidance-outside-label","label-fragments-guidance-outside-clip","transcript-shape","transcript-minimum","continuation-end","options-wrapper","options-client","options-controls","option-identity","option-kind","option-bounds","option-reach","option-paint"];
+    if(keys(witness,["inventory","held","retirement","reason","stage","emptySurface","probe","diagnostic"])&&
+      keys(witness.inventory,["avatar","portal","fallback","painted","workspace","outer","empty","add","editor"])&&Object.values(witness.inventory).every(v=>["0","1","2+","unknown"].includes(v))&&
+      keys(witness.held,["avatar","portal"])&&Object.values(witness.held).every(v=>["same","detached","other","unknown"].includes(v))&&retirementCodes.includes(witness.retirement)&&
+      reasons.includes(witness.reason)&&stages.includes(witness.stage)&&["none","unknown",...emptySurfaceCodes].includes(witness.emptySurface)&&
+      ["none","unknown","standard:1","compact:2","narrow:3"].includes(witness.probe)&&safeDiagnostic)
       console.error("[empty-expanded-no-fit] "+JSON.stringify(witness));
     else console.error("[empty-expanded-no-fit] unavailable");
   }catch{
     try{console.error("[empty-expanded-no-fit] unavailable");}catch{/* diagnostic only */}
   }
 }
-async function expandReady(page){
+// Observe first delivered Layer/fallback occurrences, not a new placement gate.
+async function watchExpansion(page,handles){
+  try{return await page.evaluateHandle(({avatar,portal})=>{
+    const probeSelector='[data-testid="floating-voice-conversation-card"]',fallbackSelector='[data-testid="ambient-floating-conversation-fallback"]';
+    const selector=probeSelector+","+fallbackSelector;
+    if(!avatar.isConnected||!portal.isConnected||!portal.contains(avatar)||document.querySelector(selector)||!window.MutationObserver)return null;
+    const attrs=["data-voice-layer-probe","data-voice-layer-probe-count","data-voice-layer-refusal","data-voice-layer-refusal-stage","data-paint-qualified","data-voice-layer-empty-surface-refusal"];
+    const emptySurfaceCodes=["continuation-start","manuscript-present","empty-shell","empty-child","ancestor-style","ancestor-client","outer-available","add-exposure","label-exposure","label-fragments-heading-count","label-fragments-heading-shape","label-fragments-heading-outside-label","label-fragments-heading-outside-clip","label-fragments-guidance-count","label-fragments-guidance-shape","label-fragments-guidance-outside-label","label-fragments-guidance-outside-clip","transcript-shape","transcript-minimum","continuation-end","options-wrapper","options-client","options-controls","option-identity","option-kind","option-bounds","option-reach","option-paint"];
+    const reasons=["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"];
+    const roles=["status","alert","close","move","composer","send","listening-start","listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop",
+      "pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
+    const stages=["input","owner-dom","viewport","safe-geometry","card-size","editor-surfaces","target-array","target-record","target-identity","target-shape",
+      ...roles.map(r=>"target-bounds-"+r),"collapse-controls","blocking-dialog","protected-bound","text-bound","selection-bound","strict-search-bound","overlap-refused",
+      "protected-space","measure-exception","paint-receipt","paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
+      "paint-card-hit",...roles.map(r=>"paint-target-exposure-"+r),"paint-exception"];
+    const receipt={firstDelivery:"none",probe:null,fallback:null,bounded:true};
+    let total=0;
+    const consume=records=>{
+      if(!receipt.bounded||!records.length)return;
+      try{
+        total+=records.length;
+        if(total>512){receipt.bounded=false;observer.disconnect();return;}
+        const found=new Map();
+        for(const record of records){
+          if(record.type==="attributes"){
+            if(record.target instanceof HTMLElement&&record.target.matches(selector)&&!found.has(record.target))found.set(record.target,"attribute");
+          }else for(const added of record.addedNodes){
+            if(!(added instanceof Element))continue;
+            const candidates=[...(added.matches(selector)?[added]:[]),...added.querySelectorAll(selector)];
+            if(candidates.length>4){receipt.bounded=false;observer.disconnect();return;}
+            for(const node of candidates)if(node instanceof HTMLElement&&!found.has(node))found.set(node,"added");
+          }
+          if(found.size>8){receipt.bounded=false;observer.disconnect();return;}
+        }
+        const capture=(nodes,kind)=>{
+          if(!nodes.length||receipt[kind]!==null)return;
+          if(nodes.length!==1){receipt[kind]={occurrence:"ambiguous"};return;}
+          const [node,occurrence]=nodes[0];
+          // A mutation batch has no historical layout; if an attribute changed in this
+          // delivery, its current value cannot prove the first observed occurrence.
+          const value=(name,allowed)=>records.some(r=>r.type==="attributes"&&r.target===node&&r.attributeName===name)?"changed-in-delivery":
+            ((v)=>v===null?"none":allowed.includes(v)?v:"unknown")(node.getAttribute(name));
+          receipt[kind]={occurrence,probe:value(attrs[0],["standard","compact","narrow"]),count:value(attrs[1],["1","2","3"]),
+            reason:value(attrs[2],reasons),stage:value(attrs[3],stages),paint:value(attrs[4],["true","false"]),
+            emptySurface:value(attrs[5],emptySurfaceCodes),
+            avatar:avatar.isConnected?"connected":"detached",portal:portal.isConnected?"connected":"detached"};
+        };
+        const probes=[...found].filter(([node])=>node.matches(probeSelector)),fallbacks=[...found].filter(([node])=>node.matches(fallbackSelector));
+        if(receipt.firstDelivery==="none"&&(probes.length||fallbacks.length))receipt.firstDelivery=probes.length&&fallbacks.length?"both":probes.length?"probe":"fallback";
+        capture(probes,"probe");capture(fallbacks,"fallback");
+      }catch{receipt.bounded=false;observer.disconnect();}
+    };
+    const observer=new MutationObserver(consume);
+    observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:attrs});
+    return {read:()=>{consume(observer.takeRecords());return receipt;},stop:()=>observer.disconnect()};
+  },{avatar:handles.avatar,portal:handles.portal});}catch{return null;}
+}
+async function reportExpansionOccurrences(watch){
+  try{
+    const witness=await watch?.evaluate(n=>n?.read());
+    const finite=(v,allowed)=>["none","unknown","changed-in-delivery",...allowed].includes(v);
+    const roles=["status","alert","close","move","composer","send","listening-start","listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop",
+      "pending-listening-stop","pending-turn-stop","details","collapse-blocked","menu-toggle","reading-toggle"];
+    const stages=["input","owner-dom","viewport","safe-geometry","card-size","editor-surfaces","target-array","target-record","target-identity","target-shape",
+      ...roles.map(r=>"target-bounds-"+r),"collapse-controls","blocking-dialog","protected-bound","text-bound","selection-bound","strict-search-bound","overlap-refused",
+      "protected-space","measure-exception","paint-receipt","paint-remeasure","paint-owner","paint-targets","paint-signature","paint-card-bounds","paint-card-exposure",
+      "paint-card-hit",...roles.map(r=>"paint-target-exposure-"+r),"paint-exception"];
+    const keys=(o,k)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o).length===k.length&&k.every(x=>Object.hasOwn(o,x));
+    const emptySurfaceCodes=["continuation-start","manuscript-present","empty-shell","empty-child","ancestor-style","ancestor-client","outer-available","add-exposure","label-exposure","label-fragments-heading-count","label-fragments-heading-shape","label-fragments-heading-outside-label","label-fragments-heading-outside-clip","label-fragments-guidance-count","label-fragments-guidance-shape","label-fragments-guidance-outside-label","label-fragments-guidance-outside-clip","transcript-shape","transcript-minimum","continuation-end","options-wrapper","options-client","options-controls","option-identity","option-kind","option-bounds","option-reach","option-paint"];
+    const occurrence=o=>o===null||(keys(o,["occurrence"])&&o.occurrence==="ambiguous")||
+      (keys(o,["occurrence","probe","count","reason","stage","paint","emptySurface","avatar","portal"])&&["added","attribute"].includes(o.occurrence)&&
+        finite(o.probe,["standard","compact","narrow"])&&finite(o.count,["1","2","3"])&&finite(o.paint,["true","false"])&&
+        finite(o.reason,["unqualified","invalid-geometry","blocking-modal","protected-space","insufficient-space","avatar-unavailable","owner-protected","paint-unqualified","targets-unavailable"])&&
+        finite(o.stage,stages)&&finite(o.emptySurface,emptySurfaceCodes)&&["connected","detached"].includes(o.avatar)&&["connected","detached"].includes(o.portal));
+    if(keys(witness,["firstDelivery","probe","fallback","bounded"])&&["none","probe","fallback","both"].includes(witness.firstDelivery)&&
+      typeof witness.bounded==="boolean"&&occurrence(witness.probe)&&occurrence(witness.fallback))
+      console.error("[empty-expanded-first-delivery] "+JSON.stringify(witness));
+    else console.error("[empty-expanded-first-delivery] unavailable");
+  }catch{try{console.error("[empty-expanded-first-delivery] unavailable");}catch{/* preserve original refusal */}}
+}
+async function stopExpansionWatch(watch){
+  try{await watch?.evaluate(n=>n?.stop());}catch{/* diagnostic only */}
+  try{await watch?.dispose();}catch{/* diagnostic only */}
+}
+async function expandReady(page,handles,watch){
   await page.waitForFunction(({card})=>document.querySelector(card)?.getAttribute("data-paint-qualified")==="true"||
     !!document.querySelector('[data-testid="ambient-floating-conversation-fallback"]'),{card:CARD});
   const fallbackCount=await page.locator('[data-testid="ambient-floating-conversation-fallback"]').count();
-  if(fallbackCount!==0)await reportExpandedNoFit(page);
+  if(fallbackCount!==0){await reportExpandedNoFit(page,handles);await reportExpansionOccurrences(watch);}
   refuse(fallbackCount===0,"honest-no-fit");
   return unique(page,CARD);
 }
@@ -641,8 +741,12 @@ async function one(browser,origin,size,theme,commit){
         refuse(same(proof,await read()),"unstable-frame");safe();frames.push({phase,png,proof,size:fallbackOnly&&phase.startsWith("fallback-")?fallbackSize:size});
       };
       await snapshot("idle",()=>measure(page,handles,size,theme));
-      stage="expand";events.push(await trustedClick(page,handles.avatar,"avatar-open",handles.aside,handles.slot));
-      let layer=await expandReady(page);held.push(layer);
+      stage="expand";let layer;
+      const openWatch=await watchExpansion(page,handles);
+      try{
+        events.push(await trustedClick(page,handles.avatar,"avatar-open",handles.aside,handles.slot));
+        layer=await expandReady(page,handles,openWatch);held.push(layer);
+      }finally{await stopExpansionWatch(openWatch);}
       const read=phase=>expanded(page,handles,layer,idle,theme,phase);
       await snapshot("opened",()=>read("opened"));
       stage="options";const options=await keep('[data-testid="floating-voice-conversation-options"]');
@@ -697,7 +801,10 @@ async function one(browser,origin,size,theme,commit){
       }
       await stable(page);
       const collapsed=await measure(page,handles,size,theme,true);refuse(same(collapsed,idle),"unstable-frame");
-      events.push(await trustedClick(page,handles.avatar,"avatar-reopen",handles.aside,handles.slot));layer=await expandReady(page);held.push(layer);
+      const reopenWatch=await watchExpansion(page,handles);
+      try{
+        events.push(await trustedClick(page,handles.avatar,"avatar-reopen",handles.aside,handles.slot));layer=await expandReady(page,handles,reopenWatch);held.push(layer);
+      }finally{await stopExpansionWatch(reopenWatch);}
       await page.waitForFunction(()=>{const n=document.querySelector('[data-testid="ambient-input"]');return n instanceof HTMLInputElement&&n===document.activeElement&&n.selectionStart===5&&n.selectionEnd===9;});
       await snapshot("reopened",()=>read("reopened"));
       let fallbackReceipt=null;

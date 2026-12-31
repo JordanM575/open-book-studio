@@ -511,7 +511,8 @@ test("saved empty Workspace commits one fresh local Ambient read after its held 
     await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toBe("Synthetic empty book."));
     expect(view.getByTestId("ambient-panel").hidden).toBe(false);
     await testing.act(async () => { gate.resolve({ ok: true, data: detail }); await gate.promise; });
-    await view.findByRole("heading", { name: "An empty book" });
+    const emptyHeading = await view.findByRole("heading", { name: "An empty book" });
+    expect(emptyHeading.classList.contains("leading-[var(--text-title-3-leading)]")).toBe(true);
     await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(2));
     expect(view.getByTestId("ambient-panel").hidden).toBe(false);
     expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
@@ -2773,6 +2774,7 @@ test("checked empty short Workspace mounts the header avatar only after idle and
       // source handoff must reach actual measurement, not claim a fitting card.
       expect(observedExpanded.getAttribute("data-voice-layer-refusal")).toBe("invalid-geometry");
       expect(observedExpanded.getAttribute("data-voice-layer-refusal-stage")).toBe("safe-geometry");
+      expect(observedExpanded.getAttribute("data-voice-layer-empty-owner-refusal")).toBeNull();
       expect(refusals).not.toContain("avatar-unavailable");
       expect(window.visualViewport?.width).toBe(566);
       const afterGeometry = measureAmbientIdleAvatar(panel, exactHost, undefined, readGeometryFixtureReceipt);
