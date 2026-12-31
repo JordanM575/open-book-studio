@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Chapter drag smoke ownership receipts (JMC-216)
+- Before the existing single synthetic chapter drag, wait for the preceding keyboard move's final save to be acknowledged by the current visible rail's exact updated word count and Saved status. Require one current visible rail and the same source and target order, retaining the native local token, existing gesture interval and saved-order checks. Report bounded refusal phases; this changes test custody only and does not establish the earlier failure's cause or weaken product drag admission.
 ### Checked-empty expansion occurrence diagnostics (JMC-250)
 - On the synthetic expanded-conversation refusal, retain the first delivered probe and fallback occurrence categories around the existing native avatar action. Report ambiguous, changed-in-delivery or unavailable observation honestly; keep the original placement refusal, screenshot qualification and cold-source checks unchanged. This does not establish the first hook-clear cause or a successful floating layout.
 ### Popup restoration diagnostic stages (JMC-107)
