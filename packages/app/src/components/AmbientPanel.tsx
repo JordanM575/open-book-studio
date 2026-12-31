@@ -7,6 +7,7 @@ import type { AmbientConversationEmptySurfaceRefusal, AmbientConversationGeometr
 import { useAmbientIdleAvatar, type RetainedEmptyAvatarRefusal } from "../hooks/use-ambient-idle-avatar";
 import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
 import { captureCheckedEmptyAmbientReceipt, type CheckedEmptyAmbientReceipt } from "../lib/checked-empty-ambient-receipt";
+import { createCompactConversationRegistry } from "../lib/compact-conversation-registry";
 import type { AmbientIdleMoreAccess } from "../lib/ambient-idle-more";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 import type { AgentEvent } from "@ai-book-studio/core/agent";
@@ -160,14 +161,16 @@ export function AmbientPanel({
     retirement: EmptyExpandedRetirement | null;
   };
   const emptyExpandedVisit = useRef<EmptyExpandedVisit | null>(null);
-  // Historical terminal occurrence: the native source may later detach. The future
-  // alternate action must independently establish its current owner and invoker.
-  const terminalEmptyNoFit = useRef<FloatingVoiceLayerTerminalNoFit | null>(null);
+  // One mounted registry owns historical terminal custody and future alternate claims.
+  // No action is exposed until the separate presenter has actual owner/paint proof.
+  const [compactRegistry] = useState(() => createCompactConversationRegistry<FloatingVoiceLayerTerminalNoFit>());
+  const compactViewportVisit = useRef<object>(Object.freeze({}));
   const retireEmptyExpandedVisit = useCallback(() => {
-    terminalEmptyNoFit.current = null;
+    compactRegistry.retire();
+    compactViewportVisit.current = Object.freeze({});
     if (emptyExpandedVisit.current) emptyExpandedVisit.current.retired = true;
     emptyExpandedVisit.current = null;
-  }, []);
+  }, [compactRegistry]);
   const commitFloatingSession = useCallback((next: FloatingSession) => {
     floatingSessionRef.current = next;
     setFloatingSession(next);
@@ -250,12 +253,12 @@ export function AmbientPanel({
   const currentFloatingLayerReceipt = useRef<Extract<AmbientConversationLayerPlacement, { kind: "placed" }> | null>(null);
   const receiveFloatingLayer = useCallback((receipt: Extract<AmbientConversationLayerPlacement, { kind: "placed" }> | null) => {
     if (receipt) {
-      terminalEmptyNoFit.current = null;
+      compactRegistry.retire();
       openingFocus.current = null;
     }
     currentFloatingLayerReceipt.current = receipt;
     setFloatingLayerReceipt(receipt);
-  }, []);
+  }, [compactRegistry]);
   const [unconfirmedPrompt, setUnconfirmedPrompt] = useState<string | null>(null);
   const [idleReceipt, setIdleReceipt] = useState<{ bookId: string; chapterId: string | null; read: number } | null>(null);
   const statusRead = useRef(0);
@@ -908,9 +911,12 @@ export function AmbientPanel({
         receipt.owner !== visit.session.owner || receipt.expandedIntent !== visit.session.intent ||
         receipt.layoutRevision !== visit.session.intent || receipt.anchor !== visit.anchor || receipt.avatar !== visit.source ||
         !receipt.card.isConnected || receipt.card.ownerDocument !== visit.anchor.ownerDocument ||
-        terminalEmptyNoFit.current) return;
-    terminalEmptyNoFit.current = receipt;
-  }, [readExpandedEmptyVisit]);
+        compactRegistry.historical()) return;
+    compactRegistry.retain(receipt, { parentVisit: visit.parentVisit, ambientVisit: visit.scope, bridge: visit.bridge,
+      bridgeOwner: visit.bridgeOwner, sessionOwner: visit.session.owner, sessionVisit: visit.session.visit,
+      sessionIntent: visit.session.intent, bookId: visit.session.bookId, chapterId: visit.session.chapterId,
+      parentSavedEmpty: true, sessionOpen: visit.session.open }, compactViewportVisit.current, receipt.reason);
+  }, [readExpandedEmptyVisit, compactRegistry]);
   const openFloatingDetails = useCallback((source?: HTMLButtonElement, emptyOpening?: EmptySlotOpening) => {
     const previous = floatingSessionRef.current;
     if (priorDraft()) return;
@@ -1039,14 +1045,14 @@ export function AmbientPanel({
   // historical occurrence actionable. Clear on current parent/session/bridge loss,
   // or a new viewport occurrence; do not revive a retired physical avatar.
   useLayoutEffect(() => {
-    const receipt = terminalEmptyNoFit.current;
+    const receipt = compactRegistry.historical();
     if (!receipt) return;
     const visit = emptyExpandedVisit.current, session = floatingSessionRef.current;
     if (!visit || receipt.continuation !== visit || session !== visit.session || !session.open ||
         session.scopeEpoch !== floatingScopeEpoch.current || visit.scope !== committedScope.current ||
         visit.bridge !== window.studio || visit.bridgeOwner !== landscapeBridgeOwner.current || visit.bridgeOwner.retired ||
         visit.anchor !== ambientAnchor.current || !visit.anchor.isConnected ||
-        emptyParentVisit !== visit.parentVisit) terminalEmptyNoFit.current = null;
+        emptyParentVisit !== visit.parentVisit) compactRegistry.retire();
   });
   useLayoutEffect(() => {
     const session = floatingSession;
@@ -1054,9 +1060,10 @@ export function AmbientPanel({
     const view = ambientAnchor.current?.ownerDocument.defaultView;
     if (!view) return;
     const retire = () => {
-      const receipt = terminalEmptyNoFit.current;
-      if (floatingSessionRef.current === session && receipt?.owner === session.owner &&
-          receipt.expandedIntent === session.intent) terminalEmptyNoFit.current = null;
+      if (floatingSessionRef.current !== session) return;
+      compactViewportVisit.current = Object.freeze({});
+      const receipt = compactRegistry.historical();
+      if (receipt?.owner === session.owner && receipt.expandedIntent === session.intent) compactRegistry.retire();
     };
     view.addEventListener("resize", retire);
     const viewport = view.visualViewport;
@@ -1065,7 +1072,7 @@ export function AmbientPanel({
       view.removeEventListener("resize", retire);
       viewport?.removeEventListener("resize", retire);
     };
-  }, [checkedEmptyExpanded, floatingSession]);
+  }, [checkedEmptyExpanded, floatingSession, compactRegistry]);
   // The admitted native source is already part of this exact explicit visit.
   // The Layer's collect/paint reads must still validate current continuation and
   // real geometry; this candidate is not a permit to use a stale cached button.

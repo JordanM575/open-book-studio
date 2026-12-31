@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Compact conversation occurrence registry (JMC-250)
+- Keep one local mounted registry for historical terminal refusal custody and future explicit alternate-view claims, with exact owner, viewport and physical fallback occurrence, single commit, and permanent retirement of consumed occurrences. Add a native trusted-action boundary and synthetic refusal/ownership tests; no alternate control or pane is exposed and no placement or dispatch authority is granted.
 ### Terminal refusal fixture strict card witness (JMC-250)
 - Require the single actual measured card to be present before comparing its identity with the compact collection witness. Preserve the exact replacement/refusal and complete terminal-probe assertions; test type narrowing only.
 ### Terminal refusal fixture occurrence custody (JMC-250)
