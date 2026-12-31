@@ -98,6 +98,20 @@ function WorkspaceNoticeFixture({ message }: { message: string }) {
   </NoticePresentationProvider>;
 }
 
+function OutsideFocusNoticeFixture({ targetVersion = 1, message = "Synthetic warning." }: { targetVersion?: number; message?: string }) {
+  const [dismissed, setDismissed] = React.useState(false);
+  return <NoticePresentationProvider message={dismissed ? null : message} onDismiss={() => setDismissed(true)}>
+    <div data-testid="workspace-view">
+      <button type="button">Other workspace action</button>
+      <div data-testid="chat-panel">
+        <textarea key={targetVersion} aria-label="Composer" defaultValue="Kept draft." />
+        <button type="button">Chat option</button>
+        <NoticeOutsideDialog placement="inline" />
+      </div>
+    </div>
+  </NoticePresentationProvider>;
+}
+
 describe("Notice", () => {
   test("positions the card itself and inherits the surrounding pointer policy", () => {
     const view = renderNotice({ message: "Choose a model first.", onDismiss: () => {} });
@@ -184,6 +198,79 @@ describe("Notice", () => {
       expect(view.getByRole("img", { name: icon })).toBeDefined();
     });
   }
+
+  test("outside-dialog dismiss restores only the exact prior focused control in the same live owner", () => {
+    const mount = () => testing.render(<OutsideFocusNoticeFixture />);
+    const dismiss = (view: ReturnType<typeof mount>) => view.getByRole("button", { name: "Dismiss" });
+    const composer = (view: ReturnType<typeof mount>) => view.getByRole("textbox", { name: "Composer" }) as HTMLTextAreaElement;
+    const enter = (from: HTMLElement, to: HTMLElement) => {
+      from.focus();
+      expect(document.activeElement).toBe(from);
+      to.focus();
+      expect(document.activeElement).toBe(to);
+    };
+
+    let view = mount();
+    const original = composer(view);
+    original.setSelectionRange(2, 5);
+    const close = dismiss(view);
+    const messageRegion = view.getByRole("alert").querySelector("section");
+    if (!(messageRegion instanceof HTMLElement)) throw new Error("Missing actual notice message region");
+    enter(original, messageRegion);
+    close.focus();
+    expect(document.activeElement).toBe(close);
+    testing.fireEvent.click(close);
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(original);
+    expect(composer(view)).toBe(original);
+    expect(original.value).toBe("Kept draft.");
+    expect([original.selectionStart, original.selectionEnd]).toEqual([2, 5]);
+    view.unmount();
+
+    view = mount();
+    const option = view.getByRole("button", { name: "Chat option" });
+    enter(composer(view), dismiss(view));
+    option.focus();
+    testing.fireEvent.click(dismiss(view));
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(option);
+    view.unmount();
+
+    view = mount();
+    const stale = composer(view);
+    const sameDismiss = dismiss(view);
+    enter(stale, sameDismiss);
+    view.rerender(<OutsideFocusNoticeFixture targetVersion={2} />);
+    expect(stale.isConnected).toBe(false);
+    expect(dismiss(view)).toBe(sameDismiss);
+    expect(document.activeElement).toBe(sameDismiss);
+    const replacement = composer(view);
+    expect(replacement).not.toBe(stale);
+    testing.fireEvent.click(sameDismiss);
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).not.toBe(replacement);
+    view.unmount();
+
+    view = mount();
+    const foreign = view.getByRole("button", { name: "Other workspace action" });
+    enter(foreign, dismiss(view));
+    testing.fireEvent.click(dismiss(view));
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).not.toBe(foreign);
+    view.unmount();
+
+    view = mount();
+    const prior = composer(view);
+    const priorDismiss = dismiss(view);
+    enter(prior, priorDismiss);
+    view.rerender(<OutsideFocusNoticeFixture message="Replacement warning." />);
+    expect(dismiss(view)).toBe(priorDismiss);
+    expect(document.activeElement).toBe(priorDismiss);
+    testing.fireEvent.click(priorDismiss);
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).not.toBe(prior);
+    view.unmount();
+  });
 
   test("keeps existing callers on the transient warning default", () => {
     const { view, delays } = renderWithCapturedTimers({
