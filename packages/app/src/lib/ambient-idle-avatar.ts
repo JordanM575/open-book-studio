@@ -10,6 +10,9 @@ export interface AmbientAvatarGeometry {
   readonly sourceNodes: readonly HTMLElement[];
   /** Sole live checked nonmodal obstacle, observed independently of the physical avatar slot. */
   readonly checkedMenu?: HTMLElement;
+  /** Exact current empty owner; not a microphone receipt or permission to bypass real paint. */
+  readonly checkedEmpty?: { readonly receipt: object; readonly read: () => object | null;
+    readonly anchor: HTMLElement; readonly add: HTMLButtonElement };
   readonly portalTarget: HTMLElement;
   readonly placement: Extract<FloatingVoiceAvatarPlacementResult, { kind: "placed" }>;
   readonly signature: string;
@@ -178,7 +181,7 @@ type SlotResult =
  * workspace and its safe-area padded root must be the actual current DOM ancestors. All
  * geometry stays local; unknown viewport/paint/measurement leaves the existing launcher. */
 export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLElement | null,
-  readCheckedLandscapeMenu?: () => HTMLElement | null): AmbientAvatarGeometry | null {
+  readCheckedLandscapeMenu?: () => HTMLElement | null, readCheckedEmptyOwner?: () => object | null): AmbientAvatarGeometry | null {
   const doc = anchor.ownerDocument;
   const view = doc.defaultView;
   const workspace = anchor.closest<HTMLElement>('[data-testid="workspace-view"]');
@@ -412,6 +415,34 @@ export function measureAmbientIdleAvatar(anchor: HTMLElement, portalHost: HTMLEl
     const targetHost = only<HTMLElement>(rail, '[data-testid="workspace-dictation-target"]');
     const avatarSlot = only<HTMLElement>(rail, '[data-testid="workspace-ambient-avatar-slot"]');
     const mic = targetHost && only<HTMLButtonElement>(targetHost, 'button');
+    // The actual saved-empty route has no manuscript mic. Admit it only from the exact
+    // owner callback, real reserved rail, real Add control and no rendered manuscript.
+    // This is not a missing-mic waiver on any nonempty or unchecked Workspace.
+    if (!mic && targetHost && avatarSlot && readCheckedEmptyOwner && !checkedMenu) {
+      const receipt = readCheckedEmptyOwner();
+      const card = only<HTMLElement>(workspace, ".workspace-empty-book");
+      const add = card && only<HTMLButtonElement>(card, 'button[data-testid="workspace-empty-add-chapter"]');
+      if (!receipt || !card?.isConnected || !add?.isConnected || add.disabled || add.matches(":disabled") ||
+          add.type !== "button" || add.tabIndex < 0 || targetHost.parentElement !== rail || avatarSlot.parentElement !== rail ||
+          targetHost.childNodes.length !== 0 || target !== 44 ||
+          workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')) return null;
+      const blank = visibleRect(targetHost, view), slotBox = visibleRect(avatarSlot, view);
+      const margin = px(rootStyle.getPropertyValue("--space-2"));
+      if (!blank || !slotBox || blank.width !== 44 || blank.height !== 44 || margin === null || margin < 8 ||
+          JSON.stringify(clippedRegion(blank, targetHost, view)) !== JSON.stringify(blank) ||
+          JSON.stringify(clippedRegion(slotBox, avatarSlot, view)) !== JSON.stringify(slotBox)) return null;
+      // The old row may clip Add before the avatar paints. Only retain suppression when
+      // the same real native Add target is fully exposed after the row leaves flow.
+      if (anchor.hidden && !checkedAmbientExposedTarget(add)) return null;
+      const result = slot(slotBox, avatarSlot, null);
+      if (result.kind !== "placed") return null;
+      const box = result.geometry.placement.rect;
+      if (box.x - (blank.x + blank.width) < margin || box.x - (blank.x + blank.width) > margin + 1 ||
+          Math.abs(box.y + box.height / 2 - (blank.y + blank.height / 2)) > 0.5 ||
+          readCheckedEmptyOwner() !== receipt) return null;
+      return { ...result.geometry, sourceNodes: [header, rail, targetHost, avatarSlot, card, add],
+        checkedEmpty: { receipt, read: readCheckedEmptyOwner, anchor, add } };
+    }
     if (!targetHost || !avatarSlot || !mic || targetHost.parentElement !== rail || avatarSlot.parentElement !== rail ||
         mic.parentElement !== targetHost || !["Start dictation", "Stop dictation", "Stop transcription"].includes(mic.getAttribute("aria-label") ?? "")) return null;
     const micBox = checkedAmbientExposedTarget(mic);
@@ -475,6 +506,13 @@ export function verifyAmbientIdleAvatarPaint(host: HTMLElement, geometry: Ambien
   const view = doc.defaultView;
   if (!button || !view || !host.isConnected || !geometry.header.isConnected || !geometry.region.isConnected ||
       geometry.sourceNodes.some(node => !node.isConnected)) return null;
+  const checkedEmpty = geometry.checkedEmpty;
+  if (checkedEmpty) {
+    try {
+      if (checkedEmpty.read() !== checkedEmpty.receipt || !checkedEmpty.anchor.isConnected ||
+          (checkedEmpty.anchor.hidden && !checkedAmbientExposedTarget(checkedEmpty.add))) return null;
+    } catch { return null; }
+  }
   const actual = checkedAmbientExposedTarget(button);
   const wanted = geometry.placement.rect;
   if (!actual || Math.abs(actual.x - wanted.x) > 0.5 || Math.abs(actual.y - wanted.y) > 0.5 ||

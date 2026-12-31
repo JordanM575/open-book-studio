@@ -474,6 +474,112 @@ function holdLandscapeEditorChange(change: () => void, held: Array<ReturnType<ty
   return delays.sort((a, b) => a - b);
 }
 
+test("saved empty Workspace commits one fresh local Ambient read after its held book open", async () => {
+  const writes = studio();
+  const book = bookSchema.parse({ id: BOOK, title: "The Salt Road", createdAt: NOW, updatedAt: NOW });
+  const detail = { book, chapters: [] as Chapter[], chapterReadIssues: [] };
+  const gate = Promise.withResolvers<{ ok: true; data: typeof detail }>();
+  const freshGate = Promise.withResolvers<{ ok: true; data: typeof detail }>();
+  let openReply = gate;
+  const start = mock(async () => { throw new Error("Unexpected synthetic Agent start"); });
+  const ambient = mock(async (bookId: string, chapterId: string | null) => {
+    expect(bookId).toBe(BOOK);
+    expect(chapterId).toBeNull();
+    return { ok: true as const, data: {
+      book: { id: bookId, title: book.title, stage: "drafting" },
+      chapter: null, progress: { chapters: 0, words: 0, lastOrder: 0 },
+      lastChange: null, lastSaid: null, working: false, say: "Synthetic empty book.",
+      actions: [{ id: "where_am_i", label: "Where am I", spoken: "where am I", available: true }]
+    } };
+  });
+  const changes = new Set<Parameters<typeof window.studio.library.onChange>[0]>();
+  const createGate = Promise.withResolvers<never>();
+  const create = mock(() => createGate.promise);
+  Object.assign(window.studio.library, {
+    onChange: (listener: Parameters<typeof window.studio.library.onChange>[0]) => {
+      changes.add(listener);
+      return () => { changes.delete(listener); };
+    }
+  });
+  const open = mock(() => openReply.promise);
+  Object.assign(window.studio.books, { open });
+  Object.assign(window.studio.chapters, { create });
+  Object.assign(window.studio.agent, { ambient, start });
+  const view = renderWorkspace();
+  try {
+    await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(1));
+    await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toBe("Synthetic empty book."));
+    expect(view.getByTestId("ambient-panel").hidden).toBe(false);
+    await testing.act(async () => { gate.resolve({ ok: true, data: detail }); await gate.promise; });
+    await view.findByRole("heading", { name: "An empty book" });
+    await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(2));
+    expect(view.getByTestId("ambient-panel").hidden).toBe(false);
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(view.queryByTestId("manuscript-text")).toBeNull();
+    expect(view.queryByRole("button", { name: "Start dictation" })).toBeNull();
+    const emptyAdd = view.getByTestId("workspace-empty-add-chapter");
+    expect(view.getAllByRole("button", { name: "Add chapter" })).toContain(emptyAdd);
+    expect(emptyAdd.closest(".workspace-empty-book")).toBeTruthy();
+    expect(writes.create).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+
+    // Exercise actual parent state transitions, not fake calls to the parent reader.
+    testing.fireEvent.click(view.getByTestId("mobile-agent"));
+    const chat = await view.findByTestId("chat-panel");
+    expect(ambient).toHaveBeenCalledTimes(2);
+    testing.fireEvent.click(testing.within(chat).getByRole("button", { name: "Close the writing agent" }));
+    await testing.waitFor(() => expect(view.queryByTestId("chat-panel")).toBeNull());
+    await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(3));
+
+    await testing.act(async () => {
+      for (const listener of changes) listener({ paths: ["synthetic.md"], at: NOW });
+    });
+    const external = await view.findByTestId("external-change");
+    expect(ambient).toHaveBeenCalledTimes(3);
+    testing.fireEvent.click(testing.within(external).getByRole("button", { name: "Dismiss" }));
+    await testing.waitFor(() => expect(view.queryByTestId("external-change")).toBeNull());
+    expect(ambient).toHaveBeenCalledTimes(3);
+    expect(open).toHaveBeenCalledTimes(1);
+
+    // Dismissed evidence cannot mint a new saved-empty observation; only actual disk read.
+    await testing.act(async () => {
+      for (const listener of changes) listener({ paths: ["synthetic.md"], at: NOW });
+    });
+    const nextExternal = await view.findByTestId("external-change");
+    openReply = freshGate;
+    testing.fireEvent.click(testing.within(nextExternal).getByRole("button", { name: "Refresh" }));
+    await testing.waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+    expect(ambient).toHaveBeenCalledTimes(3);
+    await testing.act(async () => {
+      freshGate.resolve({ ok: true, data: { ...detail, chapters: [], chapterReadIssues: [] } });
+      await freshGate.promise;
+    });
+    await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(4));
+
+    const refreshedAdd = view.getByTestId("workspace-empty-add-chapter");
+    expect(view.getAllByRole("button", { name: "Add chapter" })).toContain(refreshedAdd);
+    expect(refreshedAdd.closest(".workspace-empty-book")).toBeTruthy();
+    testing.fireEvent.click(refreshedAdd);
+    await testing.waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(ambient).toHaveBeenCalledTimes(4);
+    await testing.act(async () => {
+      createGate.reject(new Error("Synthetic checked create refusal"));
+      await createGate.promise.catch(() => {});
+    });
+    await testing.waitFor(() => expect(ambient).toHaveBeenCalledTimes(5));
+    expect(view.getByTestId("ambient-panel").hidden).toBe(false);
+    expect(view.queryByTestId("manuscript-text")).toBeNull();
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    gate.resolve({ ok: true, data: detail });
+    freshGate.resolve({ ok: true, data: detail });
+    createGate.reject(new Error("Synthetic fixture settled"));
+    void createGate.promise.catch(() => {});
+    testing.cleanup();
+  }
+});
+
 describe("short landscape workspace menu (synthetic physical geometry)", () => {
   async function runLandscapeFixture(landscapeWidth: number, landscapeHeight: number, preferredOnly = false, alternateOnly = false,
     shortReadingOnly = false, ultraCountOnly = false, provisionalOnly = false, countReturnOnly = false) {
@@ -2421,6 +2527,160 @@ describe("mounted Workspace floating Hands-free More route (synthetic geometry)"
   });
 });
 
+test("checked empty short Workspace mounts the header avatar only after idle and exact slot paint", async () => {
+  studio();
+  shortLandscapeMatches = true;
+  const book = bookSchema.parse({ id: BOOK, title: "The Salt Road", createdAt: NOW, updatedAt: NOW });
+  const release = Promise.withResolvers<void>();
+  const listeners = new Set<(event: AgentEvent) => void>();
+  const start = mock(async () => { throw new Error("Unexpected synthetic Agent start"); });
+  const speak = mock(async () => { throw new Error("Unexpected synthetic speech"); });
+  const transcribe = mock(async () => { throw new Error("Unexpected synthetic transcription"); });
+  Object.assign(window.studio, { platform: "web" });
+  Object.assign(window.studio.books, { open: mock(async () => ({ ok: true, data: { book, chapters: [], chapterReadIssues: [] } })) });
+  Object.assign(window.studio.agent, {
+    start,
+    onEvent: (listener: (event: AgentEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    ambient: mock(async (bookId: string) => {
+      await release.promise;
+      return { ok: true as const, data: {
+        book: { id: bookId, title: book.title, stage: "drafting" },
+        chapter: null, progress: { chapters: 0, words: 0, lastOrder: 0 },
+        lastChange: null, lastSaid: null, working: false, say: "Synthetic empty book.",
+        actions: [{ id: "where_am_i", label: "Where am I", spoken: "where am I", available: true }]
+      } };
+    })
+  });
+  Object.assign(window.studio.voice, { speak, transcribe });
+  const restore: Array<() => void> = [];
+  const override = (target: object, key: PropertyKey, descriptor: PropertyDescriptor) => {
+    const prior = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { ...descriptor, configurable: true });
+    restore.push(() => { if (prior) Object.defineProperty(target, key, prior); else Reflect.deleteProperty(target, key); });
+  };
+  let cover = false, clipAdd = false;
+  const box = (node: HTMLElement): DOMRect => {
+    if (!node.isConnected || node.hidden) return new DOMRect(0, 0, 0, 0);
+    const id = node.getAttribute("data-testid");
+    if (node === document.body || node === document.documentElement || node.id === "root" || id === "workspace-view")
+      return new DOMRect(0, 0, 568, 320);
+    if (id === "workspace-header") return new DOMRect(0, 0, 568, 56);
+    if (node.getAttribute("aria-label") === "Back to library") return new DOMRect(8, 6, 44, 44);
+    if (id === "mobile-workspace-menu") return new DOMRect(350, 6, 44, 44);
+    if (id === "workspace-voice-rail") return new DOMRect(402, 2, 100, 52);
+    if (id === "workspace-dictation-target") return new DOMRect(402, 6, 44, 44);
+    if (id === "workspace-ambient-avatar-slot") return new DOMRect(450, 2, 52, 52);
+    if (id === "save-status") return cover ? new DOMRect(450, 6, 110, 44) : new DOMRect(510, 6, 50, 44);
+    if (node.closest('[data-testid="workspace-header"]') && node.tagName === "H1") return new DOMRect(60, 8, 270, 24);
+    if (node.closest('[data-testid="workspace-header"]') && node.tagName === "P") return new DOMRect(60, 32, 270, 16);
+    if (node.classList.contains("workspace-empty-book")) return new DOMRect(46, 72, 476, 216);
+    if (id === "workspace-empty-add-chapter") return new DOMRect(204, clipAdd ? 286 : 238, 160, 44);
+    if (node.matches("main.workspace-main, main.workspace-main > section.thin-scroll")) {
+      const panel = document.querySelector<HTMLElement>('[data-testid="ambient-panel"]');
+      return new DOMRect(12, 56, 544, panel?.hidden ? 264 : 204);
+    }
+    if (id === "floating-voice-avatar-open") {
+      const host = node.closest<HTMLElement>('[data-testid="floating-voice-avatar"]');
+      if (host) return new DOMRect(Number.parseFloat(host.style.left), Number.parseFloat(host.style.top),
+        Number.parseFloat(host.style.width), Number.parseFloat(host.style.height));
+    }
+    return new DOMRect(0, 0, 0, 0);
+  };
+  const inside = (node: HTMLElement, x: number, y: number) => {
+    const r = box(node);
+    return r.width > 0 && r.height > 0 && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+  };
+  const hits = (x: number, y: number): HTMLElement[] => {
+    const root = document.getElementById("root");
+    if (!root) return [];
+    const avatar = document.querySelector<HTMLElement>('[data-testid="floating-voice-avatar-open"]');
+    const header = root.querySelector<HTMLElement>('[data-testid="workspace-header"]');
+    const slot = header?.querySelector<HTMLElement>('[data-testid="workspace-ambient-avatar-slot"]');
+    return [avatar, ...Array.from(root.querySelectorAll<HTMLElement>("button,[role=status],h1,p")), slot, header, root]
+      .filter((node): node is HTMLElement => !!node && inside(node, x, y));
+  };
+  override(HTMLElement.prototype, "getBoundingClientRect", { value: function(this: HTMLElement) { return box(this); } });
+  override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
+    const r = box(this); return r.width > 0 && r.height > 0 ? [r] : [];
+  } });
+  override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) { return box(this).width; } });
+  override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return box(this).height; } });
+  override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
+  override(HTMLElement.prototype, "clientTop", { get: () => 0 });
+  override(document, "elementFromPoint", { value: (x: number, y: number) => hits(x, y)[0] ?? null });
+  override(document, "elementsFromPoint", { value: hits });
+  override(window, "innerWidth", { value: 568 });
+  override(window, "innerHeight", { value: 320 });
+  override(window, "visualViewport", { value: { width: 568, height: 320, scale: 1, offsetLeft: 0, offsetTop: 0,
+    addEventListener: () => {}, removeEventListener: () => {} } });
+  override(window, "ResizeObserver", { value: class { observe() {} unobserve() {} disconnect() {} } });
+  try {
+    const view = renderWorkspace({}, child => React.createElement("div", {
+      id: "root", style: { padding: "0px", "--touch-target": "44px", "--space-1": "4px", "--space-2": "8px" } as React.CSSProperties
+    }, child));
+    await view.findByRole("heading", { name: "An empty book" });
+    const panel = view.getByTestId("ambient-panel");
+    const main = view.getByTestId("workspace-view").querySelector("main");
+    if (!(main instanceof HTMLElement)) throw new Error("Missing exact Workspace main");
+    expect(panel.hidden).toBe(false);
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(main.getBoundingClientRect().height).toBe(204);
+    expect(view.getByTestId("workspace-dictation-target").childNodes.length).toBe(0);
+    expect(view.queryByRole("button", { name: "Start dictation" })).toBeNull();
+    await testing.act(async () => { release.resolve(); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    const avatar = view.getByTestId("floating-voice-avatar-open");
+    expect(panel.hidden).toBe(true);
+    const avatarBox = avatar.getBoundingClientRect();
+    expect([avatarBox.x, avatarBox.y, avatarBox.width, avatarBox.height]).toEqual([454, 6, 44, 44]);
+    expect(document.elementFromPoint(476, 28) === avatar).toBe(true);
+    expect(main.getBoundingClientRect().height).toBe(264);
+    const add = view.getByTestId("workspace-empty-add-chapter");
+    expect(add === view.getByRole("button", { name: "Add chapter" })).toBe(true);
+    expect(add.getBoundingClientRect().height).toBe(44);
+    expect(document.elementFromPoint(284, 260) === add).toBe(true);
+    expect(view.getByTestId("mobile-workspace-menu")).toBeTruthy();
+    // No fit must restore the ordinary local row, never hide access behind a closed menu.
+    cover = true;
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.hidden).toBe(false));
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    expect(main.getBoundingClientRect().height).toBe(204);
+    cover = false;
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    // Post-suppression actual Add clipping revokes the candidate rather than hiding access.
+    clipAdd = true;
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    await testing.waitFor(() => expect(panel.hidden).toBe(false));
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    // A foreign active event revokes the current checked idle immediately.
+    await testing.act(async () => {
+      for (const listener of [...listeners]) listener({ type: "text", turnId: "synthetic-foreign-turn", delta: "Work pending" });
+    });
+    expect(panel.hidden).toBe(false);
+    expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+    clipAdd = false;
+    await testing.act(async () => {
+      for (const listener of [...listeners]) listener({ type: "stopped", turnId: "synthetic-foreign-turn" });
+    });
+    await testing.waitFor(() => expect(panel.getAttribute("data-ambient-presentation")).toBe("floating-avatar"));
+    const currentAvatar = view.getByTestId("floating-voice-avatar-open");
+    expect(document.elementFromPoint(476, 28) === currentAvatar).toBe(true);
+    testing.fireEvent.click(currentAvatar);
+    const expanded = await view.findByTestId("ambient-floating-conversation-fallback");
+    expect(testing.within(expanded).getByTestId("ambient-floating-conversation-collapse")).toBeTruthy();
+    expect(view.queryByTestId("floating-voice-conversation-card")).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+    expect(speak).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    testing.cleanup();
+    for (const reset of restore.reverse()) reset();
+  }
+});
+
 describe("Workspace Ambient More navigation receipt (synthetic DOM geometry)", () => {
   test("only the committed exact current physical owner gets a stable positive launcher or menu receipt", () => {
     const workspace = document.createElement("div");
@@ -3169,6 +3429,117 @@ describe("compact Agent sheet layout contract", () => {
     expect(css.match(/\.chat-sheet \.chat-sheet-submit\s*\{([^}]+)\}/)?.[1]).toContain("min-height: 2.75rem;");
   });
 
+  test("short empty book keeps the first chapter action and local Agent fallback before one checked create", async () => {
+    shortLandscapeMatches = true;
+    const mocks = studio();
+    const book = bookSchema.parse({ id: BOOK, title: "The Salt Road", outline: "", createdAt: NOW, updatedAt: NOW });
+    const first = CHAPTERS[0]!;
+    let savedChapters: Chapter[] = [];
+    const release = Promise.withResolvers<void>();
+    const checkedOpen = mock(async () => ({ ok: true as const, data: {
+      book, chapters: [...savedChapters], chapterReadIssues: []
+    } }));
+    const start = mock(async () => { throw new Error("Unexpected synthetic Agent start"); });
+    const speak = mock(async () => { throw new Error("Unexpected synthetic speech"); });
+    const transcribe = mock(async () => { throw new Error("Unexpected synthetic transcription"); });
+    const notice = mock(() => {});
+    mocks.create.mockImplementation(async () => {
+      await release.promise;
+      savedChapters = [first];
+      return { ok: true, data: first };
+    });
+    Object.assign(window.studio.books, { open: checkedOpen });
+    Object.assign(window.studio.agent, {
+      start,
+      ambient: mock(async (bookId: string, chapterId?: string | null) => {
+        const current = savedChapters.find((chapter) => chapter.id === chapterId);
+        return { ok: true as const, data: {
+          book: { id: bookId, title: book.title, stage: "drafting" },
+          chapter: current ? { id: current.id, title: current.title, order: current.order, wordCount: current.wordCount } : null,
+          progress: { chapters: savedChapters.length, words: current?.wordCount ?? 0, lastOrder: current?.order ?? 0 },
+          lastChange: null, lastSaid: null, working: false, say: "Synthetic current workspace.",
+          actions: [{ id: "where_am_i", label: "Where am I", spoken: "where am I", available: true }]
+        } };
+      })
+    });
+    Object.assign(window.studio.voice, { speak, transcribe });
+    // Model a short viewport, but do not fabricate a qualified physical menu frame.
+    // This native-platform fixture must retain ordinary navigation and the local Agent route.
+    const width = Object.getOwnPropertyDescriptor(window, "innerWidth");
+    const height = Object.getOwnPropertyDescriptor(window, "innerHeight");
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 568 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 320 });
+      const view = renderWorkspace({ onNotice: notice });
+      const add = await view.findByTestId("workspace-empty-add-chapter");
+      expect(view.getAllByRole("button", { name: "Add chapter" })).toContain(add);
+      expect(add.tagName).toBe("BUTTON");
+      expect(add.getAttribute("type")).toBe("button");
+      expect(add.classList.contains("min-h-11")).toBe(true);
+      expect(add.closest(".workspace-empty-book")).toBeTruthy();
+      expect(add).toHaveProperty("disabled", false);
+      expect(view.queryByTestId("manuscript-editor")).toBeNull();
+      expect(view.queryByRole("button", { name: "Start dictation" })).toBeNull();
+      const header = testing.within(view.getByTestId("workspace-header"));
+      expect(header.getByRole("button", { name: "Back to library" })).toBeTruthy();
+      expect(header.getByRole("heading", { level: 1, name: "The Salt Road" })).toBeTruthy();
+      const voiceRail = header.getByTestId("workspace-voice-rail");
+      const dictationTarget = testing.within(voiceRail).getByTestId("workspace-dictation-target");
+      expect(dictationTarget.childNodes.length).toBe(0);
+      expect(dictationTarget.nextElementSibling === testing.within(voiceRail).getByTestId("workspace-ambient-avatar-slot")).toBe(true);
+      expect(voiceRail.nextElementSibling === header.getByTestId("save-status")).toBe(true);
+      expect(header.queryByTestId("mobile-workspace-menu")).toBeNull();
+      expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+      const navigation = view.getByRole("navigation", { name: "Workspace actions" });
+      expect(navigation.classList.contains("workspace-mobile-actions")).toBe(true);
+      for (const label of ["Chapters", "Search", "Agent", "More"]) {
+        expect(testing.within(navigation).getByRole("button", { name: label })).toHaveProperty("disabled", false);
+      }
+      const localAgent = testing.within(navigation).getByRole("button", { name: "Agent" });
+      expect(localAgent === view.getByTestId("mobile-agent")).toBe(true);
+      testing.fireEvent.click(localAgent);
+      const chat = await view.findByTestId("chat-panel");
+      testing.fireEvent.click(testing.within(chat).getByRole("button", { name: "Close the writing agent" }));
+      await testing.waitFor(() => expect(view.queryByTestId("chat-panel")).toBeNull());
+      expect(view.getByTestId("workspace-empty-add-chapter") === add).toBe(true);
+      expect(mocks.create).not.toHaveBeenCalled();
+      const ambient = view.getByTestId("ambient-panel");
+      await testing.waitFor(() => expect(ambient.getAttribute("data-ambient-presentation")).toBe("launcher"));
+      expect(ambient.hidden).toBe(false);
+      expect(testing.within(ambient).getByTestId("ambient-toggle")).toHaveProperty("disabled", false);
+      add.focus();
+      expect(document.activeElement === add).toBe(true);
+      testing.fireEvent.click(add);
+      await testing.waitFor(() => {
+        expect(mocks.create.mock.calls).toEqual([[BOOK, {}]]);
+        expect(add).toHaveProperty("disabled", true);
+      });
+      expect(view.getByTestId("workspace-empty-add-chapter") === add).toBe(true);
+      expect(savedChapters).toEqual([]);
+      expect(ambient.hidden).toBe(false);
+      await testing.act(async () => { release.resolve(); });
+      await view.findByTestId("manuscript-text");
+      expect(view.queryByTestId("workspace-empty-add-chapter")).toBeNull();
+      expect(view.getAllByTestId("manuscript-editor")).toHaveLength(1);
+      expect(view.getByRole("textbox", { name: "Chapter title" })).toHaveProperty("value", first.title);
+      expect(view.getByRole("button", { name: "Start dictation" }).parentElement ===
+        view.getByTestId("workspace-dictation-target")).toBe(true);
+      expect(mocks.create.mock.calls).toEqual([[BOOK, {}]]);
+      expect(checkedOpen.mock.calls.length).toBeGreaterThanOrEqual(3);
+      expect(start).not.toHaveBeenCalled();
+      expect(speak).not.toHaveBeenCalled();
+      expect(transcribe).not.toHaveBeenCalled();
+      expect(notice).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      testing.cleanup();
+      if (width) Object.defineProperty(window, "innerWidth", width);
+      else Reflect.deleteProperty(window, "innerWidth");
+      if (height) Object.defineProperty(window, "innerHeight", height);
+      else Reflect.deleteProperty(window, "innerHeight");
+    }
+  });
+
   test("short writing density retains the same mounted editor, reading controls and pinned composer", async () => {
     studio();
     const view = renderWorkspace();
@@ -3265,6 +3636,11 @@ describe("compact Agent sheet layout contract", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const short = css.slice(start, end);
+    const emptyBook = short.match(/\.workspace-empty-book\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(emptyBook).toContain("margin-block-start: var(--space-2)");
+    expect(emptyBook).toContain("padding-block: var(--space-4)");
+    const emptyAdd = short.match(/\.workspace-empty-book-add\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(emptyAdd).toContain("margin-block-start: var(--space-3)");
     expect(short).toContain("@media (max-height: 480px)");
     expect(short).toContain("@media (min-width: 1000px) and (max-height: 480px)");
     expect(short).toContain(".workspace-mobile-actions > button");
