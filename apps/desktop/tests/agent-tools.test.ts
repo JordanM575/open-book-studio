@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { encode } from "gpt-tokenizer";
 import { Library } from "../src/main/library/store";
-import { ProposedBases, createChapterTools } from "../src/main/agent/tools";
+import { ProposedBases, chapterToolCatalog, createChapterTools } from "../src/main/agent/tools";
 import { buildInstructions } from "../src/main/agent/prompt";
+import { buildToolSet } from "../src/main/agent/tool-set";
 import { newId } from "../src/main/library/paths";
 import { AgentRuntime } from "../src/main/agent/runtime";
 import { ProviderError } from "@ai-book-studio/core/providers/types";
@@ -55,6 +56,99 @@ describe("chapter tools", () => {
     const result = await run(tools, "read_chapter", { chapterId: chapter.id });
     expect(result.ok).toBe(true);
     expect(result.text).toContain("She stepped through.");
+  });
+
+  test("advertises an optional bounded line range on the existing read-only chapter SDK tool", async () => {
+    const { library, book } = await fixture();
+    const permitted = buildToolSet(library, book.id, { mode: "discuss" });
+    expect(permitted.read_chapter).toBeDefined();
+    expect(permitted.replace_in_chapter).toBeUndefined();
+    const disabled = buildToolSet(library, book.id, { mode: "discuss", disabledTools: ["read_chapter"] });
+    expect(disabled.read_chapter).toBeUndefined();
+    const descriptor = chapterToolCatalog().find((tool) => tool.name === "read_chapter");
+    expect(descriptor?.tier).toBe("read");
+    expect(descriptor?.description).toContain("does not satisfy the full-read-before-edit instruction");
+    expect(descriptor?.inputSchema).toMatchObject({
+      type: "object",
+      required: ["chapterId"],
+      properties: {
+        chapterId: { type: "string" },
+        lineRange: {
+          type: "object",
+          required: ["startLine", "endLine"],
+          properties: {
+            startLine: { type: "integer", minimum: 1, maximum: 100_000 },
+            endLine: { type: "integer", minimum: 1, maximum: 100_000 }
+          }
+        }
+      }
+    });
+  });
+
+  test("returns only the explicit exact normalized UTF-16 excerpt and keeps the full read and source unchanged", async () => {
+    const { tools, library, book, chapter, root } = await fixture("🌊first\r\n\rMiddle 🐋\rLast\r\n");
+    const before = await library.readChapter(book.id, chapter.id);
+    expect(before.content).toBe("🌊first\n\nMiddle 🐋\nLast\n");
+    const full = await run(tools, "read_chapter", { chapterId: chapter.id });
+    expect(full).toEqual({
+      ok: true, message: "Read “The Door”.", id: chapter.id, title: chapter.title,
+      wordCount: before.wordCount, text: before.content
+    });
+    const excerpt = await run(tools, "read_chapter", { chapterId: chapter.id, lineRange: { startLine: 2, endLine: 3 } });
+    const from = "🌊first\n".length, to = "🌊first\n\nMiddle 🐋\n".length;
+    expect(excerpt).toEqual({
+      ok: true, message: "Read lines 2–3 of “The Door”. This excerpt is not a full chapter read.", id: chapter.id,
+      title: chapter.title, chapterWordCount: before.wordCount, fullChapter: false,
+      excerpt: "\nMiddle 🐋\n",
+      source: {
+        version: before.version, fileHash: before.hash, offsetSource: "normalized-chapter-content", offsetEncoding: "utf16",
+        startLine: 2, endLine: 3, from, to, contentUtf16Units: before.content.length
+      }
+    });
+    expect(excerpt.excerpt).toBe(before.content.slice(from, to));
+    expect(excerpt.text).toBeUndefined();
+    const covering = await run(tools, "read_chapter", { chapterId: chapter.id, lineRange: { startLine: 1, endLine: 4 } });
+    expect(covering.excerpt).toBe(before.content);
+    expect(covering.fullChapter).toBe(false);
+    expect(covering.text).toBeUndefined();
+    const outside = await run(tools, "read_chapter", { chapterId: chapter.id, lineRange: { startLine: 4, endLine: 5 } });
+    expect(outside).toEqual({ ok: false, message: "That line range is outside the chapter. No excerpt was returned." });
+    const phantom = await run(tools, "read_chapter", { chapterId: chapter.id, lineRange: { startLine: 5, endLine: 5 } });
+    expect(phantom).toEqual(outside);
+    const other = await library.createBook({ title: "Another synthetic book" });
+    const foreign = await library.createChapter(other.id, { title: "Foreign", content: "Not this book.\n" });
+    await expect(run(tools, "read_chapter", { chapterId: foreign.id, lineRange: { startLine: 1, endLine: 1 } })).rejects.toBeDefined();
+    const reopened = await Library.open(root);
+    expect(await reopened.readChapter(book.id, chapter.id)).toEqual(before);
+    expect(await reopened.readChapter(other.id, foreign.id)).toEqual(foreign);
+  });
+
+  test("refuses oversized and invalid explicit ranges without falling back to full text or returning a partial slice", async () => {
+    const exactLine = "x".repeat(16_381) + "🌊\n";
+    const hugeLine = "x".repeat(16_382) + "🐋\n";
+    const { tools, library, book, chapter, root } = await fixture(exactLine + hugeLine + Array<string>(121).fill("line\n").join(""));
+    const before = await library.readChapter(book.id, chapter.id);
+    const exact = await run(tools, "read_chapter", { chapterId: chapter.id, lineRange: { startLine: 1, endLine: 1 } });
+    expect(exact.ok).toBe(true);
+    expect(exact.excerpt).toBe(exactLine);
+    expect(exactLine.length).toBe(16_384);
+    const tooLarge = await run(tools, "read_chapter", { chapterId: chapter.id, lineRange: { startLine: 2, endLine: 2 } });
+    expect(tooLarge).toEqual({ ok: false, message: "That line range exceeds 16384 UTF-16 units. Choose a smaller range; no excerpt was returned." });
+    expect(exact.text).toBeUndefined();
+    expect(hugeLine.length).toBe(16_385);
+    const maxLines = await run(tools, "read_chapter", { chapterId: chapter.id, lineRange: { startLine: 3, endLine: 122 } });
+    expect(maxLines.ok).toBe(true);
+    expect(maxLines.excerpt).toBe("line\n".repeat(120));
+    for (const lineRange of [
+      null, {}, [], { startLine: 0, endLine: 1 }, { startLine: 1.5, endLine: 2 },
+      { startLine: "1", endLine: 2 }, { startLine: 2, endLine: 1 }, { startLine: 3, endLine: 123 },
+      { startLine: 100_001, endLine: 100_001 }, { startLine: 1, endLine: 1, extra: true }
+    ]) {
+      const refused = await run(tools, "read_chapter", { chapterId: chapter.id, lineRange });
+      expect(refused).toEqual({ ok: false, message: "Choose a valid inclusive line range of at most 120 lines." });
+    }
+    const reopened = await Library.open(root);
+    expect(await reopened.readChapter(book.id, chapter.id)).toEqual(before);
   });
 
   test("replaces a unique passage and saves it", async () => {

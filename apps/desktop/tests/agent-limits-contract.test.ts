@@ -15,7 +15,7 @@ import { bookSchema, chapterMetaSchema, type Chapter } from "@ai-book-studio/cor
  * model receives carries every exact bound, so the prose agrees by
  * construction - these tests pin that contract three ways: every stated limit
  * phrase resolves to an enforced input maximum or a proven execute cap, the
- * two result caps the schema cannot see are proven by running past them, and
+ * execute caps the schema cannot see are proven at and past their boundaries, and
  * the system prompt policy sections state no numeric limits of their own.
  */
 
@@ -49,11 +49,12 @@ function enforcedMaxima(schema: unknown): number[] {
 }
 
 /**
- * Result caps enforced in `execute` rather than the input schema. Each entry is
- * proven by the truncation test below; stating a cap here without proving it
- * there (or vice versa) fails the suite.
+ * Result and cross-field caps enforced in `execute` rather than the input schema.
+ * Each entry is proven by a boundary/truncation test below; stating a cap here
+ * without proving it there (or vice versa) fails the suite.
  */
 const EXECUTE_ENFORCED_MAXIMA: Record<string, number[]> = {
+  read_chapter: [120, 16_384],
   find_in_chapter: [200],
   find_in_chapters: [200]
 };
@@ -126,6 +127,55 @@ describe("tool limits contract", () => {
     expect((all["matches"] as unknown[]).length).toBe(searchCap);
     expect(all["truncated"]).toBe(true);
     expect(all["message"]).toMatch(new RegExp(`${searchCap}\\+ matches`));
+  });
+
+  test("the stated chapter excerpt caps are enforced at and past both boundaries without partial or full fallback", async () => {
+    const [lineCap, unitCap] = EXECUTE_ENFORCED_MAXIMA["read_chapter"] ?? [];
+    if (lineCap === undefined || unitCap === undefined) throw new Error("Excerpt execute caps must be listed with their tests.");
+    const read = chapterToolCatalog().find((tool) => tool.name === "read_chapter");
+    // The generic phrase parser recognizes the leading “at most” number; pin
+    // the second conjunct too without weakening the generic numeric contract.
+    expect(read?.description).toContain(`at most ${lineCap} lines and ${unitCap} UTF-16 units`);
+    const root = await mkdtemp(join(tmpdir(), "studio-limits-excerpt-"));
+    cleanups.push(root);
+    const library = await Library.open(root);
+    const book = await library.createBook({ title: "Synthetic excerpt limits" });
+    const shortLines = "line\n".repeat(lineCap + 1);
+    const exactLine = "x".repeat(unitCap - 3) + "🌊\n";
+    const longLine = "x".repeat(unitCap - 2) + "🐋\n";
+    const chapter = await library.createChapter(book.id, { title: "Boundaries", content: shortLines + exactLine + longLine });
+    const before = await library.readChapter(book.id, chapter.id);
+    const tools = createChapterTools(library, book.id) as unknown as Record<
+      string,
+      { execute?: (input: unknown, options?: unknown) => Promise<unknown> }
+    >;
+    const run = async (startLine: number, endLine: number): Promise<Record<string, unknown>> => {
+      const execute = tools["read_chapter"]?.execute;
+      if (!execute) throw new Error("read_chapter has no handler");
+      return (await execute({ chapterId: chapter.id, lineRange: { startLine, endLine } }, {})) as Record<string, unknown>;
+    };
+
+    const exactLines = await run(1, lineCap);
+    expect(exactLines["ok"]).toBe(true);
+    expect(exactLines["fullChapter"]).toBe(false);
+    expect(exactLines["excerpt"]).toBe("line\n".repeat(lineCap));
+    expect(exactLines["text"]).toBeUndefined();
+    const overLines = await run(1, lineCap + 1);
+    expect(overLines).toEqual({ ok: false, message: `Choose a valid inclusive line range of at most ${lineCap} lines.` });
+
+    const exactUnits = await run(lineCap + 2, lineCap + 2);
+    expect(exactLine.length).toBe(unitCap);
+    expect(exactUnits["ok"]).toBe(true);
+    expect(exactUnits["fullChapter"]).toBe(false);
+    expect(exactUnits["excerpt"]).toBe(exactLine);
+    expect(exactUnits["text"]).toBeUndefined();
+    const overUnits = await run(lineCap + 3, lineCap + 3);
+    expect(longLine.length).toBe(unitCap + 1);
+    expect(overUnits).toEqual({
+      ok: false, message: `That line range exceeds ${unitCap} UTF-16 units. Choose a smaller range; no excerpt was returned.`
+    });
+    const reopened = await Library.open(root);
+    expect(await reopened.readChapter(book.id, chapter.id)).toEqual(before);
   });
 
   test("the system prompt states no numeric limits of its own", () => {

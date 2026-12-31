@@ -2543,18 +2543,19 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     return () => { libraryListeners.delete(listener); };
   } });
   Object.assign(window.studio.books, { open: mock(async () => ({ ok: true, data: { book, chapters: [], chapterReadIssues: [] } })) });
+  const ambient = mock(async (bookId: string) => {
+    await release.promise;
+    return { ok: true as const, data: {
+      book: { id: bookId, title: book.title, stage: "drafting" },
+      chapter: null, progress: { chapters: 0, words: 0, lastOrder: 0 },
+      lastChange: null, lastSaid: null, working: false, say: "Synthetic empty book.",
+      actions: [{ id: "where_am_i", label: "Where am I", spoken: "where am I", available: true }]
+    } };
+  });
   Object.assign(window.studio.agent, {
     start,
     onEvent: (listener: (event: AgentEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    ambient: mock(async (bookId: string) => {
-      await release.promise;
-      return { ok: true as const, data: {
-        book: { id: bookId, title: book.title, stage: "drafting" },
-        chapter: null, progress: { chapters: 0, words: 0, lastOrder: 0 },
-        lastChange: null, lastSaid: null, working: false, say: "Synthetic empty book.",
-        actions: [{ id: "where_am_i", label: "Where am I", spoken: "where am I", available: true }]
-      } };
-    })
+    ambient
   });
   Object.assign(window.studio.voice, { speak, transcribe });
   const restore: Array<() => void> = [];
@@ -2817,8 +2818,37 @@ test("checked empty short Workspace mounts the header avatar only after idle and
     if (!currentFallbacks[0]?.isConnected) throw new Error("Missing current retained fallback");
     expect(view.getByTestId("ambient-panel") === panel).toBe(true);
     expanded = currentFallbacks[0];
+    const currentAdd = view.getByTestId("workspace-empty-add-chapter");
+    if (!(currentAdd instanceof HTMLButtonElement) || !currentAdd.isConnected) throw new Error("Missing current checked Add");
     testing.fireEvent.click(testing.within(expanded).getByTestId("ambient-floating-conversation-collapse"));
+    // The retired avatar cannot receive close focus. The real surviving local
+    // launcher owns focus and must not be hidden while that ownership continues.
+    await testing.waitFor(() => {
+      const launcher = view.getByTestId("ambient-toggle");
+      expect(launcher.isConnected && launcher instanceof HTMLButtonElement && panel.contains(launcher)).toBe(true);
+      expect(document.activeElement === launcher).toBe(true);
+      expect(panel.getAttribute("data-ambient-presentation")).toBe("launcher");
+      expect(panel.hidden).toBe(false);
+      expect(view.getByTestId("ambient-panel") === panel).toBe(true);
+      expect(view.queryByTestId("floating-voice-avatar-open")).toBeNull();
+      expect(view.queryByTestId("floating-voice-conversation-card")).toBeNull();
+      expect(view.queryByTestId("ambient-floating-conversation-fallback")).toBeNull();
+    });
+    // A normal focus departure to the actual surviving Add does not invoke it.
+    // Observe another real idle status through the existing mocked terminal route.
+    expect(view.getByTestId("workspace-empty-add-chapter") === currentAdd).toBe(true);
+    expect(document.elementFromPoint(284, 260) === currentAdd).toBe(true);
+    await testing.act(async () => { currentAdd.focus(); });
+    expect(document.activeElement === currentAdd).toBe(true);
+    const readsBefore = ambient.mock.calls.length;
+    await testing.act(async () => {
+      for (const listener of [...listeners]) listener({ type: "stopped", turnId: "synthetic-collapse-idle-refresh" });
+    });
+    expect(ambient.mock.calls.length).toBeGreaterThan(readsBefore);
+    expect(ambient.mock.calls.at(-1)?.[0]).toBe(BOOK);
     await waitForCheckedAvatar("explicit-collapse");
+    expect(document.activeElement === currentAdd).toBe(true);
+    expect(window.studio.chapters.create).not.toHaveBeenCalled();
     const freshAvatar = view.getByTestId("floating-voice-avatar-open");
     expect(freshAvatar === currentAvatar).toBe(false);
     currentAvatar = freshAvatar;
