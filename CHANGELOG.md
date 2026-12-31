@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Popup model edge stage diagnostics (JMC-287)
+- Record bounded equality groups for the same retained model button and its ancestors during the existing failed popup capture stages. This diagnostic adds synchronous computed-style and state reads, which may affect paint timing; it does not add screenshots or waits, change strict pixel or byte acceptance, or establish a cause.
 ### Popup restoration diagnostic stages (JMC-107)
 - On the already admitted synthetic model-button pixel refusal, classify how the existing title-suppressed diagnostic frame relates to the original and restored pixels. Keep the strict byte and decoded-pixel equality requirements, original failure-pair custody and refusal unchanged; no additional screenshot, root-cause conclusion or successful popup qualification is claimed.
 ### Checked-empty avatar retirement diagnostics (JMC-250)
