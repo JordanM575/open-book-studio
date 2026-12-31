@@ -2773,6 +2773,7 @@ test("checked empty short Workspace mounts the header avatar only after idle and
       // source handoff must reach actual measurement, not claim a fitting card.
       expect(observedExpanded.getAttribute("data-voice-layer-refusal")).toBe("invalid-geometry");
       expect(observedExpanded.getAttribute("data-voice-layer-refusal-stage")).toBe("safe-geometry");
+      expect(observedExpanded.getAttribute("data-voice-layer-empty-owner-refusal")).toBeNull();
       expect(refusals).not.toContain("avatar-unavailable");
       expect(window.visualViewport?.width).toBe(566);
       const afterGeometry = measureAmbientIdleAvatar(panel, exactHost, undefined, readGeometryFixtureReceipt);

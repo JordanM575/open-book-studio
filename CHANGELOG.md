@@ -7,6 +7,26 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Bounded adjacent equal-token editorial candidates (JMC-279)
+- Add a pure bounded lexical scan of adjacent equal normalized tokens separated only by tabs or Unicode space separators, with exact supplied saved-source UTF-16 evidence spans and separate token and eligible-pair counts. Refuse malformed or oversized source identity; retain partial or insufficient-evidence status and count omitted spans. These are candidates for author review, not semantic findings or proof of review coverage.
+### Unsuppressed popup paint diagnostic (JMC-107, JMC-287)
+- Compare a synthetic popup's actual original open frame with one separate unsuppressed observation in an explicitly selected diagnostic-only run. Preserve current source, owner and strict byte/pixel comparison; publish no screenshots or causal product conclusion. The original restoration refusal, qualification and artifact rules remain unchanged.
+### Chapter drag smoke ownership receipts (JMC-216)
+- Before the existing single synthetic chapter drag, wait for the preceding keyboard move's final save to be acknowledged by the current visible rail's exact updated word count and Saved status. Require one current visible rail and the same source and target order, retaining the native local token, existing gesture interval and saved-order checks. Report bounded refusal phases; this changes test custody only and does not establish the earlier failure's cause or weaken product drag admission.
+### Checked-empty expansion occurrence diagnostics (JMC-250)
+- On the synthetic expanded-conversation refusal, retain the first delivered probe and fallback occurrence categories around the existing native avatar action. Report ambiguous, changed-in-delivery or unavailable observation honestly; keep the original placement refusal, screenshot qualification and cold-source checks unchanged. This does not establish the first hook-clear cause or a successful floating layout.
+### Popup model edge stage diagnostics (JMC-287)
+- Record bounded equality groups for the same retained model button and its ancestors during the existing failed popup capture stages. This diagnostic adds synchronous computed-style and state reads, which may affect paint timing; it does not add screenshots or waits, change strict pixel or byte acceptance, or establish a cause.
+### Popup restoration diagnostic stages (JMC-107)
+- On the already admitted synthetic model-button pixel refusal, classify how the existing title-suppressed diagnostic frame relates to the original and restored pixels. Keep the strict byte and decoded-pixel equality requirements, original failure-pair custody and refusal unchanged; no additional screenshot, root-cause conclusion or successful popup qualification is claimed.
+### Checked-empty avatar retirement diagnostics (JMC-250)
+- Record the first existing owner or retained-avatar check that refuses an explicit empty-book conversation visit, and report the same held native avatar and portal occurrence when the expanded capture falls back. This is failure-only evidence: placement, interaction and qualification gates are unchanged, and no root cause or successful floating layout is claimed.
+### Keep New Book creation pending through Library handoff
+- Keep the New Book dialog and its create guard active through the awaited Library refresh, guarding dismissal and duplicate submission and disabling the title and description while pending. Close immediately before opening the created book; retain existing create-failure reporting and retry. Mounted fixtures cover the held local callback and the held parent refresh.
+### Bounded chapter listing pages (JMC-278)
+- Keep the full writing-agent table of contents as the default. Explicit pages return up to 50 chapter rows and require a current, same-book listing fingerprint to continue; changed, unreadable or oversized listings refuse rather than silently truncate. Paging bounds the returned projection, not the underlying library read.
+### Saved suggestion retry ownership fixtures
+- Keep the real positive save-retry timing and production backoff unchanged. The three negative ownership fixtures assert the actual 2,000 ms schedule and release that exact callback at a controlled due boundary, preserving the existing held-save, refusal and cold-readback checks without waiting out the real delay. Test-only; these negative cases do not measure elapsed backoff.
 ### Legacy backup import warnings
 - Show every warning the Legacy backup import handler returns, including the archived-conversation notice, in the named **Library operation result** as a list announced politely. The result stays with the library that produced it, clears when a new import starts or fails, and never carries over to a different library.
 ### Spec 039 T016 mounted suggestion Preview/Apply
