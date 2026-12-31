@@ -271,9 +271,24 @@ async function stablePan(main,before){
   }),before);
   if(settled!==true)throw new LibraryRefusal(targetReasons.has(settled)?settled:"pan-timeout");
 }
+// Each real gesture is planned from the current physical card and scrollport.
+// Keep the original full-length stroke while the target is still far below.
+// Near visibility, aim at the middle of the fitting movement interval rather
+// than sweeping the fitting card past the top. No reverse/recovery gesture.
+function panPoint(before){
+  const x=Math.ceil(before.port.x+4),start=Math.floor(before.port.y+before.port.height-24);
+  const maximum=start-Math.ceil(before.port.y+24);
+  const low=before.card.y+before.card.height-before.port.y-before.port.height;
+  const high=before.card.y-before.port.y;
+  if(![maximum,low,high].every(Number.isFinite)||maximum<48||low<=0||high<low||high<48)return null;
+  const distance=Math.min(maximum,Math.max(48,Math.floor(low+(high-low)/2)));
+  if(distance>high)return null;
+  return {x,start,end:start-distance};
+}
 async function touchPan(session,owner,main,card,before){
-  const x=Math.ceil(before.port.x+4),start=Math.floor(before.port.y+before.port.height-24),end=Math.ceil(before.port.y+24);
-  if(!(start-end>=48))throw new LibraryRefusal("pan-span");
+  const point=panPoint(before);
+  if(!point)throw new LibraryRefusal("pan-span");
+  const {x,start,end}=point;
   const ys=Array.from({length:MOVES+1},(_,i)=>Math.round(start+(end-start)*i/MOVES));
   const witness=await main.evaluateHandle((main,{owner,card,x,ys})=>{
     const state={events:[],valid:true,reason:null,cleanup:()=>{}};
