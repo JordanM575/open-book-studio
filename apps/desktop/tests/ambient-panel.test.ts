@@ -1529,6 +1529,228 @@ describe("measured legacy idle avatar portal (synthetic DOM geometry only)", () 
   });
 });
 
+test("checked empty expanded Layer uses actual compact width declarations and fails closed on continuation loss", async () => {
+  const doc = document;
+  const root = doc.createElement("div"); root.id = "root"; root.style.padding = "0px"; root.style.setProperty("--space-1", "4px");
+  const workspace = doc.createElement("div"); workspace.dataset.testid = "workspace-view";
+  const header = doc.createElement("header"); header.dataset.testid = "workspace-header";
+  const avatar = doc.createElement("button"); avatar.dataset.testid = "floating-voice-avatar-open"; header.append(avatar);
+  const main = doc.createElement("main"); main.className = "workspace-main";
+  const outer = doc.createElement("section"); outer.className = "thin-scroll";
+  const emptyCard = doc.createElement("div"); emptyCard.className = "workspace-empty-book";
+  const heading = doc.createElement("h2"); heading.textContent = "An empty book";
+  const guidance = doc.createElement("p"); guidance.textContent = "Add the first chapter.";
+  const add = doc.createElement("button"); add.type = "button"; add.dataset.testid = "workspace-empty-add-chapter"; add.textContent = "Add chapter";
+  emptyCard.append(heading, guidance, add); outer.append(emptyCard); main.append(outer);
+  const barrier = doc.createElement("p"); barrier.setAttribute("role", "status"); barrier.textContent = "Synthetic protected region";
+  const anchor = doc.createElement("section"); anchor.hidden = true;
+  const container = doc.createElement("div");
+  workspace.append(header, main, barrier, anchor, container); root.append(workspace); doc.body.append(root);
+  const restore: Array<() => void> = [];
+  const override = (target: object, key: PropertyKey, descriptor: PropertyDescriptor) => {
+    const previous = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { ...descriptor, configurable: true });
+    restore.push(() => { if (previous) Object.defineProperty(target, key, previous); else Reflect.deleteProperty(target, key); });
+  };
+  for (const node of [outer, main, workspace, root, doc.body, doc.documentElement]) {
+    const style = node.style.cssText;
+    node.style.overflow = node === outer ? "auto" : "visible";
+    restore.push(() => { node.style.cssText = style; });
+  }
+  const widths: number[] = [];
+  const transcriptStyle = doc.createElement("style");
+  transcriptStyle.textContent = '[data-testid="floating-voice-conversation-transcript"] { overflow-y: auto; position: static; }' +
+    '[data-testid="floating-voice-conversation-details"] { overflow: visible; position: static; }' +
+    '[data-voice-layer-option] { position: static; }';
+  doc.head.append(transcriptStyle);
+  restore.push(() => transcriptStyle.remove());
+  const cardBox = (card: HTMLElement) => {
+    const width = Number.parseFloat(card.style.width);
+    if (card.style.visibility === "hidden" && widths.at(-1) !== width) widths.push(width);
+    return new DOMRect(Number.parseFloat(card.style.left) || 0, Number.parseFloat(card.style.top) || 0, width,
+      Number.parseFloat(card.style.height) || 212);
+  };
+  // Actual mounted controls, modeled geometry only. The narrow blank-side region is
+  // deliberate; this does not assert that the shipped centered empty card has this geometry.
+  const bounds = (element: HTMLElement): DOMRect => {
+    if (!element.isConnected) return new DOMRect(0, 0, 0, 0);
+    if (element === root || element === workspace || element === doc.body || element === doc.documentElement) return new DOMRect(0, 0, 568, 320);
+    if (element === header) return new DOMRect(0, 0, 568, 56);
+    if (element === avatar) return new DOMRect(508, 8, 44, 44);
+    if (element === main || element === outer) return new DOMRect(16, 60, 536, 252);
+    if (element === emptyCard) return new DOMRect(300, 72, 250, 152);
+    if (element === heading) return new DOMRect(316, 80, 218, 20);
+    if (element === guidance) return new DOMRect(316, 112, 218, 40);
+    if (element === add) return new DOMRect(350, 170, 160, 44);
+    if (element === barrier) return new DOMRect(264, 60, 35, 252);
+    const card = element.closest<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
+    if (card) {
+      const box = cardBox(card);
+      if (element === card) return box;
+      if (element.getAttribute("data-testid") === "floating-voice-conversation-transcript")
+        return new DOMRect(box.x + 4, box.y + 52, box.width - 8, 64);
+      const role = element.getAttribute("data-voice-layer-target");
+      const relative: Record<string, [number, number, number, number]> = {
+        status: [4, 4, box.width - 104, 44], move: [box.width - 96, 4, 44, 44],
+        close: [box.width - 48, 4, 44, 44], "menu-toggle": [4, 120, 84, 44],
+        "listening-start": [4, 166, 44, 44], composer: [52, 166, box.width - 56, 44]
+      };
+      const part = role ? relative[role] : undefined;
+      if (part) return new DOMRect(box.x + part[0], box.y + part[1], part[2], part[3]);
+      const option = element.getAttribute("data-voice-layer-option");
+      const transcript = card.querySelector<HTMLElement>('[data-testid="floating-voice-conversation-transcript"]');
+      if (option === "reading-speed" || option === "reading-voice") return new DOMRect(box.x + 4,
+        box.y + 54 + (option === "reading-voice" ? 48 : 0) - (transcript?.scrollTop ?? 0), box.width - 8, 44);
+    }
+    return new DOMRect(0, 0, 0, 0);
+  };
+  const inside = (r: DOMRect, x: number, y: number) => x >= r.x && x < r.right && y >= r.y && y < r.bottom;
+  override(HTMLElement.prototype, "getBoundingClientRect", { value: function(this: HTMLElement) { return bounds(this); } });
+  override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
+    const r = bounds(this); return r.width > 0 && r.height > 0 ? [r] : [];
+  } });
+  override(HTMLElement.prototype, "clientWidth", { get: function(this: HTMLElement) { return bounds(this).width; } });
+  override(HTMLElement.prototype, "clientHeight", { get: function(this: HTMLElement) { return bounds(this).height; } });
+  override(HTMLElement.prototype, "scrollHeight", { get: function(this: HTMLElement) {
+    if (this.getAttribute("data-testid") === "floating-voice-conversation-transcript") {
+      const details = this.querySelector<HTMLElement>('[data-testid="floating-voice-conversation-details"]');
+      return details && !details.hidden ? 112 : this.clientHeight;
+    }
+    return bounds(this).height;
+  } });
+  override(HTMLElement.prototype, "clientLeft", { get: () => 0 });
+  override(HTMLElement.prototype, "clientTop", { get: () => 0 });
+  override(Object.getPrototypeOf(doc.createRange()), "getClientRects", { value: function(this: Range) {
+    const label = this.startContainer.parentElement;
+    return label === heading ? [new DOMRect(328, 82, 130, 16)] : label === guidance ? [new DOMRect(326, 116, 184, 18)] : [];
+  } });
+  override(doc, "getSelection", { value: () => null });
+  override(doc, "elementFromPoint", { value: (x: number, y: number) => {
+    const card = doc.querySelector<HTMLElement>('[data-testid="floating-voice-conversation-card"]');
+    if (card && card.style.visibility !== "hidden" && inside(cardBox(card), x, y)) {
+      for (const part of card.querySelectorAll<HTMLElement>("[data-voice-layer-target]")) if (inside(bounds(part), x, y)) return part;
+      const transcript = card.querySelector<HTMLElement>('[data-testid="floating-voice-conversation-transcript"]');
+      if (transcript && inside(bounds(transcript), x, y)) {
+        for (const option of transcript.querySelectorAll<HTMLElement>("[data-voice-layer-option]")) if (inside(bounds(option), x, y)) return option;
+        return transcript;
+      }
+      return card;
+    }
+    if (inside(bounds(avatar), x, y)) return avatar;
+    if (inside(bounds(add), x, y)) return add;
+    return workspace;
+  } });
+  override(window.studio, "platform", { value: "web" });
+  override(window, "visualViewport", { value: { width: 568, height: 320, scale: 1, offsetLeft: 0, offsetTop: 0,
+    addEventListener: () => {}, removeEventListener: () => {} } });
+  override(window, "ResizeObserver", { value: class { observe() {} disconnect() {} } });
+  const owner = {}, layoutRevision = {}, expandedIntent = {}, token = {};
+  let current: object | null = token;
+  const readCheckedEmptyContinuation = () => current;
+  const onCollapse = mock(() => {});
+  const speedChanged = mock(() => {}), voiceChanged = mock(() => {}), micPressed = mock(() => {});
+  const draftChanged = mock(() => {}), composed = mock(() => {});
+  let readInteraction: ((target: HTMLElement) => boolean) | null = null;
+  const registerEmptyInteractionRead = (read: (target: HTMLElement) => boolean) => {
+    readInteraction = read;
+    return () => { if (readInteraction === read) readInteraction = null; };
+  };
+  const canUse = (target: HTMLElement) => readInteraction?.(target) === true;
+  const props = {
+    mode: "legacy-reading-actions" as const, owner, layoutRevision, expandedIntent,
+    allowInactiveProseOverlap: false, checkedEmptyContinuation: token, readCheckedEmptyContinuation, registerEmptyInteractionRead,
+    anchor, avatar, open: true, protectedOwner: false, collapseAllowed: true, onCollapse, messages: [],
+    status: React.createElement("span", null, "Synthetic current status"),
+    actions: React.createElement(React.Fragment),
+    composer: React.createElement(React.Fragment, null,
+      React.createElement("button", { type: "button", "data-voice-layer-target": "listening-start", onClick: micPressed }, "Speak to the agent"),
+      React.createElement("input", { type: "text", "aria-label": "Synthetic empty draft", "data-voice-layer-target": "composer",
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) => { if (canUse(event.currentTarget)) draftChanged(); },
+        onCompositionEnd: (event: React.CompositionEvent<HTMLInputElement>) => { if (canUse(event.currentTarget)) composed(); } })),
+    details: React.createElement(React.Fragment, null,
+      React.createElement("input", { type: "range", "aria-label": "Synthetic reading speed", "data-voice-layer-option": "reading-speed",
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) => { if (canUse(event.currentTarget)) speedChanged(); } }),
+      React.createElement("select", { "aria-label": "Synthetic reading voice", "data-voice-layer-option": "reading-voice",
+        onChange: (event: React.ChangeEvent<HTMLSelectElement>) => { if (canUse(event.currentTarget)) voiceChanged(); } },
+        React.createElement("option", { value: "a" }, "A"), React.createElement("option", { value: "b" }, "B"))),
+    required: ["status", "move", "close", "composer", "menu-toggle", "listening-start"] as const,
+    onPresentation: mock(() => {}),
+    checkedFallback: () => React.createElement("div", { "data-testid": "synthetic-empty-fallback" }, "Current fallback")
+  };
+  let unmount: (() => void) | undefined;
+  try {
+    avatar.focus();
+    const view = testing.render(React.createElement(FloatingVoiceConversationLayer, props), { container });
+    unmount = () => view.unmount();
+    const body = testing.within(doc.body);
+    await testing.waitFor(() => expect(body.getByTestId("floating-voice-conversation-card").getAttribute("data-paint-qualified")).toBe("true"));
+    const card = body.getByTestId("floating-voice-conversation-card");
+    expect(widths).toEqual([280, 260, 240]);
+    expect(card.getAttribute("data-checked-empty-layout")).toBe("compact");
+    expect(card.style.position).toBe("fixed");
+    expect(card.getBoundingClientRect().width).toBe(240);
+    expect(card.getAttribute("data-inactive-prose-overlap")).toBe("false");
+    expect(body.getByTestId("floating-voice-conversation-transcript").getBoundingClientRect().height).toBe(64);
+    expect(testing.within(card).getByRole("button", { name: "Reading actions & options" }).textContent?.trim()).toBe("Options");
+    expect(document.elementFromPoint(430, 192) === add).toBe(true);
+    const mic = testing.within(card).getByRole("button", { name: "Speak to the agent" });
+    expect(canUse(mic)).toBe(true);
+    testing.fireEvent.click(mic);
+    expect(micPressed).toHaveBeenCalledTimes(1);
+    const draft = testing.within(card).getByRole("textbox", { name: "Synthetic empty draft" });
+    testing.fireEvent.change(draft, { target: { value: "Current synthetic words" } });
+    expect(draftChanged).toHaveBeenCalledTimes(1);
+    const options = testing.within(card).getByRole("button", { name: "Reading actions & options" });
+    testing.fireEvent.click(options);
+    const speed = await testing.within(card).findByRole("slider", { name: "Synthetic reading speed" });
+    const voice = testing.within(card).getByRole("combobox", { name: "Synthetic reading voice" });
+    await testing.waitFor(() => expect(canUse(speed)).toBe(true));
+    expect(canUse(voice)).toBe(false);
+    testing.fireEvent.change(speed, { target: { value: "60" } });
+    expect(speedChanged).toHaveBeenCalledTimes(1);
+    testing.fireEvent.change(voice, { target: { value: "b" } });
+    expect(voiceChanged).not.toHaveBeenCalled();
+    const transcript = body.getByTestId("floating-voice-conversation-transcript");
+    expect(transcript.scrollHeight).toBe(112);
+    transcript.scrollTop = 48;
+    expect(transcript.scrollTop).toBe(48);
+    expect(canUse(speed)).toBe(false);
+    expect(canUse(voice)).toBe(true);
+    testing.fireEvent.change(voice, { target: { value: "a" } });
+    expect(voiceChanged).toHaveBeenCalledTimes(1);
+    const close = testing.within(card).getByRole("button", { name: "Collapse conversation" });
+    testing.fireEvent.click(close);
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+    // Revoke before the observer: local setting, mic and close events cannot mutate.
+    current = null;
+    expect(canUse(voice)).toBe(false);
+    testing.fireEvent.change(voice, { target: { value: "b" } });
+    testing.fireEvent.paste(draft);
+    testing.fireEvent.compositionEnd(draft, { data: "stale" });
+    testing.fireEvent.change(draft, { target: { value: "Stale synthetic words" } });
+    testing.fireEvent.click(mic);
+    testing.fireEvent.click(close);
+    expect(draftChanged).toHaveBeenCalledTimes(1);
+    expect(composed).not.toHaveBeenCalled();
+    expect(voiceChanged).toHaveBeenCalledTimes(1);
+    expect(micPressed).toHaveBeenCalledTimes(1);
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+    await body.findByTestId("synthetic-empty-fallback");
+    expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull();
+    const token2 = {};
+    current = token2;
+    const alreadyMeasured = widths.length;
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, checkedEmptyContinuation: token2,
+      expandedIntent: {}, retainedEmptyDraft: true }));
+    await body.findByTestId("synthetic-empty-fallback");
+    expect(widths.length).toBe(alreadyMeasured);
+    expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull();
+  } finally {
+    unmount?.(); root.remove();
+    for (const reset of restore.reverse()) reset();
+  }
+});
+
 test("a fresh same-slot conversation receipt preserves paint only after rechecking current targets", async () => {
   const doc = document;
   const root = doc.createElement("div");
@@ -1770,12 +1992,19 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
     const measuredProbes: number[] = [];
     let blockCardSpace = false;
     let inactiveProseScenario = false;
+    let foreignOnProbe: HTMLElement | null = null;
     const cardBox = (card: HTMLElement) => {
       // Happy DOM has no layout engine. Use the real numeric width declaration and model
       // its viewport max-width; never substitute one default size for every hidden probe.
       const declared = Number.parseFloat(card.style.width);
       if (!Number.isFinite(declared) || declared <= 0) throw new Error("Missing actual floating card width declaration");
       const hiddenProbe = card.style.visibility === "hidden";
+      if (hiddenProbe && foreignOnProbe) {
+        const foreign = foreignOnProbe;
+        foreignOnProbe = null;
+        doc.body.append(foreign);
+        foreign.focus();
+      }
       if (hiddenProbe && card.style.maxWidth !== "calc(100vw - 24px)") throw new Error("Missing actual floating card viewport clamp");
       const width = hiddenProbe ? Math.min(declared, 640 - 24) : declared;
       if (hiddenProbe && measuredProbes.at(-1) !== width) measuredProbes.push(width);
@@ -1973,6 +2202,31 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       expect(field.value).toBe("Keep this exact draft");
       await testing.waitFor(() => expect(field.selectionStart).toBe(5));
       expect(field.selectionEnd).toBe(9);
+      field.setSelectionRange(3, 7);
+      testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
+      await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
+      const foreign = doc.createElement("aside");
+      foreign.dataset.testid = "floating-voice-conversation-card";
+      foreign.tabIndex = -1;
+      foreign.style.width = "1px";
+      foreign.style.height = "1px";
+      const nextAvatar = body.getByRole("button", { name: "Open conversation, draft retained" });
+      nextAvatar.focus();
+      foreignOnProbe = foreign;
+      try {
+        testing.fireEvent.click(nextAvatar);
+        const portal = await body.findByTestId("floating-voice-conversation-portal");
+        card = testing.within(portal).getByTestId("floating-voice-conversation-card");
+        await testing.waitFor(() => expect(card.getAttribute("data-paint-qualified")).toBe("true"));
+        expect(foreignOnProbe === null).toBe(true);
+        expect(doc.activeElement === foreign).toBe(true);
+        field = body.getByTestId("ambient-input") as HTMLInputElement;
+        expect(field.value).toBe("Keep this exact draft");
+        expect(started).toEqual([]);
+      } finally {
+        foreignOnProbe = null;
+        foreign.remove();
+      }
       // Real synthetic recognition populates only a draft; nothing dispatches until explicit Send.
       testing.fireEvent.change(field, { target: { value: "" } });
       await testing.act(async () => testing.fireEvent.click(body.getByTestId("ambient-mic")));
