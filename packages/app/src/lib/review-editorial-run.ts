@@ -149,7 +149,7 @@ function bundleMatches(run: RequestedRun, identity: SourceIdentity, bundle: Read
 }
 
 /** Bind an already validated worker result to the same run-local ordinary report.
- * Completion identity is for the future caller's cancellation/race bookkeeping, not a
+ * Completion identity is for the caller's cancellation/race bookkeeping, not a
  * proof of worker arithmetic, semantic coverage, live freshness, or permission to act.
  * A cancelled overall run must still be discarded by its controller. The outcome
  * wrapper is frozen. A complete bundle remains the caller's owned, validated,
@@ -176,8 +176,8 @@ export function finishEditorialMetricsRun(
 }
 
 
-/** Unactivated preparation seam. Its owner is one opaque committed report visit,
- * supplied by the future Workspace caller; equality is identity, not a reconstructed
+/** Run preparation for one opaque committed report visit,
+ * supplied by the Workspace owner; equality is identity, not a reconstructed
  * report or an authorization to invoke an external service. */
 export type EditorialPreparationOwner = Readonly<{
   visit: object;
@@ -221,7 +221,7 @@ export type EditorialPreparationPorts = {
 
 /** One explicit owner ticket; callers must rotate their opaque committed owner
  * on replacement, close, identity or bridge loss, and call retire on invalidation.
- * This seam does not establish production Workspace authorization or freshness. */
+ * This gate does not independently grant Workspace authorization or saved-source freshness. */
 export class EditorialPreparationGate {
   private active: EditorialPreparationActive | null = null;
   constructor(private readonly readOwner: () => EditorialPreparationOwner | null) {}
@@ -310,7 +310,7 @@ export class EditorialPreparationGate {
       return gated.status === "ready" ? gated.value : gated;
     } catch (error) {
       if (!current()) return { status: "retired" };
-      throw error; // Ordinary current failures remain visible to the future actual owner.
+      throw error; // Ordinary current failures remain visible to the actual owner.
     } finally {
       if (this.active === active && active.phase === "running") this.retire(ticket);
     }

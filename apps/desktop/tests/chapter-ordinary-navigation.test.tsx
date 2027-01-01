@@ -124,6 +124,14 @@ async function mountWorkspace(options: { initialRequest?: boolean; route?: Route
   const saveOutcomes: SaveChapterResult[] = [];
   const providerStarts = mock(async () => { throw new Error("No provider execution in this fixture"); });
   let nextRead: ReadHold | null = null;
+  let nextSave: ReadHold | null = null;
+  const holdNextSave = (): ReadHold => {
+    if (nextSave) throw new Error("Save already held");
+    const hold = { entered: deferred(), release: deferred() };
+    releases.push(hold.release.resolve);
+    nextSave = hold;
+    return hold;
+  };
   const holdNextRead = (): ReadHold => {
     if (nextRead) throw new Error("Read already held");
     const hold = { entered: deferred(), release: deferred() };
@@ -157,6 +165,9 @@ async function mountWorkspace(options: { initialRequest?: boolean; route?: Route
     },
     chapters: {
       save: (input: SaveChapterInput) => track((async () => {
+        const hold = nextSave;
+        nextSave = null;
+        if (hold) { hold.entered.resolve(); await hold.release.promise; }
         const saved = await library.saveChapter(input.bookId, input.chapterId, input.content, {
           baseVersion: input.baseVersion, baseHash: input.baseHash
         });
@@ -203,7 +214,7 @@ async function mountWorkspace(options: { initialRequest?: boolean; route?: Route
     }
   }
   await testing.waitFor(() => expect(editorText()).toBe(initialRequest ? B : A));
-  return { root, library, bookId: created.id, first, second, saveOutcomes, providerStarts, holdNextRead, drain,
+  return { root, library, bookId: created.id, first, second, saveOutcomes, providerStarts, holdNextRead, holdNextSave, drain,
     initialRequest, handledRequests, publishRequest: (request: ChapterRequest) => publishRequest(request) };
 }
 
@@ -377,6 +388,106 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
       expect(await fixture.library.listConflicts(fixture.bookId)).toEqual([]);
     });
   }
+
+  test("actual Workspace review explicitly runs the two local editorial statistics and preserves saved chapters", async () => {
+    const fixture = await mountWorkspace({ route: "wide-rail" });
+    click(view().getByTestId("review-manuscript"));
+    await testing.waitFor(() => expect(view().getByTestId("review-editorial-options")).toBeTruthy(), { timeout: 5_000 });
+    expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+    expect((view().getByTestId("review-run-editorial") as HTMLButtonElement).disabled).toBe(true);
+    click(view().getByLabelText("Measure named word frequency"));
+    testing.fireEvent.change(view().getByLabelText("Word to count"), { target: { value: "tide" } });
+    click(view().getByLabelText("Measure paragraph lengths"));
+    click(view().getByTestId("review-run-editorial"));
+    await testing.waitFor(() => {
+      expect(view().queryByTestId("review-checking")).toBeNull();
+      expect(view().getByTestId("editorial-named-occurrences").textContent).toBe("1");
+      expect(view().getByTestId("editorial-named-denominator").textContent).toBe("7");
+      expect(view().getByTestId("editorial-paragraph-count").textContent).toBe("2");
+      expect(view().getByTestId("editorial-paragraph-denominator").textContent).toBe("7");
+    }, { timeout: 5_000 });
+    const stats = view().getByTestId("editorial-metrics-sections");
+    expect(stats.textContent).toContain("Saved source identities match the current saved chapters");
+    expect(stats.textContent).toContain("Saved-source lexical units per paragraph");
+    expect(view().getByTestId("review-coverage")).toBeTruthy();
+    expect(editorText()).toBe(A);
+    expect(fixture.saveOutcomes).toEqual([]);
+    expect((await fixture.library.readBook(fixture.bookId)).chapters).toEqual([fixture.first, fixture.second]);
+    expect(fixture.providerStarts).not.toHaveBeenCalled();
+    click(view().getByTestId("review-close"));
+    click(view().getByTestId("review-manuscript"));
+    await testing.waitFor(() => {
+      expect(view().queryByTestId("review-checking")).toBeNull();
+      expect(view().getByTestId("editorial-metrics-sections").textContent).toContain("Saved source identities match the current saved chapters");
+    }, { timeout: 5_000 });
+    expect(view().getByTestId("editorial-paragraph-count").textContent).toBe("2");
+    expect(fixture.saveOutcomes).toEqual([]);
+  });
+
+  test("actual Workspace optional editorial request asks before running with a dirty retained report", async () => {
+    const fixture = await mountWorkspace({ route: "wide-rail" });
+    click(view().getByTestId("review-manuscript"));
+    await testing.waitFor(() => expect(view().getByTestId("review-editorial-options")).toBeTruthy(), { timeout: 5_000 });
+    click(view().getByTestId("review-close"));
+    const heldSave = fixture.holdNextSave();
+    typeOwn();
+    click(view().getByTestId("review-manuscript"));
+    await testing.waitFor(() => expect(view().getByTestId("review-editorial-options")).toBeTruthy(), { timeout: 5_000 });
+    click(view().getByLabelText("Measure paragraph lengths"));
+    click(view().getByTestId("review-run-editorial"));
+    expect(view().getByTestId("review-save")).toBeTruthy();
+    expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+    click(view().getByTestId("review-save"));
+    await testing.act(async () => { await heldSave.entered.promise; heldSave.release.resolve(); });
+    await testing.waitFor(() => {
+      expect(view().queryByTestId("review-checking")).toBeNull();
+      expect(view().getByTestId("editorial-paragraph-denominator").textContent).toBe("10");
+      expect(view().getByTestId("editorial-paragraph-count").textContent).toBe("2");
+    }, { timeout: 5_000 });
+    expect(editorText()).toBe(OWN);
+    expect(fixture.providerStarts).not.toHaveBeenCalled();
+    expect((await fixture.library.readBook(fixture.bookId)).chapters[0]?.version).toBe(fixture.first.version + 1);
+  });
+
+  test("actual Workspace replacement bridge cannot publish retained optional statistics", async () => {
+    const fixture = await mountWorkspace({ route: "wide-rail" });
+    click(view().getByTestId("review-manuscript"));
+    await testing.waitFor(() => expect(view().getByTestId("review-editorial-options")).toBeTruthy(), { timeout: 5_000 });
+    click(view().getByLabelText("Measure paragraph lengths"));
+    const held = fixture.holdNextRead();
+    click(view().getByTestId("review-run-editorial"));
+    await testing.act(async () => { await held.entered.promise; });
+    const bridge = window.studio;
+    try {
+      window.studio = { ...bridge };
+      await testing.act(async () => { held.release.resolve(); await fixture.drain(); });
+      await testing.waitFor(() => expect(view().getByTestId("review-run-again")).toBeTruthy(), { timeout: 5_000 });
+      expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+      expect(fixture.saveOutcomes).toEqual([]);
+      expect(fixture.providerStarts).not.toHaveBeenCalled();
+    } finally { window.studio = bridge; held.release.resolve(); }
+  });
+
+  test("actual Workspace optional review cancel retires a held saved read without late metrics", async () => {
+    const fixture = await mountWorkspace({ route: "wide-rail" });
+    click(view().getByTestId("review-manuscript"));
+    await testing.waitFor(() => expect(view().getByTestId("review-editorial-options")).toBeTruthy(), { timeout: 5_000 });
+    click(view().getByLabelText("Measure paragraph lengths"));
+    const held = fixture.holdNextRead();
+    click(view().getByTestId("review-run-editorial"));
+    await testing.act(async () => { await held.entered.promise; });
+    try {
+      click(view().getByTestId("review-cancel-run"));
+      expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+    } finally {
+      await testing.act(async () => { held.release.resolve(); await fixture.drain(); });
+    }
+    expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+    expect(view().getByTestId("review-run-again")).toBeTruthy();
+    expect(fixture.saveOutcomes).toEqual([]);
+    expect((await fixture.library.readBook(fixture.bookId)).chapters).toEqual([fixture.first, fixture.second]);
+    expect(fixture.providerStarts).not.toHaveBeenCalled();
+  });
 
   test("a new Search query retires a held prior result without closing the dialog", async () => {
     const fixture = await mountWorkspace({ route: "search" });

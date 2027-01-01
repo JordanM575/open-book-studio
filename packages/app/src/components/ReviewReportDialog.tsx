@@ -39,7 +39,7 @@ interface Props {
   onCancelRun: () => void;
   /** Start a new run over the current saved chapters. */
   onRunAgain: () => void;
-  /** Optional future owner; absent means no metric request controls exist. This
+  /** Optional committed owner; absent means no metric request controls exist. This
    * callback is intent only: the owner must capture it before the checked save gate. */
   onRunWithEditorialMetrics?: (request: Readonly<EditorialMetricsRequest>) => void;
   onClose: () => void;
@@ -438,7 +438,7 @@ function ReportBody({
 
 /** Explicit optional intent only. Never starts a worker or saves from a form effect,
  * relies on neither ordinary report freshness nor a provider, and is not rendered without
- * a real owning callback. The future Workspace must retire intent on visit/gate loss. */
+ * a real owning callback. The Workspace must retire intent on visit/gate loss. */
 function EditorialMetricsRequestControls({ onRequest }: { onRequest: NonNullable<Props["onRunWithEditorialMetrics"]> }) {
   const [namedEnabled, setNamedEnabled] = useState(false);
   const [word, setWord] = useState("");
