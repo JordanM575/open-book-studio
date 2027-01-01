@@ -106,10 +106,10 @@ jobs:
           # The GitHub-hosted VM is independently ephemeral and destroyed after the job.
           sudo -n /usr/bin/unshare --net -- /usr/bin/bash --noprofile --norc -c '
             set -euo pipefail
-            test "$(readlink /proc/self/ns/net)" != "$1"
-            /usr/sbin/ip link set lo up
-            /usr/sbin/ip -j link show | /usr/bin/python3 -I -B -c "import json,sys; assert [x[\"ifname\"] for x in json.load(sys.stdin)] == [\"lo\"]"
-            cd "$2"
+            test "$(readlink /proc/self/ns/net)" != "$1" || exit 41
+            /usr/sbin/ip link set lo up || exit 42
+            /usr/sbin/ip -j link show | /usr/bin/python3 -I -B -c "import json,sys; assert [x[\"ifname\"] for x in json.load(sys.stdin)] == [\"lo\"]" || exit 43
+            cd "$2" || exit 44
             exec /usr/bin/setpriv --reuid "$3" --regid "$4" --clear-groups \
               --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
               /usr/bin/env -i HOME="$5" PATH="$6" LANG=C.UTF-8 CI=true \
@@ -119,16 +119,19 @@ jobs:
           def require(ok):
               if not ok:
                   raise ValueError("isolation")
+          stage = 45  # dropped process identity
           try:
               uid, gid = int(sys.argv[3]), int(sys.argv[4])
               require(uid != 0 and os.getuid() == os.geteuid() == uid and
                       os.getgid() == os.getegid() == gid and not os.getgroups())
+              stage = 46  # no-new-privs and capabilities
               status = dict(line.split(":", 1) for line in open("/proc/self/status") if ":" in line)
               require(status["NoNewPrivs"].strip() == "1" and
                       all(int(status[name].strip(), 16) == 0 for name in
                           ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"]))
               # Do not connect to host services. Their filesystem socket permissions must deny the
               # dropped runner; additionally prohibit all pathname/socket-family proxy access below.
+              stage = 47  # known host service access
               for path in ["/run/docker.sock", "/var/run/docker.sock", "/run/containerd/containerd.sock",
                            "/var/run/containerd/containerd.sock", "/run/podman/podman.sock",
                            "/run/crio/crio.sock", "/run/buildkit/buildkitd.sock",
@@ -140,6 +143,7 @@ jobs:
                   except (FileNotFoundError, PermissionError):
                       continue
                   require(not stat.S_ISSOCK(info.st_mode) or not os.access(path, os.W_OK, effective_ids=True))
+              stage = 48  # descriptor custody
               for fd in [0, 1, 2]:
                   require(not stat.S_ISSOCK(os.fstat(fd).st_mode))
               for entry in os.listdir("/proc/self/fd"):
@@ -156,6 +160,7 @@ jobs:
               # Inherit a native-x64 seccomp filter across every test descendant. Permit only
               # IPv4/IPv6 socket creation (isolated loopback); refuse AF_UNIX/vsock/etc and socket
               # creation through io_uring, plus namespace or cross-process descriptor escape.
+              stage = 49  # seccomp library and context
               class ArgCmp(ctypes.Structure):
                   _fields_ = [("arg", ctypes.c_uint), ("op", ctypes.c_uint),
                               ("datum_a", ctypes.c_uint64), ("datum_b", ctypes.c_uint64)]
@@ -181,6 +186,7 @@ jobs:
                            0 if comparison is None else 1,
                            None if comparison is None else ctypes.byref(comparison)) == 0)
               try:
+                  stage = 50  # seccomp rule construction
                   require(socket.AF_INET == 2 and socket.AF_INET6 == 10)
                   rule("socket", ArgCmp(0, 2, 2, 0))  # LT AF_INET
                   for family in range(3, 10):
@@ -190,9 +196,11 @@ jobs:
                                "setns", "unshare", "pidfd_getfd", "ptrace",
                                "process_vm_readv", "process_vm_writev"]:
                       rule(name)
+                  stage = 51  # seccomp installation
                   require(lib.seccomp_load(context) == 0)
               finally:
                   lib.seccomp_release(context)
+              stage = 52  # isolated non-IP socket refusal
               for family in [socket.AF_UNIX, 40]:  # AF_VSOCK
                   try:
                       probe = socket.socket(family, socket.SOCK_STREAM)
@@ -201,14 +209,16 @@ jobs:
                   else:
                       probe.close()
                       raise ValueError("isolation")
+              stage = 53  # positive IPv4 loopback socket shape
               with socket.socket(socket.AF_INET, socket.SOCK_STREAM):
                   pass
+              stage = 54  # diagnostic process handoff
               os.execv("/usr/bin/python3", ["python3", "-I", "-B",
                        "scripts/verify-grouping-diagnostic.py", "--commit", sys.argv[1],
                        "--tree", sys.argv[2]])
           except Exception:
-              print("Isolated network/process preflight refused.")
-              raise SystemExit(1) from None
+              # No exception, host path, descriptors, or raw values leave this wrapper.
+              raise SystemExit(stage) from None
           PYFILTER
           ' _ "$host_net" "$PWD" "$uid" "$gid" "$isolated_home" "$PATH" "$EXPECTED_COMMIT" "$EXPECTED_TREE" \
             </dev/null >"$private/receipt" 2>"$private/error" || rc=$?
@@ -235,6 +245,18 @@ jobs:
           try:
               raw = pathlib.Path(sys.argv[1])
               require(raw.is_file() and not raw.is_symlink() and raw.stat().st_size <= 32768)
+              # Only finite wrapper exit categories with an empty child receipt. A child
+              # report, malformed report, or unexpected process result stays generic.
+              categories = {"41": "network-namespace", "42": "loopback-setup", "43": "network-inventory",
+                            "44": "working-directory", "45": "dropped-identity", "46": "capability-boundary",
+                            "47": "host-service-access", "48": "descriptor-custody", "49": "seccomp-context",
+                            "50": "seccomp-rules", "51": "seccomp-install", "52": "non-ip-socket-refusal",
+                            "53": "ipv4-socket-probe", "54": "diagnostic-handoff", "1": "isolated-launch-or-exec"}
+              if raw.stat().st_size == 0 and sys.argv[2] in categories:
+                  print(json.dumps({"diagnosticOnly": True, "groupingCandidate": False,
+                                    "refused": "isolated-preflight", "category": categories[sys.argv[2]]},
+                                   separators=(",", ":")))
+                  raise SystemExit(1) from None
               receipt = json.loads(raw.read_text(encoding="ascii"), object_pairs_hook=unique,
                                    parse_constant=lambda _value: (_ for _ in ()).throw(ValueError("nonfinite")))
               require(sys.argv[2] == "0")
