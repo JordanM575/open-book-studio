@@ -64,6 +64,7 @@ export type CampaignPlanningResult =
   | { readonly status: "refused"; readonly code: string };
 
 const plans = new WeakSet<CampaignPlan>();
+const admittedSynthesis = new WeakMap<ReviewEnvelope, { plan: CampaignPlan; stageId: string }>();
 
 /** Plan identity is local validation provenance, not execution or persistence authority. */
 export function requireCampaignPlan(plan: CampaignPlan): void {
@@ -303,6 +304,14 @@ export async function planReviewCampaign(value: unknown): Promise<CampaignPlanni
   } catch (error) { return freeze({ status: "refused" as const, code: refusalCode(error) }); }
 }
 
+/** Exact run-local admission, not an execution or transport receipt. A reservation
+ * or serialized lookalike cannot stand in for the envelope built by this planner. */
+export function requireAdmittedCampaignSynthesis(plan: CampaignPlan, stageId: string, envelope: ReviewEnvelope): void {
+  requireCampaignPlan(plan);
+  const admitted = admittedSynthesis.get(envelope);
+  requireContract(admitted?.plan === plan && admitted.stageId === stageId, "unadmitted-synthesis-envelope");
+}
+
 const summarySchema = z.strictObject({
   stageId: idSchema, planDigest: hashSchema, status: z.literal("completed"), text: textSchema
 });
@@ -322,10 +331,12 @@ export async function admitCampaignSynthesis(plan: CampaignPlan, stageId: string
   requireContract(values.every((value) => utf8Bytes(value.text) <= policy.summaryBytes), "synthesis-summary-overflow");
   const { scopeDigest: _scopeDigest, ...content } = stage.envelope;
   const priorCount = content.priorFeedback.length - values.length;
-  return buildReviewEnvelope({ ...content, priorFeedback: content.priorFeedback.map((feedback, index) => {
+  const admitted = await buildReviewEnvelope({ ...content, priorFeedback: content.priorFeedback.map((feedback, index) => {
     if (index < priorCount) return feedback;
     const value = values[index - priorCount];
     requireContract(value, "synthesis-dependencies");
     return { ...feedback, text: value.text };
   }) });
+  admittedSynthesis.set(admitted, { plan, stageId });
+  return admitted;
 }
