@@ -5,8 +5,8 @@ import { libraryPathToArchivePath, toLibraryFilePath, toLibraryPath, type Librar
 import type { CommitFileResult, FileExpectation, LibraryFileSnapshot, LibraryPort, LibraryRuntime } from "../library/port";
 import { assertBookWritable, assertSchemaVersion } from "../library/schema-guard";
 import { noteMovedPrefix } from "../sync/journal";
-import { bookIdSchema } from "./contract";
-import { decodeReviewRecord, recordIdSchema, recordTimestampSchema } from "./record-format";
+import { bookIdSchema, hashSchema } from "./contract";
+import { decodeReviewRecord, recordIdSchema, recordTimestampSchema, type ReviewReport } from "./record-format";
 import { ReviewRecordError } from "./record-error";
 import { bytesEqual, decodeStrictJsonBytes, encodeCanonicalJson, REVIEW_RECORD_BYTES } from "./record-json";
 import { ContinuationTokenError } from "./campaign-continuation-tokens";
@@ -226,11 +226,93 @@ export interface ContinuationGroupInspection {
 
 export type ContinuationReportDisposition = "owned" | "foreign" | "unavailable";
 
+/**
+ * Historical capture facts from a hash/owner/scope- and descriptor-matched
+ * owned report. Neither the stored quote nor this projection is a fresh
+ * reread, authenticated execution receipt, or semantic completeness claim.
+ */
+export interface ContinuationCaptureEvidence {
+  verification: "recorded-capture-only";
+  sourceCurrency: "not-checked";
+  semanticCoverage: "not-assessed";
+  findings: Array<{
+    findingId: string;
+    category: ReviewReport["findings"][number]["category"];
+    evidenceState: ReviewReport["findings"][number]["evidenceState"];
+    retainedCitations: number;
+    withheldCitations: number;
+  }>;
+}
+
 export interface ContinuationReportResolutionEntry {
   stageId: string;
   reference: { ownerBookId: string; runId: string; sha256: string };
   disposition: ContinuationReportDisposition;
   code: string;
+  /** Only owned, descriptor-matched reports expose their bounded capture facts. */
+  captureEvidence?: ContinuationCaptureEvidence;
+}
+
+function structuralObject(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function exactStringList(expected: unknown, actual: readonly string[]): boolean {
+  return Array.isArray(expected) && expected.length === actual.length && expected.every((item, i) => item === actual[i]);
+}
+
+/**
+ * A checked report hash and stored scope digest do not independently establish
+ * its descriptor attribution. The structural envelope retains profile,
+ * destination, selected books and chapter identity/ranges, even when prose,
+ * stage prompt and summaries remain external holes. Compare those known
+ * fields only; do not reconstruct the actual request or verify source text.
+ */
+function matchesRetainedStageReport(planRoot: unknown, stageIndex: number, report: ReviewReport): boolean {
+  const plan = structuralObject(planRoot);
+  if (!plan || !Array.isArray(plan.stages)) return false;
+  const stage = structuralObject(plan.stages[stageIndex]);
+  const envelope = structuralObject(stage?.envelope);
+  const profile = structuralObject(envelope?.profile);
+  const destination = structuralObject(envelope?.destination);
+  if (!stage || !envelope || !profile || !destination || envelope.requestId !== report.id ||
+      !hashSchema.safeParse(envelope.scopeDigest).success ||
+      (stage.kind === "range" ? envelope.scopeDigest !== report.disclosure.scopeDigest :
+        stage.kind !== "synthesis" || envelope.scopeDigest === report.disclosure.scopeDigest) ||
+      envelope.capturedAt !== report.disclosure.capturedAt ||
+      profile.id !== report.profile.id || profile.version !== report.profile.version || profile.digest !== report.profile.digest ||
+      profile.origin !== report.profile.origin || profile.name !== report.profile.name || profile.purpose !== report.profile.purpose ||
+      profile.guidance !== report.profile.guidance || !exactStringList(profile.focus, report.profile.focus) ||
+      destination.provider !== report.analyzer.provider || destination.model !== report.analyzer.model ||
+      destination.endpointIdentity !== report.analyzer.endpointIdentity ||
+      !Array.isArray(envelope.books) || envelope.books.length !== report.books.length ||
+      !Array.isArray(envelope.sources) || envelope.sources.length !== report.sources.length) return false;
+  if (!report.books.every((actual, index) => {
+    const expected = structuralObject((envelope.books as unknown[])[index]);
+    return expected !== null && expected.bookId === actual.bookId && expected.title === actual.title &&
+      expected.consentRevision === actual.consentRevision && expected.termsRevision === actual.termsRevision &&
+      exactStringList(expected.enabledTools, actual.enabledTools);
+  })) return false;
+  return report.sources.every((actual, index) => {
+    const expected = structuralObject((envelope.sources as unknown[])[index]);
+    const identity = structuralObject(expected?.identity);
+    if (!expected || !identity || expected.kind !== "chapter" || actual.kind !== "chapter" ||
+        expected.sourceId !== actual.sourceId || identity.bookId !== actual.bookId || identity.chapterId !== actual.chapterId ||
+        identity.version !== actual.version || identity.hash !== actual.hash || expected.bookTitle !== actual.bookTitle ||
+        expected.title !== actual.title || expected.position !== actual.position || expected.capturedAt !== actual.capturedAt ||
+        expected.bodyLength !== actual.bodyLength || !Array.isArray(expected.segments) ||
+        expected.segments.length !== actual.segments.length) return false;
+    return actual.segments.every((segment, i) => {
+      const retained = structuralObject((expected.segments as unknown[])[i]);
+      return retained !== null && retained.start === segment.start && retained.end === segment.end;
+    });
+  });
+}
+
+function captureEvidenceFor(report: ReviewReport): ContinuationCaptureEvidence {
+  return { verification: "recorded-capture-only", sourceCurrency: "not-checked", semanticCoverage: "not-assessed",
+    findings: report.findings.map(finding => ({ findingId: finding.findingId, category: finding.category,
+      evidenceState: finding.evidenceState, retainedCitations: finding.evidence.length, withheldCitations: finding.invalidEvidence.length })) };
 }
 
 export type ContinuationReportResolutionResult =
@@ -1257,6 +1339,7 @@ export class CampaignContinuationStore {
         const reference = item.reference;
         let disposition: ContinuationReportDisposition = "unavailable";
         let code = "external-unavailable";
+        let captureEvidence: ContinuationCaptureEvidence | undefined;
         try {
           await this.assertOwner(reference.ownerBookId);
           const reportSnapshot = await this.readBounded(continuationReportPath(reference.ownerBookId, reference.runId), REVIEW_RECORD_BYTES);
@@ -1266,20 +1349,23 @@ export class CampaignContinuationStore {
             code = "external-mismatch";
           } else {
             const decoded = decodeReviewRecord(reportSnapshot.bytes, { kind: "review-report", bookId: reference.ownerBookId });
-            const record = decoded.record as unknown as Record<string, unknown>;
-            const disclosure = record.disclosure as Record<string, unknown> | undefined;
-            if (record.id !== reference.runId || disclosure?.scopeDigest !== item.actualScopeDigest) {
+            const record = decoded.record;
+            if (record.id !== reference.runId || record.disclosure.scopeDigest !== item.actualScopeDigest ||
+                !matchesRetainedStageReport(planStream.root, item.stageIndex, record)) {
               code = "external-mismatch";
             } else {
               disposition = reference.ownerBookId === ownerBookId ? "owned" : "foreign";
               code = "resolved";
+              if (disposition === "owned") captureEvidence = captureEvidenceFor(record);
             }
           }
         } catch (error) {
           disposition = "unavailable";
+          captureEvidence = undefined;
           code = error instanceof ContinuationStorageError ? error.code : mapCode(error);
         }
-        entries.push({ stageId: item.stageId, reference: { ...reference }, disposition, code });
+        entries.push({ stageId: item.stageId, reference: { ...reference }, disposition, code,
+          ...(captureEvidence === undefined ? {} : { captureEvidence }) });
       }
       return {
         status: "resolved" as const, ownerBookId, campaignId, entries,

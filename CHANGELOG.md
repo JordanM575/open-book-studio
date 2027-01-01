@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Retained campaign report capture attribution (JMC-192)
+- Match stored checkpoint report references against retained stage profile, destination, book and chapter revision/range descriptors and exact range scope before exposing bounded capture evidence for an owned report. Missing, changed or inconsistent reports remain unavailable; foreign references stay reference-only. Recorded citation counts do not establish original quote bytes, current-source verification, primary coverage, execution or semantic completeness.
 ### Explain saved reviewer citation refusals (JMC-166, JMC-192)
 - Show captured evidence counts and finite stored citation refusal reasons without exposing rejected text or changing citation navigation or manuscript authority. An empty report is not a clean review verdict; staged campaign linkage and semantic quality remain unqualified.
 ### Compact conversation occurrence registry (JMC-250)
