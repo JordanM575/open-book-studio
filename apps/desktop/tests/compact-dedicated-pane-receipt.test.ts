@@ -50,7 +50,7 @@ function mounted() {
   let selectedVoice = "";
   let authorizeVoiceChoice: (target: HTMLSelectElement) => boolean = () => false;
   const voiceView = testing.render(React.createElement(NativeSelect, { size: "touch", defaultValue: "",
-    "aria-label": "Synthetic computer voice", "data-compact-conversation-option": "reading-voice",
+    "aria-label": "Synthetic computer voice", ...{ "data-compact-conversation-option": "reading-voice" },
     onChange: (event: React.ChangeEvent<HTMLSelectElement>) => {
       if (authorizeVoiceChoice(event.currentTarget)) selectedVoice = event.target.value;
     } },
