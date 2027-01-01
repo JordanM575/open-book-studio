@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Report the dedicated return focus refusal (JMC-250)
+- Record only fixed focus identities and boolean return observations on an already-refused dedicated draft return. Preserve strict native focus, caret and geometry qualification.
+
 ### Identify the exact refused dedicated conversation check (JMC-250)
 - Record fixed phase and predicate labels only when the strict short-landscape native conversation proof refuses; retain the original failure and do not emit partial capture artifacts.
 

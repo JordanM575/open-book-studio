@@ -828,7 +828,31 @@ async function dedicatedRead(page,h,size,theme,baseline,owner,invoker,pane,phase
     if(check("exact-draft",(field.value!==(drafted?DRAFT:"")))||
       (drafted&&(check("caret-focus",!selection.focused)||check("caret-start",selection.start!==DRAFT.length-4)||
         check("caret-end",selection.end!==DRAFT.length)||check("caret-direction",selection.direction!=="backward")||
-        check("caret-scroll",selection.scrollLeft<=0))))return fail("draft");
+        check("caret-scroll",selection.scrollLeft<=0)))){
+      const refusal=fail("draft");
+      if(phase==="dedicated-returned"){
+        // Failure-only observations from this exact read; never focus, scroll or
+        // simulate a returned control. Only fixed identities and booleans leave it.
+        const focus=document.activeElement,b=rect(field);
+        const focusKind=!focus?"none":focus===field?"field":focus===invoker?"invoker":
+          focus===document.body?"body":focus===document.documentElement?"document-element":
+          focus===owner?"fallback":focus===pane?"pane":
+          owner.contains(focus)?"other-fallback":pane?.contains(focus)?"other-pane":
+          h.workspace.contains(focus)?"other-workspace":"other";
+        return {...refusal,returnFocus:{focusKind,documentFocused:document.hasFocus(),
+          paneDetached:!pane?.isConnected,paneAbsent:!document.querySelector(PANE),noDialog:dialogs.length===0,
+          anchorReturned:h.anchor.dataset.ambientPresentation==="floating-conversation-fallback",
+          sameOwner:owner.contains(field),fieldInOwner:inside(b,outer),fieldInSafe:inside(b,safe),
+          field44:good(b)&&b.width>=44&&b.height>=44,fieldActive:active(field),
+          fieldClip:clipped(field,b),fieldHits:good(b)&&samples(field,b),
+          noRecovery:!owner.querySelector('[data-testid="ambient-check-returned-controls"]'),
+          collapsePresent:!!owner.querySelector('[data-testid="ambient-floating-conversation-collapse"]'),
+          exactRaw:field.value===DRAFT,caretFocus:selection.focused,
+          caretStart:selection.start===DRAFT.length-4,caretEnd:selection.end===DRAFT.length,
+          caretBackward:selection.direction==="backward",caretScrolled:selection.scrollLeft>0}};
+      }
+      return refusal;
+    }
     if(phase==="dedicated-returned"){
       const b=rect(field);
       if(check("pane-detached",(pane?.isConnected))||
@@ -969,7 +993,8 @@ async function dedicatedRead(page,h,size,theme,baseline,owner,invoker,pane,phase
   },{h,size,theme,baseline,owner,invoker,pane,phase,DRAFT:DEDICATED_DRAFT,FALLBACK,CHOICE,PANE,CARD});
   if(result?.dedicatedDiagnostic){
     // The original caller still receives null and refuses: this is failure-only console evidence.
-    console.error("[empty-dedicated-refusal]",JSON.stringify({phase,group:result.group,predicate:result.predicate,detail:result.detail,role:result.role}));
+    console.error("[empty-dedicated-refusal]",JSON.stringify({phase,group:result.group,predicate:result.predicate,detail:result.detail,role:result.role,
+      ...(result.returnFocus?{returnFocus:result.returnFocus}:{})}));
     return null;
   }
   return result;
