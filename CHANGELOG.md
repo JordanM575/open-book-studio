@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Keep the retained dedicated return composer reachable (JMC-250)
+- Bound the existing dedicated return source to a short viewport, keep its single composer above scrollable optional content, and refuse closing when the actual source composer is out of bounds or clipped. After native close require its real hit samples; retain exact draft custody when returning to recovery.
+
 ### Report the dedicated return focus refusal (JMC-250)
 - Record only fixed focus identities and boolean return observations on an already-refused dedicated draft return. Preserve strict native focus, caret and geometry qualification.
 

@@ -94,6 +94,70 @@ export function readAmbientReturnTarget(fallback: HTMLElement, target: HTMLEleme
   } catch { return false; }
 }
 
+type AmbientDedicatedCaret = { visit: object; text: string; start: number; end: number;
+  direction: NonNullable<HTMLInputElement["selectionDirection"]>; scrollLeft: number };
+
+/** A recovery remount is not new draft custody. Once either blocked or already
+ * closed-unqualified, preserve the exact earlier same-visit/raw selection. */
+export function captureAmbientDedicatedCaret(visit: object, raw: string, field: HTMLInputElement | null,
+  container: HTMLElement, retained: AmbientDedicatedCaret | null, recovery: {
+    returnBlocked?: boolean; returnUnqualified?: boolean; source?: { phase: string };
+  }): AmbientDedicatedCaret | null {
+  if ((recovery.returnBlocked || recovery.returnUnqualified || recovery.source?.phase === "returned") &&
+      retained?.visit === visit && retained.text === raw) return retained;
+  if (raw.length > 0 && field?.isConnected && container.contains(field) && field.value === raw &&
+      field.selectionStart !== null && field.selectionEnd !== null && field.selectionDirection !== null && Number.isFinite(field.scrollLeft)) {
+    return { visit, text: raw, start: field.selectionStart, end: field.selectionEnd,
+      direction: field.selectionDirection, scrollLeft: field.scrollLeft };
+  }
+  return retained;
+}
+
+type AmbientAuthorCaretGesture = Pick<Event, "type" | "isTrusted" | "target"> & {
+  button?: number; isPrimary?: boolean; key?: string; ctrlKey?: boolean; metaKey?: boolean; isComposing?: boolean;
+};
+
+/** A remount or programmatic focus is not an author selection. Only a trusted
+ * completed primary pointer gesture or selection key on the actual focused
+ * field can supersede unresolved same-visit/raw custody. Never move focus or
+ * selection here. The caller supplies the current physical owner/hit guard. */
+export function captureAmbientAuthorCaret(visit: object, raw: string, field: HTMLInputElement,
+  container: HTMLElement, retained: AmbientDedicatedCaret | null, gesture: AmbientAuthorCaretGesture,
+  current: () => boolean): AmbientDedicatedCaret | null {
+  const pointer = gesture.type === "pointerup" && gesture.button === 0 && gesture.isPrimary === true;
+  const key = gesture.type === "keyup" && !gesture.isComposing &&
+    (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(gesture.key ?? "") ||
+      ((gesture.ctrlKey || gesture.metaKey) && gesture.key?.toLowerCase() === "a"));
+  if (!retained || retained.visit !== visit || retained.text !== raw || !gesture.isTrusted || gesture.target !== field ||
+      (!pointer && !key) || field.readOnly || field.ownerDocument.activeElement !== field || !current()) return retained;
+  const captured = captureAmbientDedicatedCaret(visit, raw, field, container, null, {});
+  return captured && current() && field.ownerDocument.activeElement === field && field.value === raw ? captured : retained;
+}
+
+/** The sole source composer must actually fit before closing the native pane.
+ * Implicit native inertness prevents hit testing until close; afterward every
+ * interior and edge sample must reach this same input. Read-only historical
+ * text remains eligible for safe viewing, not mutation. */
+export function readAmbientReturnComposer(fallback: HTMLElement, field: HTMLInputElement | null, afterClose: boolean): boolean {
+  try {
+    const doc = fallback.ownerDocument, view = doc.defaultView;
+    if (!view || !(field instanceof view.HTMLInputElement) || field.type !== "text" || field.disabled ||
+        field.matches(":disabled") || field.tabIndex < 0 || field.closest('[aria-disabled="true"],fieldset[disabled]') ||
+        view.getComputedStyle(field).pointerEvents !== "auto" ||
+        !readAmbientReturnTarget(fallback, field, false, afterClose)) return false;
+    const rect = field.getBoundingClientRect();
+    if (rect.width < 44 || rect.height < 44) return false;
+    if (!afterClose) return true;
+    const points: Array<[number, number]> = [];
+    for (const x of [.25, .5, .75]) for (const y of [.25, .5, .75])
+      points.push([rect.left + rect.width * x, rect.top + rect.height * y]);
+    const dx = Math.min(2, rect.width / 4), dy = Math.min(2, rect.height / 4);
+    const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    points.push([rect.left + dx, cy], [rect.right - dx, cy], [cx, rect.top + dy], [cx, rect.bottom - dy]);
+    return points.every(([x, y]) => { const hit = doc.elementFromPoint(x, y); return !!hit && field.contains(hit); });
+  } catch { return false; }
+}
+
 /** Native close may synchronously run focus handlers. Never promote a changed
  * route, pane or source after that call; actual closed state is mandatory. */
 export function closeAmbientReturnPane(pane: HTMLDialogElement | null, current: () => boolean): boolean {
@@ -317,8 +381,7 @@ export function AmbientPanel({
   const openingFocus = useRef<{ intent: object; source: HTMLButtonElement } | null>(null);
   const closingFocus = useRef<{ visit: object; anchor: HTMLElement } | null>(null);
   const floatingComposerRef = useRef<HTMLInputElement>(null);
-  const retainedCaret = useRef<{ visit: object; text: string; start: number; end: number;
-    direction: NonNullable<HTMLInputElement["selectionDirection"]>; scrollLeft: number } | null>(null);
+  const retainedCaret = useRef<AmbientDedicatedCaret | null>(null);
   const currentFloatingInput = useRef("");
   const attachFloatingFallback = useCallback((node: HTMLElement | null) => {
     floatingFallbackRef.current = node;
@@ -1307,11 +1370,19 @@ export function AmbientPanel({
   };
   const captureDedicatedDraft = (route: DedicatedRoute, container: HTMLElement) => {
     const field = floatingComposerRef.current, raw = currentFloatingInput.current;
-    if (raw.length > 0 && field?.isConnected && container.contains(field) && field.value === raw &&
-        field.selectionStart !== null && field.selectionEnd !== null && field.selectionDirection !== null && Number.isFinite(field.scrollLeft)) {
-      retainedCaret.current = { visit: route.session.visit, text: raw, start: field.selectionStart, end: field.selectionEnd,
-        direction: field.selectionDirection, scrollLeft: field.scrollLeft };
-    }
+    retainedCaret.current = captureAmbientDedicatedCaret(route.session.visit, raw, field, container, retainedCaret.current, route);
+  };
+  const recordReturnedAuthorCaret = (field: HTMLInputElement, gesture: PointerEvent | KeyboardEvent) => {
+    const route = dedicatedRouteRef.current, retained = retainedCaret.current, raw = currentFloatingInput.current;
+    if (!route || route.source.phase !== "returned" || !retained) return;
+    const { fallback } = route.source;
+    const owns = () => dedicatedRouteRef.current === route && retainedCaret.current === retained &&
+      floatingSessionRef.current === route.session && floatingFallbackRef.current === fallback &&
+      floatingComposerRef.current === field && field.value === raw && currentFloatingInput.current === raw && !field.readOnly;
+    const current = () => owns() && !!readRetainedCompactOwner(route.source.receipt) &&
+      readAmbientReturnComposer(fallback, field, true) && owns();
+    const captured = captureAmbientAuthorCaret(route.session.visit, raw, field, fallback, retained, gesture, current);
+    if (captured !== retained && current()) retainedCaret.current = captured;
   };
   const attachDedicatedChoice = (button: HTMLButtonElement | null, offered: FloatingVoiceLayerTerminalNoFit | null) => {
     const old = dedicatedChoice.current;
@@ -1509,17 +1580,19 @@ export function AmbientPanel({
     } else if (source.phase === "returning" && !route.returnBlocked && !route.returnUnqualified) {
       // Rehome the single physical controls first. A native modal implicitly inerts
       // its background; geometry can be checked before close, hit readback only after.
-      const fallback = source.fallback, field = floatingComposerRef.current;
+      const fallback = source.fallback, field = floatingComposerRef.current, raw = currentFloatingInput.current;
       const sourceCurrent = (expected: DedicatedRoute): boolean =>
         dedicatedRouteRef.current === expected && expected.source.claim === source.claim &&
         expected.source.receipt === source.receipt && expected.source.fallback === fallback && expected.source.invoker === source.invoker &&
         floatingSessionRef.current === route.session && floatingFallbackRef.current === fallback && fallback.isConnected &&
         dedicatedChoice.current?.button === source.invoker && source.invoker.isConnected && fallback.contains(source.invoker) &&
         floatingComposerRef.current === field && !!field?.isConnected && fallback.contains(field) &&
+        field.value === raw && currentFloatingInput.current === raw &&
         (expected.source.phase === "returning" ? dedicatedPane.current === pane :
           expected.source.phase === "returned" && !pane?.open && (dedicatedPane.current === pane || dedicatedPane.current === null));
       const controlsCurrent = (expected: DedicatedRoute, afterClose: boolean): boolean => {
-        if (!sourceCurrent(expected) || (afterClose && (pane?.open || otherNativeModal(fallback.ownerDocument, pane ?? undefined)))) return false;
+        if (!sourceCurrent(expected) || (afterClose && (pane?.open || otherNativeModal(fallback.ownerDocument, pane ?? undefined))) ||
+            !readAmbientReturnComposer(fallback, field, afterClose)) return false;
         const visible = (selector: string, button = false): boolean =>
           readAmbientReturnTarget(fallback, fallback.querySelector<HTMLElement>(selector), button, afterClose);
         const currentStop = !!turnRef.current && !stoppingRef.current;
@@ -1557,7 +1630,7 @@ export function AmbientPanel({
       const focus = fallback.ownerDocument.activeElement;
       const returnCurrent = () => controlsCurrent(returned, true) && retainedCaret.current === retained &&
         field.value === retained?.text && currentFloatingInput.current === retained?.text && !field.readOnly &&
-        readAmbientReturnTarget(fallback, field, false, true);
+        readAmbientReturnComposer(fallback, field, true);
       if (retained?.visit === route.session.visit && returnCurrent() &&
           (focus === source.invoker || focus === fallback.ownerDocument.body || focus === fallback)) {
         field.focus({ preventScroll: true });
@@ -1855,6 +1928,8 @@ export function AmbientPanel({
                 retainedCaret.current = null;
                 setInput(event.target.value);
               }}
+              onPointerUp={(event) => recordReturnedAuthorCaret(event.currentTarget, event.nativeEvent)}
+              onKeyUp={(event) => recordReturnedAuthorCaret(event.currentTarget, event.nativeEvent)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                   event.preventDefault();
@@ -2065,8 +2140,32 @@ export function AmbientPanel({
     // and viewport can still choose; never relabel the fallback's live reason.
     const offered = terminal && canChooseDedicated(terminal) ? terminal : null;
     const showChoice = dedicatedOwned || offered !== null;
+    // Only the captured dedicated return needs a bounded source: keep its one
+    // composer above scrollable optional content so a short frame can expose it.
+    const boundedReturn = dedicatedOwned && !dedicatedDisplayPane;
+    const fallbackBody = <>
+        {dedicatedRoute?.returnUnqualified ? <div role="status" className="space-y-1 text-xs text-muted-foreground">
+          <p>The dedicated window is closed, but current returned controls could not be verified. Retained work remains here.</p>
+          <Button type="button" variant="secondary" className="min-h-11" data-testid="ambient-check-returned-controls"
+            onClick={() => {
+              const route = dedicatedRouteRef.current;
+              if (route === dedicatedRoute && route.returnUnqualified && !dedicatedPane.current?.open)
+                commitDedicatedRoute({ ...route, returnUnqualified: false });
+            }}>Check returned controls</Button>
+        </div> : null}
+        <div className="flex items-start gap-3">{statusContent}{readingControls}
+          {safeFloatingCollapse ? <Button variant="ghost" className="min-h-11 min-w-11" aria-label="Collapse conversation"
+            data-testid="ambient-floating-conversation-collapse" onClick={dedicatedOwned ? collapseReturnedDedicated : collapseFloating}>Collapse</Button> : null}
+        </div>
+        <div className="mt-3 min-w-0 space-y-2">
+          <FloatingVoiceConversationBubbles messages={floatingMessages} />
+          {quickActions}{boundedReturn ? null : conversationComposer}{readingOptions}
+        </div>
+    </>;
     return (
-    <section ref={attachFloatingFallback} tabIndex={-1} className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
+    <section ref={attachFloatingFallback} tabIndex={-1}
+      className={`ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3${boundedReturn ? " flex min-h-0 shrink-0 flex-col gap-1 overflow-hidden" : ""}`}
+      style={boundedReturn ? { maxHeight: "min(220px, calc(100dvh - 80px))" } : undefined}
       aria-label="Reading and writing conversation, current fallback" data-testid="ambient-floating-conversation-fallback"
       data-voice-layer-refusal={reason} data-voice-layer-refusal-stage={stage}
       data-compact-conversation-offer-reason={offered?.reason}
@@ -2084,25 +2183,10 @@ export function AmbientPanel({
       {showChoice ?
         <Button ref={(button) => attachDedicatedChoice(button, offered)} type="button" variant="secondary" className="min-h-11"
           data-testid="compact-conversation-native-choice" disabled={dedicatedOwned}>Open dedicated conversation</Button> : null}
-      {!dedicatedDisplayPane ? <>
-        {dedicatedRoute?.returnUnqualified ? <div role="status" className="space-y-1 text-xs text-muted-foreground">
-          <p>The dedicated window is closed, but current returned controls could not be verified. Retained work remains here.</p>
-          <Button type="button" variant="secondary" className="min-h-11" data-testid="ambient-check-returned-controls"
-            onClick={() => {
-              const route = dedicatedRouteRef.current;
-              if (route === dedicatedRoute && route.returnUnqualified && !dedicatedPane.current?.open)
-                commitDedicatedRoute({ ...route, returnUnqualified: false });
-            }}>Check returned controls</Button>
-        </div> : null}
-        <div className="flex items-start gap-3">{statusContent}{readingControls}
-          {safeFloatingCollapse ? <Button variant="ghost" className="min-h-11 min-w-11" aria-label="Collapse conversation"
-            data-testid="ambient-floating-conversation-collapse" onClick={dedicatedOwned ? collapseReturnedDedicated : collapseFloating}>Collapse</Button> : null}
-        </div>
-        <div className="mt-3 min-w-0 space-y-2">
-          <FloatingVoiceConversationBubbles messages={floatingMessages} />
-          {quickActions}{conversationComposer}{readingOptions}
-        </div>
-      </> : null}
+      {!dedicatedDisplayPane ? boundedReturn ? <>
+        <div className="min-w-0 shrink-0" data-testid="compact-return-composer-row">{conversationComposer}</div>
+        <div className="thin-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden">{fallbackBody}</div>
+      </> : fallbackBody : null}
       {dedicatedDialog}
     </section>
     );
