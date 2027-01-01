@@ -399,14 +399,14 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
     const fixture = await mountWorkspace({ route: "wide-rail" });
     click(view().getByTestId("review-manuscript"));
     await testing.waitFor(() => expect(view().getByTestId("review-editorial-options")).toBeTruthy(), { timeout: 5_000 });
-    expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+    expect(view().queryByTestId("editorial-metrics-sections") === null).toBe(true);
     expect((view().getByTestId("review-run-editorial") as HTMLButtonElement).disabled).toBe(true);
     click(view().getByLabelText("Measure named word frequency"));
     testing.fireEvent.change(view().getByLabelText("Word to count"), { target: { value: "tide" } });
     click(view().getByLabelText("Measure paragraph lengths"));
     click(view().getByTestId("review-run-editorial"));
     await testing.waitFor(() => {
-      expect(view().queryByTestId("review-checking")).toBeNull();
+      expect(view().queryByTestId("review-checking") === null).toBe(true);
       expect(view().getByTestId("editorial-named-occurrences").textContent).toBe("1");
       expect(view().getByTestId("editorial-named-denominator").textContent).toBe("7");
       expect(view().getByTestId("editorial-paragraph-count").textContent).toBe("2");
@@ -423,7 +423,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
     click(view().getByTestId("review-close"));
     click(view().getByTestId("review-manuscript"));
     await testing.waitFor(() => {
-      expect(view().queryByTestId("review-checking")).toBeNull();
+      expect(view().queryByTestId("review-checking") === null).toBe(true);
       expect(view().getByTestId("editorial-metrics-sections").textContent).toContain("Saved source identities match the current saved chapters");
     }, { timeout: 5_000 });
     expect(view().getByTestId("editorial-paragraph-count").textContent).toBe("2");
@@ -442,11 +442,11 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
     click(view().getByLabelText("Measure paragraph lengths"));
     click(view().getByTestId("review-run-editorial"));
     expect(view().getByTestId("review-save")).toBeTruthy();
-    expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+    expect(view().queryByTestId("editorial-metrics-sections") === null).toBe(true);
     click(view().getByTestId("review-save"));
     await testing.act(async () => { await heldSave.entered.promise; heldSave.release.resolve(); });
     await testing.waitFor(() => {
-      expect(view().queryByTestId("review-checking")).toBeNull();
+      expect(view().queryByTestId("review-checking") === null).toBe(true);
       expect(view().getByTestId("editorial-paragraph-denominator").textContent).toBe("10");
       expect(view().getByTestId("editorial-paragraph-count").textContent).toBe("2");
     }, { timeout: 5_000 });
@@ -479,7 +479,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
     testing.fireEvent.change(view().getByLabelText("Word to count"), { target: { value: "tide" } });
     click(view().getByTestId("review-run-editorial"));
     await testing.waitFor(() => {
-      expect(view().queryByTestId("review-checking")).toBeNull();
+      expect(view().queryByTestId("review-checking") === null).toBe(true);
       expect(view().getByTestId("editorial-named-occurrences").textContent).toBe("2");
       expect(view().getByTestId("editorial-named-denominator").textContent).toBe("12");
     }, { timeout: 5_000 });
@@ -503,7 +503,7 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
       window.studio = { ...bridge };
       await testing.act(async () => { held.release.resolve(); await fixture.drain(); });
       await testing.waitFor(() => expect(view().getByTestId("review-run-again")).toBeTruthy(), { timeout: 5_000 });
-      expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+      expect(view().queryByTestId("editorial-metrics-sections") === null).toBe(true);
       expect(fixture.saveOutcomes).toEqual([]);
       expect(fixture.providerStarts).not.toHaveBeenCalled();
     } finally { window.studio = bridge; held.release.resolve(); }
@@ -519,11 +519,11 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
     await testing.act(async () => { await held.entered.promise; });
     try {
       click(view().getByTestId("review-cancel-run"));
-      expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+      expect(view().queryByTestId("editorial-metrics-sections") === null).toBe(true);
     } finally {
       await testing.act(async () => { held.release.resolve(); await fixture.drain(); });
     }
-    expect(view().queryByTestId("editorial-metrics-sections")).toBeNull();
+    expect(view().queryByTestId("editorial-metrics-sections") === null).toBe(true);
     expect(view().getByTestId("review-run-again")).toBeTruthy();
     expect(fixture.saveOutcomes).toEqual([]);
     expect((await fixture.library.readBook(fixture.bookId)).chapters).toEqual([fixture.first, fixture.second]);
