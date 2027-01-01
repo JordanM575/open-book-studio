@@ -29,6 +29,9 @@ let readAmbientReturnTarget!: typeof import("@ai-book-studio/app/components/Ambi
 let readAmbientReturnComposer!: typeof import("@ai-book-studio/app/components/AmbientPanel").readAmbientReturnComposer;
 let captureAmbientDedicatedCaret!: typeof import("@ai-book-studio/app/components/AmbientPanel").captureAmbientDedicatedCaret;
 let captureAmbientAuthorCaret!: typeof import("@ai-book-studio/app/components/AmbientPanel").captureAmbientAuthorCaret;
+let captureAmbientCloseCaret!: typeof import("@ai-book-studio/app/components/AmbientPanel").captureAmbientCloseCaret;
+let releaseAmbientCloseCaret!: typeof import("@ai-book-studio/app/components/AmbientPanel").releaseAmbientCloseCaret;
+let readAmbientCloseCaret!: typeof import("@ai-book-studio/app/components/AmbientPanel").readAmbientCloseCaret;
 let closeAmbientReturnPane!: typeof import("@ai-book-studio/app/components/AmbientPanel").closeAmbientReturnPane;
 let shouldRecoverClosedAmbientReturn!: typeof import("@ai-book-studio/app/components/AmbientPanel").shouldRecoverClosedAmbientReturn;
 let FloatingVoiceConversationLayer!: typeof import("@ai-book-studio/app/components/FloatingVoiceConversationLayer").FloatingVoiceConversationLayer;
@@ -46,7 +49,8 @@ const realGlobals = {
 
 beforeAll(async () => {
   testing = await mountDom();
-  ({ AmbientPanel, AmbientRetainedEvidence, resolveAmbientConversationMount, readAmbientReturnTarget, readAmbientReturnComposer, captureAmbientDedicatedCaret, captureAmbientAuthorCaret, closeAmbientReturnPane, shouldRecoverClosedAmbientReturn } =
+  ({ AmbientPanel, AmbientRetainedEvidence, resolveAmbientConversationMount, readAmbientReturnTarget, readAmbientReturnComposer, captureAmbientDedicatedCaret, captureAmbientAuthorCaret, captureAmbientCloseCaret,
+    releaseAmbientCloseCaret, readAmbientCloseCaret, closeAmbientReturnPane, shouldRecoverClosedAmbientReturn } =
     await import("@ai-book-studio/app/components/AmbientPanel"));
   ({ FloatingVoiceConversationLayer, currentFloatingDedicatedSource } = await import("@ai-book-studio/app/components/FloatingVoiceConversationLayer"));
   ({ useAmbientIdleAvatar } = await import("@ai-book-studio/app/hooks/use-ambient-idle-avatar"));
@@ -2267,6 +2271,51 @@ test("returned draft keeps unresolved custody until a current focused author sel
     expect(author).toEqual({ visit, text: raw, start: 1, end: 5, direction: "backward", scrollLeft: 8 });
     field.setSelectionRange(0, 0, "none"); field.scrollLeft = 0;
     expect(captureAmbientDedicatedCaret(visit, raw, field, owner, author, route)).toBe(author);
+  } finally { view.unmount(); }
+});
+
+test("native Close pointer receipt preserves the actual pre-blur horizontal caret, never a foreign or canceled press", () => {
+  const route = {}, visit = {}, raw = "  retained draft before Close  ";
+  const view = testing.render(React.createElement("dialog", { open: true, "data-testid": "native-close-pane" },
+    React.createElement("input", { type: "text", "aria-label": "Focused draft", defaultValue: raw }),
+    React.createElement("button", { type: "button" }, "Close")));
+  try {
+    const pane = view.getByTestId("native-close-pane") as HTMLDialogElement;
+    const field = view.getByRole("textbox", { name: "Focused draft" }) as HTMLInputElement;
+    const button = view.getByRole("button", { name: "Close" }) as HTMLButtonElement;
+    field.focus(); field.setSelectionRange(4, 13, "backward"); field.scrollLeft = 37;
+    // Model the trusted native pointer receipt, not a fabricated browser proof.
+    const down = { type: "pointerdown", isTrusted: true, target: button, button: 0, pointerId: 1, isPrimary: true };
+    const up = { ...down, type: "pointerup" };
+    const click = { type: "click", isTrusted: true, target: button, button: 0, detail: 1, pointerId: 1 };
+    expect(captureAmbientCloseCaret(route, visit, raw, pane, button, field, { ...down, isTrusted: false })).toBeNull();
+    expect(captureAmbientCloseCaret(route, visit, raw, pane, button, field, { ...down, target: field })).toBeNull();
+    const token = captureAmbientCloseCaret(route, visit, raw, pane, button, field, down);
+    expect(token?.caret).toEqual({ visit, text: raw, start: 4, end: 13, direction: "backward", scrollLeft: 37 });
+    expect(document.activeElement).toBe(field);
+    // Model a browser that resets horizontal scroll during Close focus transfer.
+    // No product helper writes scroll, focus or selection as part of the gesture.
+    button.focus(); field.scrollLeft = 0;
+    expect(document.activeElement).toBe(button);
+    expect(captureAmbientCloseCaret(route, visit, raw, pane, button, field, down)).toBeNull();
+    expect(readAmbientCloseCaret(token, route, pane, button, field, raw, click)).toBeNull();
+    expect(releaseAmbientCloseCaret(token, route, button, { ...up, pointerId: 2 })).toBeNull();
+    expect(releaseAmbientCloseCaret(token, route, button, { ...up, type: "pointercancel" })).toBeNull();
+    const released = releaseAmbientCloseCaret(token, route, button, up);
+    expect(released?.released).toBe(true);
+    expect(readAmbientCloseCaret(released, route, pane, button, field, raw, { ...click, detail: 0 })).toBeNull();
+    expect(readAmbientCloseCaret(released, route, pane, button, field, raw, { ...click, pointerId: 2 })).toBeNull();
+    expect(readAmbientCloseCaret(released, route, pane, button, field, raw, { ...click, isTrusted: false })).toBeNull();
+    expect(readAmbientCloseCaret(released, {}, pane, button, field, raw, click)).toBeNull();
+    field.setSelectionRange(0, 0, "none");
+    expect(readAmbientCloseCaret(released, route, pane, button, field, raw, click)).toBeNull();
+    field.setSelectionRange(4, 13, "backward");
+    expect(readAmbientCloseCaret(released, route, pane, button, field, "changed raw", click)).toBeNull();
+    if (!token) throw new Error("missing pre-blur caret token");
+    expect(readAmbientCloseCaret(released, route, pane, button, field, raw, click)).toBe(token.caret);
+    expect(field.scrollLeft).toBe(0);
+    expect(document.activeElement).toBe(button);
+    expect(pane.open).toBe(true);
   } finally { view.unmount(); }
 });
 
