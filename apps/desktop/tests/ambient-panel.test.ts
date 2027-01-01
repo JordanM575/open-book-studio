@@ -26,6 +26,9 @@ let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").
 let AmbientRetainedEvidence!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientRetainedEvidence;
 let resolveAmbientConversationMount!: typeof import("@ai-book-studio/app/components/AmbientPanel").resolveAmbientConversationMount;
 let readAmbientReturnTarget!: typeof import("@ai-book-studio/app/components/AmbientPanel").readAmbientReturnTarget;
+let readAmbientReturnComposer!: typeof import("@ai-book-studio/app/components/AmbientPanel").readAmbientReturnComposer;
+let captureAmbientDedicatedCaret!: typeof import("@ai-book-studio/app/components/AmbientPanel").captureAmbientDedicatedCaret;
+let captureAmbientAuthorCaret!: typeof import("@ai-book-studio/app/components/AmbientPanel").captureAmbientAuthorCaret;
 let closeAmbientReturnPane!: typeof import("@ai-book-studio/app/components/AmbientPanel").closeAmbientReturnPane;
 let shouldRecoverClosedAmbientReturn!: typeof import("@ai-book-studio/app/components/AmbientPanel").shouldRecoverClosedAmbientReturn;
 let FloatingVoiceConversationLayer!: typeof import("@ai-book-studio/app/components/FloatingVoiceConversationLayer").FloatingVoiceConversationLayer;
@@ -43,7 +46,7 @@ const realGlobals = {
 
 beforeAll(async () => {
   testing = await mountDom();
-  ({ AmbientPanel, AmbientRetainedEvidence, resolveAmbientConversationMount, readAmbientReturnTarget, closeAmbientReturnPane, shouldRecoverClosedAmbientReturn } =
+  ({ AmbientPanel, AmbientRetainedEvidence, resolveAmbientConversationMount, readAmbientReturnTarget, readAmbientReturnComposer, captureAmbientDedicatedCaret, captureAmbientAuthorCaret, closeAmbientReturnPane, shouldRecoverClosedAmbientReturn } =
     await import("@ai-book-studio/app/components/AmbientPanel"));
   ({ FloatingVoiceConversationLayer, currentFloatingDedicatedSource } = await import("@ai-book-studio/app/components/FloatingVoiceConversationLayer"));
   ({ useAmbientIdleAvatar } = await import("@ai-book-studio/app/hooks/use-ambient-idle-avatar"));
@@ -2052,17 +2055,86 @@ test("mounted returned source requires finite visible status and real hit readba
   }
 });
 
+test("dedicated native return refuses an offscreen or clipped retained composer before close and requires real edge hits afterward", () => {
+  const doc = document, root = doc.createElement("div");
+  doc.body.append(root);
+  const restore: Array<() => void> = [];
+  const override = (target: object, key: PropertyKey, value: unknown) => {
+    const prior = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { value, configurable: true, writable: true });
+    restore.push(() => { if (prior) Object.defineProperty(target, key, prior); else Reflect.deleteProperty(target, key); });
+  };
+  const view = testing.render(React.createElement("section", { "data-testid": "source" },
+    React.createElement("div", { "data-testid": "source-clip" },
+      React.createElement("input", { type: "text", "aria-label": "Retained draft", defaultValue: "  retain this draft  ", style: { pointerEvents: "auto" } })),
+    React.createElement("dialog", { "data-testid": "held-native-pane" })), { container: root });
+  try {
+    const fallback = view.getByTestId("source"), clip = view.getByTestId("source-clip");
+    const field = view.getByRole("textbox", { name: "Retained draft" }) as HTMLInputElement;
+    const pane = view.getByTestId("held-native-pane") as HTMLDialogElement;
+    let box = new DOMRect(30, 290, 140, 44), clipBox = new DOMRect(20, 20, 220, 250);
+    override(window, "visualViewport", { width: 568, height: 320, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} });
+    override(field, "getBoundingClientRect", () => box);
+    override(field, "getClientRects", () => [box]);
+    override(clip, "getBoundingClientRect", () => clipBox);
+    override(clip, "clientWidth", 220); override(clip, "clientHeight", 250);
+    override(clip, "clientLeft", 0); override(clip, "clientTop", 0);
+    let hitMode: "none" | "middle" | "all" = "none";
+    override(doc, "elementFromPoint", (x: number, y: number) =>
+      hitMode === "all" || hitMode === "middle" && x >= 55 && x <= 145 && y === 112 ? field : root);
+    pane.setAttribute("open", "");
+    const close = mock(() => { pane.removeAttribute("open"); });
+    override(pane, "close", close);
+    const attempt = () => readAmbientReturnComposer(fallback, field, false) &&
+      closeAmbientReturnPane(pane, () => true);
+    expect(attempt()).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    expect(pane.open).toBe(true);
+    expect(field.value).toBe("  retain this draft  ");
+    box = new DOMRect(30, 90, 140, 43);
+    expect(attempt()).toBe(false);
+    box = new DOMRect(30, 90, 140, 44);
+    clip.style.overflowY = "hidden"; clipBox = new DOMRect(20, 20, 220, 90);
+    override(clip, "clientHeight", 90);
+    expect(attempt()).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    clipBox = new DOMRect(20, 20, 220, 250); override(clip, "clientHeight", 250);
+    expect(readAmbientReturnComposer(fallback, field, false)).toBe(true);
+    expect(readAmbientReturnComposer(fallback, field, true)).toBe(false);
+    expect(attempt()).toBe(true);
+    expect(close).toHaveBeenCalledTimes(1);
+    hitMode = "middle"; expect(readAmbientReturnComposer(fallback, field, true)).toBe(false);
+    hitMode = "all"; expect(readAmbientReturnComposer(fallback, field, true)).toBe(true);
+    field.readOnly = true; expect(readAmbientReturnComposer(fallback, field, true)).toBe(true);
+    field.disabled = true; expect(readAmbientReturnComposer(fallback, field, true)).toBe(false);
+    field.disabled = false; expect(readAmbientReturnComposer(root, field, true)).toBe(true);
+    const foreign = doc.createElement("section"); root.append(foreign);
+    expect(readAmbientReturnComposer(foreign, field, true)).toBe(false);
+    expect(field.value).toBe("  retain this draft  ");
+  } finally {
+    view.unmount(); root.remove();
+    for (const reset of restore.reverse()) reset();
+  }
+});
+
 type ModeledBlockedReturn = { source: { phase: "returning" | "holding"; claim: object }; returnBlocked: boolean; returnUnqualified: boolean };
-function MountedReturn({ initial, onStop }: { initial: ModeledBlockedReturn; onStop: () => void }) {
+function MountedReturn({ initial, onStop, onCollapse }: { initial: ModeledBlockedReturn; onStop: () => void;
+  onCollapse?: (route: ModeledBlockedReturn, source: HTMLElement, field: HTMLInputElement) => void }) {
   const [route, setRoute] = React.useState(initial);
   const current = React.useRef(route), paneRef = React.useRef<HTMLDialogElement>(null);
+  const sourceRef = React.useRef<HTMLElement>(null), fieldRef = React.useRef<HTMLInputElement>(null);
   current.current = route;
   const controls = () => React.createElement(React.Fragment, null,
-    React.createElement("input", { "aria-label": "One retained composer", defaultValue: "  retained draft  " }),
+    React.createElement("input", { ref: fieldRef, "aria-label": "One retained composer", defaultValue: "  retained draft  " }),
     React.createElement("button", { type: "button", onClick: onStop }, "Stop retained work"));
-  return React.createElement("section", { "data-testid": "original-return-source" },
+  return React.createElement("section", { ref: sourceRef, "data-testid": "original-return-source" },
     !route.returnBlocked ? React.createElement(React.Fragment, null, controls(),
-      route.returnUnqualified ? React.createElement("button", { type: "button" }, "Check returned controls") : null) : null,
+      route.returnUnqualified ? React.createElement("button", { type: "button" }, "Check returned controls") : null,
+      route.returnUnqualified && onCollapse ? React.createElement("button", { type: "button", onClick: () => {
+        if (current.current === route && !paneRef.current?.open && sourceRef.current && fieldRef.current)
+          onCollapse(route, sourceRef.current, fieldRef.current);
+      } }, "Collapse retained conversation") : null) : null,
     React.createElement("dialog", { ref: paneRef, open: route.returnBlocked, "data-testid": "blocked-return-pane",
       onClose: (event: React.SyntheticEvent<HTMLDialogElement>) => {
         if (shouldRecoverClosedAmbientReturn(route, current.current, event.currentTarget, paneRef.current))
@@ -2114,6 +2186,87 @@ test("an unsolicited close of a blocked return restores the one original protect
     testing.fireEvent.click(stopButton);
     expect(stop).toHaveBeenCalledTimes(1);
     expect(pane.open).toBe(false);
+  } finally { view.unmount(); }
+});
+
+test("blocked native close followed by unqualified safe collapse preserves exact earlier raw caret and scroll", () => {
+  const visit = {}, claim = {}, raw = "  retained draft  ";
+  const initial: ModeledBlockedReturn = { source: { phase: "returning", claim }, returnBlocked: true, returnUnqualified: false };
+  let retained: ReturnType<typeof captureAmbientDedicatedCaret> = null;
+  const onCollapse = mock((route: ModeledBlockedReturn, owner: HTMLElement, field: HTMLInputElement) => {
+    expect(route.returnBlocked).toBe(false); expect(route.returnUnqualified).toBe(true);
+    expect(field.value).toBe(raw);
+    retained = captureAmbientDedicatedCaret(visit, raw, field, owner, retained, route);
+  });
+  const view = testing.render(React.createElement(MountedReturn, { initial, onStop: mock(() => {}), onCollapse }));
+  try {
+    const pane = view.getByTestId("blocked-return-pane") as HTMLDialogElement;
+    const owner = view.getByTestId("original-return-source");
+    const oldField = view.getByRole("textbox", { name: "One retained composer" }) as HTMLInputElement;
+    oldField.setSelectionRange(4, 11, "backward"); oldField.scrollLeft = 31;
+    const exact = captureAmbientDedicatedCaret(visit, raw, oldField, pane, null, { returnBlocked: false });
+    expect(exact).toEqual({ visit, text: raw, start: 4, end: 11, direction: "backward", scrollLeft: 31 });
+    retained = exact;
+    // A blocked retry after remount must not replace the earlier caret.
+    oldField.setSelectionRange(0, 0, "none"); oldField.scrollLeft = 0;
+    expect(captureAmbientDedicatedCaret(visit, raw, oldField, pane, retained, initial)).toBe(exact);
+    pane.removeAttribute("open");
+    testing.fireEvent(pane, new window.Event("close"));
+    const returned = view.getByRole("textbox", { name: "One retained composer" }) as HTMLInputElement;
+    expect(returned).not.toBe(oldField); expect(oldField.isConnected).toBe(false);
+    expect(owner.contains(returned) && !pane.contains(returned)).toBe(true);
+    returned.setSelectionRange(0, 0, "none"); returned.scrollLeft = 0;
+    expect(view.getByRole("button", { name: "Check returned controls" }).isConnected).toBe(true);
+    expect(pane.open).toBe(false);
+    testing.fireEvent.click(view.getByRole("button", { name: "Collapse retained conversation" }));
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+    expect(retained).toBe(exact);
+    expect(pane.open).toBe(false);
+    // Recovery retention is exact to visit/raw, not approval to revive another owner.
+    expect(captureAmbientDedicatedCaret({}, raw, returned, owner, exact, { returnUnqualified: true })).not.toBe(exact);
+    returned.value = "new raw";
+    expect(captureAmbientDedicatedCaret(visit, "new raw", returned, owner, exact, { returnUnqualified: true })).not.toBe(exact);
+  } finally { view.unmount(); }
+});
+
+test("returned draft keeps unresolved custody until a current focused author selection supersedes it", () => {
+  const visit = {}, raw = "  retained draft  ", route = { source: { phase: "returned" } };
+  const old = { visit, text: raw, start: 4, end: 11, direction: "backward" as const, scrollLeft: 31 };
+  const view = testing.render(React.createElement("section", { "data-testid": "returned-owner" },
+    React.createElement("input", { "aria-label": "Returned draft", defaultValue: raw })));
+  try {
+    const owner = view.getByTestId("returned-owner");
+    const field = view.getByRole("textbox", { name: "Returned draft" }) as HTMLInputElement;
+    field.setSelectionRange(0, 0, "none"); field.scrollLeft = 0;
+    expect(captureAmbientDedicatedCaret(visit, raw, field, owner, old, route)).toBe(old);
+    field.focus();
+    field.setSelectionRange(2, 7, "forward"); field.scrollLeft = 12;
+    // Programmatic focus/selection and a synthetic pointer event are not author intent.
+    const synthetic = new window.Event("pointerup");
+    field.dispatchEvent(synthetic);
+    expect(captureAmbientAuthorCaret(visit, raw, field, owner, old, synthetic, () => true)).toBe(old);
+    expect(captureAmbientDedicatedCaret(visit, raw, field, owner, old, route)).toBe(old);
+    // Model the receipt from the browser's trusted author pointer/key event.
+    // This fixture does not fabricate or claim a real trusted native click.
+    const pointer = { type: "pointerup", isTrusted: true, target: field, button: 0, isPrimary: true };
+    expect(captureAmbientAuthorCaret(visit, raw, field, owner, old, pointer, () => false)).toBe(old);
+    expect(captureAmbientAuthorCaret(visit, raw, field, owner, old, { ...pointer, target: owner }, () => true)).toBe(old);
+    expect(captureAmbientAuthorCaret(visit, raw, field, owner, old, { ...pointer, button: 2 }, () => true)).toBe(old);
+    field.readOnly = true;
+    expect(captureAmbientAuthorCaret(visit, raw, field, owner, old, pointer, () => true)).toBe(old);
+    field.readOnly = false;
+    let reads = 0;
+    expect(captureAmbientAuthorCaret(visit, raw, field, owner, old, pointer, () => ++reads === 1)).toBe(old);
+    const picked = captureAmbientAuthorCaret(visit, raw, field, owner, old, pointer, () => true);
+    expect(picked).toEqual({ visit, text: raw, start: 2, end: 7, direction: "forward", scrollLeft: 12 });
+    field.setSelectionRange(1, 5, "backward"); field.scrollLeft = 8;
+    const key = { type: "keyup", isTrusted: true, target: field, key: "ArrowLeft", isComposing: false };
+    expect(captureAmbientAuthorCaret(visit, raw, field, owner, picked, { ...key, key: "Escape" }, () => true)).toBe(picked);
+    expect(captureAmbientAuthorCaret(visit, raw, field, owner, picked, { ...key, isComposing: true }, () => true)).toBe(picked);
+    const author = captureAmbientAuthorCaret(visit, raw, field, owner, picked, key, () => true);
+    expect(author).toEqual({ visit, text: raw, start: 1, end: 5, direction: "backward", scrollLeft: 8 });
+    field.setSelectionRange(0, 0, "none"); field.scrollLeft = 0;
+    expect(captureAmbientDedicatedCaret(visit, raw, field, owner, author, route)).toBe(author);
   } finally { view.unmount(); }
 });
 
