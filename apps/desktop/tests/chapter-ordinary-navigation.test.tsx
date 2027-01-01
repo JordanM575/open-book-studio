@@ -57,6 +57,8 @@ const A = "The tide was out.\n";
 const B = "Mara walked on.\n";
 const OWN = "The tide was out.\nMy kept words.\n";
 const OTHER = "Another writer kept these words.\n";
+const REVIEW_EVIDENCE = "The tide rose. The tide rose.\n";
+const REVIEW_EVIDENCE_DIRTY = REVIEW_EVIDENCE + "My kept words.\n";
 
 interface NavigationHostProps {
   bookId: string;
@@ -90,7 +92,7 @@ function NavigationHost({ bookId, root, initialRequest, onHandledRequest, onPubl
   );
 }
 
-async function mountWorkspace(options: { initialRequest?: boolean; route?: Route } = {}) {
+async function mountWorkspace(options: { initialRequest?: boolean; route?: Route; reviewEvidence?: boolean } = {}) {
   // Happy DOM defaults to a 1024×768 wide window. A compact route must start in a real
   // portrait fixture viewport rather than click a responsive control hidden by the wide layout.
   if (options.route === "compact-rail" || options.route === "search") {
@@ -118,11 +120,13 @@ async function mountWorkspace(options: { initialRequest?: boolean; route?: Route
   };
   const library = await Library.open(root);
   const created = await library.createBook({ title: "Synthetic navigation" });
-  const first = await library.createChapter(created.id, { title: "One", content: A });
+  const firstBody = options.reviewEvidence ? REVIEW_EVIDENCE : A;
+  const first = await library.createChapter(created.id, { title: "One", content: firstBody });
   const second = await library.createChapter(created.id, { title: "Two", content: B });
   const drafts = new DraftBuffer();
   const saveOutcomes: SaveChapterResult[] = [];
   const providerStarts = mock(async () => { throw new Error("No provider execution in this fixture"); });
+  let savedBookReads = 0;
   let nextRead: ReadHold | null = null;
   let nextSave: ReadHold | null = null;
   const holdNextSave = (): ReadHold => {
@@ -152,6 +156,7 @@ async function mountWorkspace(options: { initialRequest?: boolean; route?: Route
     platform: "darwin",
     books: {
       open: (bookId: string) => track((async () => {
+        savedBookReads++;
         const hold = nextRead;
         nextRead = null;
         const book = await library.readBook(bookId);
@@ -213,8 +218,9 @@ async function mountWorkspace(options: { initialRequest?: boolean; route?: Route
       await testing.act(async () => { initialHold.release.resolve(); await drain(); });
     }
   }
-  await testing.waitFor(() => expect(editorText()).toBe(initialRequest ? B : A));
+  await testing.waitFor(() => expect(editorText()).toBe(initialRequest ? B : firstBody));
   return { root, library, bookId: created.id, first, second, saveOutcomes, providerStarts, holdNextRead, holdNextSave, drain,
+    bookReads: () => savedBookReads,
     initialRequest, handledRequests, publishRequest: (request: ChapterRequest) => publishRequest(request) };
 }
 
@@ -447,6 +453,41 @@ describe("ordinary chapter selection uses checked mounted editor and authoritati
     expect(editorText()).toBe(OWN);
     expect(fixture.providerStarts).not.toHaveBeenCalled();
     expect((await fixture.library.readBook(fixture.bookId)).chapters[0]?.version).toBe(fixture.first.version + 1);
+  });
+
+  test("actual Workspace refused evidence navigation refreshes only the displayed optional owner", async () => {
+    const fixture = await mountWorkspace({ route: "wide-rail", reviewEvidence: true });
+    click(view().getByTestId("review-manuscript"));
+    await testing.waitFor(() => expect(view().getByTestId("review-editorial-options")).toBeTruthy(), { timeout: 5_000 });
+    click(view().getByTestId("review-close"));
+    const heldSave = fixture.holdNextSave();
+    testing.fireEvent.change(editor(), { target: { value: REVIEW_EVIDENCE_DIRTY } });
+    click(view().getByTestId("review-manuscript"));
+    await testing.waitFor(() => expect(view().getByTestId("review-editorial-options")).toBeTruthy(), { timeout: 5_000 });
+    const evidence = view().getAllByTestId("review-evidence")[0];
+    if (!evidence) throw new Error("Expected the planted repeated phrase");
+    const readsBeforeRefusal = fixture.bookReads();
+    click(evidence);
+    expect(view().getAllByText(/That passage cannot be selected while the editor has unsaved changes or is busy/).length).toBeGreaterThan(0);
+    expect(fixture.bookReads()).toBe(readsBeforeRefusal);
+    expect(view().getByTestId("review-editorial-options")).toBeTruthy();
+    expect(editorText()).toBe(REVIEW_EVIDENCE_DIRTY);
+    await testing.act(async () => { await heldSave.entered.promise; heldSave.release.resolve(); await fixture.drain(); });
+    await testing.waitFor(() => expect(saveStatus()).toMatch(/^Saved(?: |$)/), { timeout: 5_000 });
+    const beforeRequest = fixture.bookReads();
+    click(view().getByLabelText("Measure named word frequency"));
+    testing.fireEvent.change(view().getByLabelText("Word to count"), { target: { value: "tide" } });
+    click(view().getByTestId("review-run-editorial"));
+    await testing.waitFor(() => {
+      expect(view().queryByTestId("review-checking")).toBeNull();
+      expect(view().getByTestId("editorial-named-occurrences").textContent).toBe("2");
+      expect(view().getByTestId("editorial-named-denominator").textContent).toBe("12");
+    }, { timeout: 5_000 });
+    // One new owned source read and its one independent freshness read.
+    expect(fixture.bookReads()).toBe(beforeRequest + 2);
+    expect(fixture.saveOutcomes).toHaveLength(1);
+    expect(editorText()).toBe(REVIEW_EVIDENCE_DIRTY);
+    expect(fixture.providerStarts).not.toHaveBeenCalled();
   });
 
   test("actual Workspace replacement bridge cannot publish retained optional statistics", async () => {

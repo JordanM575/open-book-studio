@@ -4524,6 +4524,8 @@ export function WorkspaceView({
   const navigateToEvidence = useCallback(
     async (findingId: string, evidenceIndex: number) => {
       if (reviewView.kind !== "report" || reviewView.freshness.status !== "current") return;
+      const previousEditorial = committedEditorialReport.current;
+      const workspaceVisit = requestWorkspaceVisit.current, reviewBridge = window.studio;
       invalidateReview(true);
       const controller = new AbortController();
       const generation = reviewGeneration.current;
@@ -4533,7 +4535,21 @@ export function WorkspaceView({
       const origin = editorRef.current;
       const visit = origin?.getEvidenceSnapshot();
       const unavailable = () => onNotice(new Error("That passage cannot be selected while the editor has unsaved changes or is busy. Save or finish editing and try again."));
-      if (!origin || !visit) { unavailable(); return; }
+      if (!origin || !visit) {
+        // The refused navigation may leave the exact same visible report object.
+        // Commit a replacement display identity so the owner effect can capture
+        // the new generation, without reusing the retired callback/owner.
+        if (previousEditorial?.view === reviewView &&
+          previousEditorial.owner.generation + 1 === generation &&
+          previousEditorial.owner.visit === workspaceVisit && previousEditorial.owner.bridge === reviewBridge &&
+          previousEditorial.owner.bookId === bookId && previousEditorial.owner.libraryRoot === libraryRoot) {
+          setReviewView((displayed) => isCurrent() && committedEditorialReport.current === previousEditorial &&
+            requestWorkspaceVisit.current === workspaceVisit && window.studio === reviewBridge &&
+            displayed === reviewView ? { ...displayed } : displayed);
+        }
+        unavailable();
+        return;
+      }
       runController.current = controller;
       // The ordinary occurrence check cannot verify the optional metric source.
       // Retain its run-local outcome but withhold freshness until a checked reopen.
@@ -6269,7 +6285,9 @@ export function WorkspaceView({
           bookTitle={detail?.book.title || "Manuscript"}
           onCancelRun={cancelRun}
           onRunAgain={runAgain}
-          onRunWithEditorialMetrics={reviewView.kind === "report" ? request => requestEditorialMetrics(reviewView, request) : undefined}
+          {...(reviewView.kind === "report" ? {
+            onRunWithEditorialMetrics: (request: Readonly<EditorialMetricsRequest>) => requestEditorialMetrics(reviewView, request)
+          } : {})}
           onClose={closeReview}
           onNavigate={(findingId, evidenceIndex) => void navigateToEvidence(findingId, evidenceIndex)}
           onMalformedEvidence={() => malformedEvidence(displayedReportLifetime)}
