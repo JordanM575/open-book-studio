@@ -724,14 +724,14 @@ async function dedicatedRead(page,h,size,theme,baseline,owner,invoker,pane,phase
     const inside=(a,b)=>good(a)&&good(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
     const overlap=(a,b)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
     const vv=visualViewport,frame={x:0,y:0,...size},safe=baseline.safe,clipValues=["auto","scroll","hidden","clip","overlay"];
-    const styleClear=n=>{const s=getComputedStyle(n);return s.display!=="none"&&s.visibility==="visible"&&Number(s.opacity)===1&&
+    const styleClear=(n,opacity=1)=>{const s=getComputedStyle(n);return s.display!=="none"&&s.visibility==="visible"&&Number(s.opacity)===opacity&&
       ![s.transform,s.translate,s.rotate,s.scale,s.clipPath,s.maskImage].some(v=>v&&v!=="none");};
     const client=(n,b)=>({x:b.x+n.clientLeft,y:b.y+n.clientTop,width:n.clientWidth,height:n.clientHeight});
-    const clipped=(n,b)=>{
+    const clipped=(n,b,selfOpacity=1)=>{
       if(!inside(b,safe)||!n.isConnected||!n.getClientRects().length||n.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
       for(let a=n;a;a=a.parentElement){
         const s=getComputedStyle(a);
-        if(!styleClear(a)||![...clipValues,"visible"].includes(s.overflowX)||![...clipValues,"visible"].includes(s.overflowY))return false;
+        if(!styleClear(a,a===n?selfOpacity:1)||![...clipValues,"visible"].includes(s.overflowX)||![...clipValues,"visible"].includes(s.overflowY))return false;
         if(a===n)continue;
         const c=client(a,rect(a));
         if((clipValues.includes(s.overflowX)&&(!good(c)||b.x<c.x||b.x+b.width>c.x+c.width))||
@@ -843,9 +843,21 @@ async function dedicatedRead(page,h,size,theme,baseline,owner,invoker,pane,phase
     }
     if(options.length>8||(wantOptions&&!options.some(o=>o.name==="reading-speed")))return null;
     const send=one(pane,'[data-testid="ambient-send"]'),sb=send&&rect(send);
-    if(!(send instanceof HTMLButtonElement)||send.type!=="button"||!inside(sb,panel)||sb.width<44||sb.height<44||!clipped(send,sb)||send.disabled===drafted)return null;
+    if(!(send instanceof HTMLButtonElement)||send.type!=="button"||!inside(sb,panel)||sb.width<44||sb.height<44||send.disabled===drafted)return null;
+    // Only this actual disabled native Send receives the shared Button's exact intentional dim state.
+    // Its ancestors, clipping and geometry remain strict; disabled Send must have no hits.
+    const sendStyle=getComputedStyle(send),opacity=Number(sendStyle.opacity),pointerEvents=sendStyle.pointerEvents,nativeDisabled=send.matches(":disabled");
+    if(nativeDisabled!==send.disabled||opacity!==(drafted?1:.4)||pointerEvents!==(drafted?"auto":"none")||
+      !clipped(send,sb,drafted?1:.4))return null;
+    const sendPoints=[];
+    for(const x of [.25,.5,.75])for(const y of [.25,.5,.75])sendPoints.push([sb.x+sb.width*x,sb.y+sb.height*y]);
+    const dx=Math.min(2,sb.width/4),dy=Math.min(2,sb.height/4),cx=sb.x+sb.width/2,cy=sb.y+sb.height/2;
+    sendPoints.push([sb.x+dx,cy],[sb.x+sb.width-dx,cy],[cx,sb.y+dy],[cx,sb.y+sb.height-dy]);
+    let hits=0;
+    for(const [x,y] of sendPoints){const hit=document.elementFromPoint(x,y);if(!hit||!pane.contains(hit))return null;if(send.contains(hit))hits++;}
+    if(hits!==(drafted?13:0))return null;
     return {panel,transcript:tr,client:cl,roles,options,scrollTop:transcript.scrollTop,scrollHeight:transcript.scrollHeight,
-      selection,draft:field.value.length,draftText:field.value,send:{box:sb,disabled:send.disabled},nativeModal:true,focusInside,backgroundInert,focusProbeBlocked,backdropSamples:backdropPoints.length,ownerCurrent:true,oneComposer:true,protectedWork:"not-observed"};
+      selection,draft:field.value.length,draftText:field.value,send:{box:sb,disabled:send.disabled,nativeDisabled,opacity,pointerEvents,hits},nativeModal:true,focusInside,backgroundInert,focusProbeBlocked,backdropSamples:backdropPoints.length,ownerCurrent:true,oneComposer:true,protectedWork:"not-observed"};
   },{h,size,theme,baseline,owner,invoker,pane,phase,DRAFT:DEDICATED_DRAFT,FALLBACK,CHOICE,PANE,CARD});
 }
 async function dedicatedJourney(page,h,size,theme,idle,held,events,snapshot){

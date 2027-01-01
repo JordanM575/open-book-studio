@@ -269,7 +269,9 @@ function dedicatedProof(p,base,phase){
       o.exposed===inside(o.box,p.client)&&o.hit===o.exposed&&finite(o.top)&&finite(o.bottom)&&
       o.top===o.box.y-p.client.y+p.scrollTop&&o.bottom===o.top+o.box.height&&o.top>=0&&o.bottom<=p.scrollHeight&&
       Math.max(0,o.bottom-p.client.height)<=Math.min(o.top,p.scrollHeight-p.client.height)))return false;
-  return keys(p.send,["box","disabled"])&&target(p.send.box)&&inside(p.send.box,p.panel)&&p.send.disabled===!drafted&&
+  return keys(p.send,["box","disabled","nativeDisabled","opacity","pointerEvents","hits"])&&target(p.send.box)&&inside(p.send.box,p.panel)&&
+    p.send.disabled===!drafted&&p.send.nativeDisabled===!drafted&&p.send.opacity===(drafted?1:.4)&&
+    p.send.pointerEvents===(drafted?"auto":"none")&&p.send.hits===(drafted?13:0)&&
     (!drafted||same(p.send.box,p.roles.find(r=>r.name==="send").box));
 }
 function dedicatedActions(c,size){
@@ -297,8 +299,10 @@ function dedicatedContractRegression(){
     role("menu-toggle",24,194,84,44),role("listening-start",24,246,44,44),role("composer",76,246,400,44,"text")];
   const emptySelection={start:0,end:0,direction:"none",scrollLeft:0,focused:false};
   const opened={panel,transcript:tr,client:tr,roles,options:[],scrollTop:0,scrollHeight:192,selection:emptySelection,draft:0,draftText:"",
-    send:{box:{x:488,y:246,width:48,height:44},disabled:true},nativeModal:true,focusInside:true,backgroundInert:true,focusProbeBlocked:true,backdropSamples:16,ownerCurrent:true,oneComposer:true,protectedWork:"not-observed"};
+    send:{box:{x:488,y:246,width:48,height:44},disabled:true,nativeDisabled:true,opacity:.4,pointerEvents:"none",hits:0},nativeModal:true,focusInside:true,backgroundInert:true,focusProbeBlocked:true,backdropSamples:16,ownerCurrent:true,oneComposer:true,protectedWork:"not-observed"};
   refuse(dedicatedProof(opened,base,"dedicated-opened"));
+  for(const invalid of [{opacity:1},{opacity:.39},{opacity:.41},{pointerEvents:"auto"},{nativeDisabled:false},{disabled:false},{hits:1}])
+    refuse(!dedicatedProof({...opened,send:{...opened.send,...invalid}},base,"dedicated-opened"));
   const range={name:"reading-speed",box:{x:30,y:80,width:100,height:44},kind:"range",top:4,bottom:48,exposed:true,hit:true};
   const opts={...opened,options:[range]};
   refuse(dedicatedProof(opts,base,"dedicated-options"));
@@ -309,10 +313,12 @@ function dedicatedContractRegression(){
   refuse(!dedicatedProof({...opts,options:[{...range,hit:false}]},base,"dedicated-options")&&
     !dedicatedProof({...opts,options:[{...range,box:{...range.box,height:43},bottom:47}]},base,"dedicated-options"));
   const selection={start:DEDICATED_DRAFT.length-4,end:DEDICATED_DRAFT.length,direction:"backward",scrollLeft:70,focused:true};
-  const draft={...opened,roles:[...roles,role("send",488,246,48,44)],selection,draft:DEDICATED_DRAFT.length,draftText:DEDICATED_DRAFT,send:{...opened.send,disabled:false}};
+  const draft={...opened,roles:[...roles,role("send",488,246,48,44)],selection,draft:DEDICATED_DRAFT.length,draftText:DEDICATED_DRAFT,send:{...opened.send,disabled:false,nativeDisabled:false,opacity:1,pointerEvents:"auto",hits:13}};
   const returned={outer,box:{x:76,y:246,width:400,height:44},selection,draft:DEDICATED_DRAFT.length,draftText:DEDICATED_DRAFT,
     ownerCurrent:true,oneComposer:true,nativeClosed:true,returnedExposed:true,protectedWork:"not-observed"};
   refuse(dedicatedProof(draft,base,"dedicated-draft")&&dedicatedProof(returned,base,"dedicated-returned"));
+  for(const invalid of [{opacity:.4},{pointerEvents:"none"},{hits:12},{nativeDisabled:true}])
+    refuse(!dedicatedProof({...draft,send:{...draft.send,...invalid}},base,"dedicated-draft"));
   for(const invalid of [{...returned,draftText:DEDICATED_DRAFT.trim()},{...returned,selection:{...selection,focused:false}},
     {...returned,selection:{...selection,direction:"forward"}},{...returned,nativeClosed:false},{...returned,ownerCurrent:false},
     {...returned,returnedExposed:false}])refuse(!dedicatedProof(invalid,base,"dedicated-returned"));
