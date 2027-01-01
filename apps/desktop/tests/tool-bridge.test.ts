@@ -36,6 +36,46 @@ describe("tool catalog", () => {
     }
   });
 
+  test("projects only visible built-in descriptors before schema conversion", () => {
+    const eager = chapterToolCatalog();
+    const names = new Set(eager.filter(({ tier }) => tier === "read").map(({ name }) => name));
+    names.delete("table_of_contents");
+    expect(names.size).toBe(5);
+    const visited: string[] = [];
+    const projected = chapterToolCatalog((name) => {
+      visited.push(name);
+      return names.has(name);
+    });
+    expect(visited).toEqual(eager.map(({ name }) => name));
+    expect(projected).toEqual(eager.filter(({ name }) => names.has(name)));
+    expect(JSON.stringify(projected)).toBe(JSON.stringify(eager.filter(({ name }) => names.has(name))));
+    expect(chapterToolCatalog(() => false)).toEqual([]);
+    expect(chapterToolCatalog()).toEqual(eager);
+  });
+
+  test("actual Discuss and Edit catalogs retain exact visible schemas and existing plugin behavior", async () => {
+    const { library, book } = await fixture();
+    const current = (await library.readBook(book.id)).book;
+    const disabledTools = ["table_of_contents", "append_to_chapter"];
+    await library.updateBook(book.id, {
+      settings: { ...current.settings, agent: { ...current.settings.agent, disabledTools } }
+    });
+    const saved = await library.readBook(book.id);
+    let folderReads = 0;
+    const bridge = new ToolBridge(() => library, () => { folderReads++; return null; });
+    const eager = chapterToolCatalog();
+    const discuss = await bridge.catalogFor(book.id, "discuss");
+    expect(discuss).toEqual(eager.filter(({ name, tier }) => tier === "read" && !disabledTools.includes(name)));
+    expect(discuss).toHaveLength(5);
+    expect(folderReads).toBe(0);
+    const edit = await bridge.catalogFor(book.id, "edit");
+    expect(edit).toEqual(eager.filter(({ name }) => !disabledTools.includes(name)));
+    expect(folderReads).toBe(1);
+    expect(await bridge.catalog()).toEqual(eager);
+    expect(folderReads).toBe(2);
+    expect(await library.readBook(book.id)).toEqual(saved);
+  });
+
   test("does not publish a tool catalog for a library replaced while its saved book read is pending", async () => {
     const first = await fixture();
     const second = await fixture();
@@ -101,8 +141,8 @@ describe("tool catalog", () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const originalCatalog = bridge.catalog.bind(bridge);
-    const heldCatalog = spyOn(bridge, "catalog").mockImplementationOnce(async () => {
-      const saved = await originalCatalog();
+    const heldCatalog = spyOn(bridge, "catalog").mockImplementationOnce(async (includeBuiltIn) => {
+      const saved = await originalCatalog(includeBuiltIn);
       expect(saved).toEqual(chapterToolCatalog());
       entered.resolve();
       await release.promise;
