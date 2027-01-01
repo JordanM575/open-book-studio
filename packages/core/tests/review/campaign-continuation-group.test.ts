@@ -4,6 +4,9 @@ import { normalizeBody, serializeChapter } from "../../src/markdown";
 import { bookFilePath } from "../../src/library/paths";
 import { toLibraryFilePath } from "../../src/library/path";
 import { buildCampaignContinuation } from "../../src/review/campaign-continuation-build";
+import { admitCampaignSynthesis } from "../../src/review/campaign-planner";
+import { packContinuationTokenStreams } from "../../src/review/campaign-continuation-segments";
+import { inspectContinuationWire } from "../../src/review/campaign-continuation-wire";
 import {
   CampaignContinuationStore, ContinuationStorageError,
   continuationGroupMoveIntentPath, continuationIntentPath, continuationManifestPath,
@@ -286,6 +289,10 @@ describe("campaign continuation group move and cross-book report resolution", ()
     expect(foreignEntries.every((entry) => entry.reference.ownerBookId === otherOwner)).toBe(true);
     expect(resolved.foreign).toBe(foreignEntries.length);
     expect(resolved.unavailable).toBe(0);
+    expect(ownedEntries.every(entry => entry.captureEvidence?.verification === "recorded-capture-only" &&
+      entry.captureEvidence.sourceCurrency === "not-checked" && entry.captureEvidence.semanticCoverage === "not-assessed" &&
+      entry.captureEvidence.findings.length === 0)).toBe(true);
+    expect(foreignEntries.every(entry => entry.captureEvidence === undefined)).toBe(true);
     // Foreign reports were read from their recorded owner only: no copy was adopted
     // under the campaign owner, and the checkpoint bytes are untouched.
     for (const entry of foreignEntries) {
@@ -306,9 +313,164 @@ describe("campaign continuation group move and cross-book report resolution", ()
     expect(again.status).toBe("resolved");
     if (again.status === "resolved") {
       expect(again.entries).toHaveLength(plan.stages.length);
-      expect(again.entries.find((entry) => entry.reference.runId === foreign.reference.runId)?.disposition)
-        .toBe("unavailable");
+      const unavailable = again.entries.find((entry) => entry.reference.runId === foreign.reference.runId);
+      expect(unavailable?.disposition).toBe("unavailable");
+      expect(unavailable?.captureEvidence).toBeUndefined();
     }
+  });
+
+  test("owned capture evidence requires exact retained stage descriptors, not only the report hash and stored scope", async () => {
+    const plan = await planned(await campaignInput("Synthetic retained stage prose.\n"));
+    const stage = plan.stages[0];
+    const source = stage?.envelope.sources[0];
+    const segment = source?.kind === "chapter" ? source.segments[0] : undefined;
+    const profile = stage?.envelope.profile;
+    if (!stage || !source || source.kind !== "chapter" || !segment || !profile) throw new Error("Missing synthetic stage source");
+    const citation = { kind: "chapter", sourceId: source.sourceId, identity: source.identity,
+      start: segment.start, end: segment.end, quote: segment.text };
+    const run = await buildReaderRun({ runId: stage.stageId, startedAt: time, completedAt: time, envelope: stage.envelope,
+      output: JSON.stringify({ runId: stage.stageId, readerId: profile.id, readerVersion: profile.version,
+        findings: [{ findingId: "synthetic-finding", category: "clarity", claim: "observation",
+          readerId: profile.id, readerVersion: profile.version, runId: stage.stageId, interpretation: "Synthetic interpretation.",
+          evidence: [citation, { ...citation, quote: "Invalid synthetic quote" }] }] }) });
+    const report = await buildReviewReport({ ownerBookId: owner, run, savedAt: time,
+      sha256: async text => sha256(new TextEncoder().encode(text)) });
+    const quote = segment.text;
+    for (const variant of ["exact", "altered-quote", "forged-scope", "profile", "revision", "range", "destination"] as const) {
+      const { port, store } = makeHarness();
+      await writeBook(port, owner);
+      const candidate = clone(report);
+      if (variant === "altered-quote") {
+        const retained = candidate.findings[0]?.evidence[0]?.citation;
+        if (!retained?.quote.length) throw new Error("Missing recorded quote");
+        const altered = (retained.quote[0] === "X" ? "Y" : "X") + retained.quote.slice(1);
+        expect(altered.length).toBe(retained.quote.length);
+        expect(altered).not.toBe(retained.quote);
+        retained.quote = altered;
+      } else if (variant === "forged-scope") {
+        candidate.disclosure.scopeDigest = stage.envelope.scopeDigest === "c".repeat(64) ? "d".repeat(64) : "c".repeat(64);
+      } else if (variant !== "exact") {
+        // Keep the saved record schema-admissible and its recorded scope string
+        // unchanged; this simulates a report with a matching raw reference but
+        // inconsistent retained attribution, not a legitimate actual request.
+        candidate.findings = [];
+        const selected = candidate.sources[0];
+        if (selected?.kind !== "chapter") throw new Error("Missing report source");
+        if (variant === "profile") candidate.profile = { ...candidate.profile, digest: "b".repeat(64) };
+        if (variant === "revision") selected.version++;
+        if (variant === "range") {
+          const span = selected.segments[0];
+          if (!span || span.end - span.start < 2) throw new Error("Missing range");
+          span.start++;
+        }
+        if (variant === "destination") candidate.analyzer.model = "other-model";
+      }
+      const bytes = reportRecordBytes(candidate);
+      const reportFile = reportPath(owner, stage.stageId);
+      await port.commitFile(reportFile, bytes, { kind: "absent" });
+      const checkpoint = { checkpointVersion: 1, owner: { bookId: plan.ownerBookId }, campaignId: plan.campaignId,
+        planDigest: plan.digest, capturedAt: time, stages: plan.stages.map(item => ({ stageId: item.stageId,
+          receipt: item.stageId === stage.stageId ? { status: "completed", completedCategories: [], at: time,
+            actualScopeDigest: candidate.disclosure.scopeDigest, report: { ownerBookId: owner, runId: stage.stageId, sha256: sha256(bytes) } } : null })) };
+      const built = await buildCampaignContinuation(plan, { operationId: "operation-one", createdAt: time, updatedAt: time, checkpoint });
+      await store.publishContinuation(owner, plan.campaignId, { manifestBytes: built.manifestBytes, intentBytes: built.intentBytes, segments: built.segments });
+      const result = await store.resolveContinuationReports(owner, plan.campaignId);
+      if (result.status !== "resolved") throw new Error("Expected bounded report resolution");
+      expect(result.entries).toHaveLength(1);
+      const entry = result.entries[0];
+      if (!entry) throw new Error("Missing report resolution");
+      if (variant === "exact" || variant === "altered-quote") {
+        expect(entry.disposition).toBe("owned");
+        expect(entry.captureEvidence).toEqual({ verification: "recorded-capture-only", sourceCurrency: "not-checked", semanticCoverage: "not-assessed",
+          findings: [{ findingId: "synthetic-finding", category: "clarity", evidenceState: "incomplete-evidence", retainedCitations: 1, withheldCitations: 1 }] });
+        expect(JSON.stringify(entry.captureEvidence)).not.toContain(quote);
+      } else {
+        expect(entry.disposition).toBe("unavailable");
+        expect(entry.code).toBe("external-mismatch");
+        expect(entry.captureEvidence).toBeUndefined();
+      }
+      expect((await port.readFile(reportFile))?.bytes).toEqual(bytes);
+      expect((await port.readFile(continuationManifestPath(owner, plan.campaignId)))?.bytes).toEqual(built.manifestBytes);
+    }
+  });
+
+  test("admitted synthesis scope is distinct from a well-formed retained reservation", async () => {
+    const { port, store } = makeHarness();
+    await writeBook(port, owner);
+    const plan = await planned(withSynthesis(await campaignInput("Synthetic synthesis prose.\n")));
+    const stage = plan.stages.find(item => item.kind === "synthesis");
+    if (!stage) throw new Error("Missing synthetic synthesis stage");
+    const envelope = await admitCampaignSynthesis(plan, stage.stageId, stage.dependencies.map(stageId => ({
+      stageId, planDigest: plan.digest, status: "completed", text: "Synthetic admitted summary"
+    })));
+    expect(envelope.scopeDigest).not.toBe(stage.envelope.scopeDigest);
+    const synthesisProfile = envelope.profile;
+    if (!synthesisProfile) throw new Error("Missing synthesis profile");
+    const run = await buildReaderRun({ runId: stage.stageId, startedAt: time, completedAt: time, envelope,
+      output: JSON.stringify({ runId: stage.stageId, readerId: synthesisProfile.id,
+        readerVersion: synthesisProfile.version, findings: [] }) });
+    const report = await buildReviewReport({ ownerBookId: owner, run, savedAt: time,
+      sha256: async text => sha256(new TextEncoder().encode(text)) });
+    const bytes = reportRecordBytes(report);
+    const reportFile = reportPath(owner, stage.stageId);
+    await port.commitFile(reportFile, bytes, { kind: "absent" });
+    const checkpoint = { checkpointVersion: 1, owner: { bookId: plan.ownerBookId }, campaignId: plan.campaignId,
+      planDigest: plan.digest, capturedAt: time, stages: plan.stages.map(item => ({ stageId: item.stageId,
+        receipt: item.stageId === stage.stageId ? { status: "completed", completedCategories: [], at: time,
+          actualScopeDigest: envelope.scopeDigest, report: { ownerBookId: owner, runId: stage.stageId, sha256: sha256(bytes) } } : null })) };
+    const built = await buildCampaignContinuation(plan, { operationId: "operation-one", createdAt: time, updatedAt: time, checkpoint });
+    await store.publishContinuation(owner, plan.campaignId, { manifestBytes: built.manifestBytes, intentBytes: built.intentBytes, segments: built.segments });
+    const actual = await store.resolveContinuationReports(owner, plan.campaignId);
+    if (actual.status !== "resolved") throw new Error("Expected synthesis reference");
+    expect(actual.entries).toHaveLength(1);
+    expect(actual.entries[0]?.disposition).toBe("owned");
+    expect(actual.entries[0]?.captureEvidence).toEqual({ verification: "recorded-capture-only",
+      sourceCurrency: "not-checked", semanticCoverage: "not-assessed", findings: [] });
+
+    // Construct a structurally valid, hash-consistent retained wire with one
+    // malformed reservation digest. This is not a replan or admitted execution.
+    const identity = { ownerBookId: owner, campaignId: plan.campaignId };
+    const byId = new Map(built.segments.map(item => [item.reference.id, item.bytes]));
+    const wire = await inspectContinuationWire(built.manifestBytes, identity, id => byId.get(id));
+    const planStream = wire.streams.find(item => item.stream === "plan");
+    if (!planStream) throw new Error("Missing retained plan stream");
+    let changed = 0;
+    const malformed = "g".repeat(64);
+    const tokens = planStream.tokens.map((token, i) => {
+      const previous = planStream.tokens[i - 1];
+      if (JSON.stringify(previous) !== JSON.stringify({ t: "K", value: "scopeDigest" }) ||
+        JSON.stringify(token) !== JSON.stringify({ t: "V", value: stage.envelope.scopeDigest })) return token;
+      changed++;
+      return { t: "V", value: malformed };
+    });
+    expect(changed).toBe(1);
+    const packed = (await packContinuationTokenStreams({ ...identity, planDigest: plan.digest,
+      streams: [{ stream: "plan", tokens }] }))[0];
+    if (!packed) throw new Error("Missing packed malformed stream");
+    const manifest = clone(JSON.parse(new TextDecoder().decode(built.manifestBytes))) as Record<string, unknown>;
+    const descriptor = manifest.plan as Record<string, unknown>;
+    manifest.segmentCount = (manifest.segmentCount as number) - (descriptor.segments as unknown[]).length + packed.segments.length;
+    manifest.segmentBytes = (manifest.segmentBytes as number) - (descriptor.segmentBytes as number) + packed.segmentBytes;
+    manifest.plan = { ...descriptor, tokenCount: packed.tokenCount, segmentBytes: packed.segmentBytes,
+      segments: packed.segments.map(item => item.reference) };
+    const malformedManifest = encodeCanonicalJson(manifest);
+    for (const item of packed.segments) {
+      if (!byId.has(item.reference.id)) await port.commitFile(continuationSegmentPath(owner, plan.campaignId, item.reference.id), item.bytes, { kind: "absent" });
+      byId.set(item.reference.id, item.bytes);
+    }
+    const malformedWire = await inspectContinuationWire(malformedManifest, identity, id => byId.get(id));
+    const malformedPlan = malformedWire.streams.find(item => item.stream === "plan");
+    expect(at(malformedPlan?.root, ["stages", plan.stages.indexOf(stage), "envelope", "scopeDigest"])).toBe(malformed);
+    const manifestFile = continuationManifestPath(owner, plan.campaignId);
+    await port.commitFile(manifestFile, malformedManifest, { kind: "any" });
+    const rejected = await store.resolveContinuationReports(owner, plan.campaignId);
+    if (rejected.status !== "resolved") throw new Error("Expected bounded synthesis refusal");
+    expect(rejected.entries).toHaveLength(1);
+    expect(rejected.entries[0]?.disposition).toBe("unavailable");
+    expect(rejected.entries[0]?.code).toBe("external-mismatch");
+    expect(rejected.entries[0]?.captureEvidence).toBeUndefined();
+    expect((await port.readFile(manifestFile))?.bytes).toEqual(malformedManifest);
+    expect((await port.readFile(reportFile))?.bytes).toEqual(bytes);
   });
 
   test("wrong-owner group moves and report resolution refuse without reading foreign segments", async () => {
