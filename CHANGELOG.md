@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Distinguish compact conversation history from live refusal (JMC-250)
+- Keep the current fallback's avatar-unavailable diagnosis when its original launcher detaches. Bind the explicit dedicated-window offer to the exact current historical terminal receipt and separate connected fallback markers; a native trusted click still requires current ownership, viewport, target geometry and independent presentation checks. Add mounted synthetic detach, stale-marker and occurrence refusal cases. This does not qualify floating placement or a native dedicated window.
 ### Clarify raw saved-source paragraph statistics (JMC-279)
 - Label optional paragraph statistics as saved-source lexical units rather than rendered-prose words. Explain the raw Markdown and locale-independent token boundary beside the measured denominator; retain exact counts, source spans, freshness and withheld-state behavior. Add mounted synthetic Markdown and unspaced-script fixtures without assuming localized word counts. No algorithm, worker authority, provider, manuscript writes or navigation changes.
 ### Exact local conversation draft and fallback custody (JMC-250)

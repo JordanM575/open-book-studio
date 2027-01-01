@@ -9,7 +9,7 @@ import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
 import { captureCheckedEmptyAmbientReceipt, type CheckedEmptyAmbientReceipt } from "../lib/checked-empty-ambient-receipt";
 import { createCompactConversationRegistry, type CompactConversationRegistryClaim, type CompactDedicatedHandoff } from "../lib/compact-conversation-registry";
 import { measureCompactDedicatedPane, verifyCompactDedicatedPaneInteraction, verifyCompactDedicatedRecoveryInteraction, type CompactDedicatedPaneInput, type CompactDedicatedRecoveryControl } from "../lib/compact-dedicated-pane-receipt";
-import { readTrustedCompactConversationInvoker } from "../lib/compact-conversation-native-choice";
+import { readCurrentCompactConversationOffer, readTrustedCompactConversationInvoker } from "../lib/compact-conversation-native-choice";
 import type { CompactConversationOwnerObservation } from "../lib/compact-conversation-intent";
 import { checkedAmbientExposedTarget, type AmbientIdleMoreAccess } from "../lib/ambient-idle-more";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
@@ -1313,17 +1313,17 @@ export function AmbientPanel({
         direction: field.selectionDirection, scrollLeft: field.scrollLeft };
     }
   };
-  const attachDedicatedChoice = (button: HTMLButtonElement | null) => {
+  const attachDedicatedChoice = (button: HTMLButtonElement | null, offered: FloatingVoiceLayerTerminalNoFit | null) => {
     const old = dedicatedChoice.current;
     if (old) old.button.removeEventListener("click", old.listener);
     dedicatedChoice.current = null;
     if (!button) return;
     const listener = (event: MouseEvent) => {
-      const receipt = compactRegistry.historical(), fallback = floatingFallbackRef.current, session = floatingSessionRef.current;
-      if (!receipt || !fallback || !session || dedicatedChoice.current?.button !== button ||
-          !readTrustedCompactConversationInvoker(event, button, fallback) || !canChooseDedicated(receipt) ||
-          fallback.getAttribute("data-voice-layer-refusal") !== receipt.reason ||
-          fallback.getAttribute("data-voice-layer-refusal-stage") !== receipt.stage) return;
+      const fallback = floatingFallbackRef.current, session = floatingSessionRef.current;
+      if (!fallback || !session || dedicatedChoice.current?.button !== button ||
+          !readTrustedCompactConversationInvoker(event, button, fallback)) return;
+      const receipt = readCurrentCompactConversationOffer(offered, compactRegistry.historical(), fallback, button);
+      if (!receipt || !canChooseDedicated(receipt)) return;
       const owner = readRetainedCompactOwner(receipt);
       if (!owner || session.owner !== owner.sessionOwner || session.intent !== owner.sessionIntent) return;
       const claim = compactRegistry.begin("dedicated", { ...owner, refusalVisit: receipt, terminalNoFit: true, refusal: receipt.reason,
@@ -2060,11 +2060,19 @@ export function AmbientPanel({
     diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt,
     emptySurfaceRefusal?: AmbientConversationEmptySurfaceRefusal) => {
     const terminal = compactRegistry.historical();
-    const showChoice = dedicatedOwned || (!!terminal && canChooseDedicated(terminal));
+    // The live fallback can truthfully report avatar loss after a measured no-fit.
+    // Offer the distinct historical record only while its exact current owner
+    // and viewport can still choose; never relabel the fallback's live reason.
+    const offered = terminal && canChooseDedicated(terminal) ? terminal : null;
+    const showChoice = dedicatedOwned || offered !== null;
     return (
     <section ref={attachFloatingFallback} tabIndex={-1} className="ambient-panel glass mx-3 mb-2 rounded-[var(--corner-xl)] px-4 py-3"
       aria-label="Reading and writing conversation, current fallback" data-testid="ambient-floating-conversation-fallback"
       data-voice-layer-refusal={reason} data-voice-layer-refusal-stage={stage}
+      data-compact-conversation-offer-reason={offered?.reason}
+      data-compact-conversation-offer-stage={offered?.stage}
+      data-compact-conversation-offer-probe={offered?.probe}
+      data-compact-conversation-offer-count={offered?.count}
       data-voice-layer-empty-surface-refusal={emptySurfaceRefusal}
       data-voice-layer-empty-owner-refusal={emptyLayerVisit?.retirement ??
         (emptyLayerVisit && !emptyLayerVisit.source.isConnected ? "source-detached-at-render" : undefined)}
@@ -2074,7 +2082,7 @@ export function AmbientPanel({
         {dedicatedDisplayPane ? "Conversation is in its dedicated window." : "No checked floating slot is available. Reading and writing controls remain here."}
       </p>
       {showChoice ?
-        <Button ref={attachDedicatedChoice} type="button" variant="secondary" className="min-h-11"
+        <Button ref={(button) => attachDedicatedChoice(button, offered)} type="button" variant="secondary" className="min-h-11"
           data-testid="compact-conversation-native-choice" disabled={dedicatedOwned}>Open dedicated conversation</Button> : null}
       {!dedicatedDisplayPane ? <>
         {dedicatedRoute?.returnUnqualified ? <div role="status" className="space-y-1 text-xs text-muted-foreground">
