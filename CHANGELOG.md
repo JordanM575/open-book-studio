@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Qualify explicit compact dedicated conversation separately (JMC-250)
+- Add a separate short-landscape checked-empty synthetic native dedicated-conversation capture, with the original strict floating and responsive-fallback partitions unchanged. Require an actual current historical offer, native trusted choice, modal geometry and Options, a raw unsent draft and same-owner focus/caret return; unavailable offers keep an honest refusal and produce no qualified artifact. This is a capture harness, not current visual qualification or active Stop/live voice proof. Verify empty disabled Send with its exact intended opacity and noninteractive native state, without relaxing enabled control geometry.
 ### Distinguish compact conversation history from live refusal (JMC-250)
 - Keep the current fallback's avatar-unavailable diagnosis when its original launcher detaches. Bind the explicit dedicated-window offer to the exact current historical terminal receipt and separate connected fallback markers; a native trusted click still requires current ownership, viewport, target geometry and independent presentation checks. Add mounted synthetic detach, stale-marker and occurrence refusal cases. This does not qualify floating placement or a native dedicated window.
 ### Clarify raw saved-source paragraph statistics (JMC-279)
