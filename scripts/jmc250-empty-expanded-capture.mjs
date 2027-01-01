@@ -12,7 +12,7 @@ import {PNG} from "pngjs";
 import {isDeepStrictEqual as same} from "node:util";
 const root=resolve(fileURLToPath(new URL("..",import.meta.url))),dist=join(root,"apps/web/dist"),out=join(root,"jmc250-empty-expanded-output");
 const title="Synthetic empty book",partitions={short:{width:568,height:320},wide:{width:844,height:390}},themes=["light","dark"];
-const partition=process.env.CAPTURE_PARTITION??"",fallbackOnly=partition.startsWith("fallback-"),size=partitions[fallbackOnly?partition.slice(9):partition];
+const partition=process.env.CAPTURE_PARTITION??"",fallbackOnly=partition.startsWith("fallback-"),dedicatedOnly=partition==="dedicated-short",size=partitions[dedicatedOnly?"short":fallbackOnly?partition.slice(9):partition];
 const fallbackSize={width:480,height:280};
 const sha256=b=>createHash("sha256").update(b).digest("hex"),git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim();
 class Refusal extends Error {}
@@ -545,9 +545,13 @@ async function trustedClick(page,handle,action,owner,frame){
       "collapse":["floating-voice-conversation-close","floating-voice-conversation-card","floating-voice-conversation-card"],
       "avatar-reopen":["floating-voice-avatar-open","floating-voice-avatar","workspace-ambient-avatar-slot"],
       "fallback-collapse":["ambient-floating-conversation-collapse","ambient-floating-conversation-fallback","ambient-floating-conversation-fallback"],
-      "fallback-reopen":["ambient-toggle","ambient-panel","ambient-panel"]
+      "fallback-reopen":["ambient-toggle","ambient-panel","ambient-panel"],
+      "dedicated-open":["compact-conversation-native-choice","ambient-floating-conversation-fallback","ambient-floating-conversation-fallback"],
+      "dedicated-options-open":["dedicated-menu","compact-conversation-pane","compact-conversation-pane"],
+      "dedicated-options-close":["dedicated-menu","compact-conversation-pane","compact-conversation-pane"],
+      "dedicated-close":["compact-conversation-close","compact-conversation-pane","compact-conversation-pane"]
     };
-    const unique=(id,node)=>{const matches=doc.querySelectorAll('[data-testid="'+id+'"]');return matches.length===1&&matches[0]===node;};
+    const unique=(id,node)=>{const matches=doc.querySelectorAll(id==="dedicated-menu"?'[data-compact-conversation-target="menu-toggle"]':'[data-testid="'+id+'"]');return matches.length===1&&matches[0]===node;};
     const readCurrent=()=>{
       const spec=specs[action],view=doc.defaultView,vv=view?.visualViewport;
       if(!spec||!view||!vv||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||vv.width!==view.innerWidth||vv.height!==view.innerHeight||
@@ -566,9 +570,19 @@ async function trustedClick(page,handle,action,owner,frame){
           owner.getAttribute("data-paint-qualified")!=="true"||
           (action==="options-open"&&n.getAttribute("aria-expanded")!=="false")||
           (action==="options-close"&&n.getAttribute("aria-expanded")!=="true"))return null;
+      }else if(["dedicated-options-open","dedicated-options-close","dedicated-close"].includes(action)){
+        if(owner!==frame||!(owner instanceof HTMLDialogElement)||!owner.open||!owner.matches(":modal")||owner.parentElement!==doc.body||
+          (action==="dedicated-options-open"&&n.getAttribute("aria-expanded")!=="false")||
+          (action==="dedicated-options-close"&&n.getAttribute("aria-expanded")!=="true"))return null;
       }else{
         const workspace=owner.closest('[data-testid="workspace-view"]');
         if(owner!==frame||!workspace||!unique("workspace-view",workspace))return null;
+        if(action==="dedicated-open"){
+          const reason=owner.getAttribute("data-compact-conversation-offer-reason"),stage=owner.getAttribute("data-compact-conversation-offer-stage");
+          if(!(reason==="protected-space"&&stage==="overlap-refused"||reason==="insufficient-space"&&stage==="card-size")||
+            owner.getAttribute("data-compact-conversation-offer-probe")!=="narrow"||owner.getAttribute("data-compact-conversation-offer-count")!=="3"||
+            owner.getAttribute("data-voice-layer-refusal")!=="avatar-unavailable")return null;
+        }
       }
       const current={owner:boxOf(owner.getBoundingClientRect()),frame:boxOf(frame.getBoundingClientRect()),
         viewport:{x:0,y:0,width:vv.width,height:vv.height},scroll:[owner.scrollTop,owner.scrollLeft,frame.scrollTop,frame.scrollLeft]};
@@ -699,6 +713,203 @@ async function trustedClick(page,handle,action,owner,frame){
     return {action,events:value,press};
   }finally{await watch.evaluate(w=>w.dispose());await watch.dispose();}
 }
+const DEDICATED_DRAFT="  "+("Keep this exact synthetic draft. ".repeat(5))+"  ";
+const DEDICATED_PHASES=["idle","dedicated-offer","dedicated-opened","dedicated-options","dedicated-draft","dedicated-returned"];
+const FALLBACK='[data-testid="ambient-floating-conversation-fallback"]',CHOICE='[data-testid="compact-conversation-native-choice"]',PANE='[data-testid="compact-conversation-pane"]';
+async function dedicatedRead(page,h,size,theme,baseline,owner,invoker,pane,phase){
+  return page.evaluate(({h,size,theme,baseline,owner,invoker,pane,phase,DRAFT,FALLBACK,CHOICE,PANE,CARD})=>{
+    const one=(base,s)=>{const nodes=base.querySelectorAll(s);return nodes.length===1?nodes[0]:null;};
+    const rect=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
+    const good=b=>b&&Object.values(b).every(Number.isFinite)&&b.width>0&&b.height>0;
+    const inside=(a,b)=>good(a)&&good(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
+    const overlap=(a,b)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
+    const vv=visualViewport,frame={x:0,y:0,...size},safe=baseline.safe,clipValues=["auto","scroll","hidden","clip","overlay"];
+    const styleClear=n=>{const s=getComputedStyle(n);return s.display!=="none"&&s.visibility==="visible"&&Number(s.opacity)===1&&
+      ![s.transform,s.translate,s.rotate,s.scale,s.clipPath,s.maskImage].some(v=>v&&v!=="none");};
+    const client=(n,b)=>({x:b.x+n.clientLeft,y:b.y+n.clientTop,width:n.clientWidth,height:n.clientHeight});
+    const clipped=(n,b)=>{
+      if(!inside(b,safe)||!n.isConnected||!n.getClientRects().length||n.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
+      for(let a=n;a;a=a.parentElement){
+        const s=getComputedStyle(a);
+        if(!styleClear(a)||![...clipValues,"visible"].includes(s.overflowX)||![...clipValues,"visible"].includes(s.overflowY))return false;
+        if(a===n)continue;
+        const c=client(a,rect(a));
+        if((clipValues.includes(s.overflowX)&&(!good(c)||b.x<c.x||b.x+b.width>c.x+c.width))||
+          (clipValues.includes(s.overflowY)&&(!good(c)||b.y<c.y||b.y+b.height>c.y+c.height)))return false;
+      }
+      return true;
+    };
+    const samples=(n,b,edges=true)=>{
+      const at=(x,y)=>{const hit=document.elementFromPoint(x,y);return !!hit&&n.contains(hit);};
+      if(![.25,.5,.75].every(x=>[.25,.5,.75].every(y=>at(b.x+b.width*x,b.y+b.height*y))))return false;
+      if(!edges)return true;
+      const dx=Math.min(2,b.width/4),dy=Math.min(2,b.height/4),cx=b.x+b.width/2,cy=b.y+b.height/2;
+      return [[b.x+dx,cy],[b.x+b.width-dx,cy],[cx,b.y+dy],[cx,b.y+b.height-dy]].every(([x,y])=>at(x,y));
+    };
+    const kind=n=>n instanceof HTMLButtonElement&&n.type==="button"?"button":n instanceof HTMLInputElement&&["text","range"].includes(n.type)?n.type:n instanceof HTMLSelectElement?"select":null;
+    const active=n=>!n.matches(":disabled")&&n.tabIndex>=0&&!n.closest('[aria-disabled="true"],fieldset[disabled]')&&getComputedStyle(n).pointerEvents==="auto";
+    const interactive=(n,b)=>kind(n)&&b.width>=44&&b.height>=44&&active(n)&&clipped(n,b)&&samples(n,b);
+    const safetyNames=["listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop","pending-listening-stop","pending-turn-stop","collapse-blocked","alert"];
+    const anySafety=()=>[...document.querySelectorAll('button[data-testid="ambient-action-stop"],button[data-testid="ambient-stop-speaking"]')].some(n=>!n.disabled)||
+      !!document.querySelector('[data-testid="ambient-start-pending"],[data-testid="ambient-start-unconfirmed"],[data-testid="ambient-return-protected-status"],[data-compact-recovery-control],'+safetyNames.map(x=>'[data-compact-conversation-target="'+x+'"]').join(","));
+    if(!vv||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||vv.width!==size.width||vv.height!==size.height||
+      innerWidth!==size.width||innerHeight!==size.height||document.documentElement.dataset.theme!==theme||
+      !inside(safe,frame)||!h.workspace.isConnected||one(document,'[data-testid="workspace-view"]')!==h.workspace||
+      !h.anchor.isConnected||one(h.workspace,'[data-testid="ambient-panel"]')!==h.anchor||!h.anchor.hidden||
+      !h.card.isConnected||!h.add.isConnected||!h.card.contains(h.add)||h.avatar.isConnected||h.portal.isConnected||
+      h.workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')||
+      document.querySelector(CARD+'[data-paint-qualified="true"]')||
+      !owner?.isConnected||one(document,FALLBACK)!==owner||!h.workspace.contains(owner)||
+      !invoker?.isConnected||one(document,CHOICE)!==invoker||!owner.contains(invoker)||anySafety())return null;
+    const field=one(document,'[data-testid="ambient-input"]');
+    if(!(field instanceof HTMLInputElement)||field.type!=="text"||field.disabled||field.readOnly)return null;
+    const selection={start:field.selectionStart,end:field.selectionEnd,direction:field.selectionDirection,scrollLeft:field.scrollLeft,focused:field===document.activeElement};
+    if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)||!["none","forward","backward"].includes(selection.direction)||
+      !Number.isFinite(selection.scrollLeft)||selection.scrollLeft<0)return null;
+    const outer=rect(owner),choice=rect(invoker);
+    const dialogs=[...document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"]')].filter(n=>n.getClientRects().length>0&&!n.closest('[hidden],[inert],[aria-hidden="true"]'));
+    if(phase==="dedicated-offer"){
+      const reason=owner.getAttribute("data-compact-conversation-offer-reason"),stage=owner.getAttribute("data-compact-conversation-offer-stage");
+      if(owner.getAttribute("data-voice-layer-refusal")!=="avatar-unavailable"||owner.getAttribute("data-voice-layer-refusal-stage")!==null||
+        !((reason==="protected-space"&&stage==="overlap-refused")||(reason==="insufficient-space"&&stage==="card-size"))||
+        owner.getAttribute("data-compact-conversation-offer-probe")!=="narrow"||owner.getAttribute("data-compact-conversation-offer-count")!=="3"||
+        dialogs.length||document.querySelector(PANE)||field.value!==""||!owner.contains(field)||!(invoker instanceof HTMLButtonElement)||
+        invoker.textContent.trim()!=="Open dedicated conversation"||!inside(choice,outer)||!interactive(invoker,choice))return null;
+      return {outer,choice,currentRefusal:"avatar-unavailable",historical:{reason,stage,probe:"narrow",count:3},avatarDetached:true,ownerCurrent:true,oneComposer:true,choiceHit:true};
+    }
+    if(!["dedicated-opened","dedicated-options","dedicated-draft","dedicated-returned"].includes(phase))return null;
+    const drafted=phase==="dedicated-draft"||phase==="dedicated-returned";
+    if(field.value!==(drafted?DRAFT:"")||(drafted&&(!selection.focused||selection.start!==DRAFT.length-4||selection.end!==DRAFT.length||
+      selection.direction!=="backward"||selection.scrollLeft<=0)))return null;
+    if(phase==="dedicated-returned"){
+      const b=rect(field);
+      if(pane?.isConnected||document.querySelector(PANE)||dialogs.length||!owner.contains(field)||!inside(b,outer)||
+        !interactive(field,b)||h.anchor.dataset.ambientPresentation!=="floating-conversation-fallback"||
+        owner.querySelector('[data-testid="ambient-check-returned-controls"]')||
+        !owner.querySelector('[data-testid="ambient-floating-conversation-collapse"]'))return null;
+      return {outer,box:b,selection,draft:field.value.length,draftText:field.value,ownerCurrent:true,oneComposer:true,nativeClosed:true,returnedExposed:true,protectedWork:"not-observed"};
+    }
+    if(!(pane instanceof HTMLDialogElement)||!pane.isConnected||one(document,PANE)!==pane||!pane.open||!pane.matches(":modal")||
+      pane.parentElement!==document.body||pane.getAttribute("aria-modal")!=="true"||dialogs.length!==1||dialogs[0]!==pane||
+      !pane.contains(field)||owner.contains(field)||!invoker.disabled||h.anchor.dataset.ambientPresentation!=="dedicated-conversation"||
+      owner.querySelector('[data-testid="ambient-check-returned-controls"]'))return null;
+    const panel=rect(pane);
+    // The real native top layer must retain focus and take every sampled backdrop hit.
+    const focusInside=pane.contains(document.activeElement),backdropPoints=[];
+    for(const x of [.02,.25,.5,.75,.98])for(const y of [.02,.25,.5,.75,.98]){
+      const px=frame.width*x,py=frame.height*y;
+      if(px<panel.x||px>=panel.x+panel.width||py<panel.y||py>=panel.y+panel.height)backdropPoints.push([px,py]);
+    }
+    const backgroundInert=backdropPoints.length>0&&backdropPoints.every(([x,y])=>{
+      const hit=document.elementFromPoint(x,y);return !!hit&&pane.contains(hit)&&!h.workspace.contains(hit)&&!owner.contains(hit);
+    });
+    if(!focusInside||!backgroundInert||!(h.add instanceof HTMLButtonElement)||h.add.disabled||h.add.tabIndex<0)return null;
+    // Test the known previously reachable underlying chapter button, never trigger its click.
+    const capturedFocus=document.activeElement;
+    h.add.focus({preventScroll:true});
+    const focusProbeBlocked=document.activeElement===capturedFocus&&pane.contains(document.activeElement);
+    if(!focusProbeBlocked)return null;
+    const transcript=one(pane,'[data-testid="compact-conversation-transcript"]'),log=transcript&&one(transcript,'[data-testid="floating-voice-conversation-messages"][role="log"]');
+    if(!transcript||!log||transcript.parentElement!==pane||log.parentElement!==transcript||!clipped(pane,panel)||!samples(pane,panel,false))return null;
+    const tr=rect(transcript),cl=client(transcript,tr),ts=getComputedStyle(transcript);
+    if(!inside(tr,panel)||!inside(cl,tr)||!clipped(transcript,tr)||cl.height<48||!samples(transcript,cl)||
+      transcript.scrollLeft!==0||!Number.isFinite(transcript.scrollTop)||!Number.isFinite(transcript.scrollHeight)||
+      transcript.scrollHeight<cl.height||transcript.scrollTop<0||transcript.scrollTop>transcript.scrollHeight-cl.height||
+      !["auto","scroll"].includes(ts.overflowY)||!["hidden","clip"].includes(ts.overflowX)||
+      transcript.querySelector('[data-testid="floating-voice-human-message"],[data-testid="floating-voice-assistant-message"]'))return null;
+    const expected=["status","close","composer","menu-toggle","listening-start",...(drafted?["send"]:[])].sort(),roles=[];
+    for(const n of pane.querySelectorAll('[data-compact-conversation-target]')){
+      const name=n.getAttribute("data-compact-conversation-target"),b=rect(n),k=kind(n);
+      if(!inside(b,panel)||overlap(b,tr)||roles.some(o=>overlap(o.box,b))||!clipped(n,b)||
+        (name==="status"?(k!==null||!n.textContent.trim()||!samples(n,b,false)):
+          (k!==(name==="composer"?"text":"button")||!interactive(n,b))))return null;
+      roles.push({name,box:b,kind:k??"status",hit:true,clip:true});
+    }
+    if(JSON.stringify(roles.map(r=>r.name).sort())!==JSON.stringify(expected))return null;
+    const menu=one(pane,'[data-compact-conversation-target="menu-toggle"]'),details=one(transcript,'[data-testid="compact-conversation-details"]'),wantOptions=phase==="dedicated-options";
+    if(!menu||!details||details.parentElement!==transcript||details.hidden===wantOptions||menu.getAttribute("aria-expanded")!==String(wantOptions)||
+      !details.id||menu.getAttribute("aria-controls")!==details.id)return null;
+    const options=[],allowed=["where","where_am_i","read_aloud","keep_going","next_chapter","undo","reading-speed","reading-voice"];
+    if(wantOptions)for(const n of details.querySelectorAll("[data-compact-conversation-option]")){
+      const name=n.getAttribute("data-compact-conversation-option"),b=rect(n),k=kind(n);
+      const top=b.y-cl.y+transcript.scrollTop,bottom=top+b.height,exposed=inside(b,cl);
+      if(!allowed.includes(name)||options.some(o=>o.name===name||overlap(o.box,b))||!good(b)||b.width<44||b.height<44||!active(n)||
+        k!==(name==="reading-speed"?"range":name==="reading-voice"?"select":"button")||b.x<cl.x||b.x+b.width>cl.x+cl.width||
+        top<0||bottom>transcript.scrollHeight||Math.max(0,bottom-cl.height)>Math.min(top,transcript.scrollHeight-cl.height)||
+        (exposed&&!interactive(n,b)))return null;
+      for(let a=n;a&&a!==transcript;a=a.parentElement){const cs=getComputedStyle(a);if(!styleClear(a)||!["static","relative"].includes(cs.position)||
+        (a!==n&&(cs.overflowX!=="visible"||cs.overflowY!=="visible")))return null;}
+      options.push({name,box:b,kind:k,top,bottom,exposed,hit:exposed});
+    }
+    if(options.length>8||(wantOptions&&!options.some(o=>o.name==="reading-speed")))return null;
+    const send=one(pane,'[data-testid="ambient-send"]'),sb=send&&rect(send);
+    if(!(send instanceof HTMLButtonElement)||send.type!=="button"||!inside(sb,panel)||sb.width<44||sb.height<44||!clipped(send,sb)||send.disabled===drafted)return null;
+    return {panel,transcript:tr,client:cl,roles,options,scrollTop:transcript.scrollTop,scrollHeight:transcript.scrollHeight,
+      selection,draft:field.value.length,draftText:field.value,send:{box:sb,disabled:send.disabled},nativeModal:true,focusInside,backgroundInert,focusProbeBlocked,backdropSamples:backdropPoints.length,ownerCurrent:true,oneComposer:true,protectedWork:"not-observed"};
+  },{h,size,theme,baseline,owner,invoker,pane,phase,DRAFT:DEDICATED_DRAFT,FALLBACK,CHOICE,PANE,CARD});
+}
+async function dedicatedJourney(page,h,size,theme,idle,held,events,snapshot){
+  const watch=await watchExpansion(page,h);let owner,invoker,pane;
+  const hold=async selector=>{const v=await unique(page,selector);held.push(v);return v;};
+  const read=async phase=>{
+    const result=await dedicatedRead(page,h,size,theme,idle,owner,invoker,pane,phase);
+    refuse(result,phase==="dedicated-offer"?"dedicated-offer-unavailable":"dedicated-geometry");return result;
+  };
+  try{
+    events.push(await trustedClick(page,h.avatar,"avatar-open",h.aside,h.slot));
+    await page.waitForFunction(({card,fallback})=>document.querySelector(card)?.getAttribute("data-paint-qualified")==="true"||
+      !!document.querySelector(fallback),{card:CARD,fallback:FALLBACK});
+    await stable(page);
+    // This distinct route does not award floating placement or synthesize a receipt.
+    if(await page.locator(FALLBACK).count()!==1||await page.locator(CHOICE).count()!==1){
+      await reportExpandedNoFit(page,h);await reportExpansionOccurrences(watch);
+      console.error("[empty-dedicated-offer] unoffered-or-ambiguous");throw new Refusal("dedicated-offer-unavailable");
+    }
+    owner=await hold(FALLBACK);invoker=await hold(CHOICE);
+    const offer=await dedicatedRead(page,h,size,theme,idle,owner,invoker,null,"dedicated-offer");
+    if(!offer){await reportExpandedNoFit(page,h);await reportExpansionOccurrences(watch);
+      console.error("[empty-dedicated-offer] current-offer-not-reachable");throw new Refusal("dedicated-offer-unavailable");}
+    await snapshot("dedicated-offer",()=>read("dedicated-offer"));
+  }finally{await stopExpansionWatch(watch);}
+  events.push(await trustedClick(page,invoker,"dedicated-open",owner,owner));
+  await page.locator(PANE+'[open]').waitFor({state:"visible"});pane=await hold(PANE);
+  await snapshot("dedicated-opened",()=>read("dedicated-opened"));
+  const menu=await hold(PANE+' [data-compact-conversation-target="menu-toggle"]');
+  events.push(await trustedClick(page,menu,"dedicated-options-open",pane,pane));
+  await page.waitForFunction(({menu})=>menu.isConnected&&menu.getAttribute("aria-expanded")==="true",{menu});
+  await snapshot("dedicated-options",()=>read("dedicated-options"));
+  events.push(await trustedClick(page,menu,"dedicated-options-close",pane,pane));
+  await page.waitForFunction(({menu})=>menu.isConnected&&menu.getAttribute("aria-expanded")==="false",{menu});
+  const field=await hold(PANE+' [data-testid="ambient-input"]');
+  await field.click();refuse(await field.evaluate(n=>n===n.ownerDocument.activeElement),"dedicated-geometry");
+  const draftWatch=await field.evaluateHandle(n=>{
+    const receipt={input:0,end:0,left:0,trusted:true};
+    const input=e=>{receipt.input++;if(!e.isTrusted||e.target!==n)receipt.trusted=false;};
+    const key=e=>{if(!e.isTrusted||e.target!==n)receipt.trusted=false;
+      if(e.key==="End"){receipt.end++;if(e.shiftKey)receipt.trusted=false;}
+      if(e.key==="ArrowLeft"){receipt.left++;if(!e.shiftKey)receipt.trusted=false;}};
+    n.addEventListener("input",input,true);n.addEventListener("keydown",key,true);
+    return {receipt,dispose(){n.removeEventListener("input",input,true);n.removeEventListener("keydown",key,true);}};
+  });
+  let draftEvents;
+  try{
+    await field.type(DEDICATED_DRAFT);
+    await field.press("End");for(let i=0;i<4;i++)await field.press("Shift+ArrowLeft");
+    draftEvents=await draftWatch.evaluate(w=>w.receipt);
+    refuse(same(draftEvents,{input:DEDICATED_DRAFT.length,end:1,left:4,trusted:true}),"event");
+  }finally{await draftWatch.evaluate(w=>w.dispose());await draftWatch.dispose();}
+  await stable(page);
+  const before=await read("dedicated-draft");
+  await snapshot("dedicated-draft",()=>read("dedicated-draft"));
+  const close=await hold(PANE+' [data-testid="compact-conversation-close"]');
+  events.push(await trustedClick(page,close,"dedicated-close",pane,pane));
+  await page.locator(PANE).waitFor({state:"detached"});
+  refuse(await field.evaluate(n=>!n.isConnected)&&await owner.evaluate(n=>n.isConnected),"physical-owner");
+  await stable(page);
+  const returned=await read("dedicated-returned");refuse(same(returned.selection,before.selection),"dedicated-geometry");
+  await snapshot("dedicated-returned",()=>read("dedicated-returned"));
+  return {offered:true,opened:true,optionsOpenedAndClosed:true,closed:true,sameFallback:true,rawDraftReturned:true,focusReturned:true,protectedWork:"not-run",draftEvents};
+}
 async function one(browser,origin,size,theme,commit){
   const context=await browser.newContext({viewport:size,colorScheme:theme,serviceWorkers:"block",deviceScaleFactor:1,acceptDownloads:false});
   let unsafe=false,pageError=false,result;const safe=()=>refuse(!unsafe&&!pageError,"unsafe");
@@ -741,6 +952,15 @@ async function one(browser,origin,size,theme,commit){
         refuse(same(proof,await read()),"unstable-frame");safe();frames.push({phase,png,proof,size:fallbackOnly&&phase.startsWith("fallback-")?fallbackSize:size});
       };
       await snapshot("idle",()=>measure(page,handles,size,theme));
+      if(dedicatedOnly){
+        stage="dedicated";
+        const dedicated=await dedicatedJourney(page,handles,size,theme,idle,held,events,snapshot);
+        stage="cold";const after=await source(page,commit,bookId,0);refuse(same(before,after),"source-read");
+        await page.reload();await page.getByTestId("library-view").waitFor();
+        const cold=await source(page,commit,bookId,0);refuse(same(before,cold),"cold-empty");safe();
+        result={frames,events,dedicated,emptyBefore:before.digest,emptyAfter:after.digest,emptyCold:cold.digest,
+          ambient:before.ambient,sourceSafe:true};
+      }else{
       stage="expand";let layer;
       const openWatch=await watchExpansion(page,handles);
       try{
@@ -854,6 +1074,7 @@ async function one(browser,origin,size,theme,commit){
       const cold=await source(page,commit,bookId,0);refuse(same(before,cold),"cold-empty");safe();
       result={frames,events,range:rangeReceipt,fallback:fallbackReceipt,emptyBefore:before.digest,emptyAfter:after.digest,emptyCold:cold.digest,
         ambient:before.ambient,sourceSafe:true};
+      }
     }finally{for(const h of held)await h.dispose();}
   }finally{await context.close();}
   safe();return result;
@@ -862,7 +1083,7 @@ async function one(browser,origin,size,theme,commit){
 const NOT_RUN=["Native/macOS/iOS","Touch or long-press","Active Stop or retained work acknowledgement","Live provider or microphone","Actual Send / writing turn","Whole-screen contrast","All other sizes"];
 async function main(){
   refuse(same(process.argv.slice(2),["--capture-only"])&&process.env.GITHUB_REF==="refs/heads/main"&&size&&
-    ["short","wide","fallback-short","fallback-wide"].includes(partition),"source");
+    ["short","wide","fallback-short","fallback-wide","dedicated-short"].includes(partition),"source");
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
   refuse(/^[a-f0-9]{40}$/.test(commit)&&/^[a-f0-9]{40}$/.test(tree)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&clean(),"source");
   const sourcePins=await pins(),build=await captureBuild(),lock=join(root,"bun.lock"),lockSha256=sha256(await readCaptureFile(lock,await lstat(lock,{bigint:true}),512*1024));
@@ -877,7 +1098,7 @@ async function main(){
     }
   }finally{try{await browser?.close();}finally{await new Promise(r=>server.close(r));}}
   stage="custody";cell="none";
-  const phases=["idle","opened","options","draft","reopened",...(fallbackOnly?["fallback-before","fallback-restored"]:[])];
+  const phases=dedicatedOnly?DEDICATED_PHASES:["idle","opened","options","draft","reopened",...(fallbackOnly?["fallback-before","fallback-restored"]:[])];
   refuse(all.length===2&&all.every(x=>same(x.frames.map(f=>f.phase),phases))&&same(await pins(),sourcePins)&&(await captureBuild()).digest===build.digest&&
     git("rev-parse","HEAD")===commit&&git("rev-parse","HEAD^{tree}")===tree&&clean(),"custody");
   for(const [i]of phases.entries())refuse(all[0].frames[i].rgbaSha256!==all[1].frames[i].rgbaSha256,"custody");
@@ -892,12 +1113,12 @@ async function main(){
     }
     cells.push({...record,proofs});
   }
-  const receipt={version:"checked-empty-expanded-avatar-v2",partition,commit,tree,pins:sourcePins,lockSha256,build:{digest:build.digest,files:build.files},
-    browserVersion,cells,captures,qualified:true,notRun:[...NOT_RUN,...(fallbackOnly?[]:["Responsive fallback caret"])]};
+  const receipt={version:dedicatedOnly?"checked-empty-dedicated-conversation-v1":"checked-empty-expanded-avatar-v2",partition,commit,tree,pins:sourcePins,lockSha256,build:{digest:build.digest,files:build.files},
+    browserVersion,cells,captures,qualified:true,notRun:[...NOT_RUN,...(dedicatedOnly?["Floating placement","Responsive fallback caret","Reading voice/provider playback"]:fallbackOnly?[]:["Responsive fallback caret"])]};
   const manifest=Buffer.from(JSON.stringify(receipt,null,2)+"\n");await writeFile(join(out,"receipt.json"),manifest,{flag:"wx",mode:0o600});
   refuse((await readCaptureFile(join(out,"receipt.json"),await lstat(join(out,"receipt.json"),{bigint:true}),manifest.length)).equals(manifest)&&
     same((await readdir(out)).sort(),[...captures.map(c=>c.name),"receipt.json"].sort()),"custody");
-  console.log("[empty-expanded] qualified two actual synthetic landscape cells; local overlay, options/range and draft caret; native and live voice NOT_RUN");
+  console.log(dedicatedOnly?"[empty-dedicated] qualified two actual synthetic dedicated landscape cells; no floating placement, active Stop, live voice or device claim":"[empty-expanded] qualified two actual synthetic landscape cells; local overlay, options/range and draft caret; native and live voice NOT_RUN");
 }
-main().catch(error=>{const reasons=new Set(["source","source-read","fixture","cold-empty","physical-owner","idle-geometry","unstable-frame","honest-no-fit","expanded-geometry","event","range","scroll","fallback","unsafe","custody","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode"]),stages=new Set(["admission","fixture","open","idle","expand","options","draft","fallback","cold","custody"]);const cells=new Set(["none",...(size?themes.map(t=>t+"-"+size.width+"x"+size.height):[])]);
+main().catch(error=>{const reasons=new Set(["source","source-read","fixture","cold-empty","physical-owner","idle-geometry","unstable-frame","honest-no-fit","expanded-geometry","dedicated-offer-unavailable","dedicated-geometry","event","range","scroll","fallback","unsafe","custody","invalid-png","unexpected-png-chunk","invalid-png-end","incomplete-png-chunks","invalid-png-decode"]),stages=new Set(["admission","fixture","open","idle","expand","options","draft","fallback","dedicated","cold","custody"]);const cells=new Set(["none",...(size?themes.map(t=>t+"-"+size.width+"x"+size.height):[])]);
   console.error("[empty-expanded-abort] "+(cells.has(cell)?cell:"none")+" "+(stages.has(stage)?stage:"admission")+" "+(error instanceof Refusal&&reasons.has(error.message)?error.message:error?.name==="TimeoutError"?"timeout":"unknown"));process.exitCode=1;});
