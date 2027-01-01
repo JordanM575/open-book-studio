@@ -103,7 +103,7 @@ export function toolTier(name: string): ToolTier {
  * appears here the day it is written. The library is a stub: the catalog only needs names,
  * descriptions and schemas, never a book.
  */
-export function chapterToolCatalog(): ToolDescriptor[] {
+export function chapterToolCatalog(includeName: (name: string) => boolean = () => true): ToolDescriptor[] {
   const stub = new Proxy(
     {},
     {
@@ -113,7 +113,9 @@ export function chapterToolCatalog(): ToolDescriptor[] {
     }
   ) as unknown as Library;
   const tools = createChapterTools(stub, "") as unknown as Record<string, ToolLike>;
-  return Object.entries(tools).map(([name, definition]) => ({
+  // Project by name before converting the schema. Excluded tools never need a
+  // descriptor for this host catalog; the default remains the complete catalog.
+  return Object.entries(tools).filter(([name]) => includeName(name)).map(([name, definition]) => ({
     name,
     description: definition.description ?? "",
     inputSchema: asSchema(definition.inputSchema as never).jsonSchema as Record<string, unknown>,

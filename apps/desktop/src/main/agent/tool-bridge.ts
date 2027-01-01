@@ -57,8 +57,8 @@ export class ToolBridge {
   ) {}
 
   /** Every tool the studio can run, with its schema and safety tier. */
-  async catalog(): Promise<ToolDescriptor[]> {
-    const builtIn = chapterToolCatalog();
+  async catalog(includeBuiltIn?: (name: string) => boolean): Promise<ToolDescriptor[]> {
+    const builtIn = chapterToolCatalog(includeBuiltIn);
     const plugins = await this.pluginCatalog();
     return [...builtIn, ...plugins];
   }
@@ -77,9 +77,11 @@ export class ToolBridge {
     // a book id read before an asynchronous owner switch.
     if (this.getLibrary() !== library) return [];
     const disabled = new Set(book.settings?.agent?.disabledTools ?? []);
-    const all = mode === "edit" ? await this.catalog() : chapterToolCatalog();
+    const visible = (name: string) => !disabled.has(name) && modeAllowsTool(mode, name);
+    const all = mode === "edit" ? await this.catalog(visible) : chapterToolCatalog(visible);
     if (this.getLibrary() !== library) return [];
-    return all.filter((tool) => !disabled.has(tool.name) && modeAllowsTool(mode, tool.name));
+    // Plugin discovery still follows the existing Edit-only path and final gate.
+    return all.filter((tool) => visible(tool.name));
   }
 
   /** The tools the loaded plugins provide, in the same shape as the built-in ones. */
