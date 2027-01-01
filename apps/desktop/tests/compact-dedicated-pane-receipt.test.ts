@@ -75,6 +75,7 @@ function mounted() {
   const inRect = (r: DOMRect, x: number, y: number) => x >= r.x && x < r.right && y >= r.y && y < r.bottom;
   let obscure: HTMLElement | null = null;
   let obscureEdge: HTMLElement | null = null;
+  let transcriptCover: HTMLElement | null = null;
   override(HTMLElement.prototype, "getBoundingClientRect", { value: function(this: HTMLElement) { return rect(this); } });
   override(HTMLElement.prototype, "getClientRects", { value: function(this: HTMLElement) {
     const r = rect(this); return r.width > 0 && r.height > 0 ? [r] : [];
@@ -96,6 +97,7 @@ function mounted() {
   const viewport = { width: 568, height: 320, scale: 1, offsetLeft: 0, offsetTop: 0 };
   override(window, "visualViewport", { value: viewport });
   override(doc, "elementFromPoint", { value: (x: number, y: number) => {
+    if (transcriptCover && inRect(rect(transcriptCover), x, y)) return transcriptCover;
     if (obscure && inRect(rect(obscure), x, y)) return root;
     if (obscureEdge) {
       const r = rect(obscureEdge);
@@ -119,6 +121,7 @@ function mounted() {
   return { input, boxes, pane, transcript, details, messages, menu, close, composer, send, stop, blocked, alert, speed, voice, populated,
     owner, claim, viewport, setLive: (v: Live) => { live = v; }, obscure: (v: HTMLElement | null) => { obscure = v; },
     obscureEdge: (v: HTMLElement | null) => { obscureEdge = v; },
+    coverTranscript: (v: HTMLElement | null) => { transcriptCover = v; },
     cleanup() { root.remove(); pane.remove(); for (const undo of restore.reverse()) undo(); } };
 }
 
@@ -154,6 +157,37 @@ describe("dedicated compact conversation mounted geometry and interaction receip
       expect(verifyCompactDedicatedPaneInteraction(input, scrolled, f.speed)).toBe(false);
       f.transcript.scrollTop = 0;
       expect(verifyCompactDedicatedPaneInteraction(input, options)).toBe(false);
+    } finally { f.cleanup(); }
+  });
+
+  test("native transcript accepts its real descendant content but refuses a painted noninteractive sibling cover", () => {
+    const f = mounted();
+    try {
+      const input = f.input();
+      f.messages.append(f.populated);
+      expect(document.elementFromPoint(156, 104)).toBe(f.populated);
+      const visible = measured(input);
+      expect(visible.transcript).toBe(f.transcript);
+      const cover = document.createElement("div");
+      cover.style.position = "absolute"; cover.style.backgroundColor = "#000"; cover.style.pointerEvents = "auto";
+      f.pane.append(cover);
+      f.boxes.set(cover, new DOMRect(28, 74, 512, 120));
+      f.coverTranscript(cover);
+      expect(document.elementFromPoint(284, 134)).toBe(cover);
+      expect(f.pane.contains(cover)).toBe(true);
+      expect(f.transcript.contains(cover)).toBe(false);
+      expect(document.elementFromPoint(280, 226)).toBe(f.composer);
+      expect(document.elementFromPoint(516, 42)).toBe(f.close);
+      expect(document.elementFromPoint(78, 226)).toBe(f.menu);
+      expect(document.elementFromPoint(480, 226)).toBe(f.send);
+      expect(measureCompactDedicatedPane(input)).toBeNull();
+      expect(verifyCompactDedicatedPaneInteraction(input, visible)).toBe(false);
+      f.boxes.set(cover, new DOMRect(28, 74, 3, 120));
+      expect(document.elementFromPoint(30, 134)).toBe(cover);
+      expect(document.elementFromPoint(284, 134)).toBe(f.transcript);
+      expect(measureCompactDedicatedPane(input)).toBeNull();
+      f.coverTranscript(null); cover.remove();
+      expect(measured(input).transcript).toBe(f.transcript);
     } finally { f.cleanup(); }
   });
 

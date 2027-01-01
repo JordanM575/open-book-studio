@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Require exposed dedicated conversation transcript (JMC-250)
+- Check the actual transcript client surface's interior and bounded near-edge hit points before minting a dedicated conversation receipt. Add modeled descendant-content and noninteractive sibling-cover refusals while keeping native control, owner and existing floating acceptance unchanged.
 ### Model the native select's retained geometry (JMC-250)
 - Correct the synthetic dedicated conversation fixture's native select geometry to stay bound to its retained public DOM node before and after transcript scrolling. Keep existing option reachability, hit, protected-state and ownership assertions and production geometry admission unchanged.
 ### Dedicated compact conversation geometry receipt (JMC-250)

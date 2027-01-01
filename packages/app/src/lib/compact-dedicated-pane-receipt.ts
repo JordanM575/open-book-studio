@@ -90,7 +90,8 @@ function hits(element: HTMLElement, r: Rect): boolean {
 }
 function edgeHits(element: HTMLElement, r: Rect): boolean {
   const cx = r.x + r.width / 2, cy = r.y + r.height / 2;
-  return [[r.x + 2, cy], [r.x + r.width - 2, cy], [cx, r.y + 2], [cx, r.y + r.height - 2]].every(([x, y]) => {
+  const dx = Math.min(2, r.width / 4), dy = Math.min(2, r.height / 4);
+  return [[r.x + dx, cy], [r.x + r.width - dx, cy], [cx, r.y + dy], [cx, r.y + r.height - dy]].every(([x, y]) => {
     if (x === undefined || y === undefined) return false;
     const hit = element.ownerDocument.elementFromPoint(x, y);
     return !!hit && element.contains(hit);
@@ -165,7 +166,8 @@ export function measureCompactDedicatedPane(input: CompactDedicatedPaneInput): C
     const messages = transcript.querySelectorAll<HTMLElement>('[data-testid="floating-voice-human-message"],[data-testid="floating-voice-assistant-message"]');
     if ([...messages].some(message => !log.contains(message) || !message.textContent?.trim())) return null;
     const populated = messages.length > 0;
-    if (!client || client.height < (populated ? 64 : 48) || !["auto", "scroll"].includes(style.overflowY || style.overflow) ||
+    if (!client || client.height < (populated ? 64 : 48) || !hits(transcript, client) || !edgeHits(transcript, client) ||
+        !["auto", "scroll"].includes(style.overflowY || style.overflow) ||
         !["static", "relative"].includes(style.position) || transcript.scrollLeft !== 0 ||
         !Number.isFinite(transcript.scrollTop) || !Number.isFinite(transcript.scrollHeight) ||
         transcript.scrollHeight < client.height || transcript.scrollTop < 0 || transcript.scrollTop > transcript.scrollHeight - client.height) return null;
