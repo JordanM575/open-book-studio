@@ -367,7 +367,8 @@ export function FloatingVoiceConversationLayer({
     const oldTerminal = terminalReported.current;
     if (oldTerminal && (oldTerminal.anchor !== anchor || !anchor?.isConnected || oldTerminal.owner !== owner ||
         oldTerminal.layoutRevision !== layoutRevision || oldTerminal.expandedIntent !== expandedIntent ||
-        oldTerminal.continuation !== checkedEmptyContinuation || (!requested && oldTerminal !== currentHold?.receipt)))
+        oldTerminal.continuation !== checkedEmptyContinuation || (holdStatus !== undefined && holdStatus !== "current") ||
+        (!requested && oldTerminal !== currentHold?.receipt)))
       terminalReported.current = null;
     const oldProgress = terminalProgress.current;
     if (oldProgress && (!requested || oldProgress.owner !== owner || oldProgress.revision !== layoutRevision ||

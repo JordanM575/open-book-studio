@@ -14,7 +14,7 @@ afterAll(async () => { await unmountDom(); });
 function mounted() {
   const doc = document, root = doc.createElement("div"), anchor = doc.createElement("section"), pane = doc.createElement("dialog");
   root.id = "root"; root.append(anchor);
-  pane.dataset.testid = "compact-conversation-pane"; pane.setAttribute("role", "dialog"); pane.setAttribute("aria-modal", "true");
+  pane.dataset.testid = "compact-conversation-pane"; pane.setAttribute("aria-modal", "true");
   const transcript = doc.createElement("div"), details = doc.createElement("div"), messages = doc.createElement("div");
   transcript.dataset.testid = "compact-conversation-transcript"; details.dataset.testid = "compact-conversation-details";
   details.id = "synthetic-compact-details"; details.hidden = true;
@@ -141,6 +141,11 @@ describe("dedicated compact conversation mounted geometry and interaction receip
     const f = mounted();
     try {
       const input = f.input(), initial = measured(input);
+      expect(f.pane.getAttribute("role")).toBeNull();
+      f.pane.setAttribute("role", "alertdialog");
+      expect(measureCompactDedicatedPane(input)).toBeNull();
+      f.pane.removeAttribute("role");
+      expect(measureCompactDedicatedPane(input)).not.toBeNull();
       expect(initial.dispatchAllowed).toBe(false);
       expect(verifyCompactDedicatedPaneInteraction(input, initial, f.composer)).toBe(true);
       expect(verifyCompactDedicatedPaneInteraction(input, initial, f.close)).toBe(true);
@@ -403,6 +408,10 @@ describe("dedicated compact conversation mounted geometry and interaction receip
       foreign.setAttribute("role", "dialog"); foreign.style.visibility = "visible"; foreign.style.opacity = "1";
       document.body.append(foreign); f.boxes.set(foreign, new DOMRect(40, 40, 100, 100));
       try { expect(measureCompactDedicatedPane(input)).toBeNull(); } finally { foreign.remove(); }
+      const nativeForeign = document.createElement("dialog");
+      nativeForeign.open = true; nativeForeign.style.visibility = "visible"; nativeForeign.style.opacity = "1";
+      document.body.append(nativeForeign); f.boxes.set(nativeForeign, new DOMRect(40, 40, 100, 100));
+      try { expect(measureCompactDedicatedPane(input)).toBeNull(); } finally { nativeForeign.remove(); }
     } finally { f.cleanup(); }
   });
 });

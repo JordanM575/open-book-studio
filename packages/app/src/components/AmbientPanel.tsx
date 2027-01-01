@@ -100,6 +100,21 @@ export function shouldRecoverClosedAmbientReturn<T extends { readonly source: { 
     pane === currentPane && !pane?.open;
 }
 
+/** Retained local evidence is presentation-independent. Both the normal source
+ * and the native transcript render these same facts without introducing controls
+ * or changing the owning turn, receipt, undo result or speech error. */
+export function AmbientRetainedEvidence({ note, outcomeNote, speechError, receiptText }: {
+  note?: string | null; outcomeNote?: string | null; speechError?: string | null; receiptText?: string | null;
+}) {
+  const facts = [...new Set([outcomeNote, note, speechError].filter((value): value is string => !!value))];
+  return <>
+    {facts.length > 0 ? <p className="mt-1 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground"
+      role="status" data-testid="ambient-note">{facts.join(" · ")}</p> : null}
+    {receiptText ? <p className="mt-1 wrap-anywhere text-(length:--text-caption-size) text-muted-foreground"
+      role="status" data-testid="ambient-voice-receipt">{receiptText}</p> : null}
+  </>;
+}
+
 interface Props {
   bookId: string;
   /** The open chapter, so "where you are" is the chapter on screen rather than the last one. */
@@ -245,6 +260,7 @@ export function AmbientPanel({
   const [dedicatedRoute, setDedicatedRoute] = useState<DedicatedRoute | null>(null);
   const dedicatedRouteRef = useRef<DedicatedRoute | null>(null);
   const [landscapeResumeGeneration, setLandscapeResumeGeneration] = useState(0);
+  const landscapeResumeGenerationRef = useRef(0);
   const dedicatedPane = useRef<HTMLDialogElement>(null);
   const dedicatedChoice = useRef<{ button: HTMLButtonElement; listener: (event: MouseEvent) => void } | null>(null);
   const openedDedicatedClaim = useRef<CompactConversationRegistryClaim | null>(null);
@@ -898,7 +914,7 @@ export function AmbientPanel({
     // active. Do not register a new idle owner on a chapter/scope transition.
     if (dedicatedRouteRef.current || !registerLandscapeModalSafety || !anchor?.isConnected ||
         scope.bookId !== bookId || scope.chapterId !== chapterId) return;
-    const bridgeOwner = { bridge, retired: false };
+    const bridgeOwner = { bridge, retired: false, generation: landscapeResumeGeneration };
     landscapeBridgeOwner.current = bridgeOwner;
     let live = true;
     const read = (observation?: AmbientLandscapeIdleObservation) => {
@@ -917,7 +933,7 @@ export function AmbientPanel({
       const bridgeRead = landscapeIdleBridge.current;
       if (!live) return refuse("owner-dead");
       if (landscapeBridgeOwner.current !== bridgeOwner) return refuse("bridge-owner");
-      if (bridgeOwner.retired) return refuse("bridge-retired");
+      if (bridgeOwner.retired || bridgeOwner.generation !== landscapeResumeGenerationRef.current) return refuse("bridge-retired");
       if (!proof) return refuse("proof-missing");
       if (!bridgeRead) return refuse("bridge-read-missing");
       if (bridgeRead.scope !== scope) return refuse("bridge-read-scope");
@@ -1362,8 +1378,11 @@ export function AmbientPanel({
     if (ambientAnchor.current) closingFocus.current = { visit: route.session.visit, anchor: ambientAnchor.current };
     retireEmptyExpandedVisit();
     commitFloatingSession({ ...route.session, open: false });
+    // Synchronously retire the old negative reader before the captured route is
+    // released. The new generation registers independently on the next commit.
+    landscapeResumeGenerationRef.current++;
     commitDedicatedRoute(null);
-    setLandscapeResumeGeneration((generation) => generation + 1);
+    setLandscapeResumeGeneration(landscapeResumeGenerationRef.current);
     openedDedicatedClaim.current = null;
     setExpanded(false);
   };
@@ -1482,14 +1501,7 @@ export function AmbientPanel({
     }
   });
 
-  const statusContent = (
-<div className={compact && !dedicatedOwned ? "sr-only" : "min-w-0 flex-1"}>
-          <p
-            className="text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground"
-            data-testid="ambient-line"
-          >
-            {status?.say ?? "Looking at your book…"}
-          </p>
+  const statusEvidenceBeforeStop = (<>
           <p
             className="mt-1 wrap-anywhere text-(length:--text-caption-size) leading-[var(--text-caption-leading)] text-muted-foreground empty:mt-0"
             role="status"
@@ -1519,11 +1531,7 @@ export function AmbientPanel({
               Heard: “{heard}”
             </p>
           ) : null}
-          {outcomeNote || note ? (
-            <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-note">
-              {[outcomeNote, note].filter(Boolean).join(" · ")}
-            </p>
-          ) : null}
+          <AmbientRetainedEvidence note={note} outcomeNote={outcomeNote} speechError={speech.error} />
           {dedicatedOwned && !safeFloatingCollapse ? <p role="status" data-testid="ambient-return-protected-status"
             className="mt-1 text-(length:--text-caption-size) text-muted-foreground">This conversation retains unresolved state. Finish or resolve it before closing.</p> : null}
           {floatingDisplayOpen && speech.phase === "cancelling" ? <p role="status" data-testid="ambient-reading-stop-pending"
@@ -1531,11 +1539,8 @@ export function AmbientPanel({
           {floatingDisplayOpen && floatingLocalPending > 0 ? (
             <p role="status" data-testid="ambient-local-action-pending" className="mt-1 text-(length:--text-caption-size) text-muted-foreground">Finishing the current reading action.</p>
           ) : null}
-          {floatingDisplayOpen && stopping ? (
-            <p role="status" data-voice-layer-target="pending-turn-stop" className="mt-1 text-(length:--text-caption-size) text-muted-foreground">
-              Stopping the acknowledged turn…
-            </p>
-          ) : null}
+  </>);
+  const statusEvidenceAfterStop = (<>
           {running && !turnAcknowledged ? (
             <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-start-pending">
               Starting… Waiting for the turn identity before Stop is available.
@@ -1558,12 +1563,17 @@ export function AmbientPanel({
               {unavailableVoiceMessage}
             </p>
           ) : null}
-          {voiceReceiptText ? (
-            <p className="mt-1 text-(length:--text-caption-size) text-muted-foreground" role="status" data-testid="ambient-voice-receipt">
-              {voiceReceiptText}
-            </p>
-          ) : null}
-        </div>
+          <AmbientRetainedEvidence receiptText={voiceReceiptText} />
+  </>);
+  const statusContent = (
+    <div className={compact && !dedicatedOwned ? "sr-only" : "min-w-0 flex-1"}>
+      <p className="text-(length:--text-subheadline-size) leading-[var(--text-subheadline-leading)] text-muted-foreground"
+        data-testid="ambient-line">{status?.say ?? "Looking at your book…"}</p>
+      {statusEvidenceBeforeStop}
+      {floatingDisplayOpen && stopping ? <p role="status" data-voice-layer-target="pending-turn-stop"
+        className="mt-1 text-(length:--text-caption-size) text-muted-foreground">Stopping the acknowledged turn…</p> : null}
+      {statusEvidenceAfterStop}
+    </div>
   );
   const readingSafetyControls = (<>
 {showReadingControl ? (
@@ -1888,7 +1898,7 @@ export function AmbientPanel({
           ) : null}
   </>);
   const dedicatedDialog = dedicatedRoute && dedicatedRoute.source.phase !== "returned" ? createPortal(
-    <dialog ref={dedicatedPane} role="dialog" aria-modal="true" aria-label="Reading and writing conversation"
+    <dialog ref={dedicatedPane} aria-modal="true" aria-label="Reading and writing conversation"
       data-testid="compact-conversation-pane"
       className="glass-strong fixed inset-0 m-auto open:flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[var(--corner-xl)] border border-[var(--glass-outline)] shadow-[var(--elevation-2)] backdrop:bg-black/30"
       style={{ width: "min(620px, calc(100dvw - 32px))", height: "min(400px, calc(100dvh - 32px))", maxWidth: "none", maxHeight: "none" }}
@@ -1904,7 +1914,7 @@ export function AmbientPanel({
         if (dedicatedRoute.source.phase === "holding") returnDedicated(dedicatedRoute, false);
         else if (shouldRecoverClosedAmbientReturn(dedicatedRoute, dedicatedRouteRef.current, pane, dedicatedPane.current))
           commitDedicatedRoute({ ...dedicatedRoute, returnBlocked: false, returnUnqualified: true });
-      }
+      }}
       onBeforeInputCapture={(event) => { if (event.target instanceof HTMLElement && !canMutateEmptyPresentation(event.target)) {
         event.preventDefault(); event.stopPropagation(); } }}
       onPasteCapture={(event) => { if (event.target instanceof HTMLElement && !canMutateEmptyPresentation(event.target)) {
@@ -1912,7 +1922,7 @@ export function AmbientPanel({
       {dedicatedDisplayPane ? <>
         <header className="flex shrink-0 items-start gap-2 border-b border-[var(--glass-outline)] p-2">
           <p className="min-w-0 flex-1 text-(length:--text-subheadline-size) text-muted-foreground"
-            data-compact-conversation-target="status">{status?.say ?? "Reading and writing conversation"}</p>
+            data-compact-conversation-target="status" data-testid="ambient-line">{status?.say ?? "Reading and writing conversation"}</p>
           {safeFloatingCollapse ? <Button type="button" variant="ghost" className="min-h-11 min-w-11"
             data-compact-conversation-target="close" data-testid="compact-conversation-close" onClick={(event) => {
               if (dedicatedRoute.returnBlocked && dedicatedRouteRef.current === dedicatedRoute) {
@@ -1923,15 +1933,15 @@ export function AmbientPanel({
               className="max-w-[9rem] wrap-anywhere text-xs text-muted-foreground">Finish or resolve current work before closing.</p>}
         </header>
         {dedicatedSafety === "unknown" ? <p role="alert" data-compact-conversation-target="alert"
-          id={unavailableDeviceVoice !== null ? voiceAvailabilityId : undefined} className="shrink-0 px-2 text-xs text-muted-foreground">
-          {startUnconfirmed ? "A previous request is unconfirmed. New writing is unavailable." :
-            unavailableDeviceVoice !== null ? unavailableVoiceMessage : "Current work has not settled."}
-        </p> : null}
+          className="shrink-0 px-2 text-xs text-muted-foreground">Current work or its outcome has not settled. See conversation status.</p> : null}
         {activeTurnRole === "pending-turn-stop" ? <p role="status" data-compact-conversation-target="pending-turn-stop"
           className="shrink-0 px-2 text-xs text-muted-foreground">Stopping the acknowledged turn…</p> : null}
         <div ref={dedicatedTranscript} data-testid="compact-conversation-transcript"
           className="thin-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-2"
           style={{ minHeight: floatingMessages.some((message) => message.text.trim().length > 0) ? 64 : 48 }}>
+          <div data-testid="compact-conversation-retained-evidence" className="min-w-0 wrap-anywhere">
+            {statusEvidenceBeforeStop}{statusEvidenceAfterStop}
+          </div>
           <div id={dedicatedOptionsId} data-testid="compact-conversation-details" hidden={!dedicatedOptions}>
             <div className="flex flex-wrap items-center gap-2">
               {actions.some((action) => action.id === "where_am_i" && action.available) ? null : locationControl}{floatingOrdinaryActions}

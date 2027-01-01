@@ -9,7 +9,7 @@ import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 import type { AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/ambient-conversation-placement";
 import type { FloatingVoiceLayerDedicatedHold, FloatingVoiceLayerTerminalNoFit } from "@ai-book-studio/app/components/FloatingVoiceConversationLayer";
 import { readTrustedCompactConversationInvoker } from "@ai-book-studio/app/lib/compact-conversation-native-choice";
-import { createCompactConversationRegistry } from "@ai-book-studio/app/lib/compact-conversation-registry";
+import { createCompactConversationRegistry, type CompactConversationRegistryClaim } from "@ai-book-studio/app/lib/compact-conversation-registry";
 
 /**
  * The minimal mode, end to end through its own component.
@@ -23,6 +23,7 @@ import { createCompactConversationRegistry } from "@ai-book-studio/app/lib/compa
 
 let testing!: typeof import("@testing-library/react/pure");
 let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientPanel;
+let AmbientRetainedEvidence!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientRetainedEvidence;
 let resolveAmbientConversationMount!: typeof import("@ai-book-studio/app/components/AmbientPanel").resolveAmbientConversationMount;
 let readAmbientReturnTarget!: typeof import("@ai-book-studio/app/components/AmbientPanel").readAmbientReturnTarget;
 let closeAmbientReturnPane!: typeof import("@ai-book-studio/app/components/AmbientPanel").closeAmbientReturnPane;
@@ -42,7 +43,7 @@ const realGlobals = {
 
 beforeAll(async () => {
   testing = await mountDom();
-  ({ AmbientPanel, resolveAmbientConversationMount, readAmbientReturnTarget, closeAmbientReturnPane, shouldRecoverClosedAmbientReturn } =
+  ({ AmbientPanel, AmbientRetainedEvidence, resolveAmbientConversationMount, readAmbientReturnTarget, closeAmbientReturnPane, shouldRecoverClosedAmbientReturn } =
     await import("@ai-book-studio/app/components/AmbientPanel"));
   ({ FloatingVoiceConversationLayer, currentFloatingDedicatedSource } = await import("@ai-book-studio/app/components/FloatingVoiceConversationLayer"));
   ({ useAmbientIdleAvatar } = await import("@ai-book-studio/app/hooks/use-ambient-idle-avatar"));
@@ -2051,28 +2052,43 @@ test("mounted returned source requires finite visible status and real hit readba
   }
 });
 
-test("an unsolicited close of a blocked return restores the one original protected surface", () => {
-  type Route = { source: { phase: "returning" | "holding"; claim: object }; returnBlocked: boolean; returnUnqualified: boolean };
-  const claim = {};
-  const initial: Route = { source: { phase: "returning", claim }, returnBlocked: true, returnUnqualified: false };
-  const stop = mock(() => {});
+type ModeledBlockedReturn = { source: { phase: "returning" | "holding"; claim: object }; returnBlocked: boolean; returnUnqualified: boolean };
+function MountedReturn({ initial, onStop }: { initial: ModeledBlockedReturn; onStop: () => void }) {
+  const [route, setRoute] = React.useState(initial);
+  const current = React.useRef(route), paneRef = React.useRef<HTMLDialogElement>(null);
+  current.current = route;
   const controls = () => React.createElement(React.Fragment, null,
     React.createElement("input", { "aria-label": "One retained composer", defaultValue: "  retained draft  " }),
-    React.createElement("button", { type: "button", onClick: stop }, "Stop retained work"));
-  const MountedReturn = () => {
-    const [route, setRoute] = React.useState(initial);
-    const current = React.useRef(route), paneRef = React.useRef<HTMLDialogElement>(null);
-    current.current = route;
-    return React.createElement("section", { "data-testid": "original-return-source" },
-      !route.returnBlocked ? React.createElement(React.Fragment, null, controls(),
-        route.returnUnqualified ? React.createElement("button", { type: "button" }, "Check returned controls") : null) : null,
-      React.createElement("dialog", { ref: paneRef, open: route.returnBlocked, "data-testid": "blocked-return-pane",
-        onClose: (event: React.SyntheticEvent<HTMLDialogElement>) => {
-          if (shouldRecoverClosedAmbientReturn(route, current.current, event.currentTarget, paneRef.current))
-            setRoute({ ...route, returnBlocked: false, returnUnqualified: true });
-        } }, route.returnBlocked ? controls() : null));
-  };
-  const view = testing.render(React.createElement(MountedReturn));
+    React.createElement("button", { type: "button", onClick: onStop }, "Stop retained work"));
+  return React.createElement("section", { "data-testid": "original-return-source" },
+    !route.returnBlocked ? React.createElement(React.Fragment, null, controls(),
+      route.returnUnqualified ? React.createElement("button", { type: "button" }, "Check returned controls") : null) : null,
+    React.createElement("dialog", { ref: paneRef, open: route.returnBlocked, "data-testid": "blocked-return-pane",
+      onClose: (event: React.SyntheticEvent<HTMLDialogElement>) => {
+        if (shouldRecoverClosedAmbientReturn(route, current.current, event.currentTarget, paneRef.current))
+          setRoute({ ...route, returnBlocked: false, returnUnqualified: true });
+      } }, route.returnBlocked ? controls() : null));
+}
+
+type ModeledSession = { id: string; owner: object; visit: object; intent: object };
+type ModeledCaptured = { session: ModeledSession; source: { claim: CompactConversationRegistryClaim; phase: "holding" | "returning" | "returned" } };
+function ParentMount({ current, open, route, onStop }: {
+  current: ModeledSession; open: boolean; route: ModeledCaptured | null; onStop: () => void;
+}) {
+  const mount = resolveAmbientConversationMount(open, current, route);
+  return React.createElement("div", null,
+    mount.ownsConversation ? React.createElement("section", { key: mount.session?.id, "data-testid": "captured-local-owner" },
+      React.createElement("input", { "aria-label": "One local composer", defaultValue: "  retained draft  " }),
+      React.createElement("button", { type: "button", onClick: onStop }, "Stop original work")) :
+      React.createElement("section", { "data-testid": "ordinary-current-owner" },
+        React.createElement("input", { "aria-label": "One local composer" })));
+}
+
+test("an unsolicited close of a blocked return restores the one original protected surface", () => {
+  const claim = {};
+  const initial: ModeledBlockedReturn = { source: { phase: "returning", claim }, returnBlocked: true, returnUnqualified: false };
+  const stop = mock(() => {});
+  const view = testing.render(React.createElement(MountedReturn, { initial, onStop: stop }));
   try {
     const original = view.getByTestId("original-return-source"), pane = view.getByTestId("blocked-return-pane") as HTMLDialogElement;
     const foreignPane = document.createElement("dialog");
@@ -2084,7 +2100,7 @@ test("an unsolicited close of a blocked return restores the one original protect
     pane.removeAttribute("open");
     expect(shouldRecoverClosedAmbientReturn(initial, { ...initial }, pane, pane)).toBe(false);
     expect(shouldRecoverClosedAmbientReturn(initial, initial, pane, foreignPane)).toBe(false);
-    const holding: Route = { ...initial, source: { phase: "holding", claim } };
+    const holding: ModeledBlockedReturn = { ...initial, source: { phase: "holding", claim } };
     expect(shouldRecoverClosedAmbientReturn(holding, holding, pane, pane)).toBe(false);
     testing.fireEvent(pane, new window.Event("close"));
     expect(view.getByTestId("original-return-source")).toBe(original);
@@ -2120,44 +2136,54 @@ test("captured parent mount retains one original owner across chapter change and
   if (!claim) throw new Error("Expected the exact modeled registry claim");
   expect(registry.begin("dedicated", choice)).toBeNull();
   const stop = mock(() => {});
-  type Session = typeof original;
-  type Captured = { session: Session; source: { claim: typeof claim; phase: "holding" | "returning" | "returned" } };
-  const captured: Captured = { session: original, source: { claim, phase: "holding" } };
-  const ParentMount = ({ current, open, route }: { current: Session; open: boolean; route: Captured | null }) => {
-    const mount = resolveAmbientConversationMount(open, current, route);
-    return React.createElement("div", null,
-      mount.ownsConversation ? React.createElement("section", { key: mount.session?.id, "data-testid": "captured-local-owner" },
-        React.createElement("input", { "aria-label": "One local composer", defaultValue: "  retained draft  " }),
-        React.createElement("button", { type: "button", onClick: stop }, "Stop original work")) :
-        React.createElement("section", { "data-testid": "ordinary-current-owner" },
-          React.createElement("input", { "aria-label": "One local composer" })));
-  };
-  const view = testing.render(React.createElement(ParentMount, { current: original, open: true, route: captured }));
+  const captured: ModeledCaptured = { session: original, source: { claim, phase: "holding" } };
+  const view = testing.render(React.createElement(ParentMount, { current: original, open: true, route: captured, onStop: stop }));
   try {
     const sourceOwner = view.getByTestId("captured-local-owner"), composer = view.getByRole("textbox", { name: "One local composer" });
     const stopButton = view.getByRole("button", { name: "Stop original work" });
     // A new chapter invalidates the original registry ownership, not its retained mount.
     expect(registry.observeOwner({ ...observation, chapterId: "ch_amb00000002" })).toBe(false);
-    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: captured }));
+    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: captured, onStop: stop }));
     expect(view.getByTestId("captured-local-owner")).toBe(sourceOwner);
     expect(view.getByRole("textbox", { name: "One local composer" })).toBe(composer);
     expect(view.getByRole("button", { name: "Stop original work" })).toBe(stopButton);
     expect(view.queryByTestId("ordinary-current-owner")).toBeNull();
-    const returning: Captured = { ...captured, source: { claim, phase: "returning" } };
-    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: returning }));
+    const returning: ModeledCaptured = { ...captured, source: { claim, phase: "returning" } };
+    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: returning, onStop: stop }));
     expect(view.getByTestId("captured-local-owner")).toBe(sourceOwner);
     expect(view.getAllByRole("textbox", { name: "One local composer" })).toHaveLength(1);
     testing.fireEvent.click(stopButton);
     expect(stop).toHaveBeenCalledTimes(1);
-    const returned: Captured = { ...returning, source: { claim, phase: "returned" } };
-    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: returned }));
+    const returned: ModeledCaptured = { ...returning, source: { claim, phase: "returned" } };
+    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: returned, onStop: stop }));
     expect(view.getByRole("textbox", { name: "One local composer" })).toBe(composer);
-    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: null }));
+    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: null, onStop: stop }));
     expect(view.getByTestId("ordinary-current-owner").isConnected).toBe(true);
     expect(composer.isConnected).toBe(false);
     expect(view.getAllByRole("textbox", { name: "One local composer" })).toHaveLength(1);
     expect(view.queryByRole("button", { name: "Stop original work" })).toBeNull();
   } finally { view.unmount(); fallback.remove(); anchor.remove(); }
+});
+
+test("shared retained evidence renders the actual Undo and speech failure facts in the native transcript", () => {
+  const skipped = "Restored 1 chapter, but skipped 1. Review the remaining changes.";
+  const speechFailure = "This device could not play the speech. Try reading again.";
+  const receipt = "The voice was rejected. Provider-reported cost: $1.25.";
+  const view = testing.render(React.createElement("div", { "data-testid": "synthetic-dedicated-transcript" },
+    React.createElement(AmbientRetainedEvidence, { note: skipped, speechError: speechFailure, outcomeNote: "Stopped",
+      receiptText: receipt })));
+  try {
+    const transcript = view.getByTestId("synthetic-dedicated-transcript");
+    const rendered = view.getByTestId("ambient-note");
+    expect(transcript.contains(rendered)).toBe(true);
+    expect(rendered.textContent).toBe(`Stopped · ${skipped} · ${speechFailure}`);
+    expect(view.getByTestId("ambient-voice-receipt").textContent).toBe(receipt);
+    expect(view.queryByRole("button")).toBeNull();
+    view.rerender(React.createElement("div", { "data-testid": "synthetic-dedicated-transcript" },
+      React.createElement(AmbientRetainedEvidence, { note: speechFailure, speechError: speechFailure, receiptText: receipt })));
+    expect(view.getByTestId("ambient-note").textContent).toBe(speechFailure);
+    expect(view.getByTestId("ambient-voice-receipt").textContent).toBe(receipt);
+  } finally { view.unmount(); }
 });
 
 test("synthetic mounted click cannot establish the future compact conversation native choice", () => {

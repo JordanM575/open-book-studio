@@ -138,7 +138,8 @@ export function measureCompactDedicatedPane(input: CompactDedicatedPaneInput): C
     const { pane, anchor } = input, doc = pane.ownerDocument, view = doc.defaultView, root = doc.getElementById("root");
     const viewport = view?.visualViewport;
     if (!view || !root || !anchor.isConnected || anchor.ownerDocument !== doc || !root.contains(anchor) ||
-        !pane.isConnected || !doc.body.contains(pane) || root.contains(pane) || pane.getAttribute("role") !== "dialog" ||
+        !pane.isConnected || !doc.body.contains(pane) || root.contains(pane) ||
+        !(pane.getAttribute("role") === "dialog" || (pane instanceof view.HTMLDialogElement && pane.getAttribute("role") === null)) ||
         pane.getAttribute("aria-modal") !== "true" || !pane.matches('[data-testid="compact-conversation-pane"]') ||
         doc.querySelectorAll('[data-testid="compact-conversation-pane"]').length !== 1 ||
         !viewport || viewport.scale !== 1 || viewport.offsetLeft !== 0 || viewport.offsetTop !== 0 ||
@@ -148,7 +149,7 @@ export function measureCompactDedicatedPane(input: CompactDedicatedPaneInput): C
     const safe = { x: left, y: top, width: viewport.width - left - right, height: viewport.height - top - bottom };
     const paneRect = bounds(pane);
     if (!positive(safe.width) || !positive(safe.height) || !paneRect || !fullyClipped(pane, paneRect, safe, view) || !hits(pane, paneRect)) return null;
-    for (const other of doc.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"]')) {
+    for (const other of doc.querySelectorAll<HTMLElement>('dialog[open],[role="dialog"],[role="alertdialog"]')) {
       if (other !== pane && bounds(other) && !other.closest(HIDDEN)) return null;
     }
     const required = new Set(input.required);
