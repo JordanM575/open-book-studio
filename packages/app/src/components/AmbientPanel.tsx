@@ -1856,7 +1856,8 @@ export function AmbientPanel({
                   data-testid="ambient-reading-voice"
                   data-voice-layer-option={checkedEmptyExpanded ? "reading-voice" : undefined}
                   data-compact-conversation-option={dedicatedDisplayPane ? "reading-voice" : undefined}
-                  className={checkedEmptyExpanded ? "min-h-11 min-w-11 flex-1" : "min-w-0 flex-1"}
+                  size={checkedEmptyExpanded || dedicatedDisplayPane ? "touch" : "default"}
+                  className={checkedEmptyExpanded || dedicatedDisplayPane ? "min-h-11 min-w-11 flex-1" : "min-w-0 flex-1"}
                 >
                   <NativeSelectOption value="">Device default</NativeSelectOption>
                   {unavailableDeviceVoice !== null ? (

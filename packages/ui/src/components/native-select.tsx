@@ -8,10 +8,10 @@ import { cn } from "#lib/utils";
  * style. className sizes the wrapper; the select fills it.
  */
 type NativeSelectProps = Omit<React.ComponentProps<"select">, "size"> & {
-  size?: "sm" | "default";
+  size?: "sm" | "default" | "touch";
 };
 
-function NativeSelect({ className, size = "default", ...props }: NativeSelectProps) {
+function NativeSelect({ className, size = "default", style, ...props }: NativeSelectProps) {
   return (
     <div
       className={cn("group/native-select relative w-fit has-[select:disabled]:opacity-40", className)}
@@ -21,7 +21,8 @@ function NativeSelect({ className, size = "default", ...props }: NativeSelectPro
       <select
         data-slot="native-select"
         data-size={size}
-        className="h-9 w-full min-w-0 appearance-none rounded-[var(--corner-md)] bg-card py-1 pr-8 pl-3 text-(length:--text-body-size) text-foreground shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none transition-shadow duration-[var(--duration-fast)] disabled:pointer-events-none data-[size=sm]:h-8 data-[size=sm]:pr-7 data-[size=sm]:pl-2 data-[size=sm]:text-(length:--text-caption-size)"
+        className="h-9 w-full min-w-0 appearance-none rounded-[var(--corner-md)] bg-card py-1 pr-8 pl-3 text-(length:--text-body-size) text-foreground shadow-[inset_0_0_0_1px_var(--input-border),var(--elevation-1)] outline-none transition-shadow duration-[var(--duration-fast)] disabled:pointer-events-none data-[size=sm]:h-8 data-[size=sm]:pr-7 data-[size=sm]:pl-2 data-[size=sm]:text-(length:--text-caption-size) data-[size=touch]:h-11"
+        style={size === "touch" ? { ...style, minHeight: 44, minWidth: 44 } : style}
         {...props}
       />
       <ChevronDownIcon

@@ -1,12 +1,17 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import type { CompactDedicatedPaneInput, CompactDedicatedPaneReceipt } from "@ai-book-studio/app/lib/compact-dedicated-pane-receipt";
 import { createCompactConversationRegistry, type CompactConversationRegistryChoice, type CompactDedicatedHandoff } from "@ai-book-studio/app/lib/compact-conversation-registry";
 
+let testing!: typeof import("@testing-library/react/pure");
+let NativeSelect!: typeof import("@ai-book-studio/ui/components/native-select").NativeSelect;
+let NativeSelectOption!: typeof import("@ai-book-studio/ui/components/native-select").NativeSelectOption;
 let measureCompactDedicatedPane!: typeof import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt").measureCompactDedicatedPane;
 let verifyCompactDedicatedPaneInteraction!: typeof import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt").verifyCompactDedicatedPaneInteraction;
 beforeAll(async () => {
-  await mountDom();
+  testing = await mountDom();
+  ({ NativeSelect, NativeSelectOption } = await import("@ai-book-studio/ui/components/native-select"));
   ({ measureCompactDedicatedPane, verifyCompactDedicatedPaneInteraction } = await import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt"));
 });
 afterAll(async () => { await unmountDom(); });
@@ -28,9 +33,9 @@ function mounted() {
   for (const b of [close, menu, send, stop]) b.type = "button";
   composer.type = "text"; composer.setAttribute("aria-label", "Synthetic composer");
   menu.setAttribute("aria-expanded", "false"); menu.setAttribute("aria-controls", details.id);
-  const speed = doc.createElement("input"), voice = doc.createElement("select");
+  const speed = doc.createElement("input"), voiceMount = doc.createElement("div");
   speed.type = "range"; speed.dataset.compactConversationOption = "reading-speed";
-  voice.dataset.compactConversationOption = "reading-voice"; details.append(speed, voice);
+  details.append(speed, voiceMount);
   const populated = doc.createElement("div"); populated.dataset.testid = "floating-voice-human-message";
   populated.textContent = "Synthetic local words";
   const role = (element: HTMLElement, value: CompactDedicatedPaneInput["targets"][number]["role"]) => {
@@ -42,6 +47,17 @@ function mounted() {
   const stopTarget = role(stop, "turn-stop"), blockedTarget = role(blocked, "collapse-blocked"), alertTarget = role(alert, "alert");
   pane.append(status, close, transcript, menu, composer, send);
   doc.body.append(root, pane);
+  let selectedVoice = "";
+  let authorizeVoiceChoice: (target: HTMLSelectElement) => boolean = () => false;
+  const voiceView = testing.render(React.createElement(NativeSelect, { size: "touch", defaultValue: "",
+    "aria-label": "Synthetic computer voice", "data-compact-conversation-option": "reading-voice",
+    onChange: (event: React.ChangeEvent<HTMLSelectElement>) => {
+      if (authorizeVoiceChoice(event.currentTarget)) selectedVoice = event.target.value;
+    } },
+    React.createElement(NativeSelectOption, { value: "" }, "Device default"),
+    React.createElement(NativeSelectOption, { value: "voice-b" }, "Synthetic voice")), { container: voiceMount });
+  const voice = voiceMount.querySelector("select"), voiceWrapper = voice?.parentElement;
+  if (!voice || !voiceWrapper) throw new Error("Missing mounted NativeSelect");
   const restore: Array<() => void> = [];
   function override(target: object, key: PropertyKey, descriptor: PropertyDescriptor) {
     const prior = Object.getOwnPropertyDescriptor(target, key);
@@ -49,7 +65,7 @@ function mounted() {
     restore.push(() => { if (prior) Object.defineProperty(target, key, prior); else Reflect.deleteProperty(target, key); });
   }
   const styled = [doc.documentElement, doc.body, root, anchor, pane, transcript, details, messages, status, close, menu, composer, send,
-    stop, blocked, alert, speed, voice, populated];
+    stop, blocked, alert, speed, voiceMount, voiceWrapper, voice, populated];
   for (const n of styled) {
     const old = n.style.cssText;
     n.style.visibility = "visible"; n.style.opacity = "1"; n.style.overflow = "visible"; n.style.position = "static";
@@ -70,7 +86,9 @@ function mounted() {
   const rect = (n: HTMLElement): DOMRect => {
     if (!n.isConnected || n.closest("[hidden]")) return new DOMRect();
     if (n === speed) return new DOMRect(36, 82 - transcript.scrollTop, 180, 44);
-    if (n === voice) return new DOMRect(36, 210 - transcript.scrollTop, 180, 44);
+    // Happy DOM has no CSS layout. Bind the modeled geometry to the actual native
+    // select's authored minimum, rather than granting its wrapper a fabricated hit.
+    if (n === voice) return new DOMRect(36, 210 - transcript.scrollTop, 180, Number.parseFloat(voice.style.minHeight) || 36);
     return boxes.get(n) ?? new DOMRect();
   };
   const inRect = (r: DOMRect, x: number, y: number) => x >= r.x && x < r.right && y >= r.y && y < r.bottom;
@@ -123,11 +141,12 @@ function mounted() {
   let modal = false;
   override(pane, "matches", { value: (selector: string) => selector === ":modal" ? modal : nativeMatches(selector) });
   return { input, boxes, root, anchor, pane, transcript, details, messages, menu, close, composer, send, stop, blocked, alert, speed, voice, populated,
+    selectedVoice: () => selectedVoice, setVoiceChoiceGuard: (guard: typeof authorizeVoiceChoice) => { authorizeVoiceChoice = guard; },
     setModeledModal: (open: boolean) => { modal = open; pane.open = open; },
     owner, claim, geometryVisit, viewport, setLive: (v: Live) => { live = v; }, obscure: (v: HTMLElement | null) => { obscure = v; },
     obscureEdge: (v: HTMLElement | null) => { obscureEdge = v; },
     coverTranscript: (v: HTMLElement | null) => { transcriptCover = v; },
-    cleanup() { root.remove(); pane.remove(); for (const undo of restore.reverse()) undo(); } };
+    cleanup() { for (const undo of restore.reverse()) undo(); voiceView.unmount(); root.remove(); pane.remove(); } };
 }
 
 function measured(input: CompactDedicatedPaneInput): CompactDedicatedPaneReceipt {
@@ -137,6 +156,21 @@ function measured(input: CompactDedicatedPaneInput): CompactDedicatedPaneReceipt
 }
 
 describe("dedicated compact conversation mounted geometry and interaction receipt", () => {
+  test("touch size applies to the actual native select and preserves default sizing", () => {
+    const view = testing.render(React.createElement("div", null,
+      React.createElement(NativeSelect, { "aria-label": "Ordinary voice" }, React.createElement(NativeSelectOption, { value: "" }, "Default")),
+      React.createElement(NativeSelect, { size: "touch", "aria-label": "Touch voice" }, React.createElement(NativeSelectOption, { value: "" }, "Default"))));
+    try {
+      const ordinary = view.getByRole("combobox", { name: "Ordinary voice" }) as HTMLSelectElement;
+      const touch = view.getByRole("combobox", { name: "Touch voice" }) as HTMLSelectElement;
+      expect(ordinary.getAttribute("data-size")).toBe("default");
+      expect(ordinary.style.minHeight).toBe("");
+      expect(ordinary.style.minWidth).toBe("");
+      expect(touch.getAttribute("data-size")).toBe("touch");
+      expect(touch.style.minHeight).toBe("44px");
+      expect(touch.style.minWidth).toBe("44px");
+    } finally { view.unmount(); }
+  });
   test("actual same-owner native targets and current option scroll require fresh receipt; no event/host authority", () => {
     const f = mounted();
     try {
@@ -153,17 +187,32 @@ describe("dedicated compact conversation mounted geometry and interaction receip
       expect(verifyCompactDedicatedPaneInteraction(input, { ...initial }, f.composer)).toBe(false);
       f.details.hidden = false; f.menu.setAttribute("aria-expanded", "true");
       expect(verifyCompactDedicatedPaneInteraction(input, initial)).toBe(false);
+      expect(f.voice.style.minHeight).toBe("44px");
+      expect(f.voice.style.minWidth).toBe("44px");
       const voiceRect = f.voice.getBoundingClientRect();
       expect([voiceRect.x, voiceRect.y, voiceRect.width, voiceRect.height, f.voice.getClientRects().length]).toEqual([36, 210, 180, 44, 1]);
+      // Under-sized native field must still refuse despite a correctly sized wrapper.
+      f.voice.style.minHeight = "36px";
+      expect(measureCompactDedicatedPane(input)).toBeNull();
+      f.voice.style.minHeight = "44px";
       const options = measured(input);
       expect(verifyCompactDedicatedPaneInteraction(input, options, f.speed)).toBe(true);
       expect(verifyCompactDedicatedPaneInteraction(input, options, f.voice)).toBe(false);
+      f.setVoiceChoiceGuard(target => verifyCompactDedicatedPaneInteraction(input, options, target));
+      testing.fireEvent.change(f.voice, { target: { value: "voice-b" } });
+      expect(f.selectedVoice()).toBe("");
+      testing.fireEvent.change(f.voice, { target: { value: "" } });
       f.transcript.scrollTop = 60;
       expect(verifyCompactDedicatedPaneInteraction(input, options, f.voice)).toBe(false);
       const scrolledRect = f.voice.getBoundingClientRect();
       expect([scrolledRect.x, scrolledRect.y, scrolledRect.width, scrolledRect.height, f.voice.getClientRects().length]).toEqual([36, 150, 180, 44, 1]);
       const scrolled = measured(input);
       expect(verifyCompactDedicatedPaneInteraction(input, scrolled, f.voice)).toBe(true);
+      f.setVoiceChoiceGuard(target => verifyCompactDedicatedPaneInteraction(input, scrolled, target));
+      testing.fireEvent.change(f.voice, { target: { value: "voice-b" } });
+      expect(f.selectedVoice()).toBe("voice-b");
+      expect(verifyCompactDedicatedPaneInteraction(input, scrolled, f.voice)).toBe(true);
+      expect(f.details.hidden).toBe(false);
       expect(verifyCompactDedicatedPaneInteraction(input, scrolled, f.speed)).toBe(false);
       f.transcript.scrollTop = 0;
       expect(verifyCompactDedicatedPaneInteraction(input, options)).toBe(false);
