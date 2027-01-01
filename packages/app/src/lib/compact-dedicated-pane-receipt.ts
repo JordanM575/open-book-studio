@@ -10,7 +10,8 @@ interface Option { readonly name: string; readonly element: HTMLElement; readonl
 export interface CompactDedicatedPaneInput {
   readonly owner: object;
   readonly claim: object;
-  readonly readCurrent: () => { readonly owner: object; readonly claim: object } | null;
+  readonly geometryVisit: object;
+  readonly readCurrent: () => { readonly owner: object; readonly claim: object; readonly geometryVisit: object; readonly anchor: HTMLElement } | null;
   readonly anchor: HTMLElement;
   readonly pane: HTMLElement;
   readonly safety: Safety;
@@ -21,6 +22,7 @@ export interface CompactDedicatedPaneInput {
 export interface CompactDedicatedPaneReceipt {
   readonly owner: object;
   readonly claim: object;
+  readonly geometryVisit: object;
   readonly anchor: HTMLElement;
   readonly pane: HTMLElement;
   readonly transcript: HTMLElement;
@@ -104,7 +106,8 @@ function interactive(element: HTMLElement, r: Rect, safe: Rect, view: Window): b
 }
 function current(input: CompactDedicatedPaneInput): boolean {
   const live = input.readCurrent();
-  return opaque(input.owner) && opaque(input.claim) && !!live && live.owner === input.owner && live.claim === input.claim;
+  return opaque(input.owner) && opaque(input.claim) && opaque(input.geometryVisit) && !!live &&
+    live.owner === input.owner && live.claim === input.claim && live.geometryVisit === input.geometryVisit && live.anchor === input.anchor;
 }
 function optionReachable(element: HTMLElement, r: Rect, transcript: HTMLElement, client: Rect, view: Window): boolean {
   if (r.width < 44 || r.height < 44 || r.x < client.x || r.x + r.width > client.x + client.width ||
@@ -222,7 +225,7 @@ export function measureCompactDedicatedPane(input: CompactDedicatedPaneInput): C
     const signature = JSON.stringify({ safety: input.safety, safe, paneRect, tr, client, populated, detailsHidden: details.hidden, scrollTop: transcript.scrollTop,
       scrollHeight: transcript.scrollHeight, targets: targets.map((t, i) => [t.role, rects[i]]),
       options: options.map((o, i) => [o.name, o.exposed, optionRects[i]]) });
-    const receipt: CompactDedicatedPaneReceipt = Object.freeze({ owner: input.owner, claim: input.claim,
+    const receipt: CompactDedicatedPaneReceipt = Object.freeze({ owner: input.owner, claim: input.claim, geometryVisit: input.geometryVisit,
       anchor, pane, transcript, log, details, targets: Object.freeze(targets), options: Object.freeze(options), signature, dispatchAllowed: false });
     minted.add(receipt);
     return receipt;
@@ -234,6 +237,7 @@ export function verifyCompactDedicatedPaneInteraction(input: CompactDedicatedPan
   if (!receipt || !minted.has(receipt)) return false;
   const currentReceipt = measureCompactDedicatedPane(input);
   if (!currentReceipt || currentReceipt.owner !== receipt.owner || currentReceipt.claim !== receipt.claim ||
+      currentReceipt.geometryVisit !== receipt.geometryVisit ||
       currentReceipt.anchor !== receipt.anchor || currentReceipt.pane !== receipt.pane || currentReceipt.transcript !== receipt.transcript ||
       currentReceipt.log !== receipt.log || currentReceipt.details !== receipt.details || currentReceipt.signature !== receipt.signature ||
       currentReceipt.targets.length !== receipt.targets.length || currentReceipt.options.length !== receipt.options.length ||

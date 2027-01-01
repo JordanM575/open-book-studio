@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mountDom, unmountDom } from "./support/dom";
 import type { CompactDedicatedPaneInput, CompactDedicatedPaneReceipt } from "@ai-book-studio/app/lib/compact-dedicated-pane-receipt";
+import { createCompactConversationRegistry, type CompactConversationRegistryChoice, type CompactDedicatedHandoff } from "@ai-book-studio/app/lib/compact-conversation-registry";
 
 let measureCompactDedicatedPane!: typeof import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt").measureCompactDedicatedPane;
 let verifyCompactDedicatedPaneInteraction!: typeof import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt").verifyCompactDedicatedPaneInteraction;
@@ -11,7 +12,7 @@ beforeAll(async () => {
 afterAll(async () => { await unmountDom(); });
 
 function mounted() {
-  const doc = document, root = doc.createElement("div"), anchor = doc.createElement("section"), pane = doc.createElement("aside");
+  const doc = document, root = doc.createElement("div"), anchor = doc.createElement("section"), pane = doc.createElement("dialog");
   root.id = "root"; root.append(anchor);
   pane.dataset.testid = "compact-conversation-pane"; pane.setAttribute("role", "dialog"); pane.setAttribute("aria-modal", "true");
   const transcript = doc.createElement("div"), details = doc.createElement("div"), messages = doc.createElement("div");
@@ -110,16 +111,20 @@ function mounted() {
     }
     return inRect(rect(pane), x, y) ? pane : null;
   } });
-  const owner = {}, claim = {};
-  type Live = { owner: object; claim: object } | null;
-  let live: Live = { owner, claim };
+  const owner = {}, claim = {}, geometryVisit = {};
+  type Live = { owner: object; claim: object; geometryVisit: object; anchor: HTMLElement } | null;
+  let live: Live = { owner, claim, geometryVisit, anchor };
   const input = (safety: CompactDedicatedPaneInput["safety"] = "idle"): CompactDedicatedPaneInput => {
     const targets = safety === "idle" ? base : [statusTarget, blockedTarget, ...base.slice(2), safety === "protected" ? stopTarget : alertTarget];
-    return { owner, claim, readCurrent: () => live, anchor, pane, safety,
+    return { owner, claim, geometryVisit, readCurrent: () => live, anchor, pane, safety,
       required: targets.map(t => t.role), targets };
   };
-  return { input, boxes, pane, transcript, details, messages, menu, close, composer, send, stop, blocked, alert, speed, voice, populated,
-    owner, claim, viewport, setLive: (v: Live) => { live = v; }, obscure: (v: HTMLElement | null) => { obscure = v; },
+  const nativeMatches = pane.matches.bind(pane);
+  let modal = false;
+  override(pane, "matches", { value: (selector: string) => selector === ":modal" ? modal : nativeMatches(selector) });
+  return { input, boxes, root, anchor, pane, transcript, details, messages, menu, close, composer, send, stop, blocked, alert, speed, voice, populated,
+    setModeledModal: (open: boolean) => { modal = open; pane.open = open; },
+    owner, claim, geometryVisit, viewport, setLive: (v: Live) => { live = v; }, obscure: (v: HTMLElement | null) => { obscure = v; },
     obscureEdge: (v: HTMLElement | null) => { obscureEdge = v; },
     coverTranscript: (v: HTMLElement | null) => { transcriptCover = v; },
     cleanup() { root.remove(); pane.remove(); for (const undo of restore.reverse()) undo(); } };
@@ -157,6 +162,130 @@ describe("dedicated compact conversation mounted geometry and interaction receip
       expect(verifyCompactDedicatedPaneInteraction(input, scrolled, f.speed)).toBe(false);
       f.transcript.scrollTop = 0;
       expect(verifyCompactDedicatedPaneInteraction(input, options)).toBe(false);
+    } finally { f.cleanup(); }
+  });
+
+  test("mounted registry hands off once to a measured modeled modal with inert retained source; resize preserves presented claim", () => {
+    const f = mounted();
+    try {
+      const fallback = document.createElement("section"), invoker = document.createElement("button");
+      invoker.type = "button"; fallback.append(invoker); f.root.append(fallback);
+      const refusal = {}, viewport = {};
+      const c: CompactConversationRegistryChoice = {
+        parentVisit: {}, ambientVisit: {}, bridge: {}, bridgeOwner: {}, sessionOwner: f.owner, sessionVisit: {},
+        sessionIntent: {}, bookId: "synthetic-book", chapterId: null, parentSavedEmpty: true, sessionOpen: true,
+        refusalVisit: refusal, terminalNoFit: true, refusal: "protected-space", anchor: f.anchor, fallback, invoker,
+        currentFallback: true, currentInvoker: true, canChangePresentation: true, shortLandscape: true, viewportVisit: viewport
+      };
+      const makeRegistry = (openAfter = true) => {
+        f.setModeledModal(false);
+        f.root.removeAttribute("inert");
+        const registry = createCompactConversationRegistry();
+        expect(registry.retain(refusal, c, viewport, "protected-space", f.anchor)).toBe(true);
+        const claim = registry.begin("dedicated", c);
+        if (!claim) throw new Error("Missing modeled claim");
+        if (openAfter) {
+          f.setModeledModal(true);
+          f.root.setAttribute("inert", "");
+        }
+        return { registry, claim };
+      };
+      const handoff: CompactDedicatedHandoff = { ...c, refusalVisit: refusal, anchor: f.anchor, fallback, invoker, pane: f.pane };
+      const unopened = makeRegistry(false);
+      expect(unopened.registry.commit(unopened.claim, c)).toBe(false);
+      expect(unopened.registry.readDedicatedPending(unopened.claim, handoff)).toBeNull();
+      expect(unopened.registry.historical()).toBeNull();
+      const held = makeRegistry(), { registry, claim } = held;
+      const input: CompactDedicatedPaneInput = { ...f.input(), claim, geometryVisit: viewport,
+        readCurrent: () => registry.readDedicatedPending(claim, handoff) };
+      const receipt = measured(input);
+      expect(registry.commitDedicated(claim, () => handoff, input, { ...receipt })).toBe(false);
+      expect(registry.historical()).toBeNull();
+      const stale = makeRegistry();
+      const staleInput = { ...input, claim: stale.claim,
+        readCurrent: () => stale.registry.readDedicatedPending(stale.claim, handoff) };
+      const staleReceipt = measured(staleInput);
+      stale.registry.viewportChanged({});
+      expect(stale.registry.commitDedicated(stale.claim, () => handoff, staleInput, staleReceipt)).toBe(false);
+      expect(stale.registry.historical()).toBeNull();
+      const live = makeRegistry();
+      const liveInput = { ...input, claim: live.claim,
+        readCurrent: () => live.registry.readDedicatedPending(live.claim, handoff) };
+      const liveReceipt = measured(liveInput);
+      expect(live.registry.commitDedicated(live.claim, () => handoff, liveInput, liveReceipt)).toBe(true);
+      expect(live.registry.commitDedicated(live.claim, () => handoff, liveInput, liveReceipt)).toBe(false);
+      const presentedInput = { ...liveInput,
+        readCurrent: () => live.registry.readPresentedDedicated(live.claim, c, f.pane, viewport) };
+      const presentedReceipt = measured(presentedInput);
+      const resizedVisit = {};
+      expect(live.registry.viewportChanged(resizedVisit)).toBe(true);
+      expect(live.registry.viewportChanged(viewport)).toBe(false);
+      expect(verifyCompactDedicatedPaneInteraction(presentedInput, presentedReceipt)).toBe(false);
+      // Identical measured rectangles after viewport ABA cannot revive the old receipt.
+      const restoredVisit = {};
+      expect(live.registry.viewportChanged(restoredVisit)).toBe(true);
+      const restoredInput = { ...presentedInput, geometryVisit: restoredVisit,
+        readCurrent: () => live.registry.readPresentedDedicated(live.claim, c, f.pane, restoredVisit) };
+      expect(verifyCompactDedicatedPaneInteraction(restoredInput, presentedReceipt)).toBe(false);
+      expect(measured(restoredInput).claim).toBe(live.claim);
+      expect(live.registry.close(live.claim, c, false)).toBe(false);
+      expect(live.registry.readPresentedDedicated(live.claim, c, f.pane, restoredVisit)?.claim).toBe(live.claim);
+      expect(live.registry.close(live.claim, c, true)).toBe(true);
+      expect(live.registry.readPresentedDedicated(live.claim, c, f.pane, restoredVisit)).toBeNull();
+      const replaced = makeRegistry();
+      const replacementInvoker = document.createElement("button");
+      replacementInvoker.type = "button"; fallback.append(replacementInvoker);
+      expect(replaced.registry.readDedicatedPending(replaced.claim, { ...handoff, invoker: replacementInvoker })).toBeNull();
+      expect(replaced.registry.readDedicatedPending(replaced.claim, handoff)).toBeNull();
+      replacementInvoker.remove();
+      const foreignAnchor = makeRegistry();
+      const wrongAnchorInput = { ...input, anchor: fallback, claim: foreignAnchor.claim,
+        readCurrent: () => foreignAnchor.registry.readDedicatedPending(foreignAnchor.claim, handoff) };
+      expect(measureCompactDedicatedPane(wrongAnchorInput)).toBeNull();
+      // Even a separately minted geometry receipt for a different root anchor
+      // cannot commit the retained occurrence's exact native anchor.
+      const foreignGeometryInput = { ...wrongAnchorInput, readCurrent: () => ({
+        owner: f.owner, claim: foreignAnchor.claim, geometryVisit: viewport, anchor: fallback }) };
+      const wrongAnchorReceipt = measured(foreignGeometryInput);
+      expect(foreignAnchor.registry.commitDedicated(foreignAnchor.claim, () => handoff, foreignGeometryInput, wrongAnchorReceipt)).toBe(false);
+      expect(foreignAnchor.registry.historical()).toBeNull();
+      const changed = makeRegistry();
+      const changedInput = { ...input, claim: changed.claim,
+        readCurrent: () => changed.registry.readDedicatedPending(changed.claim, handoff) };
+      const changedReceipt = measured(changedInput);
+      let reads = 0;
+      expect(changed.registry.commitDedicated(changed.claim, () => ++reads === 1 ? handoff :
+        { ...handoff, parentVisit: {} }, changedInput, changedReceipt)).toBe(false);
+      expect(changed.registry.readDedicatedPending(changed.claim, handoff)).toBeNull();
+      for (const reentrantAt of ["handoff", "measurement", "throw"] as const) {
+        const old = makeRegistry(), freshRefusal = {}, freshViewport = {};
+        const freshChoice = { ...c, refusalVisit: freshRefusal, viewportVisit: freshViewport };
+        const freshHandoff = { ...handoff, refusalVisit: freshRefusal, viewportVisit: freshViewport };
+        let fresh: ReturnType<typeof old.registry.begin> = null;
+        const replace = () => {
+          old.registry.retire();
+          f.setModeledModal(false); f.root.removeAttribute("inert");
+          expect(old.registry.retain(freshRefusal, freshChoice, freshViewport, "protected-space", f.anchor)).toBe(true);
+          fresh = old.registry.begin("dedicated", freshChoice);
+          f.setModeledModal(true); f.root.setAttribute("inert", "");
+        };
+        let duringMeasure = false;
+        const staleInput = { ...input, claim: old.claim, readCurrent: () => {
+          if (duringMeasure && reentrantAt === "measurement" && !fresh) replace();
+          return old.registry.readDedicatedPending(old.claim, handoff);
+        } };
+        const staleReceipt = measured(staleInput);
+        duringMeasure = true;
+        expect(old.registry.commitDedicated(old.claim, () => {
+          if (reentrantAt === "handoff" || reentrantAt === "throw") replace();
+          if (reentrantAt === "throw") throw new Error("Synthetic stale callback");
+          return handoff;
+        }, staleInput, staleReceipt)).toBe(false);
+        if (!fresh) throw new Error("Expected a fresh modeled claim");
+        expect(old.registry.historical()).toBe(freshRefusal);
+        expect(old.registry.readDedicatedPending(fresh, freshHandoff)?.claim).toBe(fresh);
+      }
+      f.root.removeAttribute("inert");
     } finally { f.cleanup(); }
   });
 
@@ -250,7 +379,7 @@ describe("dedicated compact conversation mounted geometry and interaction receip
       const input = f.input(), receipt = measured(input);
       f.setLive(null);
       expect(verifyCompactDedicatedPaneInteraction(input, receipt, f.composer)).toBe(false);
-      f.setLive({ owner: f.owner, claim: f.claim });
+      f.setLive({ owner: f.owner, claim: f.claim, geometryVisit: f.geometryVisit, anchor: f.anchor });
       expect(verifyCompactDedicatedPaneInteraction(input, receipt, f.composer)).toBe(false);
       const viewportReceipt = measured(input);
       f.viewport.width = 480;
@@ -258,7 +387,7 @@ describe("dedicated compact conversation mounted geometry and interaction receip
       f.viewport.width = 568;
       expect(verifyCompactDedicatedPaneInteraction(input, viewportReceipt)).toBe(false);
       let reads = 0;
-      expect(measureCompactDedicatedPane({ ...input, readCurrent: () => ++reads === 1 ? { owner: f.owner, claim: f.claim } : null })).toBeNull();
+      expect(measureCompactDedicatedPane({ ...input, readCurrent: () => ++reads === 1 ? { owner: f.owner, claim: f.claim, geometryVisit: f.geometryVisit, anchor: f.anchor } : null })).toBeNull();
       f.obscure(f.composer);
       expect(measureCompactDedicatedPane(input)).toBeNull(); f.obscure(null);
       f.composer.readOnly = true; expect(measureCompactDedicatedPane(input)).toBeNull(); f.composer.readOnly = false;

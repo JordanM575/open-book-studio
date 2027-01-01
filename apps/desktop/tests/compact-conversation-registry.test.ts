@@ -41,7 +41,7 @@ describe("sole compact conversation occurrence registry", () => {
     expect(registry.retain(c.refusalVisit, c, c.viewportVisit, c.refusal)).toBe(false);
     const fresh = { ...c, refusalVisit: {} };
     expect(registry.retain(fresh.refusalVisit, fresh, fresh.viewportVisit, c.refusal)).toBe(true);
-    expect(registry.begin("dedicated", fresh)?.mode).toBe("dedicated");
+    expect(registry.begin("two-region", fresh)?.mode).toBe("two-region");
   });
 
   test("observed viewport, fallback, invoker, refusal or parent ABA retires pending permanently", () => {

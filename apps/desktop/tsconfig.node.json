@@ -64,6 +64,7 @@
     "tests/ambient-panel.test.ts",
     "tests/ambient-conversation-placement.test.ts",
     "tests/compact-dedicated-pane-receipt.test.ts",
+    "tests/compact-conversation-registry.test.ts",
     "tests/floating-hands-free-surface.test.tsx",
     "tests/floating-voice-avatar.test.tsx",
     "tests/notice.test.tsx",
