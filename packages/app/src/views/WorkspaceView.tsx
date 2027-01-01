@@ -52,11 +52,15 @@ import { RecoveryPanel } from "../components/RecoveryPanel";
 import { RetainedConflictSummary } from "../components/RetainedConflictSummary";
 import { ReviewGateDialog, type ReviewGateView } from "../components/ReviewGateDialog";
 import { ReviewReportDialog, type ReviewDisplayFreshness, type ReviewRunView } from "../components/ReviewReportDialog";
-import { retainsEditorialMetricsOutcome, transitionEditorialMetricsSource, type EditorialMetricsSourceCheck } from "../lib/review-editorial-run";
+import type { EditorialMetricsRequest } from "@ai-book-studio/core/review/editorial-metrics";
+import {
+  EditorialPreparationGate, retainsEditorialMetricsOutcome, transitionEditorialMetricsSource,
+  type EditorialMetricsSourceCheck, type EditorialPreparationOwner, type EditorialPreparationTicket
+} from "../lib/review-editorial-run";
 import { reviewFailureCoverage } from "../lib/review-worker-validation";
 import { exportBlockedMessage, exportReceipt, isCancelledOutcome, type ManuscriptExportReceipt } from "../lib/export-save";
 import { runAfterReviewSave } from "../lib/review-save-gate";
-import { analyzeReviewInWorker, verifyRepetitionInWorker } from "../lib/review-worker";
+import { analyzeEditorialMetricsInWorker, analyzeReviewInWorker, verifyRepetitionInWorker } from "../lib/review-worker";
 import { REPETITION_VERSION } from "@ai-book-studio/core/review/repetition";
 import { readerCurrentSources, reviewCitationNavigation, type Citation, type ReaderRun } from "@ai-book-studio/core/review/findings";
 import { savedCitationNavigation } from "@ai-book-studio/core/review/saved-navigation";
@@ -1489,6 +1493,36 @@ export function WorkspaceView({
   const detailIdentity = useRef<string | null>(null);
   const shownLibraryRoot = useRef(libraryRoot);
   shownLibraryRoot.current = libraryRoot;
+  const editorialOwner = useRef<EditorialPreparationOwner | null>(null);
+  const editorialTicket = useRef<EditorialPreparationTicket | null>(null);
+  const committedEditorialReport = useRef<{
+    view: Extract<ReviewRunView, { kind: "report" }>;
+    owner: EditorialPreparationOwner;
+  } | null>(null);
+  const readEditorialOwner = useCallback((): EditorialPreparationOwner | null => {
+    const owner = editorialOwner.current;
+    return owner && owner.visit === requestWorkspaceVisit.current && owner.bridge === window.studio &&
+      owner.generation === reviewGeneration.current && owner.bookId === shownBookId.current &&
+      owner.libraryRoot === shownLibraryRoot.current ? owner : null;
+  }, []);
+  const [editorialGate] = useState(() => new EditorialPreparationGate(readEditorialOwner));
+  const retireEditorial = useCallback(() => {
+    editorialOwner.current = null;
+    editorialTicket.current = null;
+    editorialGate.retire();
+  }, [editorialGate]);
+  useLayoutEffect(() => {
+    const visit = requestWorkspaceVisit.current;
+    if (!reviewOpen || reviewView.kind !== "report" || reviewView.freshness.status === "checking" || !visit) {
+      committedEditorialReport.current = null;
+      return;
+    }
+    const entry = { view: reviewView, owner: Object.freeze({
+      visit, bridge: window.studio, report: reviewView.report, generation: reviewGeneration.current, bookId, libraryRoot
+    }) };
+    committedEditorialReport.current = entry;
+    return () => { if (committedEditorialReport.current === entry) committedEditorialReport.current = null; };
+  }, [reviewOpen, reviewView, bookId, libraryRoot]);
   const editorRef = useRef<EditorHandle>(null);
   const selected = detailIdentity.current === identity ? detail?.chapters.find((chapter) => chapter.id === selectedId) ?? null : null;
   const ambientMoreChapterId = selected?.id ?? null;
@@ -2300,6 +2334,7 @@ export function WorkspaceView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: book/library identity invalidates run-local work even if the view stays mounted
   useLayoutEffect(() => {
     // Terminate owned work on book/library change and unmount (including Strict Mode cleanup).
+    retireEditorial();
     reviewGeneration.current++;
     reportLifetime.current++;
     runController.current?.abort();
@@ -2315,12 +2350,13 @@ export function WorkspaceView({
     readerNavigation.current?.finish("unavailable");
     readerNavigation.current = null;
     return () => {
+      retireEditorial();
       reviewGeneration.current++;
       reportLifetime.current++;
       runController.current?.abort();
       runController.current = null;
     };
-  }, [bookId, libraryRoot]);
+  }, [bookId, libraryRoot, retireEditorial]);
 
   const settleReaderNavigation = useCallback((result: ReaderNavigationResult, dirtyEdit = false) => {
     readerNavigationGeneration.current++;
@@ -2334,6 +2370,7 @@ export function WorkspaceView({
     // A competing author action retires a pending ordinary selection. Passively reopening
     // an existing saved report is only a read; it does not replace the selected editor.
     if (!preserveOrdinarySelection) retireOrdinaryAttempt();
+    retireEditorial();
     reviewApplyEpoch.current += 1;
     reviewGeneration.current++;
     if (!keepReportLifetime) reportLifetime.current++;
@@ -2354,7 +2391,7 @@ export function WorkspaceView({
     setReaderCitationSelection(null);
     setPendingReaderCitationSwitch(null);
     settleReaderNavigation("unavailable");
-  }, [settleReaderNavigation, retireOrdinaryAttempt]);
+  }, [settleReaderNavigation, retireOrdinaryAttempt, retireEditorial]);
 
   // A queued React update may wait after the read. Recheck the still-mounted origin in a layout
   // effect and schedule the switch from there: React commits layout-effect updates before paint,
@@ -4233,6 +4270,124 @@ export function WorkspaceView({
     [bookId, libraryRoot, onNotice]
   );
 
+  // Optional local statistics are an explicit request from one committed report visit.
+  // The existing save gate is the only writer; all worker reads share the exact fresh saved snapshot.
+  const confirmEditorialSave = useCallback(async (decision: "save" | "cancel", live: SaveStatus) => {
+    const ticket = editorialTicket.current, owner = readEditorialOwner();
+    if (!ticket) return;
+    if (owner !== ticket.owner) {
+      if (editorialTicket.current === ticket) { retireEditorial(); setReviewView({ kind: "stopped" }); }
+      return;
+    }
+    if (decision === "cancel") { closeReview(); return; }
+    const bridge = window.studio;
+    if (bridge !== owner.bridge || runController.current !== null) return;
+    const controller = new AbortController();
+    runController.current = controller;
+    const current = () => {
+      if (runController.current !== controller || controller.signal.aborted) return false;
+      if (readEditorialOwner() === owner && editorialTicket.current === ticket) return true;
+      // Only retire this still-owned display, never a replacement ordinary or editorial run.
+      runController.current = null;
+      controller.abort();
+      retireEditorial();
+      setReviewView({ kind: "stopped" });
+      return false;
+    };
+    setReviewView({ kind: live.kind === "saved" ? "running" : "saving" });
+    let snapshotForFailure: ReturnType<typeof reviewSourceSnapshotFromBookDetail> | null = null;
+    try {
+      const result = await editorialGate.confirm(ticket, live, decision, {
+        flush: () => editorRef.current?.flush() ?? Promise.resolve(live),
+        readSaved: async () => {
+          const fresh = await must(bridge.books.open(bookId));
+          if (fresh.book.id !== bookId) throw new Error("The saved review could not confirm the current book.");
+          const snapshot = reviewSourceSnapshotFromBookDetail(fresh, new Date().toISOString());
+          snapshotForFailure = snapshot;
+          if (current()) setReviewView({ kind: "running" });
+          return snapshot;
+        },
+        ordinary: async (snapshot, signal) => {
+          const analysis = await analyzeReviewInWorker(snapshot, signal);
+          if (analysis.status !== "complete") return analysis;
+          if (analysis.value.status === "failed") return {
+            status: "failed", scope: snapshot.scope, requestedAt: snapshot.capturedAt,
+            message: "The local review could not calculate a report from the saved chapters. Your manuscript was not changed."
+          };
+          const value = analysis.value;
+          return runReviewWork({ requestedAt: snapshot.capturedAt, source: snapshot }, signal, async () =>
+            buildReviewReport(snapshot, value, { requestedAt: snapshot.capturedAt, completedAt: new Date().toISOString() }));
+        },
+        optional: analyzeEditorialMetricsInWorker
+      });
+      if (!current()) return;
+      if (result.status === "blocked") {
+        // The existing blocked gate only offers Close. Retire the frozen request;
+        // a later run must explicitly request optional statistics again.
+        runController.current = null;
+        retireEditorial();
+        setReviewView({ kind: "blocked", saveStatus: result.saveStatus });
+        return;
+      }
+      if (result.status !== "report") {
+        runController.current = null;
+        retireEditorial();
+        if (result.status === "ordinary-incomplete" && result.outcome.status === "failed") {
+          setReviewView({ kind: "failed", message: result.outcome.message,
+            guidance: "Try running the review again.", coverage: snapshotForFailure ? reviewFailureCoverage(snapshotForFailure) : [] });
+        } else if (result.status === "ordinary-mismatch") {
+          setReviewView({ kind: "failed", message: "The local review returned an unmatched saved source. Your manuscript was not changed.",
+            guidance: "Try running the review again." });
+        } else setReviewView({ kind: "stopped" });
+        return;
+      }
+      const displayed: Extract<ReviewRunView, { kind: "report" }> = {
+        kind: "report", report: result.report, freshness: { status: "checking", cancellableRun: true },
+        editorialMetrics: { outcome: result.editorialMetrics, freshness: { status: "checking" } }
+      };
+      setReviewView(displayed);
+      try {
+        const fresh = await must(bridge.books.open(bookId));
+        if (!current()) return;
+        if (fresh.book.id !== bookId) throw new Error("The saved review could not confirm the current book.");
+        const snapshot = reviewSourceSnapshotFromBookDetail(fresh, new Date().toISOString());
+        runController.current = null;
+        retireEditorial();
+        setReviewView(withReviewDisplayFreshness(displayed, reviewReportFreshness(result.report, snapshot),
+          { kind: "checked", source: snapshot, expectedOutcome: result.editorialMetrics }));
+      } catch {
+        if (!current()) return;
+        runController.current = null;
+        retireEditorial();
+        setReviewView(withReviewDisplayFreshness(displayed, { status: "unavailable", reason: "read" },
+          { kind: "unavailable", reason: "read" }));
+      }
+    } catch {
+      if (!current()) return;
+      runController.current = null;
+      retireEditorial();
+      setReviewView({ kind: "failed", message: "The saved local review could not finish. Your manuscript was not changed.",
+        guidance: "Try running the review again." });
+    }
+  }, [bookId, closeReview, editorialGate, readEditorialOwner, retireEditorial]);
+
+  const requestEditorialMetrics = useCallback((view: Extract<ReviewRunView, { kind: "report" }>, request: Readonly<EditorialMetricsRequest>) => {
+    const committed = committedEditorialReport.current;
+    if (!committed || committed.view !== view || committed.owner.generation !== reviewGeneration.current ||
+      committed.owner.visit !== requestWorkspaceVisit.current || committed.owner.bridge !== window.studio ||
+      committed.owner.bookId !== shownBookId.current || committed.owner.libraryRoot !== shownLibraryRoot.current ||
+      view.freshness.status === "checking" || view.editorialMetrics?.freshness.status === "checking") return;
+    invalidateReview();
+    const owner = Object.freeze({ ...committed.owner, generation: reviewGeneration.current });
+    editorialOwner.current = owner;
+    const ticket = editorialGate.begin(owner, request);
+    if (!ticket) { retireEditorial(); return; }
+    editorialTicket.current = ticket;
+    const live = editorRef.current?.getStatus() ?? status;
+    if (live.kind === "saved") void confirmEditorialSave("save", live);
+    else setReviewView({ kind: "choice" });
+  }, [confirmEditorialSave, editorialGate, invalidateReview, retireEditorial, status]);
+
   /**
    * Spec 034 T006: a review reads only saved chapter text. The dialog offers the normal save
    * path or cancel; analysis starts only after a confirmed save and a fresh snapshot re-read.
@@ -4369,6 +4524,8 @@ export function WorkspaceView({
   const navigateToEvidence = useCallback(
     async (findingId: string, evidenceIndex: number) => {
       if (reviewView.kind !== "report" || reviewView.freshness.status !== "current") return;
+      const previousEditorial = committedEditorialReport.current;
+      const workspaceVisit = requestWorkspaceVisit.current, reviewBridge = window.studio;
       invalidateReview(true);
       const controller = new AbortController();
       const generation = reviewGeneration.current;
@@ -4378,7 +4535,21 @@ export function WorkspaceView({
       const origin = editorRef.current;
       const visit = origin?.getEvidenceSnapshot();
       const unavailable = () => onNotice(new Error("That passage cannot be selected while the editor has unsaved changes or is busy. Save or finish editing and try again."));
-      if (!origin || !visit) { unavailable(); return; }
+      if (!origin || !visit) {
+        // The refused navigation may leave the exact same visible report object.
+        // Commit a replacement display identity so the owner effect can capture
+        // the new generation, without reusing the retired callback/owner.
+        if (previousEditorial?.view === reviewView &&
+          previousEditorial.owner.generation + 1 === generation &&
+          previousEditorial.owner.visit === workspaceVisit && previousEditorial.owner.bridge === reviewBridge &&
+          previousEditorial.owner.bookId === bookId && previousEditorial.owner.libraryRoot === libraryRoot) {
+          setReviewView((displayed) => isCurrent() && committedEditorialReport.current === previousEditorial &&
+            requestWorkspaceVisit.current === workspaceVisit && window.studio === reviewBridge &&
+            displayed === reviewView ? { ...displayed } : displayed);
+        }
+        unavailable();
+        return;
+      }
       runController.current = controller;
       // The ordinary occurrence check cannot verify the optional metric source.
       // Retain its run-local outcome but withhold freshness until a checked reopen.
@@ -5059,6 +5230,7 @@ export function WorkspaceView({
   }, [noteHistoryTransition]);
 
   const displayedReportLifetime = reportLifetime.current;
+  const displayedEditorialTicket = editorialTicket.current;
   const wordTotal = detail?.chapters.reduce((total, chapter) => total + chapter.wordCount, 0) ?? 0;
   const conflict = status.kind === "conflict" ? status.conflict : null;
   const incompleteCharacter = status.kind === "error" && status.message === INCOMPLETE_CHAPTER_CHARACTER;
@@ -6089,8 +6261,18 @@ export function WorkspaceView({
         <ReviewGateDialog
           open={reviewOpen}
           view={reviewView}
-          onSave={() => void confirmReviewSave("save", editorRef.current?.getStatus() ?? status)}
-          onCancel={() => void confirmReviewSave("cancel", editorRef.current?.getStatus() ?? status)}
+          onSave={() => {
+            if (editorialTicket.current !== displayedEditorialTicket) return;
+            const live = editorRef.current?.getStatus() ?? status;
+            if (displayedEditorialTicket) void confirmEditorialSave("save", live);
+            else void confirmReviewSave("save", live);
+          }}
+          onCancel={() => {
+            if (editorialTicket.current !== displayedEditorialTicket) return;
+            const live = editorRef.current?.getStatus() ?? status;
+            if (displayedEditorialTicket) void confirmEditorialSave("cancel", live);
+            else void confirmReviewSave("cancel", live);
+          }}
           onClose={closeReview}
           onOpenChange={(open) => {
             if (!open) closeReview();
@@ -6103,6 +6285,9 @@ export function WorkspaceView({
           bookTitle={detail?.book.title || "Manuscript"}
           onCancelRun={cancelRun}
           onRunAgain={runAgain}
+          {...(reviewView.kind === "report" ? {
+            onRunWithEditorialMetrics: (request: Readonly<EditorialMetricsRequest>) => requestEditorialMetrics(reviewView, request)
+          } : {})}
           onClose={closeReview}
           onNavigate={(findingId, evidenceIndex) => void navigateToEvidence(findingId, evidenceIndex)}
           onMalformedEvidence={() => malformedEvidence(displayedReportLifetime)}

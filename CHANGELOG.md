@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Activate optional local editorial statistics in the actual workspace review (JMC-279)
+- Connect the existing explicit named-word and saved-source paragraph request to one committed report owner, the existing dirty-save gate, and two cancellable local workers over the same saved snapshot. Recheck saved source identities independently before displaying metric freshness; preserve ordinary review on optional failure and retire stale, cancelled or replaced owners. Add mounted synthetic workspace journeys for opt-in, confirmed dirty save and owner loss. No provider calls or new editorial algorithms. Refresh the exact displayed owner after a refused ordinary evidence selection and omit the optional callback on non-report states. Use equivalent scalar presence checks while waiting for the mounted review state so a transient freshness indicator cannot trigger a recursive DOM dump.
 ### Report the dedicated return focus refusal (JMC-250)
 - Record only fixed focus identities and boolean return observations on an already-refused dedicated draft return. Preserve strict native focus, caret and geometry qualification.
 
