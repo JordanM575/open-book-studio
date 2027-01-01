@@ -203,10 +203,51 @@ describe("EditorialMetricsSections", () => {
     expect(named.textContent).toContain("1 with lexical evidence · 1 empty · 0 skipped · 0 malformed Unicode · 2 in scope");
     expect(named.textContent).toContain("No lexical tokens in this readable chapter");
     expect(paragraphs.textContent).toContain("No lexical paragraphs in this readable chapter");
-    expect(paragraphs.textContent).toContain("Paragraphs by lexical-word range");
-    expect(paragraphs.textContent).toContain("1–20 words");
+    expect(paragraphs.textContent).toContain("Paragraphs by lexical-unit range");
+    expect(paragraphs.textContent).toContain("1–20 units");
     expect(view.getByRole("status").textContent).toContain("identities match");
     expect(view.getByRole("status").textContent).toContain("not independently verified");
+  });
+
+  test("paragraph counts explicitly describe raw saved-source lexical units, not rendered or localized words", () => {
+    const bodies = ["[Read me](https://example.test/path)", "Read me", "東京で本を読む", "อ่านหนังสือที่บ้าน"];
+    const source: ReviewSourceSnapshot = {
+      ...dialogSource,
+      chapters: bodies.map<ReviewSourceSnapshot["chapters"][number]>((body, index) => ({
+        status: "saved", chapterId: `ch_definition${String(index + 1).padStart(4, "0")}`,
+        title: `Definition fixture ${index + 1}`, order: index + 1, body,
+        version: index + 2, hash: String(index + 1).repeat(64)
+      }))
+    };
+    const bundle = buildEditorialMetrics(source, { namedWord: null, paragraphLengths: true });
+    const result = bundle.paragraphLengths;
+    if (result.status !== "complete") throw new Error("Synthetic paragraphs must be available");
+    const view = testing.render(React.createElement(EditorialMetricsSections, { bundle, freshness: { status: "current" } }));
+    const paragraphs = view.getByTestId("editorial-paragraph-length");
+    expect(testing.within(paragraphs).getByRole("heading").textContent).toBe("Saved-source lexical units per paragraph");
+    expect(paragraphs.textContent).toContain("including tokens in Markdown link destinations");
+    expect(paragraphs.textContent).toContain("not a rendered-prose word count or language-aware word segmentation");
+    expect(paragraphs.textContent).toContain("Saved-source lexical units scanned");
+    expect(view.getByTestId("editorial-paragraph-count").textContent).toBe("4");
+    expect(view.getByTestId("editorial-paragraph-denominator").textContent).toBe(result.distribution.lexicalWords.toLocaleString("en-US"));
+    expect(result.chapters[0]?.distribution?.lexicalWords).toBe(6);
+    expect(result.chapters[1]?.distribution?.lexicalWords).toBe(2);
+    // Do not impose a language-independent word count on unspaced scripts.
+    // Preserve the analyzer's own lexical denominator and exact raw citations.
+    expect(result.distribution.lexicalWords).toBe(result.chapters.reduce((total, chapter) => total + (chapter.distribution?.lexicalWords ?? 0), 0));
+    expect(result.evidence).toHaveLength(bodies.length);
+    expect([...paragraphs.querySelectorAll("blockquote")].map(quote => quote.textContent)).toEqual(bodies);
+    expect(paragraphs.querySelector("a")).toBeNull();
+    for (const [index, evidence] of result.evidence.entries()) {
+      const chapter = at(source.chapters, index);
+      if (chapter.status !== "saved") throw new Error("Expected a saved fixture");
+      expect(evidence).toMatchObject({
+        chapterId: chapter.chapterId, sourceVersion: chapter.version, sourceHash: chapter.hash,
+        startOffset: 0, endOffset: chapter.body.length, paragraphStart: 0, paragraphEnd: chapter.body.length,
+        excerpt: chapter.body
+      });
+      expect(paragraphs.textContent).toContain(`Saved version ${chapter.version} · UTF-16 range [0, ${chapter.body.length})`);
+    }
   });
 
   test("partial counts, exact literal bounded examples and omitted examples stay separate from unknown chapters", () => {

@@ -135,15 +135,15 @@ function ParagraphStats({ distribution }: { distribution: ParagraphResult["distr
   ];
   return <>
     <dl className="grid min-w-0 grid-cols-1 gap-2 min-[480px]:grid-cols-2">
-      <div><dt className={mutedClass}>Lexical paragraphs scanned</dt><dd className="font-semibold tabular-nums" data-testid="editorial-paragraph-count">{count(distribution.paragraphs)}</dd></div>
-      <div><dt className={mutedClass}>Lexical words scanned</dt><dd className="font-semibold tabular-nums">{count(distribution.lexicalWords)}</dd></div>
-      <div><dt className={mutedClass}>Shortest paragraph (lexical words)</dt><dd>{distribution.minimum === null ? "Not available" : count(distribution.minimum)}</dd></div>
-      <div><dt className={mutedClass}>Longest paragraph (lexical words)</dt><dd>{distribution.maximum === null ? "Not available" : count(distribution.maximum)}</dd></div>
+      <div><dt className={mutedClass}>Saved-source paragraphs scanned</dt><dd className="font-semibold tabular-nums" data-testid="editorial-paragraph-count">{count(distribution.paragraphs)}</dd></div>
+      <div><dt className={mutedClass}>Saved-source lexical units scanned</dt><dd className="font-semibold tabular-nums" data-testid="editorial-paragraph-denominator">{count(distribution.lexicalWords)}</dd></div>
+      <div><dt className={mutedClass}>Shortest paragraph (lexical units)</dt><dd>{distribution.minimum === null ? "Not available" : count(distribution.minimum)}</dd></div>
+      <div><dt className={mutedClass}>Longest paragraph (lexical units)</dt><dd>{distribution.maximum === null ? "Not available" : count(distribution.maximum)}</dd></div>
     </dl>
-    <p className={copyClass}>Paragraphs by lexical-word range</p>
+    <p className={copyClass}>Paragraphs by lexical-unit range</p>
     <dl aria-label="Paragraph length ranges" className="grid min-w-0 grid-cols-1 gap-2 min-[480px]:grid-cols-2">
       {buckets.map(bucket => <div key={bucket.label} className="flex min-w-0 flex-wrap justify-between gap-2 rounded-[var(--corner-md)] bg-[var(--secondary)] p-2">
-        <dt className={mutedClass}>{bucket.label} words</dt><dd className="font-semibold tabular-nums">{count(bucket.value)}</dd>
+        <dt className={mutedClass}>{bucket.label} units</dt><dd className="font-semibold tabular-nums">{count(bucket.value)}</dd>
       </div>)}
     </dl>
   </>;
@@ -152,15 +152,16 @@ function ParagraphStats({ distribution }: { distribution: ParagraphResult["distr
 function ParagraphLengths({ result, definition }: { result: EditorialMetricsBundle["paragraphLengths"]; definition: string }) {
   const heading = useId();
   return <section aria-labelledby={heading} className="min-w-0 space-y-2 border-t border-[var(--border)] pt-4" data-testid="editorial-paragraph-length">
-    <h4 id={heading} className="text-(length:--text-callout-size) font-semibold">Lexical words per paragraph</h4>
+    <h4 id={heading} className="text-(length:--text-callout-size) font-semibold">Saved-source lexical units per paragraph</h4>
     {result.status === "not-requested" ? <p className={mutedClass}>Not requested · No paragraph lengths were measured.</p>
       : result.status === "refused" ? <p className={mutedClass}>{refusalCopy(result.reason)}</p>
         : <>
           <p className={mutedClass}>{resultCopy(result.status)}</p>
+          <p className={mutedClass}>Counts tokens in raw saved text, including tokens in Markdown link destinations. This is not a rendered-prose word count or language-aware word segmentation.</p>
           {result.status !== "insufficient-evidence" && result.distribution.paragraphs > 0 ? <ParagraphStats distribution={result.distribution} /> : null}
           <Coverage rows={result.chapters} emptyCopy="No lexical paragraphs in this readable chapter" renderIncluded={row =>
             !row.distribution || row.distribution.paragraphs <= 0 ? "Counts unavailable"
-              : count(row.distribution.paragraphs) + " paragraphs · " + count(row.distribution.lexicalWords) + " lexical words · Shortest " +
+              : count(row.distribution.paragraphs) + " paragraphs · " + count(row.distribution.lexicalWords) + " saved-source lexical units · Shortest " +
                 (row.distribution.minimum === null ? "not available" : count(row.distribution.minimum)) + " · Longest " +
                 (row.distribution.maximum === null ? "not available" : count(row.distribution.maximum)) +
                 " · 1–20: " + count(row.distribution.buckets["1-20"]) + " · 21–50: " + count(row.distribution.buckets["21-50"]) +
@@ -170,7 +171,7 @@ function ParagraphLengths({ result, definition }: { result: EditorialMetricsBund
           {result.evidence.length > 0 ? <details>
             <summary className={disclosureClass}>Retained paragraph examples ({count(result.evidence.length)})</summary>
             <ul className="space-y-3">{result.evidence.map(evidence => <li key={evidence.chapterId + ":" + evidence.paragraphStart + ":" + evidence.paragraphEnd} className="min-w-0 space-y-1">
-              <p className={copyClass}>{count(evidence.lexicalWords)} lexical words · Range {evidence.bucket} · {evidence.endOffset < evidence.paragraphEnd ? "Literal prefix, not the full paragraph" : "Full paragraph example"}</p>
+              <p className={copyClass}>{count(evidence.lexicalWords)} lexical units · Range {evidence.bucket} · {evidence.endOffset < evidence.paragraphEnd ? "Literal prefix, not the full paragraph" : "Full paragraph example"}</p>
               <ExactExcerpt evidence={evidence} />
               <p className={mutedClass}>Full paragraph UTF-16 range [{count(evidence.paragraphStart)}, {count(evidence.paragraphEnd)})</p>
             </li>)}</ul>
