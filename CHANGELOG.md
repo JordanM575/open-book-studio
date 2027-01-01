@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Bind synthesized editorial proposals to independently reread original passages (JMC-282)
+- Add a bounded, read-only synthesis acceptance seam for the exact locally admitted plan stage, caller-reported completed dependencies, and the existing reader output parser. Preserve original citations and distinguish unavailable, stale, invalid, overlapping or incomplete evidence; retain a specific advisory replacement and its original quotation only when current references substantiate the target. Empty reports and exact quotes do not establish literary quality or complete issue detection. Add a scripted 22-chapter early/middle/late continuity family, corrected and stale controls, no provider or manuscript writes.
 ### Keep the retained dedicated return composer reachable (JMC-250)
 - Bound the existing dedicated return source to a short viewport, keep its single composer above scrollable optional content, and refuse closing when the actual source composer is out of bounds or clipped. After native close require its real hit samples; retain exact draft custody when returning to recovery.
 
