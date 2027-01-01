@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Identify the exact refused dedicated conversation check (JMC-250)
+- Record fixed phase and predicate labels only when the strict short-landscape native conversation proof refuses; retain the original failure and do not emit partial capture artifacts.
+
 ### Qualify explicit compact dedicated conversation separately (JMC-250)
 - Add a separate short-landscape checked-empty synthetic native dedicated-conversation capture, with the original strict floating and responsive-fallback partitions unchanged. Require an actual current historical offer, native trusted choice, modal geometry and Options, a raw unsent draft and same-owner focus/caret return; unavailable offers keep an honest refusal and produce no qualified artifact. This is a capture harness, not current visual qualification or active Stop/live voice proof. Verify empty disabled Send with its exact intended opacity and noninteractive native state, without relaxing enabled control geometry.
 ### Distinguish compact conversation history from live refusal (JMC-250)

@@ -717,82 +717,145 @@ const DEDICATED_DRAFT="  "+("Keep this exact synthetic draft. ".repeat(5))+"  ";
 const DEDICATED_PHASES=["idle","dedicated-offer","dedicated-opened","dedicated-options","dedicated-draft","dedicated-returned"];
 const FALLBACK='[data-testid="ambient-floating-conversation-fallback"]',CHOICE='[data-testid="compact-conversation-native-choice"]',PANE='[data-testid="compact-conversation-pane"]';
 async function dedicatedRead(page,h,size,theme,baseline,owner,invoker,pane,phase){
-  return page.evaluate(({h,size,theme,baseline,owner,invoker,pane,phase,DRAFT,FALLBACK,CHOICE,PANE,CARD})=>{
+  const result=await page.evaluate(({h,size,theme,baseline,owner,invoker,pane,phase,DRAFT,FALLBACK,CHOICE,PANE,CARD})=>{
+    // Fixed labels only: no draft, DOM text, CSS values or screenshots on refusal.
+    let predicate="none",detail="none";
+    const check=(label,value)=>{if(value)predicate=label;return value;};
+    const deny=label=>{detail=label;return false;};
+    const roleNames=["status","close","composer","menu-toggle","listening-start","send","where","where_am_i","read_aloud","keep_going","next_chapter","undo","reading-speed","reading-voice"];
+    const fail=(group,role)=>({dedicatedDiagnostic:true,group,predicate,detail,role:roleNames.includes(role)?role:"none"});
     const one=(base,s)=>{const nodes=base.querySelectorAll(s);return nodes.length===1?nodes[0]:null;};
     const rect=n=>{const r=n.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
     const good=b=>b&&Object.values(b).every(Number.isFinite)&&b.width>0&&b.height>0;
     const inside=(a,b)=>good(a)&&good(b)&&a.x>=b.x&&a.y>=b.y&&a.x+a.width<=b.x+b.width&&a.y+a.height<=b.y+b.height;
     const overlap=(a,b)=>a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;
     const vv=visualViewport,frame={x:0,y:0,...size},safe=baseline.safe,clipValues=["auto","scroll","hidden","clip","overlay"];
-    const styleClear=(n,opacity=1)=>{const s=getComputedStyle(n);return s.display!=="none"&&s.visibility==="visible"&&Number(s.opacity)===opacity&&
-      ![s.transform,s.translate,s.rotate,s.scale,s.clipPath,s.maskImage].some(v=>v&&v!=="none");};
+    const styleClear=(n,opacity=1)=>{const s=getComputedStyle(n);return (s.display!=="none"||deny("display"))&&(s.visibility==="visible"||deny("visibility"))&&
+      (Number(s.opacity)===opacity||deny("opacity"))&&
+      (![s.transform,s.translate,s.rotate,s.scale,s.clipPath,s.maskImage].some(v=>v&&v!=="none")||deny("transformed-or-masked"));};
     const client=(n,b)=>({x:b.x+n.clientLeft,y:b.y+n.clientTop,width:n.clientWidth,height:n.clientHeight});
     const clipped=(n,b,selfOpacity=1)=>{
-      if(!inside(b,safe)||!n.isConnected||!n.getClientRects().length||n.closest('[hidden],[inert],[aria-hidden="true"]'))return false;
+      if(!inside(b,safe))return deny("safe-containment");
+      if(!n.isConnected)return deny("detached");
+      if(!n.getClientRects().length)return deny("no-client-rect");
+      if(n.closest('[hidden],[inert],[aria-hidden="true"]'))return deny("hidden-or-inert");
       for(let a=n;a;a=a.parentElement){
         const s=getComputedStyle(a);
-        if(!styleClear(a,a===n?selfOpacity:1)||![...clipValues,"visible"].includes(s.overflowX)||![...clipValues,"visible"].includes(s.overflowY))return false;
+        if(!styleClear(a,a===n?selfOpacity:1))return false;
+        if(![...clipValues,"visible"].includes(s.overflowX)||![...clipValues,"visible"].includes(s.overflowY))return deny("unknown-overflow");
         if(a===n)continue;
         const c=client(a,rect(a));
         if((clipValues.includes(s.overflowX)&&(!good(c)||b.x<c.x||b.x+b.width>c.x+c.width))||
-          (clipValues.includes(s.overflowY)&&(!good(c)||b.y<c.y||b.y+b.height>c.y+c.height)))return false;
+          (clipValues.includes(s.overflowY)&&(!good(c)||b.y<c.y||b.y+b.height>c.y+c.height)))return deny("ancestor-clip");
       }
       return true;
     };
     const samples=(n,b,edges=true)=>{
       const at=(x,y)=>{const hit=document.elementFromPoint(x,y);return !!hit&&n.contains(hit);};
-      if(![.25,.5,.75].every(x=>[.25,.5,.75].every(y=>at(b.x+b.width*x,b.y+b.height*y))))return false;
+      if(![.25,.5,.75].every(x=>[.25,.5,.75].every(y=>at(b.x+b.width*x,b.y+b.height*y))))return deny("grid-hit");
       if(!edges)return true;
       const dx=Math.min(2,b.width/4),dy=Math.min(2,b.height/4),cx=b.x+b.width/2,cy=b.y+b.height/2;
-      return [[b.x+dx,cy],[b.x+b.width-dx,cy],[cx,b.y+dy],[cx,b.y+b.height-dy]].every(([x,y])=>at(x,y));
+      return [[b.x+dx,cy],[b.x+b.width-dx,cy],[cx,b.y+dy],[cx,b.y+b.height-dy]].every(([x,y])=>at(x,y))||deny("edge-hit");
     };
     const kind=n=>n instanceof HTMLButtonElement&&n.type==="button"?"button":n instanceof HTMLInputElement&&["text","range"].includes(n.type)?n.type:n instanceof HTMLSelectElement?"select":null;
     const active=n=>!n.matches(":disabled")&&n.tabIndex>=0&&!n.closest('[aria-disabled="true"],fieldset[disabled]')&&getComputedStyle(n).pointerEvents==="auto";
-    const interactive=(n,b)=>kind(n)&&b.width>=44&&b.height>=44&&active(n)&&clipped(n,b)&&samples(n,b);
+    const interactive=(n,b)=>(kind(n)||deny("target-kind"))&&(b.width>=44||deny("target-width"))&&
+      (b.height>=44||deny("target-height"))&&(active(n)||deny("target-inactive"))&&clipped(n,b)&&samples(n,b);
     const safetyNames=["listening-stop","turn-stop","reading-stop","retry-listening-stop","retry-turn-stop","pending-listening-stop","pending-turn-stop","collapse-blocked","alert"];
     const anySafety=()=>[...document.querySelectorAll('button[data-testid="ambient-action-stop"],button[data-testid="ambient-stop-speaking"]')].some(n=>!n.disabled)||
       !!document.querySelector('[data-testid="ambient-start-pending"],[data-testid="ambient-start-unconfirmed"],[data-testid="ambient-return-protected-status"],[data-compact-recovery-control],'+safetyNames.map(x=>'[data-compact-conversation-target="'+x+'"]').join(","));
-    if(!vv||vv.scale!==1||vv.offsetLeft!==0||vv.offsetTop!==0||vv.width!==size.width||vv.height!==size.height||
-      innerWidth!==size.width||innerHeight!==size.height||document.documentElement.dataset.theme!==theme||
-      !inside(safe,frame)||!h.workspace.isConnected||one(document,'[data-testid="workspace-view"]')!==h.workspace||
-      !h.anchor.isConnected||one(h.workspace,'[data-testid="ambient-panel"]')!==h.anchor||!h.anchor.hidden||
-      !h.card.isConnected||!h.add.isConnected||!h.card.contains(h.add)||h.avatar.isConnected||h.portal.isConnected||
-      h.workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')||
-      document.querySelector(CARD+'[data-paint-qualified="true"]')||
-      !owner?.isConnected||one(document,FALLBACK)!==owner||!h.workspace.contains(owner)||
-      !invoker?.isConnected||one(document,CHOICE)!==invoker||!owner.contains(invoker)||anySafety())return null;
+    if(check("viewport-present",(!vv))||
+      check("scale",(vv.scale!==1))||
+      check("offset-left",(vv.offsetLeft!==0))||
+      check("offset-top",(vv.offsetTop!==0))||
+      check("viewport-width",(vv.width!==size.width))||
+      check("viewport-height",(vv.height!==size.height))||
+      check("window-width",(innerWidth!==size.width))||
+      check("window-height",(innerHeight!==size.height))||
+      check("theme",(document.documentElement.dataset.theme!==theme))||
+      check("safe-frame",(!inside(safe,frame)))||
+      check("workspace-connected",(!h.workspace.isConnected))||
+      check("workspace-unique",(one(document,'[data-testid="workspace-view"]')!==h.workspace))||
+      check("anchor-connected",(!h.anchor.isConnected))||
+      check("anchor-unique",(one(h.workspace,'[data-testid="ambient-panel"]')!==h.anchor))||
+      check("anchor-hidden",(!h.anchor.hidden))||
+      check("card-connected",(!h.card.isConnected))||
+      check("add-connected",(!h.add.isConnected))||
+      check("add-owned",(!h.card.contains(h.add)))||
+      check("avatar-detached",(h.avatar.isConnected))||
+      check("portal-detached",(h.portal.isConnected))||
+      check("manuscript-absent",(h.workspace.querySelector('[data-testid="manuscript-text"],.manuscript-page,.cm-editor')))||
+      check("floating-absent",(document.querySelector(CARD+'[data-paint-qualified="true"]')))||
+      check("owner-connected",(!owner?.isConnected))||
+      check("owner-unique",(one(document,FALLBACK)!==owner))||
+      check("owner-contained",(!h.workspace.contains(owner)))||
+      check("invoker-connected",(!invoker?.isConnected))||
+      check("invoker-unique",(one(document,CHOICE)!==invoker))||
+      check("invoker-contained",(!owner.contains(invoker)))||
+      check("safety-absent",(anySafety())))return fail("common");
     const field=one(document,'[data-testid="ambient-input"]');
-    if(!(field instanceof HTMLInputElement)||field.type!=="text"||field.disabled||field.readOnly)return null;
+    if(check("native-text-field",(!(field instanceof HTMLInputElement)))||
+      check("field-type",(field.type!=="text"))||
+      check("field-disabled",(field.disabled))||
+      check("field-readonly",(field.readOnly)))return fail("field");
     const selection={start:field.selectionStart,end:field.selectionEnd,direction:field.selectionDirection,scrollLeft:field.scrollLeft,focused:field===document.activeElement};
-    if(!Number.isSafeInteger(selection.start)||!Number.isSafeInteger(selection.end)||!["none","forward","backward"].includes(selection.direction)||
-      !Number.isFinite(selection.scrollLeft)||selection.scrollLeft<0)return null;
+    if(check("start-integer",(!Number.isSafeInteger(selection.start)))||
+      check("end-integer",(!Number.isSafeInteger(selection.end)))||
+      check("direction-valid",(!["none","forward","backward"].includes(selection.direction)))||
+      check("scroll-finite",(!Number.isFinite(selection.scrollLeft)))||
+      check("scroll-nonnegative",(selection.scrollLeft<0)))return fail("selection");
     const outer=rect(owner),choice=rect(invoker);
     const dialogs=[...document.querySelectorAll('dialog[open],[role="dialog"],[role="alertdialog"]')].filter(n=>n.getClientRects().length>0&&!n.closest('[hidden],[inert],[aria-hidden="true"]'));
     if(phase==="dedicated-offer"){
       const reason=owner.getAttribute("data-compact-conversation-offer-reason"),stage=owner.getAttribute("data-compact-conversation-offer-stage");
-      if(owner.getAttribute("data-voice-layer-refusal")!=="avatar-unavailable"||owner.getAttribute("data-voice-layer-refusal-stage")!==null||
-        !((reason==="protected-space"&&stage==="overlap-refused")||(reason==="insufficient-space"&&stage==="card-size"))||
-        owner.getAttribute("data-compact-conversation-offer-probe")!=="narrow"||owner.getAttribute("data-compact-conversation-offer-count")!=="3"||
-        dialogs.length||document.querySelector(PANE)||field.value!==""||!owner.contains(field)||!(invoker instanceof HTMLButtonElement)||
-        invoker.textContent.trim()!=="Open dedicated conversation"||!inside(choice,outer)||!interactive(invoker,choice))return null;
+      if(check("current-refusal",(owner.getAttribute("data-voice-layer-refusal")!=="avatar-unavailable"))||
+      check("current-stage",(owner.getAttribute("data-voice-layer-refusal-stage")!==null))||
+      check("historical-terminal",(!((reason==="protected-space"&&stage==="overlap-refused")||(reason==="insufficient-space"&&stage==="card-size"))))||
+      check("historical-probe",(owner.getAttribute("data-compact-conversation-offer-probe")!=="narrow"))||
+      check("historical-count",(owner.getAttribute("data-compact-conversation-offer-count")!=="3"))||
+      check("modal-absent",(dialogs.length))||
+      check("pane-absent",(document.querySelector(PANE)))||
+      check("empty-draft",(field.value!==""))||
+      check("field-owned",(!owner.contains(field)))||
+      check("native-choice",(!(invoker instanceof HTMLButtonElement)))||
+      check("choice-label",(invoker.textContent.trim()!=="Open dedicated conversation"))||
+      check("choice-containment",(!inside(choice,outer)))||
+      check("choice-interactive",(!interactive(invoker,choice))))return fail("offer");
       return {outer,choice,currentRefusal:"avatar-unavailable",historical:{reason,stage,probe:"narrow",count:3},avatarDetached:true,ownerCurrent:true,oneComposer:true,choiceHit:true};
     }
-    if(!["dedicated-opened","dedicated-options","dedicated-draft","dedicated-returned"].includes(phase))return null;
+    if(check("known-phase",(!["dedicated-opened","dedicated-options","dedicated-draft","dedicated-returned"].includes(phase))))return fail("phase");
     const drafted=phase==="dedicated-draft"||phase==="dedicated-returned";
-    if(field.value!==(drafted?DRAFT:"")||(drafted&&(!selection.focused||selection.start!==DRAFT.length-4||selection.end!==DRAFT.length||
-      selection.direction!=="backward"||selection.scrollLeft<=0)))return null;
+    if(check("exact-draft",(field.value!==(drafted?DRAFT:"")))||
+      (drafted&&(check("caret-focus",!selection.focused)||check("caret-start",selection.start!==DRAFT.length-4)||
+        check("caret-end",selection.end!==DRAFT.length)||check("caret-direction",selection.direction!=="backward")||
+        check("caret-scroll",selection.scrollLeft<=0))))return fail("draft");
     if(phase==="dedicated-returned"){
       const b=rect(field);
-      if(pane?.isConnected||document.querySelector(PANE)||dialogs.length||!owner.contains(field)||!inside(b,outer)||
-        !interactive(field,b)||h.anchor.dataset.ambientPresentation!=="floating-conversation-fallback"||
-        owner.querySelector('[data-testid="ambient-check-returned-controls"]')||
-        !owner.querySelector('[data-testid="ambient-floating-conversation-collapse"]'))return null;
+      if(check("pane-detached",(pane?.isConnected))||
+      check("pane-absent",(document.querySelector(PANE)))||
+      check("modal-absent",(dialogs.length))||
+      check("field-owned",(!owner.contains(field)))||
+      check("field-contained",(!inside(b,outer)))||
+      check("field-interactive",(!interactive(field,b)))||
+      check("anchor-presentation",(h.anchor.dataset.ambientPresentation!=="floating-conversation-fallback"))||
+      check("no-return-check",(owner.querySelector('[data-testid="ambient-check-returned-controls"]')))||
+      check("collapse-present",(!owner.querySelector('[data-testid="ambient-floating-conversation-collapse"]'))))return fail("returned");
       return {outer,box:b,selection,draft:field.value.length,draftText:field.value,ownerCurrent:true,oneComposer:true,nativeClosed:true,returnedExposed:true,protectedWork:"not-observed"};
     }
-    if(!(pane instanceof HTMLDialogElement)||!pane.isConnected||one(document,PANE)!==pane||!pane.open||!pane.matches(":modal")||
-      pane.parentElement!==document.body||pane.getAttribute("aria-modal")!=="true"||dialogs.length!==1||dialogs[0]!==pane||
-      !pane.contains(field)||owner.contains(field)||!invoker.disabled||h.anchor.dataset.ambientPresentation!=="dedicated-conversation"||
-      owner.querySelector('[data-testid="ambient-check-returned-controls"]'))return null;
+    if(check("native-dialog",(!(pane instanceof HTMLDialogElement)))||
+      check("connected",(!pane.isConnected))||
+      check("unique",(one(document,PANE)!==pane))||
+      check("open",(!pane.open))||
+      check("top-layer",(!pane.matches(":modal")))||
+      check("body-parent",(pane.parentElement!==document.body))||
+      check("aria-modal",(pane.getAttribute("aria-modal")!=="true"))||
+      check("modal-count",(dialogs.length!==1))||
+      check("modal-identity",(dialogs[0]!==pane))||
+      check("field-in-dialog",(!pane.contains(field)))||
+      check("field-not-in-owner",(owner.contains(field)))||
+      check("invoker-disabled",(!invoker.disabled))||
+      check("anchor-presentation",(h.anchor.dataset.ambientPresentation!=="dedicated-conversation"))||
+      check("no-return-check",(owner.querySelector('[data-testid="ambient-check-returned-controls"]'))))return fail("native");
     const panel=rect(pane);
     // The real native top layer must retain focus and take every sampled backdrop hit.
     const focusInside=pane.contains(document.activeElement),backdropPoints=[];
@@ -803,62 +866,113 @@ async function dedicatedRead(page,h,size,theme,baseline,owner,invoker,pane,phase
     const backgroundInert=backdropPoints.length>0&&backdropPoints.every(([x,y])=>{
       const hit=document.elementFromPoint(x,y);return !!hit&&pane.contains(hit)&&!h.workspace.contains(hit)&&!owner.contains(hit);
     });
-    if(!focusInside||!backgroundInert||!(h.add instanceof HTMLButtonElement)||h.add.disabled||h.add.tabIndex<0)return null;
+    if(check("inside",(!focusInside))||
+      check("background-inert",(!backgroundInert))||
+      check("add-native",(!(h.add instanceof HTMLButtonElement)))||
+      check("add-enabled",(h.add.disabled))||
+      check("add-focusable",(h.add.tabIndex<0)))return fail("focus");
     // Test the known previously reachable underlying chapter button, never trigger its click.
     const capturedFocus=document.activeElement;
     h.add.focus({preventScroll:true});
     const focusProbeBlocked=document.activeElement===capturedFocus&&pane.contains(document.activeElement);
-    if(!focusProbeBlocked)return null;
+    if(check("retained",(!focusProbeBlocked)))return fail("focus-probe");
     const transcript=one(pane,'[data-testid="compact-conversation-transcript"]'),log=transcript&&one(transcript,'[data-testid="floating-voice-conversation-messages"][role="log"]');
-    if(!transcript||!log||transcript.parentElement!==pane||log.parentElement!==transcript||!clipped(pane,panel)||!samples(pane,panel,false))return null;
+    if(check("transcript-present",(!transcript))||
+      check("log-present",(!log))||
+      check("transcript-parent",(transcript.parentElement!==pane))||
+      check("log-parent",(log.parentElement!==transcript))||
+      check("pane-clip",(!clipped(pane,panel)))||
+      check("pane-hit",(!samples(pane,panel,false))))return fail("transcript-structure");
     const tr=rect(transcript),cl=client(transcript,tr),ts=getComputedStyle(transcript);
-    if(!inside(tr,panel)||!inside(cl,tr)||!clipped(transcript,tr)||cl.height<48||!samples(transcript,cl)||
-      transcript.scrollLeft!==0||!Number.isFinite(transcript.scrollTop)||!Number.isFinite(transcript.scrollHeight)||
-      transcript.scrollHeight<cl.height||transcript.scrollTop<0||transcript.scrollTop>transcript.scrollHeight-cl.height||
-      !["auto","scroll"].includes(ts.overflowY)||!["hidden","clip"].includes(ts.overflowX)||
-      transcript.querySelector('[data-testid="floating-voice-human-message"],[data-testid="floating-voice-assistant-message"]'))return null;
+    if(check("panel-containment",(!inside(tr,panel)))||
+      check("client-containment",(!inside(cl,tr)))||
+      check("clip",(!clipped(transcript,tr)))||
+      check("minimum-height",(cl.height<48))||
+      check("hit",(!samples(transcript,cl)))||
+      check("horizontal-scroll",(transcript.scrollLeft!==0))||
+      check("scroll-top-finite",(!Number.isFinite(transcript.scrollTop)))||
+      check("scroll-height-finite",(!Number.isFinite(transcript.scrollHeight)))||
+      check("scroll-height-minimum",(transcript.scrollHeight<cl.height))||
+      check("scroll-top-minimum",(transcript.scrollTop<0))||
+      check("scroll-top-maximum",(transcript.scrollTop>transcript.scrollHeight-cl.height))||
+      check("overflow-y",(!["auto","scroll"].includes(ts.overflowY)))||
+      check("overflow-x",(!["hidden","clip"].includes(ts.overflowX)))||
+      check("empty-messages",(transcript.querySelector('[data-testid="floating-voice-human-message"],[data-testid="floating-voice-assistant-message"]'))))return fail("transcript");
     const expected=["status","close","composer","menu-toggle","listening-start",...(drafted?["send"]:[])].sort(),roles=[];
     for(const n of pane.querySelectorAll('[data-compact-conversation-target]')){
       const name=n.getAttribute("data-compact-conversation-target"),b=rect(n),k=kind(n);
-      if(!inside(b,panel)||overlap(b,tr)||roles.some(o=>overlap(o.box,b))||!clipped(n,b)||
-        (name==="status"?(k!==null||!n.textContent.trim()||!samples(n,b,false)):
-          (k!==(name==="composer"?"text":"button")||!interactive(n,b))))return null;
+      if(check("panel-containment",(!inside(b,panel)))||
+      check("transcript-overlap",(overlap(b,tr)))||
+      check("sibling-overlap",(roles.some(o=>overlap(o.box,b))))||
+      check("clip",(!clipped(n,b)))||
+      check("kind-interactive",((name==="status"?(k!==null||!n.textContent.trim()||!samples(n,b,false)):
+          (k!==(name==="composer"?"text":"button")||!interactive(n,b))))))return fail("role",name);
       roles.push({name,box:b,kind:k??"status",hit:true,clip:true});
     }
-    if(JSON.stringify(roles.map(r=>r.name).sort())!==JSON.stringify(expected))return null;
+    if(check("exact-cardinality",(JSON.stringify(roles.map(r=>r.name).sort())!==JSON.stringify(expected))))return fail("roles");
     const menu=one(pane,'[data-compact-conversation-target="menu-toggle"]'),details=one(transcript,'[data-testid="compact-conversation-details"]'),wantOptions=phase==="dedicated-options";
-    if(!menu||!details||details.parentElement!==transcript||details.hidden===wantOptions||menu.getAttribute("aria-expanded")!==String(wantOptions)||
-      !details.id||menu.getAttribute("aria-controls")!==details.id)return null;
+    if(check("menu-present",(!menu))||
+      check("details-present",(!details))||
+      check("details-parent",(details.parentElement!==transcript))||
+      check("details-hidden",(details.hidden===wantOptions))||
+      check("expanded",(menu.getAttribute("aria-expanded")!==String(wantOptions)))||
+      check("controls-id",(!details.id))||
+      check("controls-match",(menu.getAttribute("aria-controls")!==details.id)))return fail("options-menu");
     const options=[],allowed=["where","where_am_i","read_aloud","keep_going","next_chapter","undo","reading-speed","reading-voice"];
     if(wantOptions)for(const n of details.querySelectorAll("[data-compact-conversation-option]")){
       const name=n.getAttribute("data-compact-conversation-option"),b=rect(n),k=kind(n);
       const top=b.y-cl.y+transcript.scrollTop,bottom=top+b.height,exposed=inside(b,cl);
-      if(!allowed.includes(name)||options.some(o=>o.name===name||overlap(o.box,b))||!good(b)||b.width<44||b.height<44||!active(n)||
-        k!==(name==="reading-speed"?"range":name==="reading-voice"?"select":"button")||b.x<cl.x||b.x+b.width>cl.x+cl.width||
-        top<0||bottom>transcript.scrollHeight||Math.max(0,bottom-cl.height)>Math.min(top,transcript.scrollHeight-cl.height)||
-        (exposed&&!interactive(n,b)))return null;
-      for(let a=n;a&&a!==transcript;a=a.parentElement){const cs=getComputedStyle(a);if(!styleClear(a)||!["static","relative"].includes(cs.position)||
-        (a!==n&&(cs.overflowX!=="visible"||cs.overflowY!=="visible")))return null;}
+      if(check("allowed",(!allowed.includes(name)))||
+      check("collision",(options.some(o=>o.name===name||overlap(o.box,b))))||
+      check("rect-valid",(!good(b)))||
+      check("minimum-width",(b.width<44))||
+      check("minimum-height",(b.height<44))||
+      check("active",(!active(n)))||
+      check("kind",(k!==(name==="reading-speed"?"range":name==="reading-voice"?"select":"button")))||
+      check("left-contained",(b.x<cl.x))||
+      check("right-contained",(b.x+b.width>cl.x+cl.width))||
+      check("top-contained",(top<0))||
+      check("bottom-contained",(bottom>transcript.scrollHeight))||
+      check("reachable",(Math.max(0,bottom-cl.height)>Math.min(top,transcript.scrollHeight-cl.height)))||
+      check("exposed-interactive",((exposed&&!interactive(n,b)))))return fail("option",name);
+      for(let a=n;a&&a!==transcript;a=a.parentElement){const cs=getComputedStyle(a);if(check("clear",(!styleClear(a)))||
+      check("position",(!["static","relative"].includes(cs.position)))||
+      check("overflow",((a!==n&&(cs.overflowX!=="visible"||cs.overflowY!=="visible")))))return fail("option-ancestor",name);}
       options.push({name,box:b,kind:k,top,bottom,exposed,hit:exposed});
     }
-    if(options.length>8||(wantOptions&&!options.some(o=>o.name==="reading-speed")))return null;
+    if(check("maximum",(options.length>8))||
+      check("speed-present",((wantOptions&&!options.some(o=>o.name==="reading-speed")))))return fail("options-count");
     const send=one(pane,'[data-testid="ambient-send"]'),sb=send&&rect(send);
-    if(!(send instanceof HTMLButtonElement)||send.type!=="button"||!inside(sb,panel)||sb.width<44||sb.height<44||send.disabled===drafted)return null;
+    if(check("native-button",(!(send instanceof HTMLButtonElement)))||
+      check("type",(send.type!=="button"))||
+      check("panel-contained",(!inside(sb,panel)))||
+      check("minimum-width",(sb.width<44))||
+      check("minimum-height",(sb.height<44))||
+      check("disabled-state",(send.disabled===drafted)))return fail("send-geometry");
     // Only this actual disabled native Send receives the shared Button's exact intentional dim state.
     // Its ancestors, clipping and geometry remain strict; disabled Send must have no hits.
     const sendStyle=getComputedStyle(send),opacity=Number(sendStyle.opacity),pointerEvents=sendStyle.pointerEvents,nativeDisabled=send.matches(":disabled");
-    if(nativeDisabled!==send.disabled||opacity!==(drafted?1:.4)||pointerEvents!==(drafted?"auto":"none")||
-      !clipped(send,sb,drafted?1:.4))return null;
+    if(check("native-disabled",(nativeDisabled!==send.disabled))||
+      check("opacity",(opacity!==(drafted?1:.4)))||
+      check("pointer-events",(pointerEvents!==(drafted?"auto":"none")))||
+      check("clip",(!clipped(send,sb,drafted?1:.4))))return fail("send-style");
     const sendPoints=[];
     for(const x of [.25,.5,.75])for(const y of [.25,.5,.75])sendPoints.push([sb.x+sb.width*x,sb.y+sb.height*y]);
     const dx=Math.min(2,sb.width/4),dy=Math.min(2,sb.height/4),cx=sb.x+sb.width/2,cy=sb.y+sb.height/2;
     sendPoints.push([sb.x+dx,cy],[sb.x+sb.width-dx,cy],[cx,sb.y+dy],[cx,sb.y+sb.height-dy]);
     let hits=0;
-    for(const [x,y] of sendPoints){const hit=document.elementFromPoint(x,y);if(!hit||!pane.contains(hit))return null;if(send.contains(hit))hits++;}
-    if(hits!==(drafted?13:0))return null;
+    for(const [x,y] of sendPoints){const hit=document.elementFromPoint(x,y);if(check("hit-present",(!hit))||
+      check("hit-in-pane",(!pane.contains(hit))))return fail("send-hit-owner");if(send.contains(hit))hits++;}
+    if(check("exact-count",(hits!==(drafted?13:0))))return fail("send-hit-count");
     return {panel,transcript:tr,client:cl,roles,options,scrollTop:transcript.scrollTop,scrollHeight:transcript.scrollHeight,
       selection,draft:field.value.length,draftText:field.value,send:{box:sb,disabled:send.disabled,nativeDisabled,opacity,pointerEvents,hits},nativeModal:true,focusInside,backgroundInert,focusProbeBlocked,backdropSamples:backdropPoints.length,ownerCurrent:true,oneComposer:true,protectedWork:"not-observed"};
   },{h,size,theme,baseline,owner,invoker,pane,phase,DRAFT:DEDICATED_DRAFT,FALLBACK,CHOICE,PANE,CARD});
+  if(result?.dedicatedDiagnostic){
+    // The original caller still receives null and refuses: this is failure-only console evidence.
+    console.error("[empty-dedicated-refusal]",JSON.stringify({phase,group:result.group,predicate:result.predicate,detail:result.detail,role:result.role}));
+    return null;
+  }
+  return result;
 }
 async function dedicatedJourney(page,h,size,theme,idle,held,events,snapshot){
   const watch=await watchExpansion(page,h);let owner,invoker,pane;
@@ -893,7 +1007,9 @@ async function dedicatedJourney(page,h,size,theme,idle,held,events,snapshot){
   events.push(await trustedClick(page,menu,"dedicated-options-close",pane,pane));
   await page.waitForFunction(({menu})=>menu.isConnected&&menu.getAttribute("aria-expanded")==="false",{menu});
   const field=await hold(PANE+' [data-testid="ambient-input"]');
-  await field.click();refuse(await field.evaluate(n=>n===n.ownerDocument.activeElement),"dedicated-geometry");
+  await field.click();const focused=await field.evaluate(n=>n===n.ownerDocument.activeElement);
+  if(!focused)console.error("[empty-dedicated-refusal]",JSON.stringify({phase:"dedicated-draft",group:"field-focus",predicate:"active",detail:"none",role:"composer"}));
+  refuse(focused,"dedicated-geometry");
   const draftWatch=await field.evaluateHandle(n=>{
     const receipt={input:0,end:0,left:0,trusted:true};
     const input=e=>{receipt.input++;if(!e.isTrusted||e.target!==n)receipt.trusted=false;};
@@ -918,7 +1034,9 @@ async function dedicatedJourney(page,h,size,theme,idle,held,events,snapshot){
   await page.locator(PANE).waitFor({state:"detached"});
   refuse(await field.evaluate(n=>!n.isConnected)&&await owner.evaluate(n=>n.isConnected),"physical-owner");
   await stable(page);
-  const returned=await read("dedicated-returned");refuse(same(returned.selection,before.selection),"dedicated-geometry");
+  const returned=await read("dedicated-returned"),sameSelection=same(returned.selection,before.selection);
+  if(!sameSelection)console.error("[empty-dedicated-refusal]",JSON.stringify({phase:"dedicated-returned",group:"selection",predicate:"exact-return",detail:"none",role:"composer"}));
+  refuse(sameSelection,"dedicated-geometry");
   await snapshot("dedicated-returned",()=>read("dedicated-returned"));
   return {offered:true,opened:true,optionsOpenedAndClosed:true,closed:true,sameFallback:true,rawDraftReturned:true,focusReturned:true,protectedWork:"not-run",draftEvents};
 }
