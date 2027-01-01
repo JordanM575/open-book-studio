@@ -12,7 +12,7 @@ const root=resolve(fileURLToPath(new URL("..",import.meta.url))),dist=join(root,
 const git=(...args)=>execFileSync("git",args,{cwd:root,encoding:"utf8"}).trim(),sha256=b=>createHash("sha256").update(b).digest("hex");
 const refuse=x=>{if(!x)throw Error("refused");};
 const keys=(o,k)=>o&&typeof o==="object"&&!Array.isArray(o)&&same(Object.keys(o).sort(),k.slice().sort()),hex=(v,n)=>typeof v==="string"&&v.length===n&&/^[a-f0-9]+$/.test(v);
-const PIN_COUNT=30;
+const PIN_COUNT=31;
 const sizes=[{width:320,height:568},{width:393,height:852},{width:568,height:320},{width:844,height:390},{width:744,height:1133},{width:1440,height:900}],themes=["light","dark"];
 const expected=themes.flatMap(theme=>sizes.map(size=>({theme,size,cell:theme+"-"+size.width+"x"+size.height})));
 const finite=v=>typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=8192;
@@ -169,7 +169,7 @@ async function main(){
   pressContractRegression();
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
   refuse(hex(commit,40)&&hex(tree,40)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
-  const pins=JSON.parse(process.env.CAPTURE_PINS??"null");refuse(Array.isArray(pins)&&pins.length===PIN_COUNT&&new Set(pins.map(x=>x[0])).size===PIN_COUNT&&["packages/app/src/lib/compact-conversation-registry.ts","packages/app/src/lib/compact-conversation-intent.ts","packages/app/src/lib/compact-dedicated-pane-receipt.ts"].every(path=>pins.some(pin=>pin[0]===path)));
+  const pins=JSON.parse(process.env.CAPTURE_PINS??"null");refuse(Array.isArray(pins)&&pins.length===PIN_COUNT&&new Set(pins.map(x=>x[0])).size===PIN_COUNT&&["packages/app/src/lib/compact-conversation-registry.ts","packages/app/src/lib/compact-conversation-intent.ts","packages/app/src/lib/compact-dedicated-pane-receipt.ts","packages/app/src/lib/compact-conversation-native-choice.ts"].every(path=>pins.some(pin=>pin[0]===path)));
   for(const p of pins){
     refuse(Array.isArray(p)&&p.length===3&&/^(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]+$/.test(p[0])&&!p[0].split("/").some(x=>x==="."||x==="..")&&hex(p[1],40)&&Number.isSafeInteger(p[2])&&p[2]>0&&p[2]<=512*1024);
     const b=await read(join(root,p[0]),p[2]);refuse(b.length===p[2]&&createHash("sha1").update("blob "+b.length+"\0").update(b).digest("hex")===p[1]&&git("rev-parse","HEAD:"+p[0])===p[1]);

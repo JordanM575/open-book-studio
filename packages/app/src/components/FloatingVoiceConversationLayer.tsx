@@ -7,6 +7,7 @@ import {
   type AmbientConversationEmptySurfaceRefusal, type AmbientConversationGeometryDiagnostic, type AmbientConversationGeometryStage, type AmbientConversationLayerInput, type AmbientConversationLayerPlacement, type AmbientConversationTargetRole
 } from "../lib/ambient-conversation-placement";
 import type { VoicePlacementCorner } from "../lib/floating-voice-placement";
+import type { CompactConversationRegistryClaim } from "../lib/compact-conversation-registry";
 import { checkedAmbientExposedTarget } from "../lib/ambient-idle-more";
 import { Bubble, BubbleContent } from "@ai-book-studio/ui/components/bubble";
 import { Message as MessageRow, MessageContent } from "@ai-book-studio/ui/components/message";
@@ -76,6 +77,35 @@ export interface FloatingVoiceLayerTerminalNoFit {
   readonly count: 3;
 }
 
+/** Physical source custody only. The parent owns the actual registry claim and
+ * native destination. Returning is not a current presentation/interaction grant. */
+export interface FloatingVoiceLayerDedicatedHold {
+  readonly receipt: FloatingVoiceLayerTerminalNoFit;
+  readonly claim: CompactConversationRegistryClaim;
+  readonly fallback: HTMLElement;
+  readonly invoker: HTMLButtonElement;
+  readonly phase: "holding" | "returning" | "returned";
+}
+
+export type FloatingVoiceLayerDedicatedHoldStatus = "current" | "return-required" | "returning" | "returned";
+
+const sameHeldSource = (a: FloatingVoiceLayerDedicatedHold, b: FloatingVoiceLayerDedicatedHold): boolean =>
+  a.receipt === b.receipt && a.claim === b.claim && a.fallback === b.fallback && a.invoker === b.invoker;
+
+/** Current source proof deliberately excludes the retired physical avatar; the exact
+ * native anchor and current continuation remain mandatory. No geometry/dispatch grant. */
+export function currentFloatingDedicatedSource(hold: FloatingVoiceLayerDedicatedHold,
+  receipt: FloatingVoiceLayerTerminalNoFit | null, owner: object, revision: object, intent: object,
+  continuation: object | undefined, anchor: HTMLElement | null): boolean {
+  if (!hold || hold.phase !== "holding" || hold.claim?.mode !== "dedicated" || hold.receipt !== receipt ||
+      !receipt || receipt.owner !== owner || receipt.layoutRevision !== revision || receipt.expandedIntent !== intent ||
+      receipt.continuation !== continuation || receipt.anchor !== anchor || !anchor?.isConnected) return false;
+  const { fallback, invoker } = hold, doc = anchor.ownerDocument, view = doc.defaultView;
+  return !!view && fallback instanceof view.HTMLElement && invoker instanceof view.HTMLButtonElement &&
+    fallback.ownerDocument === doc && invoker.ownerDocument === doc && fallback.isConnected && invoker.isConnected &&
+    fallback.contains(invoker) && invoker.type === "button";
+}
+
 interface LayerProps {
   mode: "legacy-reading-actions" | "trusted-discuss";
   /** Same existing owner of every message, action and retained word. */
@@ -107,10 +137,15 @@ interface LayerProps {
   /** Same-owner concrete fallback, mounted only when no safe expanded card fits. */
   checkedFallback: (reason: FloatingVoiceLayerRefusal, stage?: AmbientConversationGeometryStage,
     diagnostic?: AmbientConversationGeometryDiagnostic, probe?: FloatingVoiceLayerProbeReceipt,
-    emptySurfaceRefusal?: AmbientConversationEmptySurfaceRefusal) => ReactElement;
+    emptySurfaceRefusal?: AmbientConversationEmptySurfaceRefusal, holdStatus?: FloatingVoiceLayerDedicatedHoldStatus) => ReactElement;
   /** Actual painted evidence only; owner must retain its fallback until this is positive. */
   onPresentation: (receipt: Placed | null) => void;
   onTerminalMeasuredNoFit?: ((receipt: FloatingVoiceLayerTerminalNoFit) => void) | undefined;
+  /** Exact historical occurrence held by the same owner during a dedicated handoff.
+   * This only keeps the physical fallback renderer stable; it is not a modal,
+   * interaction receipt, or authority to move controls into another owner. */
+  retainedDedicatedFallback?: FloatingVoiceLayerDedicatedHold | undefined;
+  onDedicatedSourceReturnRequired?: ((source: FloatingVoiceLayerDedicatedHold) => void) | undefined;
 }
 
 const CORNERS: readonly VoicePlacementCorner[] = ["top-right", "bottom-right", "bottom-left", "top-left"];
@@ -140,9 +175,41 @@ const SAFETY_ACTIONS = new Set<AmbientConversationTargetRole>([
 export function FloatingVoiceConversationLayer({
   mode, owner, layoutRevision, expandedIntent, allowInactiveProseOverlap, readEditorComposing,
   checkedEmptyContinuation, readCheckedEmptyContinuation, retainedEmptyDraft, registerEmptyInteractionRead, anchor, avatar, open, protectedOwner, collapseAllowed, onCollapse,
-  messages, status, actions, composer, details, required, checkedFallback, onPresentation, onTerminalMeasuredNoFit
+  messages, status, actions, composer, details, required, checkedFallback, onPresentation, onTerminalMeasuredNoFit,
+  retainedDedicatedFallback, onDedicatedSourceReturnRequired
 }: LayerProps) {
-  const requested = open;
+  const terminalReported = useRef<FloatingVoiceLayerTerminalNoFit | null>(null);
+  const admittedDedicatedSource = useRef<FloatingVoiceLayerDedicatedHold | null>(null);
+  const invalidatedDedicatedClaim = useRef<CompactConversationRegistryClaim | null>(null);
+  const admitted = admittedDedicatedSource.current;
+  const sameLocalSession = !!admitted && open && mode === "legacy-reading-actions" && admitted.receipt.owner === owner &&
+    admitted.receipt.layoutRevision === layoutRevision && admitted.receipt.expandedIntent === expandedIntent;
+  const sameSource = !!admitted && !!retainedDedicatedFallback && sameHeldSource(admitted, retainedDedicatedFallback);
+  const currentHold = open && mode === "legacy-reading-actions" && retainedDedicatedFallback &&
+    (!admitted || (sameLocalSession && sameSource)) && invalidatedDedicatedClaim.current !== retainedDedicatedFallback.claim &&
+    currentFloatingDedicatedSource(retainedDedicatedFallback, terminalReported.current, owner, layoutRevision, expandedIntent,
+      checkedEmptyContinuation, anchor) ? retainedDedicatedFallback : null;
+  // Once admitted, preserve the original physical fallback route until this exact local
+  // session is explicitly closed. Invalid source/owner facts require return, not new
+  // old floating probes or a revived current hold. The parent must restore actual
+  // retained Stop before closing its native pane; this status never authorizes actions.
+  const heldSource = currentHold ?? (sameLocalSession ? admitted : null);
+  const heldFallback = heldSource?.receipt ?? null;
+  const holdStatus: FloatingVoiceLayerDedicatedHoldStatus | undefined = currentHold ? "current" : heldSource ?
+    sameSource && retainedDedicatedFallback?.phase === "returning" ? "returning" :
+      sameSource && retainedDedicatedFallback?.phase === "returned" ? "returned" : "return-required" : undefined;
+  const requested = open && !heldFallback;
+  useLayoutEffect(() => {
+    if (!sameLocalSession && admittedDedicatedSource.current) {
+      admittedDedicatedSource.current = null;
+      invalidatedDedicatedClaim.current = null;
+    }
+    if (currentHold) admittedDedicatedSource.current = currentHold;
+    if (!heldSource || holdStatus === "current") return;
+    const firstInvalidation = invalidatedDedicatedClaim.current !== heldSource.claim;
+    invalidatedDedicatedClaim.current = heldSource.claim;
+    if (firstInvalidation && holdStatus === "return-required") onDedicatedSourceReturnRequired?.(heldSource);
+  }, [currentHold, heldSource, holdStatus, sameLocalSession, onDedicatedSourceReturnRequired]);
   const portalRef = useRef<HTMLElement | null>(null);
   const [placement, setPlacement] = useState<AmbientConversationLayerPlacement | null>(null);
   const [probeIndex, setProbeIndex] = useState(0);
@@ -167,7 +234,6 @@ export function FloatingVoiceConversationLayer({
   const detailsFocus = useRef<{ intent: object; source: HTMLButtonElement } | null>(null);
   const current = useRef<{ input: AmbientConversationLayerInput; placement: Placed } | null>(null);
   const published = useRef<Placed | null>(null);
-  const terminalReported = useRef<FloatingVoiceLayerTerminalNoFit | null>(null);
   const terminalProgress = useRef<{ owner: object; revision: object; intent: object; continuation: object;
     anchor: HTMLElement; avatar: HTMLButtonElement; card: HTMLElement; count: 1 | 2 } | null>(null);
   const focusedIntent = useRef<object | null>(null);
@@ -299,8 +365,10 @@ export function FloatingVoiceConversationLayer({
 
   useLayoutEffect(() => {
     const oldTerminal = terminalReported.current;
-    if (oldTerminal && (!requested || oldTerminal.owner !== owner || oldTerminal.layoutRevision !== layoutRevision ||
-        oldTerminal.expandedIntent !== expandedIntent || oldTerminal.continuation !== checkedEmptyContinuation)) terminalReported.current = null;
+    if (oldTerminal && (oldTerminal.anchor !== anchor || !anchor?.isConnected || oldTerminal.owner !== owner ||
+        oldTerminal.layoutRevision !== layoutRevision || oldTerminal.expandedIntent !== expandedIntent ||
+        oldTerminal.continuation !== checkedEmptyContinuation || (!requested && oldTerminal !== currentHold?.receipt)))
+      terminalReported.current = null;
     const oldProgress = terminalProgress.current;
     if (oldProgress && (!requested || oldProgress.owner !== owner || oldProgress.revision !== layoutRevision ||
         oldProgress.intent !== expandedIntent || oldProgress.continuation !== checkedEmptyContinuation ||
@@ -316,7 +384,7 @@ export function FloatingVoiceConversationLayer({
     setProbeIndex(0);
     if (!requested || !anchor || !avatar) return;
     // The actual probe mounts off flow, then its real DOM shape is measured by the effect below.
-  }, [requested, anchor, avatar, owner, layoutRevision, expandedIntent, publish, checkedEmptyContinuation]);
+  }, [requested, anchor, avatar, owner, layoutRevision, expandedIntent, publish, checkedEmptyContinuation, currentHold, holdStatus]);
 
   const placed = placement?.kind === "placed" && placement.owner === owner && placement.layoutRevision === layoutRevision &&
     current.current?.input.expandedIntent === expandedIntent ? placement : null;
@@ -331,9 +399,9 @@ export function FloatingVoiceConversationLayer({
     } catch { return false; }
   }, [checkedEmptyContinuation, collect, placed, qualified]);
   useLayoutEffect(() => {
-    if (!checkedEmptyContinuation || !registerEmptyInteractionRead) return;
+    if (heldFallback || !checkedEmptyContinuation || !registerEmptyInteractionRead) return;
     return registerEmptyInteractionRead((target) => readEmptyInteraction(target));
-  }, [checkedEmptyContinuation, registerEmptyInteractionRead, readEmptyInteraction]);
+  }, [heldFallback, checkedEmptyContinuation, registerEmptyInteractionRead, readEmptyInteraction]);
   useLayoutEffect(() => {
     if (!requested || !anchor || !avatar || noFit) return;
     const input = collect();
@@ -463,6 +531,8 @@ export function FloatingVoiceConversationLayer({
     if (detail.ownerDocument.activeElement === request.source) detail.focus({ preventScroll: true });
   }, [detailsOpen, expandedIntent, qualified, placed]);
 
+  if (heldFallback) return checkedFallback(heldFallback.reason, heldFallback.stage, undefined,
+    { name: heldFallback.probe, count: heldFallback.count }, undefined, holdStatus);
   if (!requested) return protectedOwner ? checkedFallback("owner-protected") : null;
   const doc = anchor?.ownerDocument;
   // Never substitute a hidden probe for an already active/uncertain owner. It must have

@@ -7,8 +7,9 @@ import type { AmbientIdleMoreAccess, AmbientIdleMoreOffer, AmbientIdleMoreReceip
 import { measureAmbientIdleAvatar, verifyAmbientIdleAvatarPaint } from "@ai-book-studio/app/lib/ambient-idle-avatar";
 import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 import type { AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/ambient-conversation-placement";
-import type { FloatingVoiceLayerTerminalNoFit } from "@ai-book-studio/app/components/FloatingVoiceConversationLayer";
+import type { FloatingVoiceLayerDedicatedHold, FloatingVoiceLayerTerminalNoFit } from "@ai-book-studio/app/components/FloatingVoiceConversationLayer";
 import { readTrustedCompactConversationInvoker } from "@ai-book-studio/app/lib/compact-conversation-native-choice";
+import { createCompactConversationRegistry } from "@ai-book-studio/app/lib/compact-conversation-registry";
 
 /**
  * The minimal mode, end to end through its own component.
@@ -22,7 +23,12 @@ import { readTrustedCompactConversationInvoker } from "@ai-book-studio/app/lib/c
 
 let testing!: typeof import("@testing-library/react/pure");
 let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientPanel;
+let resolveAmbientConversationMount!: typeof import("@ai-book-studio/app/components/AmbientPanel").resolveAmbientConversationMount;
+let readAmbientReturnTarget!: typeof import("@ai-book-studio/app/components/AmbientPanel").readAmbientReturnTarget;
+let closeAmbientReturnPane!: typeof import("@ai-book-studio/app/components/AmbientPanel").closeAmbientReturnPane;
+let shouldRecoverClosedAmbientReturn!: typeof import("@ai-book-studio/app/components/AmbientPanel").shouldRecoverClosedAmbientReturn;
 let FloatingVoiceConversationLayer!: typeof import("@ai-book-studio/app/components/FloatingVoiceConversationLayer").FloatingVoiceConversationLayer;
+let currentFloatingDedicatedSource!: typeof import("@ai-book-studio/app/components/FloatingVoiceConversationLayer").currentFloatingDedicatedSource;
 let useAmbientIdleAvatar!: typeof import("@ai-book-studio/app/hooks/use-ambient-idle-avatar").useAmbientIdleAvatar;
 let FloatingVoiceAvatarIndicator!: typeof import("@ai-book-studio/app/components/FloatingVoiceAvatarIndicator").FloatingVoiceAvatarIndicator;
 let createPortal!: typeof import("react-dom").createPortal;
@@ -36,8 +42,9 @@ const realGlobals = {
 
 beforeAll(async () => {
   testing = await mountDom();
-  ({ AmbientPanel } = await import("@ai-book-studio/app/components/AmbientPanel"));
-  ({ FloatingVoiceConversationLayer } = await import("@ai-book-studio/app/components/FloatingVoiceConversationLayer"));
+  ({ AmbientPanel, resolveAmbientConversationMount, readAmbientReturnTarget, closeAmbientReturnPane, shouldRecoverClosedAmbientReturn } =
+    await import("@ai-book-studio/app/components/AmbientPanel"));
+  ({ FloatingVoiceConversationLayer, currentFloatingDedicatedSource } = await import("@ai-book-studio/app/components/FloatingVoiceConversationLayer"));
   ({ useAmbientIdleAvatar } = await import("@ai-book-studio/app/hooks/use-ambient-idle-avatar"));
   ({ FloatingVoiceAvatarIndicator } = await import("@ai-book-studio/app/components/FloatingVoiceAvatarIndicator"));
   ({ createPortal } = await import("react-dom"));
@@ -1880,15 +1887,277 @@ test("checked empty expanded Layer uses actual compact width declarations and fa
     expect(probeCards.slice(beforeTerminal)).toHaveLength(3);
     expect(probeCards.slice(beforeTerminal).every(node => node === terminal.receipt.card)).toBe(true);
     expect(terminal.receipt.card.isConnected).toBe(false);
+    const retainedFallback = body.getByTestId("synthetic-empty-fallback");
+    const heldProps = { ...props, key: "terminal-visit", checkedEmptyContinuation: token3, expandedIntent: intent3 };
+    const stop = mock(() => {});
+    const returnRequired = mock((_source: FloatingVoiceLayerDedicatedHold) => {});
+    const fallbackWithControls = (protectedWork: boolean) => (...args: unknown[]) => (
+      React.createElement("div", { "data-testid": "synthetic-empty-fallback",
+        "data-held-route": typeof args[5] === "string" ? args[5] : undefined },
+      React.createElement("button", { type: "button" }, "Synthetic native choice"),
+      React.createElement("input", { "aria-label": "One retained synthetic composer" }),
+      protectedWork ? React.createElement("button", { type: "button", onClick: stop }, "Stop retained work") : null));
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...heldProps, checkedFallback: fallbackWithControls(false) }));
+    expect(body.getByTestId("synthetic-empty-fallback")).toBe(retainedFallback);
+    const invoker = body.getByRole("button", { name: "Synthetic native choice" }) as HTMLButtonElement;
+    // The synthetic claim here proves source identity only, not a trusted native choice.
+    const source: FloatingVoiceLayerDedicatedHold = { receipt: terminal.receipt, claim: { mode: "dedicated" },
+      fallback: retainedFallback, invoker, phase: "holding" };
+    expect(currentFloatingDedicatedSource(source, terminal.receipt, owner, layoutRevision, intent3, token3, anchor)).toBe(true);
+    expect(currentFloatingDedicatedSource(source, terminal.receipt, {}, layoutRevision, intent3, token3, anchor)).toBe(false);
+    expect(currentFloatingDedicatedSource(source, terminal.receipt, owner, {}, intent3, token3, anchor)).toBe(false);
+    expect(currentFloatingDedicatedSource(source, terminal.receipt, owner, layoutRevision, {}, token3, anchor)).toBe(false);
+    expect(currentFloatingDedicatedSource(source, terminal.receipt, owner, layoutRevision, intent3, {}, anchor)).toBe(false);
+    expect(currentFloatingDedicatedSource({ ...source, invoker: replacement }, terminal.receipt, owner, layoutRevision, intent3, token3, anchor)).toBe(false);
+    const anchorB = doc.createElement("div");
+    workspace.append(anchorB);
+    expect(currentFloatingDedicatedSource(source, terminal.receipt, owner, layoutRevision, intent3, token3, anchorB)).toBe(false);
+    // A structural copy of a terminal record is not the same held occurrence.
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...heldProps,
+      retainedDedicatedFallback: { ...source, receipt: { ...terminal.receipt } }, checkedFallback: fallbackWithControls(false) }));
+    expect(readInteraction).not.toBeNull();
+    expect(body.getByTestId("synthetic-empty-fallback")).toBe(retainedFallback);
+    const beforeHold = widths.length;
+    const routeProps = { ...heldProps, retainedDedicatedFallback: source, onDedicatedSourceReturnRequired: returnRequired };
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...routeProps, checkedFallback: fallbackWithControls(false) }));
+    expect(body.getByTestId("synthetic-empty-fallback")).toBe(retainedFallback);
+    expect(retainedFallback.getAttribute("data-held-route")).toBe("current");
+    expect(readInteraction).toBeNull();
+    expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull();
+    expect(body.getAllByRole("textbox", { name: "One retained synthetic composer" })).toHaveLength(1);
     avatar.remove();
-    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...props, key: "terminal-visit", avatar: null,
-      checkedEmptyContinuation: token3, expandedIntent: intent3 }));
-    await body.findByTestId("synthetic-empty-fallback");
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...routeProps, avatar: null,
+      protectedOwner: true, checkedFallback: fallbackWithControls(true) }));
+    await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(retainedFallback.getAttribute("data-held-route")).toBe("current");
+    expect(body.getByRole("button", { name: "Synthetic native choice" })).toBe(invoker);
+    // An actual committed A→B→A native anchor transition is not reversible authority.
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...routeProps, anchor: anchorB, avatar: null,
+      protectedOwner: true, checkedFallback: fallbackWithControls(true) }));
+    expect(retainedFallback.getAttribute("data-held-route")).toBe("return-required");
+    expect(returnRequired).toHaveBeenCalledTimes(1);
+    expect(returnRequired).toHaveBeenCalledWith(source);
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...routeProps, avatar: null,
+      protectedOwner: true, checkedFallback: fallbackWithControls(true) }));
+    expect(retainedFallback.getAttribute("data-held-route")).toBe("return-required");
+    expect(returnRequired).toHaveBeenCalledTimes(1);
+    // Wrong continuation and replacement claim are not ordinary hold authority.
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...routeProps, avatar: null,
+      checkedEmptyContinuation: {}, protectedOwner: true, checkedFallback: fallbackWithControls(true) }));
+    expect(retainedFallback.getAttribute("data-held-route")).toBe("return-required");
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...routeProps, avatar: null,
+      retainedDedicatedFallback: { ...source, claim: { mode: "dedicated" } }, protectedOwner: true, checkedFallback: fallbackWithControls(true) }));
+    expect(retainedFallback.getAttribute("data-held-route")).toBe("return-required");
+    anchor.remove();
+    expect(currentFloatingDedicatedSource(source, terminal.receipt, owner, layoutRevision, intent3, token3, anchor)).toBe(false);
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...routeProps, avatar: null,
+      retainedDedicatedFallback: { ...source, phase: "returning" }, protectedOwner: true, checkedFallback: fallbackWithControls(true) }));
+    expect(retainedFallback.getAttribute("data-held-route")).toBe("returning");
+    expect(body.getByTestId("synthetic-empty-fallback")).toBe(retainedFallback);
+    expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull();
+    expect(body.getAllByRole("textbox", { name: "One retained synthetic composer" })).toHaveLength(1);
+    testing.fireEvent.click(body.getByRole("button", { name: "Stop retained work" }));
+    expect(stop).toHaveBeenCalledTimes(1);
+    view.rerender(React.createElement(FloatingVoiceConversationLayer, { ...routeProps, avatar: null,
+      retainedDedicatedFallback: { ...source, phase: "returned" }, protectedOwner: true, checkedFallback: fallbackWithControls(true) }));
+    expect(retainedFallback.getAttribute("data-held-route")).toBe("returned");
+    expect(returnRequired).toHaveBeenCalledTimes(1);
+    expect(widths).toHaveLength(beforeHold);
     expect(terminalEvents).toHaveLength(1);
   } finally {
     unmount?.(); root.remove();
     for (const reset of restore.reverse()) reset();
   }
+});
+
+test("mounted returned source requires finite visible status and real hit readback, and rejects reentrant native close", () => {
+  const doc = document, root = doc.createElement("div");
+  root.id = "root";
+  root.style.padding = "0px";
+  doc.body.append(root);
+  const restore: Array<() => void> = [];
+  const override = (target: object, key: PropertyKey, value: unknown) => {
+    const prior = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { value, configurable: true, writable: true });
+    restore.push(() => { if (prior) Object.defineProperty(target, key, prior); else Reflect.deleteProperty(target, key); });
+  };
+  const view = testing.render(React.createElement("section", { "data-testid": "return-source" },
+    React.createElement("div", { "data-testid": "return-status-wrapper" },
+      React.createElement("p", { role: "status", style: { visibility: "visible" } }, "Stopping acknowledged work")),
+    React.createElement("button", { type: "button", style: { pointerEvents: "auto", visibility: "visible" } }, "Stop"),
+    React.createElement("dialog", { "data-testid": "return-native-pane" })), { container: root });
+  try {
+    const fallback = view.getByTestId("return-source"), statusWrapper = view.getByTestId("return-status-wrapper");
+    const status = view.getByRole("status"), stop = view.getByRole("button", { name: "Stop" }) as HTMLButtonElement;
+    const pane = view.getByTestId("return-native-pane") as HTMLDialogElement;
+    let statusBox = new DOMRect(10, 10, 130, 16), stopBox = new DOMRect(160, 10, 44, 44);
+    override(window, "visualViewport", { width: 480, height: 280, scale: 1, offsetLeft: 0, offsetTop: 0,
+      addEventListener: () => {}, removeEventListener: () => {} });
+    override(status, "getBoundingClientRect", () => statusBox);
+    override(status, "getClientRects", () => [statusBox]);
+    override(stop, "getBoundingClientRect", () => stopBox);
+    override(stop, "getClientRects", () => [stopBox]);
+    let expose = false;
+    override(doc, "elementFromPoint", (x: number) => expose ? x < 140 ? status : stop : root);
+    expect(readAmbientReturnTarget(fallback, status, false, false)).toBe(true);
+    expect(readAmbientReturnTarget(fallback, stop, true, false)).toBe(true);
+    expect(readAmbientReturnTarget(fallback, status, false, true)).toBe(false);
+    expect(readAmbientReturnTarget(fallback, stop, true, true)).toBe(false);
+    statusWrapper.classList.add("sr-only");
+    expect(readAmbientReturnTarget(fallback, status, false, false)).toBe(false);
+    statusWrapper.classList.remove("sr-only");
+    statusWrapper.hidden = true;
+    expect(readAmbientReturnTarget(fallback, status, false, false)).toBe(false);
+    statusWrapper.hidden = false;
+    statusWrapper.style.visibility = "hidden";
+    expect(readAmbientReturnTarget(fallback, status, false, false)).toBe(false);
+    statusWrapper.style.visibility = "visible";
+    statusBox = new DOMRect(10, 10, 1, 1);
+    expect(readAmbientReturnTarget(fallback, status, false, false)).toBe(false);
+    statusBox = new DOMRect(10, 10, 130, 16);
+    stopBox = new DOMRect(450, 10, 44, 44);
+    expect(readAmbientReturnTarget(fallback, stop, true, false)).toBe(false);
+    stopBox = new DOMRect(Number.NaN, 10, 44, 44);
+    expect(readAmbientReturnTarget(fallback, stop, true, false)).toBe(false);
+    stopBox = new DOMRect(160, 10, 43, 44);
+    expect(readAmbientReturnTarget(fallback, stop, true, false)).toBe(false);
+    stopBox = new DOMRect(160, 10, 44, 44);
+    stop.disabled = true;
+    expect(readAmbientReturnTarget(fallback, stop, true, false)).toBe(false);
+    stop.disabled = false;
+    expose = true;
+    expect(readAmbientReturnTarget(fallback, status, false, true)).toBe(true);
+    expect(readAmbientReturnTarget(fallback, stop, true, true)).toBe(true);
+    // Model close/focus reentrancy only. No showModal, trusted click or native
+    // browser qualification is fabricated by this synthetic DOM case.
+    const original = {}, replacement = {};
+    let current = original;
+    pane.setAttribute("open", "");
+    override(pane, "close", () => { pane.removeAttribute("open"); current = replacement; });
+    expect(closeAmbientReturnPane(pane, () => current === original)).toBe(false);
+    expect(pane.open).toBe(false);
+    expect(current).toBe(replacement);
+    current = original;
+    pane.setAttribute("open", "");
+    override(pane, "close", () => {});
+    expect(closeAmbientReturnPane(pane, () => current === original)).toBe(false);
+    expect(pane.open).toBe(true);
+    override(pane, "close", () => { pane.removeAttribute("open"); });
+    expect(closeAmbientReturnPane(pane, () => current === original)).toBe(true);
+    expect(pane.open).toBe(false);
+  } finally {
+    view.unmount(); root.remove();
+    for (const reset of restore.reverse()) reset();
+  }
+});
+
+test("an unsolicited close of a blocked return restores the one original protected surface", () => {
+  type Route = { source: { phase: "returning" | "holding"; claim: object }; returnBlocked: boolean; returnUnqualified: boolean };
+  const claim = {};
+  const initial: Route = { source: { phase: "returning", claim }, returnBlocked: true, returnUnqualified: false };
+  const stop = mock(() => {});
+  const controls = () => React.createElement(React.Fragment, null,
+    React.createElement("input", { "aria-label": "One retained composer", defaultValue: "  retained draft  " }),
+    React.createElement("button", { type: "button", onClick: stop }, "Stop retained work"));
+  const MountedReturn = () => {
+    const [route, setRoute] = React.useState(initial);
+    const current = React.useRef(route), paneRef = React.useRef<HTMLDialogElement>(null);
+    current.current = route;
+    return React.createElement("section", { "data-testid": "original-return-source" },
+      !route.returnBlocked ? React.createElement(React.Fragment, null, controls(),
+        route.returnUnqualified ? React.createElement("button", { type: "button" }, "Check returned controls") : null) : null,
+      React.createElement("dialog", { ref: paneRef, open: route.returnBlocked, "data-testid": "blocked-return-pane",
+        onClose: (event: React.SyntheticEvent<HTMLDialogElement>) => {
+          if (shouldRecoverClosedAmbientReturn(route, current.current, event.currentTarget, paneRef.current))
+            setRoute({ ...route, returnBlocked: false, returnUnqualified: true });
+        } }, route.returnBlocked ? controls() : null));
+  };
+  const view = testing.render(React.createElement(MountedReturn));
+  try {
+    const original = view.getByTestId("original-return-source"), pane = view.getByTestId("blocked-return-pane") as HTMLDialogElement;
+    const foreignPane = document.createElement("dialog");
+    expect(pane.open).toBe(true);
+    expect(pane.contains(view.getByRole("button", { name: "Stop retained work" }))).toBe(true);
+    expect(view.getAllByRole("textbox", { name: "One retained composer" })).toHaveLength(1);
+    expect(shouldRecoverClosedAmbientReturn(initial, initial, pane, pane)).toBe(false);
+    // Model an unsolicited native close without pretending to run actual showModal.
+    pane.removeAttribute("open");
+    expect(shouldRecoverClosedAmbientReturn(initial, { ...initial }, pane, pane)).toBe(false);
+    expect(shouldRecoverClosedAmbientReturn(initial, initial, pane, foreignPane)).toBe(false);
+    const holding: Route = { ...initial, source: { phase: "holding", claim } };
+    expect(shouldRecoverClosedAmbientReturn(holding, holding, pane, pane)).toBe(false);
+    testing.fireEvent(pane, new window.Event("close"));
+    expect(view.getByTestId("original-return-source")).toBe(original);
+    expect(pane.open).toBe(false);
+    expect(view.getAllByRole("textbox", { name: "One retained composer" })).toHaveLength(1);
+    const composer = view.getByRole("textbox", { name: "One retained composer" });
+    const stopButton = view.getByRole("button", { name: "Stop retained work" });
+    expect(original.contains(composer) && !pane.contains(composer)).toBe(true);
+    expect(original.contains(stopButton) && !pane.contains(stopButton)).toBe(true);
+    expect(view.getByRole("button", { name: "Check returned controls" }).isConnected).toBe(true);
+    testing.fireEvent.click(stopButton);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(pane.open).toBe(false);
+  } finally { view.unmount(); }
+});
+
+test("captured parent mount retains one original owner across chapter change and explicit return", () => {
+  const anchor = document.createElement("div"), fallback = document.createElement("section"), invoker = document.createElement("button");
+  invoker.type = "button";
+  fallback.append(invoker);
+  document.body.append(anchor, fallback);
+  const registry = createCompactConversationRegistry<object>();
+  const original = { id: "saved-empty-local-session", owner: {}, visit: {}, intent: {} };
+  const next = { id: "new-chapter-local-session", owner: {}, visit: {}, intent: {} };
+  const observation = { parentVisit: {}, ambientVisit: {}, bridge: {}, bridgeOwner: {}, sessionOwner: original.owner,
+    sessionVisit: original.visit, sessionIntent: original.intent, bookId: BOOK, chapterId: null, parentSavedEmpty: true, sessionOpen: true };
+  const terminal = {}, viewportVisit = {};
+  expect(registry.retain(terminal, observation, viewportVisit, "protected-space", anchor)).toBe(true);
+  const choice = { ...observation, terminalNoFit: true, refusalVisit: terminal, refusal: "protected-space" as const,
+    fallback, invoker, currentFallback: true, currentInvoker: true, canChangePresentation: true, shortLandscape: true, viewportVisit, anchor };
+  // Modeled owner/source test only: this registry call is not a trusted native click.
+  const claim = registry.begin("dedicated", choice);
+  if (!claim) throw new Error("Expected the exact modeled registry claim");
+  expect(registry.begin("dedicated", choice)).toBeNull();
+  const stop = mock(() => {});
+  type Session = typeof original;
+  type Captured = { session: Session; source: { claim: typeof claim; phase: "holding" | "returning" | "returned" } };
+  const captured: Captured = { session: original, source: { claim, phase: "holding" } };
+  const ParentMount = ({ current, open, route }: { current: Session; open: boolean; route: Captured | null }) => {
+    const mount = resolveAmbientConversationMount(open, current, route);
+    return React.createElement("div", null,
+      mount.ownsConversation ? React.createElement("section", { key: mount.session?.id, "data-testid": "captured-local-owner" },
+        React.createElement("input", { "aria-label": "One local composer", defaultValue: "  retained draft  " }),
+        React.createElement("button", { type: "button", onClick: stop }, "Stop original work")) :
+        React.createElement("section", { "data-testid": "ordinary-current-owner" },
+          React.createElement("input", { "aria-label": "One local composer" })));
+  };
+  const view = testing.render(React.createElement(ParentMount, { current: original, open: true, route: captured }));
+  try {
+    const sourceOwner = view.getByTestId("captured-local-owner"), composer = view.getByRole("textbox", { name: "One local composer" });
+    const stopButton = view.getByRole("button", { name: "Stop original work" });
+    // A new chapter invalidates the original registry ownership, not its retained mount.
+    expect(registry.observeOwner({ ...observation, chapterId: "ch_amb00000002" })).toBe(false);
+    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: captured }));
+    expect(view.getByTestId("captured-local-owner")).toBe(sourceOwner);
+    expect(view.getByRole("textbox", { name: "One local composer" })).toBe(composer);
+    expect(view.getByRole("button", { name: "Stop original work" })).toBe(stopButton);
+    expect(view.queryByTestId("ordinary-current-owner")).toBeNull();
+    const returning: Captured = { ...captured, source: { claim, phase: "returning" } };
+    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: returning }));
+    expect(view.getByTestId("captured-local-owner")).toBe(sourceOwner);
+    expect(view.getAllByRole("textbox", { name: "One local composer" })).toHaveLength(1);
+    testing.fireEvent.click(stopButton);
+    expect(stop).toHaveBeenCalledTimes(1);
+    const returned: Captured = { ...returning, source: { claim, phase: "returned" } };
+    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: returned }));
+    expect(view.getByRole("textbox", { name: "One local composer" })).toBe(composer);
+    view.rerender(React.createElement(ParentMount, { current: next, open: false, route: null }));
+    expect(view.getByTestId("ordinary-current-owner").isConnected).toBe(true);
+    expect(composer.isConnected).toBe(false);
+    expect(view.getAllByRole("textbox", { name: "One local composer" })).toHaveLength(1);
+    expect(view.queryByRole("button", { name: "Stop original work" })).toBeNull();
+  } finally { view.unmount(); fallback.remove(); anchor.remove(); }
 });
 
 test("synthetic mounted click cannot establish the future compact conversation native choice", () => {
@@ -2161,6 +2430,17 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       Object.defineProperty(target, key, { value, configurable: true, writable: true });
       restore.push(() => { if (prior) Object.defineProperty(target, key, prior); else Reflect.deleteProperty(target, key); });
     };
+    // Model only this fixture's composer horizontal scroll and unequal native readback.
+    const inputScroll = new WeakMap<HTMLInputElement, number>();
+    let clampInputScroll = false;
+    const previousInputScroll = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "scrollLeft");
+    Object.defineProperty(HTMLInputElement.prototype, "scrollLeft", { configurable: true,
+      get(this: HTMLInputElement) { return inputScroll.get(this) ?? 0; },
+      set(this: HTMLInputElement, value: number) { inputScroll.set(this, clampInputScroll ? Math.min(3, value) : value); } });
+    restore.push(() => {
+      if (previousInputScroll) Object.defineProperty(HTMLInputElement.prototype, "scrollLeft", previousInputScroll);
+      else Reflect.deleteProperty(HTMLInputElement.prototype, "scrollLeft");
+    });
     const size = (value: string, fallback: number) => {
       const parsed = Number.parseFloat(value);
       return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
@@ -2359,11 +2639,31 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       testing.fireEvent.click(recoveredAvatar);
       card = await waitCard();
       expect(card.getAttribute("data-inactive-prose-overlap")).toBe("false");
-      // The first draft can collapse without sending or losing its exact selection.
+      // Whitespace alone is raw unsent input, not a new request.
       let field = body.getByTestId("ambient-input") as HTMLInputElement;
-      testing.fireEvent.change(field, { target: { value: "Keep this exact draft" } });
+      testing.fireEvent.change(field, { target: { value: "   " } });
       field.focus();
-      field.setSelectionRange(5, 9);
+      field.setSelectionRange(1, 2, "backward");
+      await waitCard();
+      testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
+      await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
+      expect(body.getByTestId("floating-voice-avatar-draft").isConnected).toBe(true);
+      const whitespaceAvatar = body.getByRole("button", { name: "Open conversation, draft retained" });
+      whitespaceAvatar.focus();
+      testing.fireEvent.click(whitespaceAvatar);
+      card = await waitCard();
+      field = body.getByTestId("ambient-input") as HTMLInputElement;
+      expect(field.value).toBe("   ");
+      await testing.waitFor(() => expect(field.selectionStart).toBe(1));
+      expect(field.selectionEnd).toBe(2);
+      expect(field.selectionDirection).toBe("backward");
+      expect(started).toEqual([]);
+      // The first nonblank draft can collapse without sending or losing its exact selection.
+      testing.fireEvent.change(field, { target: { value: "  Keep this exact draft  " } });
+      field.focus();
+      field.setSelectionRange(5, 9, "backward");
+      field.scrollLeft = 17;
+      expect(field.scrollLeft).toBe(17);
       await waitCard();
       testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
       await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
@@ -2371,13 +2671,31 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       expect(body.getByTestId("floating-voice-avatar-draft").isConnected).toBe(true);
       expect(started).toEqual([]);
       const draftAvatar = body.getByRole("button", { name: "Open conversation, draft retained" });
+      clampInputScroll = true;
       draftAvatar.focus();
       testing.fireEvent.click(draftAvatar);
       card = await waitCard();
       field = body.getByTestId("ambient-input") as HTMLInputElement;
-      expect(field.value).toBe("Keep this exact draft");
+      expect(field.value).toBe("  Keep this exact draft  ");
       await testing.waitFor(() => expect(field.selectionStart).toBe(5));
       expect(field.selectionEnd).toBe(9);
+      expect(field.selectionDirection).toBe("backward");
+      expect(field.scrollLeft).toBe(3);
+      // The nonexact readback cannot consume the capture. A new real placement
+      // occurrence, with focus deliberately returned to that card, uses the same
+      // visit's still-held input snapshot rather than silently accepting the clamp.
+      clampInputScroll = false;
+      card.focus();
+      inactiveProseScenario = true;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(field.scrollLeft).toBe(17));
+      expect(field.value).toBe("  Keep this exact draft  ");
+      expect(field.selectionDirection).toBe("backward");
+      inactiveProseScenario = false;
+      await testing.act(async () => { window.dispatchEvent(new Event("resize")); });
+      await testing.waitFor(() => expect(body.getByTestId("floating-voice-conversation-card").getAttribute("data-inactive-prose-overlap")).toBe("false"));
+      card = await waitCard();
+      field = body.getByTestId("ambient-input") as HTMLInputElement;
       field.setSelectionRange(3, 7);
       testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
       await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
@@ -2397,7 +2715,7 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
         expect(foreignOnProbe === null).toBe(true);
         expect(doc.activeElement === foreign).toBe(true);
         field = body.getByTestId("ambient-input") as HTMLInputElement;
-        expect(field.value).toBe("Keep this exact draft");
+        expect(field.value).toBe("  Keep this exact draft  ");
         expect(started).toEqual([]);
       } finally {
         foreignOnProbe = null;
@@ -2511,7 +2829,8 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       } finally { doc.removeEventListener("focusin", observeComposerFocus); }
       expect(started).toHaveLength(2);
       field = body.getByTestId("ambient-input") as HTMLInputElement;
-      testing.fireEvent.change(field, { target: { value: "Retain this earlier visit draft." } });
+      // Whitespace remains a draft owned by this visit; it must not rebind on A→B→A.
+      testing.fireEvent.change(field, { target: { value: "   " } });
       await waitCard();
       testing.fireEvent.click(body.getByTestId("floating-voice-conversation-close"));
       await testing.waitFor(() => expect(body.queryByTestId("floating-voice-conversation-card")).toBeNull());
@@ -2524,7 +2843,7 @@ describe("same-owner floating legacy conversation (synthetic DOM and in-process 
       view.rerender(visit(null));
       await testing.waitFor(() => expect(body.getByTestId("ambient-prior-draft").isConnected).toBe(true));
       field = body.getByTestId("ambient-input") as HTMLInputElement;
-      expect(field.value).toBe("Retain this earlier visit draft.");
+      expect(field.value).toBe("   ");
       expect(field.readOnly).toBe(true);
       expect((body.getByTestId("ambient-send") as HTMLButtonElement).disabled).toBe(true);
       expect((body.getByTestId("ambient-mic") as HTMLButtonElement).disabled).toBe(true);
