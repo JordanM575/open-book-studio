@@ -2311,7 +2311,8 @@ test("native Close pointer receipt preserves the actual pre-blur horizontal care
     expect(readAmbientCloseCaret(released, route, pane, button, field, raw, click)).toBeNull();
     field.setSelectionRange(4, 13, "backward");
     expect(readAmbientCloseCaret(released, route, pane, button, field, "changed raw", click)).toBeNull();
-    expect(readAmbientCloseCaret(released, route, pane, button, field, raw, click)).toBe(token?.caret);
+    if (!token) throw new Error("missing pre-blur caret token");
+    expect(readAmbientCloseCaret(released, route, pane, button, field, raw, click)).toBe(token.caret);
     expect(field.scrollLeft).toBe(0);
     expect(document.activeElement).toBe(button);
     expect(pane.open).toBe(true);
