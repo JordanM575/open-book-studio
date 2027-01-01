@@ -90,8 +90,10 @@ test("22-chapter staged synthesis retains current decisive early, middle and lat
   for (const [index, row] of result.findings.entries()) {
     const expected = planted[index];
     if (!expected) throw new Error("Missing planted finding");
-    expect(row.advisory).toEqual({ status: "read-only-proposal", target: expected.evidence[1],
-      originalQuote: expected.evidence[1]?.quote, replacement: expected.suggestion.replacement, kind: "replacement-proposal" });
+    const target = expected.evidence[1];
+    if (!target || target.kind !== "chapter") throw new Error("Missing planted chapter repair target");
+    expect(row.advisory).toEqual({ status: "read-only-proposal", target,
+      originalQuote: target.quote, replacement: expected.suggestion.replacement, kind: "replacement-proposal" });
     expect(row.subjective).toBe(true);
     expect(Object.isFrozen(row.advisory)).toBe(true);
   }
