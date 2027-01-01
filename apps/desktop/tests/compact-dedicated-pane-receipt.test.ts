@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
-import type { CompactDedicatedPaneInput, CompactDedicatedPaneReceipt } from "@ai-book-studio/app/lib/compact-dedicated-pane-receipt";
+import type { CompactDedicatedPaneInput, CompactDedicatedPaneReceipt, CompactDedicatedRecoveryInput } from "@ai-book-studio/app/lib/compact-dedicated-pane-receipt";
 import { createCompactConversationRegistry, type CompactConversationRegistryChoice, type CompactDedicatedHandoff } from "@ai-book-studio/app/lib/compact-conversation-registry";
 
 let testing!: typeof import("@testing-library/react/pure");
@@ -9,10 +9,11 @@ let NativeSelect!: typeof import("@ai-book-studio/ui/components/native-select").
 let NativeSelectOption!: typeof import("@ai-book-studio/ui/components/native-select").NativeSelectOption;
 let measureCompactDedicatedPane!: typeof import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt").measureCompactDedicatedPane;
 let verifyCompactDedicatedPaneInteraction!: typeof import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt").verifyCompactDedicatedPaneInteraction;
+let verifyCompactDedicatedRecoveryInteraction!: typeof import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt").verifyCompactDedicatedRecoveryInteraction;
 beforeAll(async () => {
   testing = await mountDom();
   ({ NativeSelect, NativeSelectOption } = await import("@ai-book-studio/ui/components/native-select"));
-  ({ measureCompactDedicatedPane, verifyCompactDedicatedPaneInteraction } = await import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt"));
+  ({ measureCompactDedicatedPane, verifyCompactDedicatedPaneInteraction, verifyCompactDedicatedRecoveryInteraction } = await import("@ai-book-studio/app/lib/compact-dedicated-pane-receipt"));
 });
 afterAll(async () => { await unmountDom(); });
 
@@ -33,7 +34,8 @@ function mounted() {
   for (const b of [close, menu, send, stop]) b.type = "button";
   composer.type = "text"; composer.setAttribute("aria-label", "Synthetic composer");
   menu.setAttribute("aria-expanded", "false"); menu.setAttribute("aria-controls", details.id);
-  const speed = doc.createElement("input"), voiceMount = doc.createElement("div");
+  const speed = doc.createElement("input"), voiceMount = doc.createElement("div"), retry = doc.createElement("button");
+  retry.type = "button"; retry.textContent = "Retry status speech"; retry.dataset.compactConversationOption = "where_am_i";
   speed.type = "range"; speed.dataset.compactConversationOption = "reading-speed";
   details.append(speed, voiceMount);
   const populated = doc.createElement("div"); populated.dataset.testid = "floating-voice-human-message";
@@ -65,7 +67,7 @@ function mounted() {
     restore.push(() => { if (prior) Object.defineProperty(target, key, prior); else Reflect.deleteProperty(target, key); });
   }
   const styled = [doc.documentElement, doc.body, root, anchor, pane, transcript, details, messages, status, close, menu, composer, send,
-    stop, blocked, alert, speed, voiceMount, voiceWrapper, voice, populated];
+    stop, blocked, alert, speed, voiceMount, voiceWrapper, voice, populated, retry];
   for (const n of styled) {
     const old = n.style.cssText;
     n.style.visibility = "visible"; n.style.opacity = "1"; n.style.overflow = "visible"; n.style.position = "static";
@@ -86,6 +88,7 @@ function mounted() {
   const rect = (n: HTMLElement): DOMRect => {
     if (!n.isConnected || n.closest("[hidden]")) return new DOMRect();
     if (n === speed) return new DOMRect(36, 82 - transcript.scrollTop, 180, 44);
+    if (n === retry) return new DOMRect(246, 130 - transcript.scrollTop, 180, 44);
     // Happy DOM has no CSS layout. Bind the modeled geometry to the actual native
     // select's authored minimum, rather than granting its wrapper a fabricated hit.
     if (n === voice) return new DOMRect(36, 210 - transcript.scrollTop, 180, Number.parseFloat(voice.style.minHeight) || 36);
@@ -124,7 +127,7 @@ function mounted() {
     }
     for (const n of [status, close, blocked, menu, composer, send, stop, alert]) if (inRect(rect(n), x, y)) return n;
     if (inRect(rect(transcript), x, y)) {
-      for (const n of [speed, voice, populated]) if (inRect(rect(n), x, y)) return n;
+      for (const n of [speed, voice, populated, retry]) if (inRect(rect(n), x, y)) return n;
       return transcript;
     }
     return inRect(rect(pane), x, y) ? pane : null;
@@ -140,7 +143,7 @@ function mounted() {
   const nativeMatches = pane.matches.bind(pane);
   let modal = false;
   override(pane, "matches", { value: (selector: string) => selector === ":modal" ? modal : nativeMatches(selector) });
-  return { input, boxes, root, anchor, pane, transcript, details, messages, menu, close, composer, send, stop, blocked, alert, speed, voice, populated,
+  return { input, boxes, root, anchor, pane, transcript, details, messages, menu, close, composer, send, stop, blocked, alert, speed, voice, populated, retry,
     selectedVoice: () => selectedVoice, setVoiceChoiceGuard: (guard: typeof authorizeVoiceChoice) => { authorizeVoiceChoice = guard; },
     setModeledModal: (open: boolean) => { modal = open; pane.open = open; },
     owner, claim, geometryVisit, viewport, setLive: (v: Live) => { live = v; }, obscure: (v: HTMLElement | null) => { obscure = v; },
@@ -171,6 +174,67 @@ describe("dedicated compact conversation mounted geometry and interaction receip
       expect(touch.style.minWidth).toBe("44px");
     } finally { view.unmount(); }
   });
+  test("blocked native return recovery allows only current physical Options, retry, and voice selection without revived presentation", () => {
+    const f = mounted();
+    try {
+      f.setModeledModal(true);
+      const capturedRoute = {}, replacement = {};
+      let current: object | null = capturedRoute;
+      const input: CompactDedicatedRecoveryInput = { route: capturedRoute, pane: f.pane, anchor: f.anchor,
+        allowed: ["menu-toggle", "reading-voice", "where_am_i", "return"], readCurrent: () => current };
+      // The full presented conversation cannot qualify, but an independent
+      // exposed recovery target may still be safely operated.
+      f.boxes.set(f.composer, new DOMRect(142, 204, 276, 36));
+      expect(measureCompactDedicatedPane(f.input())).toBeNull();
+      f.details.append(f.retry);
+      let tries = 0;
+      f.menu.addEventListener("click", () => {
+        if (verifyCompactDedicatedRecoveryInteraction(input, f.menu, "menu-toggle")) {
+          f.details.hidden = !f.details.hidden;
+          f.menu.setAttribute("aria-expanded", String(!f.details.hidden));
+        }
+      });
+      f.retry.addEventListener("click", () => {
+        if (verifyCompactDedicatedRecoveryInteraction(input, f.retry, "where_am_i")) tries++;
+      });
+      f.setVoiceChoiceGuard(target => verifyCompactDedicatedRecoveryInteraction(input, target, "reading-voice"));
+      expect(verifyCompactDedicatedRecoveryInteraction(input, f.send, "menu-toggle")).toBe(false);
+      expect(verifyCompactDedicatedRecoveryInteraction(input, f.close, "close")).toBe(false);
+      testing.fireEvent.click(f.retry);
+      expect(tries).toBe(0);
+      testing.fireEvent.click(f.menu);
+      expect(f.details.hidden).toBe(false);
+      testing.fireEvent.click(f.retry);
+      expect(tries).toBe(1);
+      testing.fireEvent.change(f.voice, { target: { value: "voice-b" } });
+      expect(f.selectedVoice()).toBe("");
+      testing.fireEvent.change(f.voice, { target: { value: "" } });
+      f.transcript.scrollTop = 60;
+      f.voice.style.minHeight = "36px";
+      expect(verifyCompactDedicatedRecoveryInteraction(input, f.voice, "reading-voice")).toBe(false);
+      f.voice.style.minHeight = "44px";
+      f.obscureEdge(f.voice);
+      expect(verifyCompactDedicatedRecoveryInteraction(input, f.voice, "reading-voice")).toBe(false);
+      f.obscureEdge(null);
+      testing.fireEvent.change(f.voice, { target: { value: "voice-b" } });
+      expect(f.selectedVoice()).toBe("voice-b");
+      current = replacement;
+      expect(verifyCompactDedicatedRecoveryInteraction(input, f.menu, "menu-toggle")).toBe(false);
+      testing.fireEvent.change(f.voice, { target: { value: "" } });
+      expect(f.selectedVoice()).toBe("voice-b");
+      current = capturedRoute;
+      const other = document.createElement("dialog");
+      other.open = true; document.body.append(other);
+      f.boxes.set(other, new DOMRect(10, 10, 100, 100));
+      expect(verifyCompactDedicatedRecoveryInteraction(input, f.menu, "menu-toggle")).toBe(false);
+      other.remove();
+      f.close.setAttribute("data-compact-recovery-control", "return");
+      expect(verifyCompactDedicatedRecoveryInteraction(input, f.close, "return")).toBe(true);
+      f.setModeledModal(false);
+      expect(verifyCompactDedicatedRecoveryInteraction(input, f.close, "return")).toBe(false);
+    } finally { f.cleanup(); }
+  });
+
   test("actual same-owner native targets and current option scroll require fresh receipt; no event/host authority", () => {
     const f = mounted();
     try {

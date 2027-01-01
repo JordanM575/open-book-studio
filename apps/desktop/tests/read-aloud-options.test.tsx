@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, tes
 import React from "react";
 import { mountDom, unmountDom } from "./support/dom";
 import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
+import type { VoiceChargeView, VoiceOperationView } from "@ai-book-studio/core/ipc";
 
 /**
  * Read-aloud speed and offline voice choice, exercised through the same strip an author uses.
@@ -12,6 +13,8 @@ import type { AmbientStatus } from "@ai-book-studio/core/agent/ambient";
 
 let testing!: typeof import("@testing-library/react/pure");
 let AmbientPanel!: typeof import("@ai-book-studio/app/components/AmbientPanel").AmbientPanel;
+let claimAmbientRecoverySpeech!: typeof import("@ai-book-studio/app/components/AmbientPanel").claimAmbientRecoverySpeech;
+let useSpeech!: typeof import("@ai-book-studio/app/hooks/use-speech").useSpeech;
 
 const realUtterance = (globalThis as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance;
 const BOOK = "book_read000001";
@@ -73,7 +76,8 @@ class FakeAudio {
 
 beforeAll(async () => {
   testing = await mountDom();
-  ({ AmbientPanel } = await import("@ai-book-studio/app/components/AmbientPanel"));
+  ({ AmbientPanel, claimAmbientRecoverySpeech } = await import("@ai-book-studio/app/components/AmbientPanel"));
+  ({ useSpeech } = await import("@ai-book-studio/app/hooks/use-speech"));
 });
 afterAll(async () => {
   await unmountDom();
@@ -170,6 +174,88 @@ async function openOptions() {
   await testing.waitFor(() => expect(view.getByTestId("ambient-line").textContent).toBe(status.say));
   return view;
 }
+
+describe("blocked-return speech retry custody", () => {
+  test("the live operation ticket is acquired before a synchronously reentrant notification", () => {
+    const operations = new Set<object>(), observations: number[] = [];
+    let duplicate: (() => void) | null = null;
+    const eligible = () => true;
+    const finish = claimAmbientRecoverySpeech(operations, eligible, count => {
+      observations.push(count);
+      if (count === 1) duplicate = claimAmbientRecoverySpeech(operations, eligible, () => {});
+    });
+    expect(finish).not.toBeNull();
+    expect(duplicate).toBeNull();
+    expect(operations.size).toBe(1);
+    expect(claimAmbientRecoverySpeech(operations, eligible, () => {})).toBeNull();
+    finish?.();
+    finish?.();
+    expect(observations).toEqual([1, 0]);
+    expect(operations.size).toBe(0);
+    expect(claimAmbientRecoverySpeech(operations, () => false, () => {})).toBeNull();
+  });
+
+  test("certain local/no-provider failure is retryable, a missing provider receipt is not", async () => {
+    const view = testing.renderHook(() => useSpeech());
+    Object.defineProperty(window.speechSynthesis, "getVoices", { value: () => [], configurable: true });
+    await testing.act(async () => { await view.result.current.speak("Synthetic local failure"); });
+    expect(view.result.current.error).not.toBeNull();
+    expect(view.result.current.receipt).toBeNull();
+    expect(view.result.current.readRecoveryRetrySafe()).toBe(true);
+    expect(spoken).toHaveLength(0);
+    providerAvailable = true;
+    let providerCalls = 0;
+    window.studio.voice.speak = async () => {
+      providerCalls++;
+      expect(view.result.current.readRecoveryRetrySafe()).toBe(false);
+      throw new Error("Synthetic transport lost after invocation");
+    };
+    await testing.act(async () => { await view.result.current.speak("Synthetic provider failure"); });
+    expect(providerCalls).toBe(1);
+    expect(view.result.current.error).not.toBeNull();
+    expect(view.result.current.receipt).toBeNull();
+    expect(view.result.current.readRecoveryRetrySafe()).toBe(false);
+    view.unmount();
+  });
+
+  test("only explicit settled reported or no-charge provider response receipts permit recovery retry", async () => {
+    providerAvailable = true;
+    let emit: (view: VoiceOperationView) => void = () => {};
+    window.studio.voice.onOperation = listener => { emit = listener; return () => {}; };
+    const view = testing.renderHook(() => useSpeech());
+    const receipt = (charge: VoiceChargeView): VoiceOperationView => ({
+      operationId: 42, viewRevision: 3, kind: "tts", phase: "settled", status: "failure", cancelled: false,
+      connectionLabel: "Synthetic speaking service", model: "synthetic", voice: null,
+      plannedChunks: 1, dispatchedChunks: 1, settledChunks: 1, unsentChunks: 0, charge,
+      message: "Synthetic failure", finalChunkOutcome: "failure"
+    });
+    const cases: Array<{ retained: VoiceOperationView | null; safe: boolean }> = [
+      { retained: null, safe: false },
+      { retained: receipt({ state: "unknown" }), safe: false },
+      { retained: receipt({ state: "mixed", reportedUsd: .01, unknownChunks: 1 }), safe: false },
+      { retained: { ...receipt({ state: "none" }), phase: "in-flight", status: null }, safe: false },
+      { retained: receipt({ state: "reported", usd: .01 }), safe: true },
+      { retained: receipt({ state: "none" }), safe: true }
+    ];
+    for (const entry of cases) {
+      window.studio.voice.speak = async () => ({ ok: true, data: { status: "failure", message: "Synthetic failed order", receipt: entry.retained } });
+      await testing.act(async () => { await view.result.current.speak("Synthetic reading retry"); });
+      expect(view.result.current.error).not.toBeNull();
+      expect(view.result.current.readRecoveryRetrySafe()).toBe(entry.safe);
+    }
+    // An event-only known receipt cannot bypass the missing direct response.
+    window.studio.voice.speak = async () => {
+      const settled = receipt({ state: "none" });
+      emit({ ...settled, viewRevision: 1, phase: "starting", status: null });
+      emit(settled);
+      return { ok: true, data: { status: "failure", message: "Synthetic missing response receipt", receipt: null } };
+    };
+    await testing.act(async () => { await view.result.current.speak("Synthetic event-only receipt"); });
+    expect(view.result.current.receipt?.charge.state).toBe("none");
+    expect(view.result.current.readRecoveryRetrySafe()).toBe(false);
+    view.unmount();
+  });
+});
 
 describe("read-aloud options", () => {
   test("the device voice and speed reach the device utterance, with no provider request", async () => {

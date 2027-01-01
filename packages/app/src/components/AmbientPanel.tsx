@@ -8,7 +8,7 @@ import { useAmbientIdleAvatar, type RetainedEmptyAvatarRefusal } from "../hooks/
 import { useAmbientIdleMore } from "../hooks/use-ambient-idle-more";
 import { captureCheckedEmptyAmbientReceipt, type CheckedEmptyAmbientReceipt } from "../lib/checked-empty-ambient-receipt";
 import { createCompactConversationRegistry, type CompactConversationRegistryClaim, type CompactDedicatedHandoff } from "../lib/compact-conversation-registry";
-import { measureCompactDedicatedPane, verifyCompactDedicatedPaneInteraction, type CompactDedicatedPaneInput } from "../lib/compact-dedicated-pane-receipt";
+import { measureCompactDedicatedPane, verifyCompactDedicatedPaneInteraction, verifyCompactDedicatedRecoveryInteraction, type CompactDedicatedPaneInput, type CompactDedicatedRecoveryControl } from "../lib/compact-dedicated-pane-receipt";
 import { readTrustedCompactConversationInvoker } from "../lib/compact-conversation-native-choice";
 import type { CompactConversationOwnerObservation } from "../lib/compact-conversation-intent";
 import { checkedAmbientExposedTarget, type AmbientIdleMoreAccess } from "../lib/ambient-idle-more";
@@ -27,6 +27,17 @@ export type AmbientLandscapeIdleFailure = "owner-dead" | "bridge-replaced" | "br
   "proof-bridge" | "bridge-current" | "proof-read" | "attempted" | "floating-open" | "busy" | "stopping" |
   "start-unconfirmed" | "turn" | "floating-turn" | "local-ops" | "dictation" | "draft" | "caret" | "reply";
 export type AmbientLandscapeIdleObservation = { failure: AmbientLandscapeIdleFailure | null };
+
+/** Acquire the actual local operation ticket before notifying React or running
+ * a retry callback. A reentrant attempt cannot observe an empty live set. */
+export function claimAmbientRecoverySpeech(operations: Set<object>, eligible: () => boolean,
+  changed: (pending: number) => void): (() => void) | null {
+  if (operations.size !== 0 || !eligible() || operations.size !== 0) return null;
+  const ticket = {};
+  operations.add(ticket);
+  changed(operations.size);
+  return () => { if (operations.delete(ticket)) changed(operations.size); };
+}
 
 /** Parent mount ownership, independent of the current chapter. An admitted
  * dedicated route remains the sole local mount until its explicit release. This
@@ -269,6 +280,7 @@ export function AmbientPanel({
   const dedicatedScroll = useRef<{ visit: object; top: number } | null>(null);
   const attemptedDedicatedScroll = useRef<CompactConversationRegistryClaim | null>(null);
   const [dedicatedOptions, setDedicatedOptions] = useState(false);
+  const dedicatedRecoveryObservation = useRef<object | null>(null);
   const dedicatedOptionsId = useId();
   const commitDedicatedRoute = useCallback((route: DedicatedRoute | null) => {
     dedicatedRouteRef.current = route;
@@ -422,6 +434,11 @@ export function AmbientPanel({
   const changedRef = useRef(onChanged);
   changedRef.current = onChanged;
   const speech = useSpeech(voiceStatusRevision);
+  const readLiveRecoverySpeech = useCallback(() => localFloatingOps.current.size === 0 &&
+    !!floatingSessionRef.current?.open && !busyRef.current && !stoppingRef.current && !startUnconfirmedRef.current &&
+    !floatingDictation.current && speech.readRecoveryRetrySafe(), [speech.readRecoveryRetrySafe]);
+  const beginRecoverySpeech = useCallback(() => claimAmbientRecoverySpeech(localFloatingOps.current,
+    readLiveRecoverySpeech, setFloatingLocalPending), [readLiveRecoverySpeech]);
   const voiceAvailabilityId = useId();
   const unavailableDeviceVoice = speech.deviceVoiceURI !== null &&
     !speech.deviceVoices.some((voice) => voice.uri === speech.deviceVoiceURI) ? speech.deviceVoiceURI : null;
@@ -715,23 +732,28 @@ export function AmbientPanel({
     [bookId, chapterId, onNotice, priorDraft, markLandscapeAttempt]
   );
 
-  const readAloud = useCallback(() => {
+  const readAloud = useCallback((recovery = false) => {
+    const recoveryFinish = recovery ? beginRecoverySpeech() : null;
+    if (recovery && !recoveryFinish) return;
     markLandscapeAttempt();
     const text = chapterContent.trim();
     if (!text) {
       setNote("There is nothing to read in this chapter yet.");
+      recoveryFinish?.();
       return;
     }
     setNote("");
-    const finish = beginFloatingLocal();
+    const finish = recoveryFinish ?? beginFloatingLocal();
     void speech.speak(`${chapterTitle}. ${text}`, chapterTitle).finally(finish);
-  }, [chapterContent, chapterTitle, speech, beginFloatingLocal, markLandscapeAttempt]);
+  }, [chapterContent, chapterTitle, speech, beginFloatingLocal, beginRecoverySpeech, markLandscapeAttempt]);
 
   // Asked out loud, the answer is read fresh, so it is never a line from before the last change.
-  const whereAmI = useCallback(async () => {
+  const whereAmI = useCallback(async (recovery = false) => {
+    const recoveryFinish = recovery ? beginRecoverySpeech() : null;
+    if (recovery && !recoveryFinish) return;
     markLandscapeAttempt();
     setNote("");
-    const finish = beginFloatingLocal();
+    const finish = recoveryFinish ?? beginFloatingLocal();
     try {
       const observed = await refresh();
       if (observed.kind === "superseded" || observed.read !== statusRead.current) return;
@@ -742,7 +764,7 @@ export function AmbientPanel({
       if (!fresh) return;
       await speech.speak(fresh.say);
     } finally { finish(); }
-  }, [bookId, chapterId, refresh, speech, beginFloatingLocal, markLandscapeAttempt]);
+  }, [bookId, chapterId, refresh, speech, beginFloatingLocal, beginRecoverySpeech, markLandscapeAttempt]);
 
   const undo = useCallback(async () => {
     if (busyRef.current || startUnconfirmedRef.current) return;
@@ -829,7 +851,8 @@ export function AmbientPanel({
   // ordinary composer/Stop before the retained source completes its return.
   const dedicatedOwned = dedicatedRoute !== null;
   const dedicatedHolding = dedicatedRoute?.source.phase === "holding";
-  const dedicatedDisplayPane = dedicatedHolding || dedicatedRoute?.returnBlocked === true;
+  const dedicatedBlocked = dedicatedRoute?.source.phase === "returning" && dedicatedRoute.returnBlocked === true;
+  const dedicatedDisplayPane = dedicatedHolding || dedicatedBlocked;
   const conversationMount = resolveAmbientConversationMount(floatingOpenCurrent, floatingSession, dedicatedRoute);
   const floatingDisplayOpen = conversationMount.ownsConversation;
   const mountedFloatingSession = conversationMount.session;
@@ -841,6 +864,13 @@ export function AmbientPanel({
     !busyRef.current && !startUnconfirmedRef.current &&
     !speech.error && unavailableDeviceVoice === null && speech.phase === "idle" && !speech.speaking && !speech.paused &&
     dictation.state === "idle" && !unconfirmedPrompt && voiceReceiptsSettled && !note && floatingSettled;
+  const speechRecoveryNeeded = !!speech.error || unavailableDeviceVoice !== null;
+  // Never replace an outcome with unknown billing merely to escape a failed return.
+  const retrySpeechRecovery = dedicatedBlocked && !!speech.error && speech.phase === "idle" && !speech.speaking && !speech.paused &&
+    !floatingActive && floatingLocalPending === 0 && !busyRef.current && !stoppingRef.current && !startUnconfirmedRef.current &&
+    !unconfirmedPrompt && readLiveRecoverySpeech();
+  const recoveryObservation = Object.freeze({ route: dedicatedRoute, speechRecoveryNeeded, retrySpeechRecovery });
+  dedicatedRecoveryObservation.current = recoveryObservation;
   const legacyCompact = !showActions && !hasActed && scopeIdle && !reply && !heard &&
     !note && !outcomeNote && !voiceReceipt && unavailableDeviceVoice === null && !speech.error && speech.phase === "idle" &&
     !speech.speaking && !speech.paused && dictation.state === "idle";
@@ -1233,7 +1263,7 @@ export function AmbientPanel({
   const canMutateEmptyPresentation = (target: HTMLElement): boolean => {
     const route = dedicatedRouteRef.current;
     if (route) {
-      if (dedicatedPane.current?.contains(target)) return dedicatedTargetCurrent(route, target);
+      if (dedicatedPane.current?.contains(target)) return route.returnBlocked ? blockedDedicatedTargetCurrent(route, target) : dedicatedTargetCurrent(route, target);
       if (route.source.phase !== "returned" || !route.source.fallback.contains(target) ||
           !target.isConnected || target.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
       return !!readRetainedCompactOwner(route.source.receipt) || target.getAttribute("data-testid") === "ambient-clear-prior-draft";
@@ -1346,6 +1376,51 @@ export function AmbientPanel({
     if (presentedDedicatedClaim.current !== route.source.claim) return false;
     const current = dedicatedInput(route), receipt = current && measureCompactDedicatedPane(current);
     return !!current && !!receipt && verifyCompactDedicatedPaneInteraction(current, receipt, target);
+  };
+  // This is a distinct, limited recovery path. The registry's presented claim
+  // is already retired. Only the exact retained source may retry returning;
+  // read-only speech retry also requires the original live book/chapter owner.
+  const blockedDedicatedSourceCurrent = (route: DedicatedRoute, pane: HTMLDialogElement): boolean => {
+    const { source } = route;
+    return dedicatedRouteRef.current === route && dedicatedRecoveryObservation.current === recoveryObservation &&
+      recoveryObservation.route === route && source.phase === "returning" && route.returnBlocked === true &&
+      openedDedicatedClaim.current === source.claim && presentedDedicatedClaim.current === null &&
+      floatingSessionRef.current === route.session && route.session.open &&
+      source.receipt.owner === route.session.owner && source.receipt.expandedIntent === route.session.intent &&
+      dedicatedPane.current === pane && pane.isConnected && pane.open && pane.matches(":modal") &&
+      source.receipt.anchor === ambientAnchor.current && source.receipt.anchor.isConnected &&
+      floatingFallbackRef.current === source.fallback && source.fallback.isConnected &&
+      dedicatedChoice.current?.button === source.invoker && source.invoker.isConnected && source.fallback.contains(source.invoker) &&
+      !otherNativeModal(pane.ownerDocument, pane);
+  };
+  const blockedDedicatedTargetCurrent = (route: DedicatedRoute, target: HTMLElement,
+    explicit?: "return" | "close" | "menu-toggle"): boolean => {
+    const pane = dedicatedPane.current;
+    if (!pane || !blockedDedicatedSourceCurrent(route, pane)) return false;
+    const control = explicit ?? target.getAttribute("data-compact-conversation-option");
+    const allowed: CompactDedicatedRecoveryControl[] = ["return"];
+    if (safeFloatingCollapse) allowed.push("close");
+    // Local recovery settings are associated with the captured speech controller.
+    // They do not read or mutate manuscript data after a parent/chapter transition.
+    if (speechRecoveryNeeded) allowed.push("menu-toggle", "reading-speed", "reading-voice");
+    if (retrySpeechRecovery && readRetainedCompactOwner(route.source.receipt)) {
+      if (chapterContent.trim() && actions.some(action => action.id === "read_aloud" && action.available)) allowed.push("read_aloud");
+      if (status && actions.some(action => action.id === "where_am_i" && action.available)) allowed.push("where_am_i");
+    }
+    const name = allowed.find(value => value === control);
+    if (!name) return false;
+    const retry = name === "read_aloud" || name === "where_am_i";
+    const readCurrent = () => blockedDedicatedSourceCurrent(route, pane) &&
+      (!retry || (readLiveRecoverySpeech() && !!readRetainedCompactOwner(route.source.receipt))) ? route : null;
+    return verifyCompactDedicatedRecoveryInteraction({ route, pane, anchor: route.source.receipt.anchor, allowed, readCurrent }, target, name);
+  };
+  const retryBlockedDedicatedReturn = (route: DedicatedRoute) => {
+    const pane = dedicatedPane.current;
+    if (!pane || !blockedDedicatedSourceCurrent(route, pane)) return;
+    captureDedicatedDraft(route, pane);
+    const transcript = dedicatedTranscript.current;
+    if (transcript && Number.isFinite(transcript.scrollTop)) dedicatedScroll.current = { visit: route.session.visit, top: transcript.scrollTop };
+    if (blockedDedicatedSourceCurrent(route, pane)) commitDedicatedRoute({ ...route, returnBlocked: false });
   };
   const returnDedicated = (route: DedicatedRoute, explicit: boolean) => {
     if (dedicatedRouteRef.current !== route || route.source.phase !== "holding") return;
@@ -1689,6 +1764,12 @@ export function AmbientPanel({
                 onClick={(event) => {
                   if (action.id !== "stop" && !canMutateEmptyPresentation(event.currentTarget)) return;
                   if (priorDraft() && (action.id === "undo" || action.id === "keep_going" || action.id === "next_chapter")) return;
+                  // Acquire recovery custody before any callback that can synchronously reenter.
+                  if (dedicatedBlocked && (action.id === "read_aloud" || action.id === "where_am_i")) {
+                    if (action.id === "read_aloud") readAloud(true);
+                    else void whereAmI(true);
+                    return;
+                  }
                   markLandscapeAttempt();
                   if (action.id === "read_aloud") readAloud();
                   else if (action.id === "where_am_i") void whereAmI();
@@ -1699,7 +1780,8 @@ export function AmbientPanel({
                 }}
               >
                 {floatingDisplayOpen && action.id === "stop" && running && turnAcknowledged && !stopping && note.startsWith("Stop could not be confirmed:")
-                  ? "Retry Stop" : action.label}
+                  ? "Retry Stop" : dedicatedBlocked && action.id === "read_aloud" ? "Retry read aloud" :
+                     dedicatedBlocked && action.id === "where_am_i" ? "Retry status speech" : action.label}
               </Button>
             ))}
           </div>
@@ -1710,6 +1792,9 @@ export function AmbientPanel({
   const floatingSafetyActions = running ? renderQuickActions(actions.filter((action) => action.id === "stop")) : null;
   const floatingOrdinaryActions = renderQuickActions(actions.filter((action) => action.id !== "stop" &&
     (action.id !== "where_am_i" || action.available)));
+  const floatingRecoveryActions = renderQuickActions(actions.filter((action) => retrySpeechRecovery && action.available &&
+    !!dedicatedRoute && !!readRetainedCompactOwner(dedicatedRoute.source.receipt) &&
+    ((action.id === "read_aloud" && !!chapterContent.trim()) || action.id === "where_am_i")));
   const conversationComposer = (<>
 <div className={floatingDisplayOpen ? "flex items-center gap-2" : "mt-3 flex items-center gap-2"}>
             <Button
@@ -1734,7 +1819,7 @@ export function AmbientPanel({
               // Disabled only before the request can be cancelled; mid-transcription the same
               // press asks the host to stop the request without sending anything further.
               disabled={(dictation.state === "requesting" || dictation.state === "cancelling") ||
-                (running && (!floatingDisplayOpen || dictation.state === "idle")) || ((startUnconfirmed || retainedPriorDraft) && dictation.state === "idle")}
+                (running && (!floatingDisplayOpen || dictation.state === "idle")) || ((startUnconfirmed || retainedPriorDraft || dedicatedBlocked) && dictation.state === "idle")}
               aria-label={dictating ? floatingDisplayOpen ? "Stop and keep draft" : "Stop and send what you said" : transcribing ? "Stop transcription" : "Speak to the agent"}
               aria-pressed={dictating}
               title={
@@ -1762,7 +1847,7 @@ export function AmbientPanel({
               data-compact-conversation-target={dedicatedDisplayPane ? "composer" : undefined}
               placeholder="Type what you want"
               value={input}
-              readOnly={retainedPriorDraft}
+              readOnly={retainedPriorDraft || dedicatedBlocked}
               onChange={(event) => {
                 if (priorDraft() || !canMutateEmptyPresentation(event.currentTarget)) return;
                 markLandscapeAttempt();
@@ -1783,7 +1868,7 @@ export function AmbientPanel({
               variant="secondary"
               size="sm"
               onClick={(event) => { if (canMutateEmptyPresentation(event.currentTarget)) send(); }}
-              disabled={retainedPriorDraft || (floatingDisplayOpen ? !floatingSendEnabled : running || startUnconfirmed || !input.trim())}
+              disabled={dedicatedBlocked || retainedPriorDraft || (floatingDisplayOpen ? !floatingSendEnabled : running || startUnconfirmed || !input.trim())}
               className={floatingDisplayOpen ? "min-h-11" : undefined}
               data-voice-layer-target={floatingDisplayOpen && floatingSendEnabled ? "send" : undefined}
               data-compact-conversation-target={dedicatedDisplayPane && floatingSendEnabled ? "send" : undefined}
@@ -1835,7 +1920,7 @@ export function AmbientPanel({
                 data-compact-conversation-option={dedicatedDisplayPane ? "reading-speed" : undefined}
                 aria-label="Reading speed"
                 data-testid="ambient-reading-speed"
-                className={`${checkedEmptyExpanded ? "min-h-11 min-w-11" : "h-6 min-w-0"} flex-1 accent-[var(--primary)]`}
+                className={`${checkedEmptyExpanded || dedicatedDisplayPane ? "min-h-11 min-w-11" : "h-6 min-w-0"} flex-1 accent-[var(--primary)]`}
               />
               <span>{speech.speed}×</span>
             </label>
@@ -1905,8 +1990,8 @@ export function AmbientPanel({
       style={{ width: "min(620px, calc(100dvw - 32px))", height: "min(400px, calc(100dvh - 32px))", maxWidth: "none", maxHeight: "none" }}
       onCancel={(event) => {
         event.preventDefault();
-        if (dedicatedRoute.returnBlocked && safeFloatingCollapse && dedicatedRouteRef.current === dedicatedRoute)
-          commitDedicatedRoute({ ...dedicatedRoute, returnBlocked: false });
+        if (dedicatedRoute.returnBlocked && safeFloatingCollapse)
+          retryBlockedDedicatedReturn(dedicatedRoute);
         else returnDedicated(dedicatedRoute, true);
       }}
       onClose={(event) => {
@@ -1926,8 +2011,9 @@ export function AmbientPanel({
             data-compact-conversation-target="status" data-testid="ambient-line">{status?.say ?? "Reading and writing conversation"}</p>
           {safeFloatingCollapse ? <Button type="button" variant="ghost" className="min-h-11 min-w-11"
             data-compact-conversation-target="close" data-testid="compact-conversation-close" onClick={(event) => {
-              if (dedicatedRoute.returnBlocked && dedicatedRouteRef.current === dedicatedRoute) {
-                commitDedicatedRoute({ ...dedicatedRoute, returnBlocked: false }); return;
+              if (dedicatedRoute.returnBlocked) {
+                if (blockedDedicatedTargetCurrent(dedicatedRoute, event.currentTarget, "close")) retryBlockedDedicatedReturn(dedicatedRoute);
+                return;
               }
               if (dedicatedTargetCurrent(dedicatedRoute, event.currentTarget)) returnDedicated(dedicatedRoute, true);
             }}>Close</Button> : <p data-compact-conversation-target="collapse-blocked" role="status"
@@ -1945,8 +2031,8 @@ export function AmbientPanel({
           </div>
           <div id={dedicatedOptionsId} data-testid="compact-conversation-details" hidden={!dedicatedOptions}>
             <div className="flex flex-wrap items-center gap-2">
-              {actions.some((action) => action.id === "where_am_i" && action.available) ? null : locationControl}{floatingOrdinaryActions}
-            </div>{readingOptions}
+              {dedicatedBlocked ? floatingRecoveryActions : <>{actions.some((action) => action.id === "where_am_i" && action.available) ? null : locationControl}{floatingOrdinaryActions}</>}
+            </div>{!dedicatedBlocked || speechRecoveryNeeded ? readingOptions : null}
           </div>
           <FloatingVoiceConversationBubbles messages={floatingMessages} />
         </div>
@@ -1954,9 +2040,15 @@ export function AmbientPanel({
           <div className="flex flex-wrap items-center gap-1">
             {readingSafetyControls}{floatingSafetyActions}
             <Button type="button" variant="ghost" className="min-h-11 min-w-11" data-compact-conversation-target="menu-toggle"
+              disabled={dedicatedBlocked && !speechRecoveryNeeded}
               aria-controls={dedicatedOptionsId} aria-expanded={dedicatedOptions} onClick={(event) => {
-                if (dedicatedTargetCurrent(dedicatedRoute, event.currentTarget)) setDedicatedOptions(!dedicatedOptions);
+                if (dedicatedBlocked ? blockedDedicatedTargetCurrent(dedicatedRoute, event.currentTarget, "menu-toggle") :
+                    dedicatedTargetCurrent(dedicatedRoute, event.currentTarget)) setDedicatedOptions(!dedicatedOptions);
               }}>Options</Button>
+            {dedicatedBlocked ? <Button type="button" variant="secondary" className="min-h-11 min-w-11"
+              data-compact-recovery-control="return" data-testid="compact-conversation-retry-return" onClick={(event) => {
+                if (blockedDedicatedTargetCurrent(dedicatedRoute, event.currentTarget, "return")) retryBlockedDedicatedReturn(dedicatedRoute);
+              }}>Check returned controls</Button> : null}
           </div>
           {conversationComposer}
         </footer>
