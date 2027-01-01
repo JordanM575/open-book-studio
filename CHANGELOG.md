@@ -7,6 +7,9 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Preserve native Close pre-blur horizontal caret (JMC-250)
+- Capture the exact focused dedicated draft caret and scroll before a trusted primary Close press can move focus, then use it only for the matching native click with unchanged owner, raw draft and selection. Keep existing real return geometry and scroll readback.
+
 ### Keep the retained dedicated return composer reachable (JMC-250)
 - Bound the existing dedicated return source to a short viewport, keep its single composer above scrollable optional content, and refuse closing when the actual source composer is out of bounds or clipped. After native close require its real hit samples; retain exact draft custody when returning to recovery.
 

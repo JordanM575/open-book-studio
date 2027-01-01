@@ -113,6 +113,50 @@ export function captureAmbientDedicatedCaret(visit: object, raw: string, field: 
   return retained;
 }
 
+type AmbientCloseCaretPointer = Pick<PointerEvent, "type" | "isTrusted" | "target" | "button" | "pointerId" | "isPrimary">;
+type AmbientCloseCaretClick = Pick<MouseEvent, "type" | "isTrusted" | "target" | "button" | "detail"> & { pointerId?: number };
+type AmbientCloseCaretToken = Readonly<{
+  route: object; pane: HTMLDialogElement; button: HTMLButtonElement; field: HTMLInputElement;
+  pointerId: number; released: boolean; caret: AmbientDedicatedCaret;
+}>;
+
+/** A real Close press can blur a horizontally scrolled native input before
+ * click. Capture its exact live caret while focused, without preventing the
+ * native press or granting authority to close the current pane. */
+export function captureAmbientCloseCaret(route: object, visit: object, raw: string, pane: HTMLDialogElement,
+  button: HTMLButtonElement, field: HTMLInputElement | null, event: AmbientCloseCaretPointer): AmbientCloseCaretToken | null {
+  if (event.type !== "pointerdown" || !event.isTrusted || event.target !== button || event.button !== 0 || !event.isPrimary ||
+      !Number.isSafeInteger(event.pointerId) || event.pointerId < 0 || !pane.open || !pane.isConnected ||
+      !button.isConnected || button.disabled || button.type !== "button" || !pane.contains(button) ||
+      !field?.isConnected || field.type !== "text" || !pane.contains(field) || field.ownerDocument !== pane.ownerDocument ||
+      field.ownerDocument.activeElement !== field || field.readOnly || field.disabled || field.value !== raw) return null;
+  const caret = captureAmbientDedicatedCaret(visit, raw, field, pane, null, {});
+  return caret ? { route, pane, button, field, pointerId: event.pointerId, released: false, caret } : null;
+}
+
+/** A canceled/foreign press cannot later contribute a pre-blur scroll value. */
+export function releaseAmbientCloseCaret(token: AmbientCloseCaretToken | null, route: object,
+  button: HTMLButtonElement, event: AmbientCloseCaretPointer): AmbientCloseCaretToken | null {
+  return token && token.route === route && token.button === button && event.type === "pointerup" && event.isTrusted &&
+    event.target === button && event.button === 0 && event.isPrimary && token.pointerId === event.pointerId &&
+    token.pane.open && token.pane.isConnected && button.isConnected && !button.disabled && token.pane.contains(button)
+    ? { ...token, released: true } : null;
+}
+
+/** Consume only the matching actual native click with unchanged raw/selection.
+ * Horizontal scroll alone may have changed because the field lost focus.
+ * The original close and geometry/registry guards still decide the action. */
+export function readAmbientCloseCaret(token: AmbientCloseCaretToken | null, route: object, pane: HTMLDialogElement | null,
+  button: HTMLButtonElement, field: HTMLInputElement | null, raw: string, event: AmbientCloseCaretClick): AmbientDedicatedCaret | null {
+  if (!token?.released || token.route !== route || token.pane !== pane || token.button !== button || token.field !== field ||
+      event.type !== "click" || !event.isTrusted || event.target !== button || event.button !== 0 ||
+      !Number.isSafeInteger(event.detail) || event.detail <= 0 || event.pointerId !== token.pointerId || !pane?.open || !pane.isConnected ||
+      !button.isConnected || button.disabled || !pane.contains(button) || !field?.isConnected || !pane.contains(field) || field.readOnly || field.disabled || field.value !== raw || token.caret.text !== raw ||
+      field.selectionStart !== token.caret.start || field.selectionEnd !== token.caret.end ||
+      field.selectionDirection !== token.caret.direction) return null;
+  return token.caret;
+}
+
 type AmbientAuthorCaretGesture = Pick<Event, "type" | "isTrusted" | "target"> & {
   button?: number; isPrimary?: boolean; key?: string; ctrlKey?: boolean; metaKey?: boolean; isComposing?: boolean;
 };
@@ -337,6 +381,7 @@ export function AmbientPanel({
   const [landscapeResumeGeneration, setLandscapeResumeGeneration] = useState(0);
   const landscapeResumeGenerationRef = useRef(0);
   const dedicatedPane = useRef<HTMLDialogElement>(null);
+  const dedicatedCloseCaret = useRef<AmbientCloseCaretToken | null>(null);
   const dedicatedChoice = useRef<{ button: HTMLButtonElement; listener: (event: MouseEvent) => void } | null>(null);
   const openedDedicatedClaim = useRef<CompactConversationRegistryClaim | null>(null);
   const presentedDedicatedClaim = useRef<CompactConversationRegistryClaim | null>(null);
@@ -347,6 +392,7 @@ export function AmbientPanel({
   const dedicatedRecoveryObservation = useRef<object | null>(null);
   const dedicatedOptionsId = useId();
   const commitDedicatedRoute = useCallback((route: DedicatedRoute | null) => {
+    dedicatedCloseCaret.current = null;
     dedicatedRouteRef.current = route;
     setDedicatedRoute(route);
   }, []);
@@ -1493,14 +1539,19 @@ export function AmbientPanel({
     if (transcript && Number.isFinite(transcript.scrollTop)) dedicatedScroll.current = { visit: route.session.visit, top: transcript.scrollTop };
     if (blockedDedicatedSourceCurrent(route, pane)) commitDedicatedRoute({ ...route, returnBlocked: false });
   };
-  const returnDedicated = (route: DedicatedRoute, explicit: boolean) => {
+  const returnDedicated = (route: DedicatedRoute, explicit: boolean, closeCaret: AmbientDedicatedCaret | null = null) => {
     if (dedicatedRouteRef.current !== route || route.source.phase !== "holding") return;
     const owner = readRetainedCompactOwner(route.source.receipt);
     if (explicit && (!safeFloatingCollapse || !owner || !dedicatedTargetCurrent(route) ||
         !compactRegistry.close(route.source.claim, owner, true))) return;
     if (!explicit) compactRegistry.retire();
     const pane = dedicatedPane.current;
-    if (pane) captureDedicatedDraft(route, pane);
+    const field = floatingComposerRef.current;
+    if (explicit && closeCaret?.visit === route.session.visit && pane?.open && field?.isConnected && pane.contains(field) &&
+        currentFloatingInput.current === closeCaret.text && field.value === closeCaret.text &&
+        field.selectionStart === closeCaret.start && field.selectionEnd === closeCaret.end && field.selectionDirection === closeCaret.direction)
+      retainedCaret.current = closeCaret;
+    else if (pane) captureDedicatedDraft(route, pane);
     const transcript = dedicatedTranscript.current;
     if (transcript && Number.isFinite(transcript.scrollTop)) dedicatedScroll.current = { visit: route.session.visit, top: transcript.scrollTop };
     presentedDedicatedClaim.current = null;
@@ -2085,12 +2136,30 @@ export function AmbientPanel({
           <p className="min-w-0 flex-1 text-(length:--text-subheadline-size) text-muted-foreground"
             data-compact-conversation-target="status" data-testid="ambient-line">{status?.say ?? "Reading and writing conversation"}</p>
           {safeFloatingCollapse ? <Button type="button" variant="ghost" className="min-h-11 min-w-11"
-            data-compact-conversation-target="close" data-testid="compact-conversation-close" onClick={(event) => {
+            data-compact-conversation-target="close" data-testid="compact-conversation-close"
+            onPointerDown={(event) => {
+              dedicatedCloseCaret.current = null;
+              const pane = dedicatedPane.current;
+              if (!pane || dedicatedRoute.returnBlocked || !dedicatedTargetCurrent(dedicatedRoute, event.currentTarget)) return;
+              dedicatedCloseCaret.current = captureAmbientCloseCaret(dedicatedRoute, dedicatedRoute.session.visit, currentFloatingInput.current,
+                pane, event.currentTarget, floatingComposerRef.current, event.nativeEvent);
+            }}
+            onPointerUp={(event) => {
+              dedicatedCloseCaret.current = releaseAmbientCloseCaret(dedicatedCloseCaret.current, dedicatedRoute, event.currentTarget, event.nativeEvent);
+            }}
+            onPointerCancel={() => { dedicatedCloseCaret.current = null; }}
+            onClick={(event) => {
+              const token = dedicatedCloseCaret.current;
+              dedicatedCloseCaret.current = null;
               if (dedicatedRoute.returnBlocked) {
                 if (blockedDedicatedTargetCurrent(dedicatedRoute, event.currentTarget, "close")) retryBlockedDedicatedReturn(dedicatedRoute);
                 return;
               }
-              if (dedicatedTargetCurrent(dedicatedRoute, event.currentTarget)) returnDedicated(dedicatedRoute, true);
+              if (dedicatedTargetCurrent(dedicatedRoute, event.currentTarget)) {
+                const caret = readAmbientCloseCaret(token, dedicatedRoute, dedicatedPane.current, event.currentTarget,
+                  floatingComposerRef.current, currentFloatingInput.current, event.nativeEvent);
+                returnDedicated(dedicatedRoute, true, caret);
+              }
             }}>Close</Button> : <p data-compact-conversation-target="collapse-blocked" role="status"
               className="max-w-[9rem] wrap-anywhere text-xs text-muted-foreground">Finish or resolve current work before closing.</p>}
         </header>
