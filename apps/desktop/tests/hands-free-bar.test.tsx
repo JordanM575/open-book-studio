@@ -796,6 +796,156 @@ function SessionProbe({ port, receive }: { port: HandsFreePort; receive: (api: H
   return null;
 }
 
+function PresentationProbe({ port, target, receive }: {
+  port?: HandsFreePort;
+  target: typeof TARGET;
+  receive: (api: HandsFreeSessionApi) => void;
+}) {
+  const api = useHandsFreeSession({ scope: target, ...(port ? { port } : {}), onSendTurn: async () => ({ ok: true }) });
+  receive(api);
+  return null;
+}
+
+describe("same mounted hands-free presentation receipt", () => {
+  test("stable physical owner, exact committed scope, current host facts and retired visits", async () => {
+    const fake = makePort();
+    const other = makePort();
+    let api!: HandsFreeSessionApi;
+    const receive = (next: HandsFreeSessionApi) => { api = next; };
+    const props = { port: fake.port, target: TARGET, receive };
+    const mounted = testing.render(React.createElement(PresentationProbe, props));
+    await testing.waitFor(() => expect(api.readPresentation()?.qualification).toBe("synthetic-current"));
+    const initial = api.readPresentation();
+    if (!initial) throw new Error("Missing checked presentation");
+    expect(api.readPresentation() === initial).toBe(true);
+    expect(initial.scope).toEqual({ ...TARGET, mode: "discuss" });
+    expect(Object.isFrozen(initial) && Object.isFrozen(initial.scope) && Object.isFrozen(initial.state)).toBe(true);
+    expect(initial.hostRevision).toBe(fake.facts().hostRevision);
+    expect(initial.blocking).toBe(false);
+    expect(initial.startingRequest).toBe(false);
+    expect(fake.startCapture).not.toHaveBeenCalled();
+
+    // A silent revision advance invalidates a prior positive receipt synchronously.
+    fake.change({ visible: false }, false);
+    const stale = api.readPresentation();
+    expect(stale?.qualification).toBe("synthetic-unknown");
+    expect(stale?.hostRevision).toBeNull();
+    expect(stale?.owner === initial.owner && stale.visit === initial.visit).toBe(true);
+    expect((stale?.revision ?? 0) > initial.revision).toBe(true);
+    await testing.act(async () => {
+      fake.notify(fake.facts().hostRevision);
+      fake.change({ visible: true });
+    });
+    await testing.waitFor(() => expect(api.readPresentation()?.qualification).toBe("synthetic-current"));
+
+    const oldReader = api.readPresentation;
+    await testing.act(async () => mounted.rerender(React.createElement(PresentationProbe, { ...props,
+      target: { ...TARGET, threadId: "thread_new" } })));
+    const changed = oldReader();
+    if (!changed) throw new Error("Missing changed presentation");
+    expect(changed.owner === initial.owner && changed.visit !== initial.visit).toBe(true);
+    expect(changed.scope.threadId).toBe("thread_new");
+    expect(changed.revision > initial.revision).toBe(true);
+    await testing.act(async () => mounted.rerender(React.createElement(PresentationProbe, { ...props, port: other.port })));
+    const changedPort = oldReader();
+    if (!changedPort) throw new Error("Missing changed port presentation");
+    expect(changedPort.owner === initial.owner && changedPort.visit !== changed.visit && changedPort.visit !== initial.visit).toBe(true);
+    expect(changedPort.scope.threadId).toBe(THREAD);
+    expect(changedPort.revision > changed.revision).toBe(true);
+    mounted.unmount();
+    expect(oldReader()).toBeNull();
+    testing.render(React.createElement(PresentationProbe, { target: TARGET, receive }));
+    const unsupported = api.readPresentation();
+    if (!unsupported) throw new Error("Missing unsupported presentation");
+    expect(unsupported.owner === initial.owner).toBe(false);
+    expect(unsupported.qualification).toBe("unsupported");
+    expect(unsupported.hostRevision).toBeNull();
+    expect(unsupported.state.availability.ready).toBe(false);
+    expect(fake.startCapture).not.toHaveBeenCalled();
+    expect(other.startCapture).not.toHaveBeenCalled();
+  });
+
+  test("synchronous pending Start and Stop remain attributable before React rerender", async () => {
+    const fake = makePort();
+    let api!: HandsFreeSessionApi;
+    testing.render(React.createElement(PresentationProbe, { port: fake.port, target: TARGET,
+       receive: (next) => { api = next; } }));
+    await testing.waitFor(() => expect(api.readPresentation()?.qualification).toBe("synthetic-current"));
+    const initial = api.readPresentation();
+    if (!initial) throw new Error("Missing initial presentation");
+    const pendingFacts = deferred<HandsFreeSnapshot | null>();
+    fake.port.snapshot = () => pendingFacts.promise;
+    await testing.act(async () => {
+      api.start();
+      const pending = api.readPresentation();
+      expect(pending?.startingRequest).toBe(true);
+      expect(pending?.blocking).toBe(true);
+      expect(pending?.owner === initial.owner && pending.visit === initial.visit).toBe(true);
+      expect((pending?.revision ?? 0) > initial.revision).toBe(true);
+      api.stop();
+      const stopped = api.readPresentation();
+      expect(stopped?.startingRequest).toBe(false);
+      expect((stopped?.revision ?? 0) > (pending?.revision ?? 0)).toBe(true);
+      pendingFacts.resolve(fake.facts());
+    });
+    expect(fake.startCapture).not.toHaveBeenCalled();
+    expect(fake.stopCapture).not.toHaveBeenCalled();
+  });
+
+  test("a refused Start ticket ABA retires a receipt even without any reducer state change", async () => {
+    const fake = makePort();
+    let api!: HandsFreeSessionApi;
+    testing.render(React.createElement(PresentationProbe, { port: fake.port, target: TARGET,
+      receive: (next) => { api = next; } }));
+    await testing.waitFor(() => expect(api.readPresentation()?.qualification).toBe("synthetic-current"));
+    // The synthetic port has become unreadable before a notification. Start returns before
+    // any reducer dispatch; its startTicket is set and cleared without a presentation read.
+    fake.port.currentRevision = () => Number.NaN;
+    const before = api.readPresentation();
+    if (!before) throw new Error("Missing uncertain presentation");
+    expect(before.qualification).toBe("synthetic-unknown");
+    const stateBefore = api.state;
+    await testing.act(async () => { api.start(); });
+    expect(api.state === stateBefore).toBe(true);
+    const after = api.readPresentation();
+    if (!after) throw new Error("Missing post-refusal presentation");
+    expect(after.owner === before.owner && after.visit === before.visit).toBe(true);
+    expect(after.startingRequest).toBe(false);
+    expect(after.qualification).toBe(before.qualification);
+    expect(after.revision > before.revision).toBe(true);
+    expect(after === before).toBe(false);
+    expect(fake.startCapture).not.toHaveBeenCalled();
+    expect(fake.stopCapture).not.toHaveBeenCalled();
+  });
+
+  test("retained words survive exact same controller after capture Stop without marking idle", async () => {
+    const fake = makePort();
+    let api!: HandsFreeSessionApi;
+    testing.render(React.createElement(PresentationProbe, { port: fake.port, target: TARGET,
+      receive: (next) => { api = next; } }));
+    await testing.waitFor(() => expect(api.readPresentation()?.qualification).toBe("synthetic-current"));
+    const initial = api.readPresentation();
+    if (!initial) throw new Error("Missing initial presentation");
+    await testing.act(async () => api.start());
+    await testing.act(async () => fake.emitSegment(1));
+    await testing.waitFor(() => expect(api.phase).toBe("correcting"));
+    const correcting = api.readPresentation();
+    expect(correcting?.state.session.draft).toBe("The gate was open.");
+    expect(correcting?.retainedDetails).toBe(true);
+    expect(correcting?.blocking).toBe(true);
+    await testing.act(async () => api.stop());
+    await testing.waitFor(() => expect(api.phase).toBe("stopped"));
+    const retained = api.readPresentation();
+    if (!retained) throw new Error("Missing retained presentation");
+    expect(retained.owner === initial.owner && retained.visit === initial.visit).toBe(true);
+    expect(retained.state.preserved).toBe("The gate was open.");
+    expect(retained.retainedDetails).toBe(true);
+    expect(retained.blocking).toBe(false);
+    expect(retained.revision > (correcting?.revision ?? 0)).toBe(true);
+    expect(fake.startCapture).toHaveBeenCalledTimes(1);
+  });
+});
+
 async function changingHost(options: Parameters<typeof makePort>[0] = {}) {
   return makePort(options);
 }
