@@ -7,6 +7,12 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Require exposed dedicated conversation transcript (JMC-250)
+- Check the actual transcript client surface's interior and bounded near-edge hit points before minting a dedicated conversation receipt. Add modeled descendant-content and noninteractive sibling-cover refusals while keeping native control, owner and existing floating acceptance unchanged.
+### Model the native select's retained geometry (JMC-250)
+- Correct the synthetic dedicated conversation fixture's native select geometry to stay bound to its retained public DOM node before and after transcript scrolling. Keep existing option reachability, hit, protected-state and ownership assertions and production geometry admission unchanged.
+### Dedicated compact conversation geometry receipt (JMC-250)
+- Add an isolated dedicated-pane DOM geometry and current interaction receipt with modeled mounted owner, native target and near-edge hit, transcript, enabled option reachability, protected-state and stale-receipt regressions. No presenter or action is connected, no trusted activation or dispatch is granted; modal inertness and focus custody require a separate presenter proof, and existing floating placement and verification stay unchanged.
 ### Retained campaign report capture attribution (JMC-192)
 - Match stored checkpoint report references against retained stage profile, destination, book and chapter revision/range descriptors and exact range scope before exposing bounded capture evidence for an owned report. Missing, changed or inconsistent reports remain unavailable; foreign references stay reference-only. Recorded citation counts do not establish original quote bytes, current-source verification, primary coverage, execution or semantic completeness.
 ### Explain saved reviewer citation refusals (JMC-166, JMC-192)
