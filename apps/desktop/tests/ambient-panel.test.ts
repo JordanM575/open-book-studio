@@ -8,7 +8,7 @@ import { measureAmbientIdleAvatar, verifyAmbientIdleAvatarPaint } from "@ai-book
 import type { Result, VoiceSpeakers } from "@ai-book-studio/core/ipc";
 import type { AmbientConversationLayerPlacement } from "@ai-book-studio/app/lib/ambient-conversation-placement";
 import type { FloatingVoiceLayerDedicatedHold, FloatingVoiceLayerTerminalNoFit } from "@ai-book-studio/app/components/FloatingVoiceConversationLayer";
-import { readTrustedCompactConversationInvoker } from "@ai-book-studio/app/lib/compact-conversation-native-choice";
+import { readCurrentCompactConversationOffer, readTrustedCompactConversationInvoker } from "@ai-book-studio/app/lib/compact-conversation-native-choice";
 import { createCompactConversationRegistry, type CompactConversationRegistryClaim } from "@ai-book-studio/app/lib/compact-conversation-registry";
 
 /**
@@ -2184,6 +2184,68 @@ test("shared retained evidence renders the actual Undo and speech failure facts 
     expect(view.getByTestId("ambient-note").textContent).toBe(speechFailure);
     expect(view.getByTestId("ambient-voice-receipt").textContent).toBe(receipt);
   } finally { view.unmount(); }
+});
+
+test("a detached avatar's current refusal is distinct from the exact historical dedicated offer", () => {
+  const anchor = document.createElement("div"), avatar = document.createElement("button");
+  const fallback = document.createElement("section"), invoker = document.createElement("button");
+  invoker.type = "button";
+  anchor.append(avatar);
+  fallback.append(invoker);
+  document.body.append(anchor, fallback);
+  try {
+    const terminal = Object.freeze({
+      anchor, avatar, reason: "protected-space", stage: "overlap-refused", probe: "narrow", count: 3
+    } as const);
+    fallback.setAttribute("data-voice-layer-refusal", terminal.reason);
+    fallback.setAttribute("data-voice-layer-refusal-stage", terminal.stage);
+    const mark = (value: { reason: string; stage: string; probe: string; count: number } | null) => {
+      for (const name of ["reason", "stage", "probe", "count"] as const) {
+        const attribute = `data-compact-conversation-offer-${name}`;
+        if (value) fallback.setAttribute(attribute, String(value[name]));
+        else fallback.removeAttribute(attribute);
+      }
+    };
+    mark(terminal);
+    expect(readCurrentCompactConversationOffer(terminal, terminal, fallback, invoker)).toBe(terminal);
+    avatar.remove();
+    fallback.setAttribute("data-voice-layer-refusal", "avatar-unavailable");
+    fallback.removeAttribute("data-voice-layer-refusal-stage");
+    expect(avatar.isConnected).toBe(false);
+    expect(fallback.getAttribute("data-voice-layer-refusal")).toBe("avatar-unavailable");
+    expect(readCurrentCompactConversationOffer(terminal, terminal, fallback, invoker)).toBe(terminal);
+    // Equal labels are not a current registry occurrence or an offered native button.
+    expect(readCurrentCompactConversationOffer({ ...terminal }, terminal, fallback, invoker)).toBeNull();
+    expect(readCurrentCompactConversationOffer(terminal, { ...terminal }, fallback, invoker)).toBeNull();
+    expect(readCurrentCompactConversationOffer(terminal, null, fallback, invoker)).toBeNull();
+    expect(readCurrentCompactConversationOffer(null, terminal, fallback, invoker)).toBeNull();
+    const foreign = document.createElement("button");
+    foreign.type = "button";
+    document.body.append(foreign);
+    try { expect(readCurrentCompactConversationOffer(terminal, terminal, fallback, foreign)).toBeNull(); }
+    finally { foreign.remove(); }
+    for (const name of ["reason", "stage", "probe", "count"] as const) {
+      fallback.setAttribute(`data-compact-conversation-offer-${name}`, "stale");
+      expect(readCurrentCompactConversationOffer(terminal, terminal, fallback, invoker)).toBeNull();
+      mark(terminal);
+    }
+    mark(null);
+    expect(readCurrentCompactConversationOffer(terminal, terminal, fallback, invoker)).toBeNull();
+    const sizeTerminal = Object.freeze({ ...terminal, reason: "insufficient-space", stage: "card-size" } as const);
+    mark(sizeTerminal);
+    expect(readCurrentCompactConversationOffer(sizeTerminal, sizeTerminal, fallback, invoker)).toBe(sizeTerminal);
+    const mismatched = Object.freeze({ ...terminal, stage: "card-size" } as const);
+    mark(mismatched);
+    expect(readCurrentCompactConversationOffer(mismatched, mismatched, fallback, invoker)).toBeNull();
+    mark(terminal);
+    // Even a matching historical offer does not authorize an untrusted click.
+    expect(readTrustedCompactConversationInvoker(new window.MouseEvent("click"), invoker, fallback)).toBeNull();
+    invoker.remove();
+    expect(readCurrentCompactConversationOffer(terminal, terminal, fallback, invoker)).toBeNull();
+    fallback.append(invoker);
+    anchor.remove();
+    expect(readCurrentCompactConversationOffer(terminal, terminal, fallback, invoker)).toBeNull();
+  } finally { anchor.remove(); fallback.remove(); }
 });
 
 test("synthetic mounted click cannot establish the future compact conversation native choice", () => {
