@@ -138,7 +138,8 @@ export function measureCompactDedicatedPane(input: CompactDedicatedPaneInput): C
     const { pane, anchor } = input, doc = pane.ownerDocument, view = doc.defaultView, root = doc.getElementById("root");
     const viewport = view?.visualViewport;
     if (!view || !root || !anchor.isConnected || anchor.ownerDocument !== doc || !root.contains(anchor) ||
-        !pane.isConnected || !doc.body.contains(pane) || root.contains(pane) || pane.getAttribute("role") !== "dialog" ||
+        !pane.isConnected || !doc.body.contains(pane) || root.contains(pane) ||
+        !(pane.getAttribute("role") === "dialog" || (pane instanceof view.HTMLDialogElement && pane.getAttribute("role") === null)) ||
         pane.getAttribute("aria-modal") !== "true" || !pane.matches('[data-testid="compact-conversation-pane"]') ||
         doc.querySelectorAll('[data-testid="compact-conversation-pane"]').length !== 1 ||
         !viewport || viewport.scale !== 1 || viewport.offsetLeft !== 0 || viewport.offsetTop !== 0 ||
@@ -148,7 +149,7 @@ export function measureCompactDedicatedPane(input: CompactDedicatedPaneInput): C
     const safe = { x: left, y: top, width: viewport.width - left - right, height: viewport.height - top - bottom };
     const paneRect = bounds(pane);
     if (!positive(safe.width) || !positive(safe.height) || !paneRect || !fullyClipped(pane, paneRect, safe, view) || !hits(pane, paneRect)) return null;
-    for (const other of doc.querySelectorAll<HTMLElement>('[role="dialog"],[role="alertdialog"]')) {
+    for (const other of doc.querySelectorAll<HTMLElement>('dialog[open],[role="dialog"],[role="alertdialog"]')) {
       if (other !== pane && bounds(other) && !other.closest(HIDDEN)) return null;
     }
     const required = new Set(input.required);
@@ -248,4 +249,63 @@ export function verifyCompactDedicatedPaneInteraction(input: CompactDedicatedPan
   }
   return target === undefined || currentReceipt.targets.some(t => t.element === target && (BUTTONS.has(t.role) || t.role === "composer")) ||
     currentReceipt.options.some(o => o.element === target && o.exposed);
+}
+
+/** Recovery is not a new presentation receipt. It checks only an explicitly
+ * allowed physical control on an already-open, retained native pane. The
+ * caller supplies the exact current blocked-return route reader; no retired
+ * registry claim is revived and no other control gains interaction authority. */
+export type CompactDedicatedRecoveryControl = "menu-toggle" | "reading-speed" | "reading-voice" |
+  "read_aloud" | "where_am_i" | "return" | "close";
+
+export interface CompactDedicatedRecoveryInput {
+  readonly route: object;
+  readonly pane: HTMLDialogElement;
+  readonly anchor: HTMLElement;
+  readonly allowed: readonly CompactDedicatedRecoveryControl[];
+  readonly readCurrent: () => object | null;
+}
+
+export function verifyCompactDedicatedRecoveryInteraction(input: CompactDedicatedRecoveryInput,
+  target: HTMLElement, controlName: CompactDedicatedRecoveryControl): boolean {
+  try {
+    const { pane, anchor } = input, doc = pane.ownerDocument, view = doc.defaultView, root = doc.getElementById("root");
+    const viewport = view?.visualViewport;
+    if (!opaque(input.route) || input.readCurrent() !== input.route || !input.allowed.includes(controlName) ||
+        !view || !(pane instanceof view.HTMLDialogElement) || !pane.open || !pane.matches(":modal") ||
+        pane.getAttribute("role") !== null || pane.getAttribute("aria-modal") !== "true" ||
+        !pane.matches('[data-testid="compact-conversation-pane"]') ||
+        doc.querySelectorAll('[data-testid="compact-conversation-pane"]').length !== 1 ||
+        !root || !anchor.isConnected || anchor.ownerDocument !== doc || !root.contains(anchor) ||
+        !pane.isConnected || !doc.body.contains(pane) || root.contains(pane) ||
+        !(target instanceof view.HTMLElement) || target.ownerDocument !== doc || !pane.contains(target) ||
+        !viewport || viewport.scale !== 1 || viewport.offsetLeft !== 0 || viewport.offsetTop !== 0 ||
+        !positive(viewport.width) || !positive(viewport.height)) return false;
+    for (const other of doc.querySelectorAll<HTMLElement>('dialog[open],[role="dialog"],[role="alertdialog"]')) {
+      if (other !== pane && bounds(other) && !other.closest(HIDDEN)) return false;
+    }
+    const attribute = controlName === "return" ? "data-compact-recovery-control" :
+      controlName === "close" || controlName === "menu-toggle" ? "data-compact-conversation-target" : "data-compact-conversation-option";
+    const candidates = pane.querySelectorAll<HTMLElement>(`[${attribute}="${controlName}"]`);
+    if (candidates.length !== 1 || candidates[0] !== target) return false;
+    if (attribute === "data-compact-conversation-option" || controlName === "menu-toggle") {
+      const details = pane.querySelectorAll<HTMLElement>('[data-testid="compact-conversation-details"]');
+      if (details.length !== 1 || !details[0] ||
+          (controlName === "menu-toggle" ? !details[0].id || target.getAttribute("aria-controls") !== details[0].id ||
+            target.getAttribute("aria-expanded") !== String(!details[0].hidden) : details[0].hidden || !details[0].contains(target))) return false;
+    }
+    if (controlName === "reading-speed" ? !(target instanceof view.HTMLInputElement) || target.type !== "range" :
+        controlName === "reading-voice" ? !(target instanceof view.HTMLSelectElement) :
+        !(target instanceof view.HTMLButtonElement) || target.type !== "button" || !checkedAmbientExposedTarget(target)) return false;
+    const rs = view.getComputedStyle(root), left = px(rs.paddingLeft), right = px(rs.paddingRight), top = px(rs.paddingTop), bottom = px(rs.paddingBottom);
+    if (left === null || right === null || top === null || bottom === null) return false;
+    const safe = { x: left, y: top, width: viewport.width - left - right, height: viewport.height - top - bottom };
+    const paneRect = bounds(pane), targetRect = bounds(target);
+    return positive(safe.width) && positive(safe.height) && !!paneRect && !!targetRect &&
+      fullyClipped(pane, paneRect, safe, view) && contains(paneRect, targetRect) &&
+      interactive(target, targetRect, safe, view) && input.readCurrent() === input.route &&
+      pane.open && pane.matches(":modal") && target.isConnected && pane.contains(target) &&
+      pane.querySelectorAll(`[${attribute}="${controlName}"]`).length === 1 &&
+      pane.querySelector(`[${attribute}="${controlName}"]`) === target;
+  } catch { return false; }
 }

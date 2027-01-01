@@ -29,6 +29,8 @@ export interface Speech {
   paused: boolean;
   /** A safe provider or playback failure, if the requested speech could not play. */
   error: string | null;
+  /** Synchronous provenance of a retained error; unknown provider outcomes are not retryable. */
+  readRecoveryRetrySafe: () => boolean;
   /** An explanation when the speaking status cannot yet be used. */
   statusMessage: string | null;
   /** Which stage the voice is in. A cancel during `synthesizing` reaches the host; a stop during `playing` only stops playback. */
@@ -87,13 +89,33 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
   const [speaking, setSpeaking] = useState(false);
   const [paused, setPaused] = useState(false);
   const [phase, setPhase] = useState<SpeechPhase>("idle");
-  const [receipt, setReceipt] = useState<VoiceOperationView | null>(null);
+  const [receipt, setReceiptState] = useState<VoiceOperationView | null>(null);
   const [readingChapterTitle, setReadingChapterTitle] = useState<string | null>(null);
   const [playbackStopped, setPlaybackStopped] = useState(false);
   const operationId = useRef<number | null>(null);
   const operationRevision = useRef(0);
   const cancelArmed = useRef(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setErrorState] = useState<string | null>(null);
+  const recovery = useRef<{ origin: "none" | "no-provider" | "provider"; failed: boolean;
+    receipt: VoiceOperationView | null; responseReceipt: VoiceOperationView | null }>({
+    origin: "none", failed: false, receipt: null, responseReceipt: null });
+  const setError = useCallback((message: string | null) => {
+    recovery.current.failed = message !== null;
+    setErrorState(message);
+  }, []);
+  const setReceipt = useCallback((view: VoiceOperationView | null) => {
+    recovery.current.receipt = view;
+    setReceiptState(view);
+  }, []);
+  const readRecoveryRetrySafe = useCallback(() => {
+    const { origin, failed, receipt: retained, responseReceipt } = recovery.current;
+    if (!failed) return false;
+    if (origin === "no-provider") return retained === null;
+    // A receipt on the direct response, not an uncorrelated event-only receipt,
+    // establishes that this specific renderer attempt settled with known charge.
+    return origin === "provider" && responseReceipt !== null && retained === responseReceipt &&
+      responseReceipt.phase === "settled" && (responseReceipt.charge.state === "reported" || responseReceipt.charge.state === "none");
+  }, []);
   const audio = useRef<HTMLAudioElement | null>(null);
   const audioChapterTitle = useRef<string | null>(null);
   /** Which voice is saying the current utterance, so pause and resume hold the right one. */
@@ -190,7 +212,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
         if (view.status === "cancellation") setPhase("idle");
       }
     });
-  }, []);
+  }, [setReceipt]);
 
   const selectedUnavailable = speakers?.selected === true && !speakers.available;
   const using: VoiceSource = speakers?.available
@@ -232,7 +254,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     setPaused(false);
     setReadingChapterTitle(null);
     setError(null);
-  }, [deviceSupported, stopAudio]);
+  }, [deviceSupported, stopAudio, setError]);
 
   const cancel = useCallback(() => {
     const synthesisInFlight = operationId.current !== null || phase === "synthesizing" || phase === "cancelling";
@@ -310,7 +332,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       }
       return true;
     },
-    [deviceSupported, deviceVoiceURI, speed]
+    [deviceSupported, deviceVoiceURI, speed, setError]
   );
 
   const pause = useCallback(() => {
@@ -370,7 +392,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     } catch {
       failed();
     }
-  }, [deviceSupported, paused, stopAudio]);
+  }, [deviceSupported, paused, stopAudio, setError]);
 
   const speak = useCallback(
     async (text: string, chapterTitle: string | null = null): Promise<boolean> => {
@@ -382,6 +404,8 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       operationId.current = null;
       operationRevision.current = 0;
       cancelArmed.current = false;
+      // Only a fresh attempt can establish that no provider call was made.
+      recovery.current = { origin: "no-provider", failed: false, receipt: null, responseReceipt: null };
       setReceipt(null);
       setPlaybackStopped(false);
 
@@ -424,6 +448,9 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
       }
 
       if (currentSpeakers?.available) {
+        // Mark the attempt before transport invocation: a thrown/rejected call may
+        // have reached the provider even when the renderer receives no receipt.
+        recovery.current.origin = "provider";
         try {
           // Leave the default request unchanged; only an author-chosen speed travels with it.
           const result = await window.studio.voice.speak({
@@ -434,7 +461,10 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
           if (mine !== token.current) return false;
           if (result.ok) {
             const outcome = result.data;
-            if (outcome.receipt) setReceipt(outcome.receipt);
+            if (outcome.receipt) {
+              recovery.current.responseReceipt = outcome.receipt;
+              setReceipt(outcome.receipt);
+            }
             if (outcome.status !== "success") {
               setPhase("idle");
               // A deliberate cancel is not an error; a refusal or failure is.
@@ -503,7 +533,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
 
       return speakWithDevice(trimmed, mine, chapterTitle);
     },
-    [stopPlayback, speakWithDevice, stopAudio, speed]
+    [stopPlayback, speakWithDevice, stopAudio, speed, setError, setReceipt]
   );
 
   // Leaving the screen must not leave a voice talking.
@@ -524,6 +554,7 @@ export function useSpeech(voiceStatusRevision = 0): Speech {
     readingChapterTitle: phase === "playing" || phase === "paused" ? readingChapterTitle : null,
     playbackStopped,
     error,
+    readRecoveryRetrySafe,
     statusMessage,
     voices: speakers?.voices ?? [],
     speed,

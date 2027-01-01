@@ -193,7 +193,7 @@ async function main(){
   const commit=git("rev-parse","HEAD"),tree=git("rev-parse","HEAD^{tree}");
   need(hex(commit,40)&&hex(tree,40)&&commit===process.env.GITHUB_SHA&&commit===process.env.EXPECTED_COMMIT&&tree===process.env.EXPECTED_TREE&&git("status","--porcelain","--untracked-files=no")==="");
   const pins=JSON.parse(process.env.CAPTURE_PINS??"null");
-  need(Array.isArray(pins)&&pins.length===43);
+  need(Array.isArray(pins)&&pins.length===45);
   const pinMap=new Map();
   for(const [path,sha,size] of pins){
     need(typeof path==="string"&&/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_.-]+$/.test(path)&&!path.split("/").some(p=>p==="."||p==="..")&&
@@ -201,7 +201,7 @@ async function main(){
     const bytes=await read(join(root,path),size);need(bytes.length===size&&blob(bytes)===sha&&git("rev-parse","HEAD:"+path)===sha);
     pinMap.set(path,{sha,size});
   }
-  need(scripts.every(path=>pinMap.has(path))&&["packages/app/src/lib/compact-conversation-registry.ts","packages/app/src/lib/compact-conversation-intent.ts","packages/app/src/lib/compact-dedicated-pane-receipt.ts"].every(path=>pinMap.has(path)));
+  need(scripts.every(path=>pinMap.has(path))&&["packages/app/src/lib/compact-conversation-registry.ts","packages/app/src/lib/compact-conversation-intent.ts","packages/app/src/lib/compact-dedicated-pane-receipt.ts","packages/app/src/lib/compact-conversation-native-choice.ts","packages/ui/src/components/native-select.tsx"].every(path=>pinMap.has(path)));
   need(await realpath(out)===out&&(await lstat(out)).isDirectory());
   const r=JSON.parse((await read(join(out,"receipt.json"),1024*1024)).toString("utf8"));
   need(keys(r,["version","commit","tree","scripts","lockSha256","artifact","browserVersion","fixtureDigest","cases","captures","qualified","notRun"])&&

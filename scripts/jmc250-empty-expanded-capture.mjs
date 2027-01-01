@@ -117,7 +117,7 @@ function verifyPng(png, size, total) {
 
 async function pins(){
   const p=JSON.parse(process.env.CAPTURE_PINS??"null");
-  refuse(Array.isArray(p)&&p.length===PIN_COUNT&&new Set(p.map(x=>x[0])).size===PIN_COUNT&&["packages/app/src/lib/compact-conversation-registry.ts","packages/app/src/lib/compact-conversation-intent.ts","packages/app/src/lib/compact-dedicated-pane-receipt.ts"].every(path=>p.some(pin=>pin[0]===path)),"source");
+  refuse(Array.isArray(p)&&p.length===PIN_COUNT&&new Set(p.map(x=>x[0])).size===PIN_COUNT&&["packages/app/src/lib/compact-conversation-registry.ts","packages/app/src/lib/compact-conversation-intent.ts","packages/app/src/lib/compact-dedicated-pane-receipt.ts","packages/app/src/lib/compact-conversation-native-choice.ts","packages/ui/src/components/native-select.tsx"].every(path=>p.some(pin=>pin[0]===path)),"source");
   for(const entry of p){
     refuse(Array.isArray(entry)&&entry.length===3&&/^(?:[a-zA-Z0-9._-]+\/)*[a-zA-Z0-9._-]+$/.test(entry[0])&&!entry[0].split("/").some(x=>x==="."||x==="..")&&/^[a-f0-9]{40}$/.test(entry[1])&&Number.isSafeInteger(entry[2])&&entry[2]>0&&entry[2]<=512*1024,"source");
     const file=join(root,entry[0]);refuse(await realpath(file)===file,"source");
@@ -126,7 +126,7 @@ async function pins(){
   }
   return p;
 }
-const PIN_COUNT=36;
+const PIN_COUNT=37;
 const clean=()=>git("status","--porcelain","--untracked-files=no")==="";
 async function source(page,commit,bookId,count){
   const value=await page.evaluate(async({commit,bookId,count,title})=>{
