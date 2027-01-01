@@ -29,7 +29,11 @@ describe("explicit compact conversation presentation intent", () => {
       expect(held.close(current, true)).toBe(false);
       expect(held.dispatchAllowed).toBe(false);
       expect(held.placementQualified).toBe(false);
-      expect(held.commit({ ...current })).toBe(true);
+      if (mode === "dedicated") {
+        expect(held.commit({ ...current })).toBe(false);
+        expect(held.commitDedicated(current)).toBe(true);
+        expect(held.commitDedicated(current)).toBe(false);
+      } else expect(held.commit({ ...current })).toBe(true);
       expect(held.commit(current)).toBe(false);
       // The genuine fallback and invoker may leave DOM after the owned handoff.
       const presented = { ...current, fallback: null, invoker: null, currentFallback: false, currentInvoker: false };

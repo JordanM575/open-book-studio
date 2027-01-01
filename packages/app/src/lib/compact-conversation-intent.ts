@@ -39,6 +39,7 @@ export interface CompactConversationIntent {
   readonly mode: CompactConversationMode;
   readonly ownerCurrent: (current: CompactConversationOwnerObservation) => IntentState;
   readonly commit: (current: CompactConversationChoiceObservation) => boolean;
+  readonly commitDedicated: (current: CompactConversationOwnerObservation) => boolean;
   readonly close: (current: CompactConversationOwnerObservation, canChangePresentation: boolean) => boolean;
   readonly retire: () => void;
   readonly dispatchAllowed: false;
@@ -87,12 +88,19 @@ export function captureCompactConversationIntent(mode: CompactConversationMode,
     mode,
     ownerCurrent,
     commit(current: CompactConversationChoiceObservation): boolean {
-      if (ownerCurrent(current) !== "pending") return false;
+      if (mode !== "two-region" || ownerCurrent(current) !== "pending") return false;
       if (!choicePositive(current) || current.refusalVisit !== refusalVisit || current.refusal !== refusal ||
           current.fallback !== fallback || current.invoker !== invoker) {
         state = "retired";
         return false;
       }
+      state = "presented";
+      return true;
+    },
+    // Only the mounted registry establishes exact retained physical source, viewport
+    // and positive dedicated destination before invoking this local transition.
+    commitDedicated(current: CompactConversationOwnerObservation): boolean {
+      if (mode !== "dedicated" || ownerCurrent(current) !== "pending") return false;
       state = "presented";
       return true;
     },

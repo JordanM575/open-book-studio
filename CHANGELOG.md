@@ -7,6 +7,8 @@ All notable changes to Open Book Studio are recorded here. The format follows
 Update the `Unreleased` section before every commit.
 
 ## [Unreleased]
+### Dedicated conversation handoff lifecycle (JMC-250)
+- Bind the single local registry's dedicated presentation to its retained native source and open modal with current measured destination evidence bound to the exact retained anchor, without treating inert background controls as active. Retire pending choices on viewport changes; retain a presented claim with a fresh nonreusable geometry occurrence for new measurement and safe close. Extend modeled mounted refusal, viewport ABA, reentrant ownership and physical-source tests; register the now DOM-dependent registry test in the strict web project. No visible alternate control or host operation is connected; existing floating acceptance is unchanged.
 ### Require exposed dedicated conversation transcript (JMC-250)
 - Check the actual transcript client surface's interior and bounded near-edge hit points before minting a dedicated conversation receipt. Add modeled descendant-content and noninteractive sibling-cover refusals while keeping native control, owner and existing floating acceptance unchanged.
 ### Model the native select's retained geometry (JMC-250)

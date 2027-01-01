@@ -915,7 +915,7 @@ export function AmbientPanel({
     compactRegistry.retain(receipt, { parentVisit: visit.parentVisit, ambientVisit: visit.scope, bridge: visit.bridge,
       bridgeOwner: visit.bridgeOwner, sessionOwner: visit.session.owner, sessionVisit: visit.session.visit,
       sessionIntent: visit.session.intent, bookId: visit.session.bookId, chapterId: visit.session.chapterId,
-      parentSavedEmpty: true, sessionOpen: visit.session.open }, compactViewportVisit.current, receipt.reason);
+      parentSavedEmpty: true, sessionOpen: visit.session.open }, compactViewportVisit.current, receipt.reason, visit.anchor);
   }, [readExpandedEmptyVisit, compactRegistry]);
   const openFloatingDetails = useCallback((source?: HTMLButtonElement, emptyOpening?: EmptySlotOpening) => {
     const previous = floatingSessionRef.current;
@@ -1063,7 +1063,7 @@ export function AmbientPanel({
       if (floatingSessionRef.current !== session) return;
       compactViewportVisit.current = Object.freeze({});
       const receipt = compactRegistry.historical();
-      if (receipt?.owner === session.owner && receipt.expandedIntent === session.intent) compactRegistry.retire();
+      if (receipt?.owner === session.owner && receipt.expandedIntent === session.intent) compactRegistry.viewportChanged(compactViewportVisit.current);
     };
     view.addEventListener("resize", retire);
     const viewport = view.visualViewport;
